@@ -388,6 +388,9 @@ def main():
         metrics.mkdir(parents=True, exist_ok=True)
         os.chmod(metrics, 0o755)
         print(f"árvore em {dest}: Common, DBSRV/Run, TMSRV/Run e os diretórios de gravação; métricas em {metrics}")
+        # Atualização do cliente (docs/LAUNCHER.md): o Caddy serve, o operador publica com o
+        # tools/publish_client_update.sh. Os servidores não escrevem nela.
+        (dest / "update" / "objects").mkdir(parents=True, exist_ok=True)
 
         # Os scripts das unidades (aviso no Discord, registro do backup).
         (dest / "bin").mkdir(exist_ok=True)

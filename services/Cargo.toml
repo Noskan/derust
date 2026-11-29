@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["w2db", "w2gm"]
+members = ["w2db", "w2gm", "launcher"]
 
 [workspace.package]
 edition = "2024"
@@ -9,3 +9,8 @@ rust-version = "1.90"
 
 [profile.release]
 debug = 1
+
+# O Launcher.exe vai para os jogadores: sem informação de debug.
+[profile.release.package.derust-launcher]
+debug = 0
+strip = true

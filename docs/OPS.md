@@ -231,6 +231,12 @@ Na ordem, depois do Postgres e do pgBackRest acima:
 
 8. **Firewall e SSH:** veja a seção abaixo.
 
+## Atualização do cliente
+
+O Caddy serve `/srv/derust/update` em `/update/` (`deploy/caddy/Caddyfile`), com o manifest e os
+objetos que o `Launcher.exe` dos jogadores baixa. A pasta é criada pelo `tools/linux_deploy.py` e
+só o operador escreve nela, pelo `tools/publish_client_update.sh`. Como publicar: [`LAUNCHER.md`](LAUNCHER.md).
+
 ## Firewall e SSH
 
 `deploy/nftables/derust.nft` deixa entrar só:

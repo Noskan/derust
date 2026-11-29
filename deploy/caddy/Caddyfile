@@ -1,5 +1,5 @@
-# Caddy na VPS (docs/GM.md): HTTPS com certificado automático (Let's Encrypt) na frente do w2gm,
-# que ouve só em 127.0.0.1:8730. Troque gm.exemplo.invalid pelo domínio do servidor (o DNS
+# Caddy na VPS (docs/GM.md, docs/OPS.md): HTTPS com certificado automático (Let's Encrypt) na frente
+# do w2gm, que ouve só em 127.0.0.1:8730. Troque gm.exemplo.invalid pelo domínio do servidor (o DNS
 # precisa apontar para a VPS e as portas 80 e 443 precisam estar abertas para o certificado).
 # Instale em /etc/caddy/Caddyfile e rode: sudo systemctl reload caddy
 #
@@ -7,8 +7,35 @@
 # que o cliente mandou), que é o que o w2gm usa no limite de tentativas de login.
 gm.exemplo.invalid {
 	encode zstd gzip
-	reverse_proxy 127.0.0.1:8730
 	header -Server
+
+	# A página de status do DBSrv (serv00.htm), que o cliente lê na seleção de servidor.
+	handle_path /status/* {
+		root * /srv/derust/Common/status
+		header Cache-Control "no-store"
+		header Content-Type "text/plain; charset=utf-8"
+		file_server
+	}
+
+	# Atualização do cliente (docs/LAUNCHER.md): o manifest muda a cada publicação; os objetos
+	# têm o hash no nome e nunca mudam.
+	handle_path /update/* {
+		root * /srv/derust/update
+		@manifest path /manifest.txt
+		header @manifest Cache-Control "no-cache"
+		@objects path /objects/*
+		header @objects Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+
+	handle /grafana* {
+		reverse_proxy 127.0.0.1:3000
+	}
+
+	handle {
+		reverse_proxy 127.0.0.1:8730
+	}
+
 	log {
 		output file /var/log/caddy/w2gm.log
 	}

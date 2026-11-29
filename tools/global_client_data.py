@@ -31,13 +31,15 @@ instalação original não é alterada.
 
 O comando package monta a pasta para os jogadores baixarem: a instalação do Global sem o
 cliente original e o que só ele usa (WYD.exe, launcher Adobe AIR, Updater, JProtect, version.dll),
-com a camada por cima, o TMProject.exe e um LEIA-ME.txt, e o .zip dela.
+com a camada por cima, o TMProject.exe e um LEIA-ME.txt, e o .zip dela. Com --launcher, inclui o
+Launcher.exe e o launcher.cfg; a mesma pasta alimenta o client-update (docs/LAUNCHER.md).
 
 Uso:
   python3 tools/global_client_data.py build <instalação do Global> <saída> --status-url <url> --ip <ip>
                                               [--name Global] [--recommended Recomend]
   python3 tools/global_client_data.py package <instalação do Global> <camada> <TMProject.exe> <saída>
                                               --site <url do cadastro> [--folder Derust]
+                                              [--launcher <Launcher.exe> --update-url <url>]
   python3 tools/global_client_data.py selftest
 """
 
@@ -359,8 +361,7 @@ README = """DERUST - teste fechado
    - Na pagina ({site}), escolha o nome da conta (ate 15 letras e numeros) e a senha.
 
 4. Jogar
-   Abra o TMProject.exe. No primeiro login o jogo pede a senha numerica.
-   O Windows pode avisar "editor desconhecido": clique em "Mais informacoes" e em
+{play}   O Windows pode avisar "editor desconhecido": clique em "Mais informacoes" e em
    "Executar assim mesmo".
 
 5. Bugs
@@ -368,10 +369,24 @@ README = """DERUST - teste fechado
 """
 
 
-def package(src, layer, exe, dst, site, folder):
+README_PLAY = """   Abra o TMProject.exe. No primeiro login o jogo pede a senha numerica.
+"""
+README_PLAY_LAUNCHER = """   Abra o Launcher.exe. Ele baixa as atualizacoes do jogo e, no fim, libera o botao
+   Jogar. Abra sempre pelo Launcher.exe: assim voce nao precisa baixar o .zip de novo.
+   No primeiro login o jogo pede a senha numerica.
+"""
+
+
+def package(src, layer, exe, dst, site, folder, launcher=None, update_url=None):
+    """Monta a pasta dos jogadores. Com `launcher` e `update_url`, inclui o Launcher.exe
+    (services/launcher) e o launcher.cfg com a URL da atualização (docs/LAUNCHER.md)."""
     import zipfile
 
     src, layer, exe, dst = Path(src), Path(layer), Path(exe), Path(dst)
+    if (launcher is None) != (update_url is None):
+        raise ValueError("--launcher e --update-url vão juntos")
+    if launcher is not None and not Path(launcher).is_file():
+        raise ValueError(f"não achei {launcher}")
     if not (src / "ItemList.bin").is_file():
         raise ValueError(f"{src} não parece uma instalação do WYD Global (falta ItemList.bin)")
     if not (layer / "serverlist.bin").is_file():
@@ -412,7 +427,12 @@ def package(src, layer, exe, dst, site, folder):
     n = copy_tree(layer, {"tmproject.exe"})
     print(f"{folder}: {n} arquivos da camada por cima")
     shutil.copyfile(exe, root / "TMProject.exe")
-    (root / "LEIA-ME.txt").write_bytes(README.format(folder=folder, site=site).replace("\n", "\r\n").encode("ascii"))
+    if launcher is not None:
+        shutil.copyfile(launcher, root / "Launcher.exe")
+        (root / "launcher.cfg").write_bytes(f"url = {update_url}\r\n".encode("ascii"))
+    play = README_PLAY if launcher is None else README_PLAY_LAUNCHER
+    (root / "LEIA-ME.txt").write_bytes(
+        README.format(folder=folder, site=site, play=play).replace("\n", "\r\n").encode("ascii"))
     for s in skipped:
         print(f"  fora do pacote (nome fora do ASCII): {s}")
 
@@ -539,6 +559,23 @@ def selftest():
         readme = (out / "D/LEIA-ME.txt").read_bytes()
         check(b"(https://exemplo)" in readme and readme.count(b"\n") == readme.count(b"\r\n"),
               "package LEIA-ME com o site e CRLF")
+        check(b"Abra o TMProject.exe" in readme, "package sem launcher manda abrir o TMProject.exe")
+
+        (Path(tmp) / "Launcher.exe").write_bytes(b"launcher")
+        out2 = Path(tmp) / "pacote2"
+        with contextlib.redirect_stdout(io.StringIO()):
+            package(g, layer, Path(tmp) / "novo.exe", out2, "https://exemplo", "D",
+                    Path(tmp) / "Launcher.exe", "https://exemplo/update/")
+        names = set(zipfile.ZipFile(out2 / "D.zip").namelist())
+        check({"D/Launcher.exe", "D/launcher.cfg"} <= names, f"package com launcher {sorted(names)}")
+        check((out2 / "D/launcher.cfg").read_bytes() == b"url = https://exemplo/update/\r\n", "launcher.cfg com a URL")
+        check(b"Abra o Launcher.exe" in (out2 / "D/LEIA-ME.txt").read_bytes(), "LEIA-ME manda abrir o Launcher.exe")
+        try:
+            package(g, layer, Path(tmp) / "novo.exe", Path(tmp) / "pacote3", "https://exemplo", "D",
+                    Path(tmp) / "Launcher.exe", None)
+            check(False, "package recusa --launcher sem --update-url")
+        except ValueError:
+            pass
 
     for f in failures:
         print(f"FALHA {f}")
@@ -565,13 +602,16 @@ def main():
     k.add_argument("dst", help="pasta de saída, nova ou vazia")
     k.add_argument("--site", required=True, help="endereço do site do cadastro, para o LEIA-ME")
     k.add_argument("--folder", default="Derust", help="nome da pasta do jogo (e do .zip)")
+    k.add_argument("--launcher", help="o Launcher.exe (services/launcher), com --update-url")
+    k.add_argument("--update-url", help="URL da pasta do manifest, gravada no launcher.cfg")
     sub.add_parser("selftest", help="confere as conversões com dados sintéticos")
     args = ap.parse_args()
     try:
         if args.cmd == "selftest":
             return selftest()
         if args.cmd == "package":
-            return package(args.src, args.layer, args.exe, args.dst, args.site, args.folder)
+            return package(args.src, args.layer, args.exe, args.dst, args.site, args.folder,
+                           args.launcher, args.update_url)
         return build(args.src, args.dst, args.status_url, args.ip, args.name, args.recommended)
     except (ValueError, OSError) as e:
         print(f"erro: {e}", file=sys.stderr)
