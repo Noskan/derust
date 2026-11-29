@@ -41,7 +41,7 @@ Por padrão o ExtraItem.bin ao lado do ItemList.bin é aplicado, como o cliente 
 """
 
 import argparse
-import random
+import ast
 import struct
 import sys
 import tempfile
@@ -585,110 +585,125 @@ def report(head, log, warn, diffs, quiet):
 
 
 # ---------------------------------------------------------------------------------------------
-# Autoteste com dados sintéticos
+# Autoteste com os dados de data/ (docs/TESTES.md)
+
+DATA_GLOBAL = ROOT / "data" / "global"
+
+# Efeitos do ItemList do Global sem nome no ItemEffect.h. Nem o cliente nem o servidor os nomeiam,
+# então saem do csv; o autoteste falha se aparecer outro.
+KNOWN_UNNAMED_EFFECTS = {93}
+
+# Linhas do csv de itens conhecidos (dos BaseMob e do teste de jogo). Mudam só com uma nova
+# importação do Global (tools/import_game_data.py), que mostra o que mudou nos dados.
+KNOWN_ITEM_LINES = {
+    1: b"1,Transknight,0.0,0.0.0.0.0,0,0,1,0,0,EF_CLASS,1,EF_RANGE,1,EF_REGENHP,2,EF_REGENMP,2,EF_CRITICAL,10",
+    400: b"400,Healing_Potion(S),53.0,0.0.0.0.0,0,150,0,0,0,EF_CLASS,255,EF_VOLATILE,1,EF_HP,50",
+    917: b"917,Cuttluss,867.0,0.0.0.32.0,45,0,192,0,0,EF_CLASS,255,EF_DAMAGE,55,EF_RANGE,1,EF_WTYPE,1,"
+         b"EF_CRITICAL,20,EF_ITEMLEVEL,2",
+    3467: b"3467,Traveling_Bag,0.0,0.0.0.0.0,0,1000,0,0,0,EF_CLASS,255",
+}
+KNOWN_SKILL_LINE_0 = b"0,24,3,15,4,2,4,10,0,0,0,0,0,10.0.0.10.0.0,10.0.0.10.0.0,4,0,1,13,0,3,0"
+
 
 def pack_items(recs, trailer=ITEMLIST_CLIENT_TRAILER):
     body = b"".join(ITEM_FMT.pack(*r) for r in recs)
     return xor(body, 0x5A) + struct.pack("<i", trailer)
 
 
-def pack_spells(recs):
-    body = b"".join(SPELL_FMT.pack(*r) for r in recs)
-    return xor(body, 0x5A) + struct.pack("<i", 12345)
+def csv_lines(path):
+    return {int(l.split(b",", 1)[0]): l for l in Path(path).read_bytes().split(b"\n") if l}
 
 
 def selftest():
-    rnd = random.Random(7)
+    """Confere o conversor com o ItemList, o extraitem e o SkillData reais de data/global. Os casos
+    que o csv não representa saem de um registro real alterado, como entradas inválidas."""
     effects, _ = read_effect_names(ROOT / "server/common/ItemEffect.h")
-    named = [k for k in range(1, MAX_EFFECTINDEX) if effects[k]]
+    itemlist, extra, skills = (DATA_GLOBAL / n for n in ("ItemList.bin", "extraitem.bin", "SkillData.bin"))
     problems = []
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
 
-        # 1. Itens que o csv representa: tem que voltar igual, campo a campo.
-        recs = [[b""] + [0] * 37 for _ in range(MAX_ITEMLIST)]
-        for idx in rnd.sample(range(MAX_ITEMLIST), 400):
-            name = bytes(rnd.choice(b"ABCxyz_019\xe7\xe3") for _ in range(rnd.randint(1, 62)))
-            r = [name + b"\0" * (64 - len(name))]
-            r += [rnd.randint(-32768, 32767), rnd.randint(-32768, 32767), 0]
-            r += [rnd.randint(-32768, 32767) for _ in range(5)]
-            nfx = rnd.randint(0, MAX_STATICEFFECT)
-            for j in range(MAX_STATICEFFECT):
-                r += [rnd.choice(named), rnd.randint(-32768, 32767)] if j < nfx else [0, 0]
-            r += [rnd.randint(-2 ** 31, 2 ** 31 - 1)] + [rnd.randint(-32768, 32767) for _ in range(4)]
-            recs[idx] = r
-        (tmp / "ItemList.bin").write_bytes(pack_items(recs))
-        diffs, warn = convert_itemlist(tmp / "ItemList.bin", tmp / "itemlist.csv", quiet=True)
-        if diffs or warn:
-            problems.append(f"itens representáveis: {len(diffs)} diferença(s), {len(warn)} aviso(s): "
-                            f"{(diffs + warn)[:3]}")
+        # 1. ItemList do Global com o extraitem: o servidor lê tudo como o binário, menos os
+        #    efeitos sem nome conhecidos.
+        diffs, warn = convert_itemlist(itemlist, tmp / "itemlist.csv", extra=extra, quiet=True)
+        unnamed = {int(w.split("efeito ", 1)[1].split(" ", 1)[0]) for w in warn if "sem nome no ItemEffect.h" in w}
+        if unnamed - KNOWN_UNNAMED_EFFECTS:
+            problems.append(f"efeitos sem nome novos no ItemList: {sorted(unnamed - KNOWN_UNNAMED_EFFECTS)}")
+        others = [w for w in warn if "sem nome no ItemEffect.h" not in w]
+        for d in diffs:
+            idx, what = d.split(": ", 1)
+            if not what.startswith("efeitos "):
+                others.append(d)
+                continue
+            have, read = what[len("efeitos "):].split(" no binário, o servidor leria ")
+            have, read = ast.literal_eval(have), ast.literal_eval(read)  # como compare_items as escreve
+            if sorted(x for x in have if x[0] not in KNOWN_UNNAMED_EFFECTS) != sorted(read):
+                others.append(d)
+        if others:
+            problems.append(f"ItemList real: {len(others)} diferença(s) além dos efeitos sem nome: {others[:3]}")
+        lines = csv_lines(tmp / "itemlist.csv")
+        for idx, want in KNOWN_ITEM_LINES.items():
+            if lines.get(idx) != want:
+                problems.append(f"item {idx}: csv {lines.get(idx)}, esperado {want}")
 
-        # 2. ExtraItem.bin por cima, sem XOR.
-        extra = struct.pack("<h", 5) + ITEM_FMT.pack(b"Extra" + b"\0" * 59, *([1] * 2 + [0] + [2] * 5 +
-                                                                              [0] * 24 + [77] + [3] * 4))
-        (tmp / "ExtraItem.bin").write_bytes(extra + struct.pack("<h", 0) + b"\0" * 140 + b"xx")
-        convert_itemlist(tmp / "ItemList.bin", tmp / "itemlist.csv", extra=tmp / "ExtraItem.bin", quiet=True)
-        line = [l for l in (tmp / "itemlist.csv").read_bytes().split(b"\n") if l.startswith(b"5,")]
-        if line != [b"5,Extra,1.1,2.2.2.2.2,3,77,3,3,3"]:
-            problems.append(f"ExtraItem.bin: item 5 saiu {line}")
+        # 2. Nenhum item com nome de 6500 em diante (o modelo híbrido, docs/DADOS_GLOBAL.md).
+        raw, _ = read_table(itemlist, G_ITEM_FMT, G_MAX_ITEMLIST, "ItemList.bin")
+        apply_extra(raw, extra, rec=G_ITEM_FMT)
+        beyond = [i for i in range(MAX_ITEMLIST, G_MAX_ITEMLIST) if raw[i][0].strip(b"\0")]
+        if beyond:
+            problems.append(f"itens com nome de {MAX_ITEMLIST} em diante: {beyond[:10]}")
 
-        # 3. O que o csv não representa tem que aparecer como diferença ou aviso.
-        bad = [[b""] + [0] * 37 for _ in range(MAX_ITEMLIST)]
-        bad[10] = [b"Com espaco" + b"\0" * 54, 1, 0, 0] + [0] * 5 + [0] * 24 + [5, 0, 0, 0, 0]
-        bad[11] = [b"Visual" + b"\0" * 58, 1, 0, 9] + [0] * 5 + [0] * 24 + [5, 0, 0, 0, 0]
-        bad[12] = [b"SemNomeFx" + b"\0" * 55, 1, 0, 0] + [0] * 5 + [0, 7] + [0] * 22 + [5, 0, 0, 0, 0]
-        bad[13] = [b"\0" * 64, 1, 0, 0] + [0] * 5 + [0] * 24 + [5, 0, 0, 0, 0]
-        bad[14] = [b"N" * 63 + b"\0", 1, 0, 0] + [0] * 5 + [0] * 24 + [5, 0, 0, 0, 0]
+        # 3. O extraitem.bin vale por cima do ItemList: cada item dele sai com o nome dele.
+        data = extra.read_bytes()
+        step = 2 + G_ITEM_FMT.size
+        wrong = []
+        for off in range(0, len(data) - step + 1, step):
+            idx = struct.unpack_from("<h", data, off)[0]
+            name = G_ITEM_FMT.unpack_from(data, off + 2)[0].split(b"\0", 1)[0]
+            if 0 < idx < MAX_ITEMLIST and name and b" " not in name and \
+                    lines.get(idx, b"").split(b",")[1:2] != [name]:
+                wrong.append(idx)
+        convert_itemlist(itemlist, tmp / "sem_extra.csv", extra=None, quiet=True)
+        changed = sum(1 for k, v in csv_lines(tmp / "sem_extra.csv").items() if lines.get(k) != v)
+        if wrong or not changed:
+            problems.append(f"extraitem.bin: {len(wrong)} item(ns) sem o nome do extra ({wrong[:5]}), "
+                            f"{changed} linha(s) mudaram com ele")
+
+        # 4. O que o csv não representa tem que aparecer como diferença: a poção real (400),
+        #    alterada em cada caso, nas vagas 10 a 14 de um ItemList do cliente.
+        potion = item_record(global_item_to_client(raw[400], {}))
+        potion[0] = potion[0].ljust(ITEMNAME_LENGTH, b"\0")
+        bad = [[b"\0" * ITEMNAME_LENGTH] + [0] * 37 for _ in range(MAX_ITEMLIST)]
+        cases = {10: "Name", 11: "nIndexVisualEffect", 12: "efeitos", 13: "não leria", 14: "Name"}
+        for idx in cases:
+            bad[idx] = list(potion)
+        bad[10][0] = b"Healing Potion".ljust(ITEMNAME_LENGTH, b"\0")
+        bad[11][3] = 9
+        bad[12][9 + 2 * 3], bad[12][10 + 2 * 3] = min(KNOWN_UNNAMED_EFFECTS), 1
+        bad[13][0] = b"\0" * ITEMNAME_LENGTH
+        bad[14][0] = b"N" * (ITEMNAME_LENGTH - 1) + b"\0"
         (tmp / "bad.bin").write_bytes(pack_items(bad, trailer=1))
-        diffs, warn = convert_itemlist(tmp / "bad.bin", tmp / "bad.csv", extra=None, quiet=True)
-        for idx, what in ((10, "Name"), (11, "nIndexVisualEffect"), (12, "efeitos"), (13, "não leria"),
-                          (14, "Name")):
+        diffs, _ = convert_itemlist(tmp / "bad.bin", tmp / "bad.csv", extra=None, quiet=True)
+        for idx, what in cases.items():
             if not any(d.startswith(f"item {idx}:") and what in d for d in diffs):
-                problems.append(f"item {idx}: esperava a diferença em {what}, veio {[d for d in diffs if f'item {idx}:' in d]}")
+                problems.append(f"item {idx}: esperava a diferença em {what}, veio "
+                                f"{[d for d in diffs if d.startswith(f'item {idx}:')]}")
 
-        # 4. Skills: todos os campos do csv voltam; ForceDamage e Act[6..7] aparecem como diferença.
-        spells = [[0] * 12 + [b"\0" * 8, b"\0" * 8] + [0] * 8 for _ in range(MAX_SPELL_LIST)]
-        for idx in rnd.sample(range(MAX_SPELL_LIST), 120):
-            r = [rnd.randint(-2 ** 29, 2 ** 29) for _ in range(12)]
-            r += [bytes(rnd.randint(0, 255) for _ in range(6)) + b"\0\0" for _ in range(2)]
-            r += [rnd.randint(-2 ** 31, 2 ** 31 - 1) for _ in range(7)] + [0]
-            spells[idx] = r
-        (tmp / "SkillData.bin").write_bytes(pack_spells(spells))
-        diffs, warn = convert_skills(tmp / "SkillData.bin", tmp / "SkillData.csv", quiet=True)
-        if diffs or warn:
-            problems.append(f"skills representáveis: {len(diffs)} diferença(s): {(diffs + warn)[:3]}")
-        spells[3] = [1] * 12 + [b"\1" * 8, b"\0" * 8] + [0] * 7 + [50]
-        (tmp / "SkillData.bin").write_bytes(pack_spells(spells))
-        diffs, _ = convert_skills(tmp / "SkillData.bin", tmp / "SkillData.csv", quiet=True)
-        want = {"Act1[6]", "Act1[7]", "ForceDamage"}
-        got = {d.split(": ")[1].split(" ")[0] for d in diffs if d.startswith("skill 3:")}
-        if got != want:
-            problems.append(f"skill 3: esperava diferenças em {sorted(want)}, veio {sorted(got)}")
+        # 5. SkillData do Global: só o ForceDamage (que o csv não tem) difere.
+        diffs, warn = convert_skills(skills, tmp / "SkillData.csv", quiet=True)
+        spells, _ = read_table(skills, G_SPELL_FMT, MAX_SPELL_LIST, "SkillData.bin")
+        forced = sum(1 for r in spells if r[21])
+        fields = {d.split(": ")[1].split(" ")[0] for d in diffs}
+        if warn or fields - {"ForceDamage"} or len(diffs) != forced:
+            problems.append(f"SkillData real: campos {sorted(fields)}, {len(diffs)} diferença(s) para {forced} "
+                            f"skill(s) com ForceDamage, avisos {warn[:3]}")
+        first = (tmp / "SkillData.csv").read_bytes().split(b"\n")[0]
+        if first != KNOWN_SKILL_LINE_0:
+            problems.append(f"skill 0: csv {first}, esperado {KNOWN_SKILL_LINE_0}")
 
-        # 5. Layout do WYD Global: 14500 x 172 e 248 x 104, levados ao do servidor.
-        g = [[b"\0" * 64] + [0] * 8 + [G_EMPTY_EFFECT, 0] * 12 + [0] * 19 for _ in range(G_MAX_ITEMLIST)]
-        fx = [named[0], 7] + [G_EMPTY_EFFECT, 0] * 11
-        g[20] = [b"Global" + b"\0" * 58, 3, 1, 0, 10, 0, 0, 0, 0] + fx + [500, 41, 4, 9, 2] + [0] * 14
-        g[21] = [b"Bit16" + b"\0" * 59, 3, 0, 0, 0, 0, 0, 0, 0] + [G_EMPTY_EFFECT, 0] * 12 + [1, 0, 0x10002, 0, 0] + [5] + [0] * 13
-        g[7000] = [b"Alto" + b"\0" * 60, 1] + [0] * 7 + [G_EMPTY_EFFECT, 0] * 12 + [1, 0, 0, 0, 0] + [0] * 14
-        body = b"".join(G_ITEM_FMT.pack(*r) for r in g)
-        (tmp / "G_ItemList.bin").write_bytes(xor(body, 0x5A) + struct.pack("<i", 0x4823))
-        diffs, _ = convert_itemlist(tmp / "G_ItemList.bin", tmp / "g.csv", quiet=True)
-        lines = (tmp / "g.csv").read_bytes().split(b"\n")
-        want = [b"20,Global,3.1,10.0.0.0.0,41,500,4,9,2," + effects[named[0]] + b",7", b"21,Bit16,3.0,0.0.0.0.0,0,1,2,0,0", b""]
-        if lines != want or diffs:
-            problems.append(f"layout do Global: csv {lines}, diferenças {diffs[:3]}")
-        gs = [[0] * 12 + [b"\0" * 8, b"\0" * 8] + [0] * 8 + [i + 1, 0] for i in range(MAX_SPELL_LIST)]
-        gs[4] = [1] * 12 + [b"\1" * 6 + b"\0\0", b"\2" * 6 + b"\0\0"] + [3] * 7 + [0, 5, 0]
-        body = b"".join(G_SPELL_FMT.pack(*r) for r in gs)
-        (tmp / "G_SkillData.bin").write_bytes(xor(body, 0x5A) + struct.pack("<i", 0x29))
-        diffs, _ = convert_skills(tmp / "G_SkillData.bin", tmp / "gs.csv", quiet=True)
-        lines = (tmp / "gs.csv").read_bytes().split(b"\n")
-        if diffs or lines[0] != b"4,1,1,1,1,1,1,1,1,1,1,1,4,1.1.1.1.1.1,2.2.2.2.2.2,3,3,3,3,3,3,3":
-            problems.append(f"skill do Global: {lines[:1]}, diferenças {diffs[:3]}")
-
-        # 6. Tamanho de outra versão: erro claro, sem csv.
-        (tmp / "outro.bin").write_bytes(b"\0" * (7000 * 140 + 4))
+        # 6. Tamanho de outra versão (o ItemList real cortado em 7000 registros do cliente): erro
+        #    claro, sem csv.
+        (tmp / "outro.bin").write_bytes(itemlist.read_bytes()[:7000 * ITEM_FMT.size + 4])
         try:
             convert_itemlist(tmp / "outro.bin", tmp / "outro.csv", quiet=True)
             problems.append("ItemList.bin de 7000 itens foi aceito")
@@ -715,7 +730,7 @@ def main():
     s = sub.add_parser("skilldata", help="SkillData.bin -> SkillData.csv")
     s.add_argument("bin")
     s.add_argument("-o", "--output", required=True)
-    sub.add_parser("selftest", help="confere o conversor com dados sintéticos")
+    sub.add_parser("selftest", help="confere o conversor com os dados reais de data/global")
     args = ap.parse_args()
 
     try:

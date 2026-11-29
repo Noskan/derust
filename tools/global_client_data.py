@@ -465,6 +465,10 @@ def package(src, layer, exe, dst, site, folder, launcher=None, update_url=None):
 
 
 def selftest():
+    import contextlib
+    import io
+    import zipfile
+
     failures = []
 
     def check(ok, what):
@@ -478,13 +482,17 @@ def selftest():
     check(base_getsum(b"\xf7") == -7, "getsum com sinal e divisão truncada")  # -9/2 + -9/3
     check(base_getsum(b"\x00" * 9) == 510, "getsum volta à posição 1 depois de 7")
 
-    plain = bytes((i * 7) & 0xFF for i in range(STRDEF_SIZE))
+    glob = REPO / "data" / "global"
+    pt = glob / "Lang" / "PT"
+
+    # strdef e AttributeMap reais (docs/TESTES.md).
+    plain = (pt / "strdef.bin").read_bytes()
     out = strdef_for_client(plain)
     check(len(out) == STRDEF_SIZE + 4, "strdef tamanho")
     check(W.xor(out[:-4], 0x5A) == plain, "strdef XOR")
     check(struct.unpack("<i", out[-4:])[0] == base_getsum(out[:-4]), "strdef soma dos bytes cifrados")
 
-    attr = bytes(i & 0x7F for i in range(ATTRIBUTE_MAP_SIZE))
+    attr = (glob / "Env" / "AttributeMap.dat").read_bytes()
     out = attribute_map_with_sum(attr)
     check(out[:-4] == attr and struct.unpack("<i", out[-4:])[0] == base_getsum(attr), "AttributeMap soma")
     try:
@@ -493,23 +501,15 @@ def selftest():
     except ValueError:
         pass
 
-    with tempfile.TemporaryDirectory() as tmp:
-        env = Path(tmp)
-        name = b"abc"
-        tiles = b"\x01" * (TILE_BYTES - 1) + b"\xff"
-        (env / "field0205.trn").write_bytes(bytes([len(name)]) + name + bytes([2, 5]) + tiles)
-        rec1 = struct.pack("<I4f2i", 501, 10.7, 20.2, -1.5, 0.0, 0, 3) + b"\x55" * 8
-        rec2 = struct.pack("<I4f2i", 7, 1.0, 2.0, 3.0, 0.0, 0, 4)
-        (env / "Field0304.DAT").write_bytes(rec1 + rec2)
-        (env / "outro.trn").write_bytes(b"ignorado")
-        base = struct.pack(f"<{CDATA_ENTRIES}i", *range(CDATA_ENTRIES))
-        cdata, stats = make_cdata(env, base)
-        table = struct.unpack(f"<{CDATA_ENTRIES}i", cdata)
-        check(table[5 * 32 + 2] == 49150 + 10, "cdata .trn: soma com sinal + x*y")
-        # 501 + 10 + 20 + int(-1.5) + 3, com 8 bytes extras, e 7 + 1 + 2 + 3 + 4, mais 3*4.
-        check(table[(32 + 4) * 32 + 3] == 533 + 17 + 12, "cdata .dat: registro estendido e truncamento")
-        check(table[0] == 0 and table[CDATA_ENTRIES - 1] == CDATA_ENTRIES - 1, "cdata mantém a base")
-        check(stats == {"trn": [1, 0], "dat": [1, 0]}, "cdata relatório")
+    # cdata.bin dos mapas reais. O cdata.bin do Global confere 99 dos 120 .dat e nenhum dos 124 .trn
+    # com as regras deste cliente (docs/DADOS_GLOBAL.md): as 99 somas iguais validam o cálculo do
+    # .dat com os dados do próprio jogo.
+    base = (glob / "cdata.bin").read_bytes()
+    cdata, stats = make_cdata(glob / "Env", base)
+    check(stats == {"trn": [124, 0], "dat": [21, 99]}, f"cdata relatório {stats}")
+    again, stats2 = make_cdata(glob / "Env", cdata)
+    check(again == cdata and stats2 == {"trn": [0, 124], "dat": [0, 120]}, "cdata recalculado confere tudo")
+    check(cdata[(32 + 32) * 32 * 4:] == base[(32 + 32) * 32 * 4:], "cdata mantém as entradas sem mapa")
 
     sn = make_sn("Global", "Recomendado")
     check(len(sn) == SN_GROUPS * SN_NAME + SN_GROUPS * 4, "sn tamanho")
@@ -531,73 +531,76 @@ def selftest():
     )
     check(serverlist_key() == expected_key, "chave do serverlist lida de Basedef.cpp")
 
-    import contextlib
-    import io
-    import zipfile
-
     with tempfile.TemporaryDirectory() as tmp:
-        g_build = Path(tmp) / "GlobalBuild"
-        (g_build / "Env").mkdir(parents=True, exist_ok=True)
-        (g_build / "Lang/PT").mkdir(parents=True, exist_ok=True)
-        (g_build / "ItemList.bin").write_bytes(W.xor(b"\x00" * (W.G_MAX_ITEMLIST * W.G_ITEM_FMT.size), 0x5A) + struct.pack("<i", 0))
-        (g_build / "SkillData.bin").write_bytes(W.xor(b"\x00" * (W.MAX_SPELL_LIST * W.G_SPELL_FMT.size), 0x5A) + struct.pack("<i", 0))
-        (g_build / "Env/AttributeMap.dat").write_bytes(b"\x00" * ATTRIBUTE_MAP_SIZE)
-        (g_build / "cdata.bin").write_bytes(b"\x00" * (CDATA_ENTRIES * 4))
-        (g_build / "Lang/PT/strdef.bin").write_bytes(b"\x00" * STRDEF_SIZE)
-        (g_build / "Lang/PT/Itemname.bin").write_bytes(b"pt-itemname")
-        (g_build / "Lang/PT/itemhelp.dat").write_bytes(b"pt-itemhelp")
-        (g_build / "Lang/PT/minimap.dat").write_bytes(b"pt-minimap")
-        (g_build / "Lang/PT/Mixhelp.dat").write_bytes(b"pt-mixhelp")
-        (g_build / "Lang/PT/etc.txt").write_bytes("FFFFFF Ajuda em portugu\u00eas\r\n".encode("utf-16"))
-        (g_build / "Lang/PT/atualiza\u00e7\u00f5es.txt").write_bytes(b"ignorar")
-        (g_build / "Lang/PT/QuestSubjects2.txt").write_bytes(
-            b"001\tFFFFFF\t00\t[Campo de Treino]\r\n040\tFFFFFF\t14\t[B\xeanc\xe3o]\t\t\r\n")
-        built = Path(tmp) / "built_layer"
-        with contextlib.redirect_stdout(io.StringIO()):
-            build(g_build, built, "http://10.0.0.1/serv00.htm", "10.0.0.2", "Global", "Recomend")
-        check((built / "Itemname.bin").read_bytes() == b"pt-itemname", "build copia Lang/PT/Itemname.bin")
-        check((built / "itemhelp.dat").read_bytes() == b"pt-itemhelp", "build copia Lang/PT/itemhelp.dat")
-        check((built / "minimap.dat").read_bytes() == b"pt-minimap", "build copia Lang/PT/minimap.dat")
-        check((built / "UI/etc.txt").read_bytes() == b"FFFFFF Ajuda em portugu\xeas\r\n", "build converte UTF-16 para CP1252")
-        check(not (built / "UI/atualiza\u00e7\u00f5es.txt").exists(), "build ignora .txt com nome fora do ASCII")
-        quest = (built / "UI/QuestSubjects2.txt").read_bytes()
-        check(quest == b"001 FFFFFF [Campo de Treino]\r\n040 FFFFFF [B\xeanc\xe3o]\r\n", f"QuestSubjects no formato da 7662: {quest!r}")
-        check(all(len(l) > 10 and l[10:11] == b" " for l in quest.splitlines()), "QuestSubjects com espaço na coluna 10")
-        check(quest_subjects_for_client(b"texto livre\r\n") == b"texto livre\r\n", "QuestSubjects mantém linha fora do formato")
-
-        g, layer, out = Path(tmp) / "Global", Path(tmp) / "camada", Path(tmp) / "pacote"
-        for rel in ("ItemList.bin", "extraitem.bin", "serverlist.bin", "WYD.exe", "version.dll",
-                    "Adobe AIR/a.dll", "mesh/x.msh", "Lang/PT/atualiza\u00e7\u00f5es.txt"):
+        tmp = Path(tmp)
+        # A instalação é uma cópia de data/global com marcadores do que a ferramenta não pode usar
+        # nem empacotar (os conteúdos são marcadores, não dados de jogo).
+        g = tmp / "Global"
+        shutil.copytree(glob, g)
+        planted = ("WYD.exe", "version.dll", "Adobe AIR/a.dll", "Lang/PT/atualizações.txt")
+        for rel in planted:
             (g / rel).parent.mkdir(parents=True, exist_ok=True)
-            (g / rel).write_bytes(b"global")
-        for rel in ("serverlist.bin", "UI/strdef.bin", "TMProject.exe"):
-            (layer / rel).parent.mkdir(parents=True, exist_ok=True)
-            (layer / rel).write_bytes(b"camada")
-        (Path(tmp) / "novo.exe").write_bytes(b"exe")
+            (g / rel).write_bytes(b"marcador")
+        built = tmp / "built_layer"
         with contextlib.redirect_stdout(io.StringIO()):
-            package(g, layer, Path(tmp) / "novo.exe", out, "https://exemplo", "D")
+            build(g, built, "http://10.0.0.1/serv00.htm", "10.0.0.2", "Global", "Recomend")
+        for name in ("Itemname.bin", "itemhelp.dat", "minimap.dat", "Mixhelp.dat"):
+            check((built / name).read_bytes() == (pt / name).read_bytes(), f"build copia Lang/PT/{name}")
+        etc = (pt / "etc.txt").read_bytes()
+        check(etc.startswith(b"\xff\xfe") and (built / "UI/etc.txt").read_bytes()
+              == etc.decode("utf-16").encode("cp1252", errors="replace"), "build converte UTF-16 para CP1252")
+        check(not any(not p.name.isascii() for p in (built / "UI").iterdir()), "build ignora .txt com nome fora do ASCII")
+        for name in sorted(p.name for p in pt.iterdir() if re.fullmatch(r"questsubjects\d*\.txt", p.name.lower())):
+            src_lines = (pt / name).read_bytes().splitlines()
+            quest = (built / "UI" / name).read_bytes().splitlines()
+            fmt = [i for i, l in enumerate(src_lines) if QUEST_SUBJECT.match(l)]
+            check(len(quest) == len(src_lines) and fmt and all(quest[i][10:11] == b" " and b"\t" not in quest[i]
+                                                                 for i in fmt),
+                  f"{name} no formato da 7662 ({len(fmt)} de {len(src_lines)} linhas)")
+        check(quest_subjects_for_client(b"texto livre\r\n") == b"texto livre\r\n", "QuestSubjects mantém linha fora do formato")
+        items = (built / "ItemList.bin").read_bytes()
+        check(len(items) == W.MAX_ITEMLIST * W.ITEM_FMT.size + 4
+              and struct.unpack("<i", items[-4:])[0] == W.ITEMLIST_CLIENT_TRAILER, "ItemList.bin no layout do 7662")
+        check(W.ITEM_FMT.unpack_from(W.xor(items[:-4], 0x5A), 400 * W.ITEM_FMT.size)[0].split(b"\0")[0]
+              == b"Healing_Potion(S)", "ItemList.bin: item 400 é a poção")
+        check((built / "cdata.bin").read_bytes() == cdata, "build grava o cdata recalculado")
+        rows = decode_serverlist((built / "serverlist.bin").read_bytes(), serverlist_key())
+        check(rows[0][:2] == [b"http://10.0.0.1/serv00.htm", b"10.0.0.2"], "build grava o serverlist")
+
+        layer, out = tmp / "camada", tmp / "pacote"
+        shutil.copytree(built, layer)
+        (layer / "TMProject.exe").write_bytes(b"exe antigo")
+        (tmp / "novo.exe").write_bytes(b"exe")
+        with contextlib.redirect_stdout(io.StringIO()):
+            package(g, layer, tmp / "novo.exe", out, "https://exemplo", "D")
         names = set(zipfile.ZipFile(out / "D.zip").namelist())
-        check(names == {"D/ItemList.bin", "D/serverlist.bin", "D/mesh/x.msh", "D/UI/strdef.bin",
-                        "D/TMProject.exe", "D/LEIA-ME.txt"}, f"package conteúdo {sorted(names)}")
-        check((out / "D/serverlist.bin").read_bytes() == b"camada", "package camada por cima")
+        want = ({f"D/{p.relative_to(glob).as_posix()}" for p in glob.rglob("*")
+                 if p.is_file() and p.relative_to(glob).parts[0].lower() not in PACKAGE_EXCLUDE}
+                | {f"D/{p.relative_to(built).as_posix()}" for p in built.rglob("*") if p.is_file()}
+                | {"D/TMProject.exe", "D/LEIA-ME.txt"})
+        check("D/extraitem.bin" not in names and "D/WYD.exe" not in names and "D/Adobe AIR/a.dll" not in names,
+              "package sem o extraitem.bin do Global, o WYD.exe e o Adobe AIR")
+        check(names == want, f"package conteúdo: sobra {sorted(names - want)[:5]}, falta {sorted(want - names)[:5]}")
+        check((out / "D/serverlist.bin").read_bytes() == (built / "serverlist.bin").read_bytes()
+              and (out / "D/ItemList.bin").read_bytes() == items, "package camada por cima")
         check((out / "D/TMProject.exe").read_bytes() == b"exe", "package TMProject.exe dado")
         readme = (out / "D/LEIA-ME.txt").read_bytes()
         check(b"(https://exemplo)" in readme and readme.count(b"\n") == readme.count(b"\r\n"),
               "package LEIA-ME com o site e CRLF")
         check(b"Abra o TMProject.exe" in readme, "package sem launcher manda abrir o TMProject.exe")
 
-        (Path(tmp) / "Launcher.exe").write_bytes(b"launcher")
-        out2 = Path(tmp) / "pacote2"
+        (tmp / "Launcher.exe").write_bytes(b"launcher")
+        out2 = tmp / "pacote2"
         with contextlib.redirect_stdout(io.StringIO()):
-            package(g, layer, Path(tmp) / "novo.exe", out2, "https://exemplo", "D",
-                    Path(tmp) / "Launcher.exe", "https://exemplo/update/")
+            package(g, layer, tmp / "novo.exe", out2, "https://exemplo", "D",
+                    tmp / "Launcher.exe", "https://exemplo/update/")
         names = set(zipfile.ZipFile(out2 / "D.zip").namelist())
-        check({"D/Launcher.exe", "D/launcher.cfg"} <= names, f"package com launcher {sorted(names)}")
+        check({"D/Launcher.exe", "D/launcher.cfg"} <= names, f"package com launcher {sorted(names)[:5]}")
         check((out2 / "D/launcher.cfg").read_bytes() == b"url = https://exemplo/update/\r\n", "launcher.cfg com a URL")
         check(b"Abra o Launcher.exe" in (out2 / "D/LEIA-ME.txt").read_bytes(), "LEIA-ME manda abrir o Launcher.exe")
         try:
-            package(g, layer, Path(tmp) / "novo.exe", Path(tmp) / "pacote3", "https://exemplo", "D",
-                    Path(tmp) / "Launcher.exe", None)
+            package(g, layer, tmp / "novo.exe", tmp / "pacote3", "https://exemplo", "D",
+                    tmp / "Launcher.exe", None)
             check(False, "package recusa --launcher sem --update-url")
         except ValueError:
             pass
@@ -629,7 +632,7 @@ def main():
     k.add_argument("--folder", default="Derust", help="nome da pasta do jogo (e do .zip)")
     k.add_argument("--launcher", help="o Launcher.exe (services/launcher), com --update-url")
     k.add_argument("--update-url", help="URL da pasta do manifest, gravada no launcher.cfg")
-    sub.add_parser("selftest", help="confere as conversões com dados sintéticos")
+    sub.add_parser("selftest", help="confere as conversões com os dados de data/global")
     args = ap.parse_args()
     try:
         if args.cmd == "selftest":

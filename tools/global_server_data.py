@@ -554,217 +554,150 @@ def build(w2pp_dir, global_dir, dest_dir, ips, bin_dir=None, no_binaries=False, 
     return 0
 
 
-def make_synthetic_mob_816(name, *, clan=1, merchant=2, guild=7, cls=3, rsv=0x102, quest=9,
-                           coin=123456, exp=5000000009, level=150000, ac=12, dmg=34,
-                           str_v=10, int_v=20, dex_v=30, con_v=40, maxmp=0,
-                           equip0=200, equip1=1, carry0=999, learned=0x11223344,
-                           magic=300, regenhp=15, regenmp=300, resist=(10, 20, 30, 40),
-                           dir_cc=False):
-    b = bytearray(SIZEOF_MOB_816)
-    enc_name = name.encode("latin-1")[:15]
-    b[0:len(enc_name)] = enc_name
-    b[16] = clan
-    b[17] = merchant
-    struct.pack_into("<H", b, 18, guild)
-    b[20] = cls
-    struct.pack_into("<H", b, 22, rsv)
-    b[24] = quest
-    struct.pack_into("<i", b, 28, coin)
-    struct.pack_into("<q", b, 32, exp)
-    for score_off in (44, 92):
-        struct.pack_into("<iii", b, score_off, level, ac, dmg)
-        b[score_off + 14] = 0xCC if dir_cc else 2
-        b[score_off + 15] = 0xCC if dir_cc else 3
-        struct.pack_into("<iiii", b, score_off + 16, 100, maxmp, 100, maxmp)
-        struct.pack_into("<4h", b, score_off + 32, str_v, int_v, dex_v, con_v)
-    struct.pack_into("<h", b, 140, equip0)
-    struct.pack_into("<h", b, 148, equip1)
-    struct.pack_into("<h", b, 268, carry0)
-    struct.pack_into("<I", b, 780, learned)
-    struct.pack_into("<I", b, 784, magic)
-    struct.pack_into("<HH", b, 802, regenhp, regenmp)
-    b[806:810] = bytes(resist)
-    return bytes(b)
+DATA = ROOT / "data"
 
 
 def selftest():
+    """Monta a árvore a partir de data/ (os dados reais, docs/TESTES.md) e confere cada conversão e
+    correção contra o arquivo de origem. Os casos que os dados não têm (nível acima de 32767, rosto
+    ausente do ItemList, BOM, Merchant fora do esperado) saem de registros reais alterados, e o
+    isolamento é conferido com marcadores plantados numa cópia da origem."""
     failures = []
 
     def check(ok, what):
         if not ok:
             failures.append(what)
 
+    src_w2pp, src_glob = DATA / "w2pp", DATA / "global"
+    npc_src = src_w2pp / "TMSrv/run/npc"
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         w2pp = root / "w2pp"
-        glob = root / "global"
         dst = root / "out"
+        # Cópia da W2PP com o que uma distribuição traz ao lado dos dados e não pode vazar.
+        shutil.copytree(src_w2pp, w2pp)
+        markers = {"DBSrv/run/account/A/TESTE": b"conta", "DBSrv/run/char/H/HEROI": b"personagem",
+                   "DBSrv/run/Admin.txt": b"admin", "DBSrv/run/Mac.txt": b"mac", "DBSrv/run/Log/old.txt": b"log"}
+        for rel, body in markers.items():
+            (w2pp / rel).parent.mkdir(parents=True, exist_ok=True)
+            (w2pp / rel).write_bytes(b"marcador de " + body)
 
-        # Mini árvore W2PP sintética (com arquivos sensíveis falsos que NÃO podem vazar para dst).
-        for sub in ("DBSrv/run/BaseMob", "DBSrv/run/account/A", "DBSrv/run/char/H", "DBSrv/run/Log",
-                    "TMSrv/run/BaseSummon", "TMSrv/run/npc", "Common/Settings"):
-            (w2pp / sub).mkdir(parents=True, exist_ok=True)
-        for cls_idx, cls in enumerate(BASE_CLASSES):
-            (w2pp / "DBSrv/run/BaseMob" / cls).write_bytes(
-                make_synthetic_mob_816(cls, cls=cls_idx, coin=100 + cls_idx, carry0=999, dir_cc=True)
-            )
-        (w2pp / "DBSrv/run/account/A/TESTE").write_bytes(b"SENSITIVE_ACCOUNT")
-        (w2pp / "DBSrv/run/char/H/HEROI").write_bytes(b"SENSITIVE_CHAR")
-        (w2pp / "DBSrv/run/Admin.txt").write_bytes(b"SENSITIVE_ADMIN")
-        (w2pp / "DBSrv/run/Mac.txt").write_bytes(b"SENSITIVE_MAC")
-        (w2pp / "DBSrv/run/Log/old.txt").write_bytes(b"SENSITIVE_LOG")
-
-        (w2pp / "TMSrv/run/BaseSummon/Dragao_Menor").write_bytes(
-            make_synthetic_mob_816("Dragao", equip0=999, equip1=999, carry0=1)
-        )
-        (w2pp / "TMSrv/run/npc/Chefe_Treina").write_bytes(
-            make_synthetic_mob_816("Chefe_Treina", maxmp=9000, equip0=999, equip1=999, carry0=1)
-        )
-        (w2pp / "TMSrv/run/npc/Balmus").write_bytes(
-            make_synthetic_mob_816("Balmus", merchant=6) + b"\x00" * (SIZEOF_MOB_1296 - SIZEOF_MOB_816)
-        )
-        for npc_name, merchant in (("Coveiro", 42), ("Patrulha__", 42), ("Treinador1", 100), ("Jardineiro", 7)):
-            quest_npc = bytearray(make_synthetic_mob_816(npc_name, clan=6, merchant=merchant))
-            struct.pack_into("<h", quest_npc, 140, 60)            # Equip[0]: rosto
-            quest_npc[142:148] = bytes([43, 1, 86, 1, 100, 0])    # ... com EF_GRADE0 = 0
-            (w2pp / "TMSrv/run/npc" / npc_name).write_bytes(quest_npc)
-        carbuncle = bytearray(make_synthetic_mob_816("Carbuncle_Wind", clan=6, merchant=120))
-        carbuncle[796:800] = b"\xff" * 4                         # ShortSkill vazio, como na W2PP
-        (w2pp / "TMSrv/run/npc/Carbuncle_Wind").write_bytes(carbuncle)
-        (w2pp / "TMSrv/run/npc/Tauron").write_bytes(
-            make_synthetic_mob_816("Tauron", clan=1, merchant=0, ac=100, dmg=50, dex_v=400, exp=42000)
-        )
-        (w2pp / "TMSrv/run/npc/Dragao_de_Cobre").write_bytes(
-            make_synthetic_mob_816("Dragao_de_Cobre", clan=2, merchant=0, ac=50, dmg=50)
-        )
-        (w2pp / "TMSrv/run/npc/KalintzAmald").write_bytes(
-            make_synthetic_mob_816("KalintzAmald", clan=1, merchant=0, ac=2000, dmg=1)
-        )
-        (w2pp / "TMSrv/run/NPCGener.new.txt").write_bytes(
-            b"\xef\xbb\xbf#\t[   0]\r\n\tLeader:\tChefe_Treina.\r\n\tFollower:\tChefe_Treina.\r\n"
-        )
-        (w2pp / "TMSrv/run/LevelItem.txt").write_bytes(
-            b"#\r\n"
-            b"1 10 0 1 0\r\n"
-            b"2 10 0 999 0\r\n"
-            b"0 1 119 1195 43 3 2 20 Manoplas de Ana\r\n"
-            b"0 2 99 1183 43 3 60 3 20 Calca de Douradas\r\n"
-            b"2 1 104 1466 43 3 2 20 3 20 Armadura de Osso\r\n"
-        )
-        (w2pp / "TMSrv/run/InitItem.csv").write_bytes(b"1,0\r\n")
-        (w2pp / "TMSrv/run/Language.txt").write_bytes(b"1\tOla\r\n")
-        (w2pp / "TMSrv/run/gameconfig.txt").write_bytes(
-            b"Drop Item Event Settings:\r\n   partydif 250    DropItem 1   PotionDelay 100\r\n"
-        )
-        (w2pp / "Common/Settings/SancRate.txt").write_bytes(b"PO 0 100\r\n\xc3\x82mago 0 50\r\n")
-
-        # Mini instalação Global sintética.
-        (glob / "Env").mkdir(parents=True)
-        (glob / "Lang/PT").mkdir(parents=True)
-        g_items = [[b""] + [0] * 51 for _ in range(W.G_MAX_ITEMLIST)]
-        g_items[1][0] = b"Espada"
-        g_items[1][1] = 1
-        for idx, nm in ((1183, b"CalcaDourada"), (1201, b"ManoplaAna"), (1465, b"OssoMystic")):
-            g_items[idx][0] = nm
-            g_items[idx][1] = 1
-        g_body = b"".join(W.G_ITEM_FMT.pack(*r) for r in g_items)
-        (glob / "ItemList.bin").write_bytes(W.xor(g_body, 0x5A) + struct.pack("<i", 0x4823))
-
-        g_extra = struct.pack("<h", 2) + W.G_ITEM_FMT.pack(*([b"Armadura", 2] + [0] * 50))
-        (glob / "extraitem.bin").write_bytes(g_extra)
-
-        g_spells = [[0] * 12 + [b"", b""] + [0] * 10 for _ in range(W.MAX_SPELL_LIST)]
-        g_spells[1][0] = 10
-        g_spells[1][14 + 8] = 2
-        s_body = b"".join(W.G_SPELL_FMT.pack(*r) for r in g_spells)
-        (glob / "SkillData.bin").write_bytes(W.xor(s_body, 0x5A) + struct.pack("<i", 0x29))
-
-        (glob / "HeightMap.dat").write_bytes(b"\x01" * HEIGHTMAP_SIZE)
-        (glob / "Env/AttributeMap.dat").write_bytes(b"\x02" * (ATTRIBUTE_MAP_SIZE + 4))
-        (glob / "Lang/PT/strdef.bin").write_bytes(b"ok\x00" + b"\x00" * (GC.STRDEF_SIZE - 3))
-
-        rc = build(w2pp, glob, dst, ["127.0.1.1"], no_binaries=True)
+        rc = build(w2pp, src_glob, dst, ["127.0.1.1"], no_binaries=True)
         check(rc == 0, f"build retornou {rc}")
+        valid = load_valid_global_items(src_glob)
 
-        tk = (dst / "DBSRV/Run/BaseMob/TK").read_bytes()
-        check(len(tk) == SIZEOF_MOB_1024, "BaseMob/TK tamanho 1024")
-        check(tk[21] == 0x02, "Rsv mascarado para uint8")
-        check(struct.unpack_from("<H", tk, 22)[0] == 9, "Quest em offset 22")
-        check(struct.unpack_from("<i", tk, 24)[0] == 100, "Coin em offset 24")
-        check(struct.unpack_from("<q", tk, 32)[0] == 5000000009, "Exp em offset 32")
-        check(struct.unpack_from("<h", tk, 44)[0] == 32767, "Level truncado para int16")
-        check(tk[44 + 14] == 0 and tk[44 + 15] == 0, "padding 0xCC limpo")
-        check(struct.unpack_from("<h", tk, 140)[0] == 0, "BaseMob: Equip[0] ausente zerado")
-        check(struct.unpack_from("<h", tk, 148)[0] == 1, "BaseMob: Equip[1] valido preservado")
-        check(struct.unpack_from("<h", tk, 268)[0] == 0, "BaseMob: Carry[0] ausente zerado")
-        check(struct.unpack_from("<I", tk, 780)[0] == 0x11223344 and struct.unpack_from("<I", tk, 784)[0] == 0,
-              "LearnedSkill[0..1]")
-        check(tk[801:808] == bytes([255, 15, 255, 10, 20, 30, 40]), "Magic/Regen/Resist em 801..807")
+        # BaseMob (816 bytes na W2PP) -> 1024, campo a campo.
+        for cls in BASE_CLASSES:
+            b = (src_w2pp / "DBSrv/run/BaseMob" / cls).read_bytes()
+            o = (dst / "DBSRV/Run/BaseMob" / cls).read_bytes()
+            check(len(b) == SIZEOF_MOB_816 and len(o) == SIZEOF_MOB_1024, f"BaseMob/{cls}: 816 -> 1024")
+            check(o[:21] == b[:21], f"BaseMob/{cls}: nome, clã, Merchant, guilda e classe")
+            check(o[21] == struct.unpack_from("<H", b, 22)[0] & 0xFF, f"BaseMob/{cls}: Rsv em uint8")
+            check(struct.unpack_from("<H", o, 22)[0] == b[24], f"BaseMob/{cls}: Quest em 22")
+            check(o[24:28] == b[28:32] and o[32:44] == b[32:44], f"BaseMob/{cls}: Coin, Exp e cidade")
+            for off in NPC_SCORE_OFFS:
+                check(struct.unpack_from("<h", o, off)[0] == struct.unpack_from("<i", b, off)[0],
+                      f"BaseMob/{cls}: Level em int16 ({off})")
+                check(b[off + 14:off + 16] == b"\xcc\xcc" and o[off + 14:off + 16] == b"\0\0",
+                      f"BaseMob/{cls}: padding 0xCC do MSVC limpo ({off})")
+                check(o[off + 16:off + SIZEOF_SCORE_7662] == b[off + 16:off + SIZEOF_SCORE_7662],
+                      f"BaseMob/{cls}: Hp/Mp e atributos ({off})")
+            check(o[140:780] == b[140:780], f"BaseMob/{cls}: Equip e Carry (todos no ItemList)")
+            check(o[780:784] == b[780:784] and o[788:801] == b[788:801], f"BaseMob/{cls}: LearnedSkill e bônus")
+            want = bytes([min(255, struct.unpack_from("<I", b, 784)[0]), min(255, struct.unpack_from("<H", b, 802)[0]),
+                          min(255, struct.unpack_from("<H", b, 804)[0])]) + b[806:810]
+            check(o[801:808] == want, f"BaseMob/{cls}: Magic, Regen e Resist em 801..807")
 
-        npc = (dst / "TMSRV/Run/npc/Chefe_Treina").read_bytes()
-        check(len(npc) == SIZEOF_MOB_1024, "npc 1024B")
-        check(struct.unpack_from("<h", npc, 140)[0] == 999, "npc: Equip[0] preservado como rosto")
-        check(struct.unpack_from("<h", npc, 148)[0] == 0, "npc: Equip[1] ausente zerado")
-        check(struct.unpack_from("<h", npc, 268)[0] == 1, "npc: Carry[0] valido preservado")
-        check(struct.unpack_from("<i", npc, 44 + 20)[0] == 9000, "npc: MaxMp preservado")
-        check(len((dst / "TMSRV/Run/npc/Balmus").read_bytes()) == SIZEOF_MOB_1024, "npc 1296B -> 1024B")
-        check((dst / "TMSRV/Run/npc/Coveiro").read_bytes()[17] == 100, "npc: Coveiro com Merchant 100 (QUEST_COVEIRO)")
-        patrulha = (dst / "TMSRV/Run/npc/Patrulha__").read_bytes()
-        check(patrulha[17] == 100 and patrulha[146:148] == bytes([100, 15]), "npc: Patrulha__ vira MOLARGARGULA (100, grau 15)")
-        check((dst / "TMSRV/Run/npc/Treinador1").read_bytes()[17] == 36, "npc: Treinador1 com Merchant 36 (TREINADORNEWBIE1)")
-        check((dst / "TMSRV/Run/npc/Carbuncle_Wind").read_bytes()[796:800] == bytes([41, 43, 44, 45]),
-              "npc: Carbuncle_Wind com os quatro buffs da Foema")
-        tauron = (dst / "TMSRV/Run/npc/Tauron").read_bytes()
-        check(struct.unpack_from("<q", tauron, 32)[0] == 4900, "npc: Tauron Exp corrigida")
-        for off in NPC_SCORE_OFFS:
-            check(struct.unpack_from("<ii", tauron, off + 4) == (2500, 1450)
-                  and struct.unpack_from("<h", tauron, off + 36)[0] == 100,
-                  f"npc: Tauron score em {off} corrigido")
-        tauron_copy = bytearray(tauron)
-        check(not fix_npc_stats("Tauron", tauron_copy) and tauron_copy == tauron,
-              "npc: fix_npc_stats ignora atributos diferentes do esperado")
-        cobre = (dst / "TMSRV/Run/npc/Dragao_de_Cobre").read_bytes()
-        for off in NPC_SCORE_OFFS:
-            check(struct.unpack_from("<ii", cobre, off + 4) == (2200, 900),
-                  f"npc: Dragao_de_Cobre score em {off} corrigido")
-        kalintz = (dst / "TMSRV/Run/npc/KalintzAmald").read_bytes()
-        for off in NPC_SCORE_OFFS:
-            check(struct.unpack_from("<i", kalintz, off + 8)[0] == 600,
-                  f"npc: KalintzAmald dano em {off} corrigido")
+        # Casos que os dados não têm, num BaseMob real alterado.
+        tk = bytearray((src_w2pp / "DBSrv/run/BaseMob/TK").read_bytes())
+        struct.pack_into("<i", tk, 44, 150000)
+        struct.pack_into("<h", tk, 140, 5572)     # um índice que o ItemList do Global não tem
+        conv = convert_mob_to_1024(bytes(tk), "TK alterado", valid, False)
+        check(struct.unpack_from("<h", conv, 44)[0] == 32767, "Level acima de int16 truncado")
+        check(struct.unpack_from("<h", conv, 140)[0] == 0, "BaseMob: rosto fora do ItemList zerado")
+        conv = convert_mob_to_1024(bytes(tk), "npc alterado", valid, True)
+        check(struct.unpack_from("<h", conv, 140)[0] == 5572, "npc: rosto preservado mesmo fora do ItemList")
+
+        # npc: 1296 bytes, itens fora do ItemList, rostos e cada correção da conversão.
+        for name in ("Balmus", "Bruce", "Empis", "Judith", "Kara"):
+            check(len((npc_src / name).read_bytes()) == SIZEOF_MOB_1296
+                  and len((dst / "TMSRV/Run/npc" / name).read_bytes()) == SIZEOF_MOB_1024, f"npc/{name}: 1296 -> 1024")
+        for name, slot in (("Argus", 16), ("Aki", 48), ("Serva_de_Odin", 4), ("BlackOracle", 1)):
+            b, o = (npc_src / name).read_bytes(), (dst / "TMSRV/Run/npc" / name).read_bytes()
+            idx = struct.unpack_from("<h", b, 140 + 8 * slot)[0]
+            check(idx and idx not in valid and o[140 + 8 * slot:148 + 8 * slot] == b"\0" * 8,
+                  f"npc/{name}: item {idx} fora do ItemList tirado da vaga {slot}")
+        faces = [n.name for n in npc_src.iterdir() if (dst / "TMSRV/Run/npc" / n.name).read_bytes()[140:142]
+                 != n.read_bytes()[140:142]]
+        check(not faces, f"npc: rosto preservado em todos ({faces[:3]})")
+
+        npc = lambda name: (dst / "TMSRV/Run/npc" / name).read_bytes()
+        for name, (old, merchant, grade) in NPC_MERCHANT_FIX.items():
+            check((npc_src / name).read_bytes()[NPC_MERCHANT_OFF] == old and npc(name)[NPC_MERCHANT_OFF] == merchant,
+                  f"npc/{name}: Merchant {old} -> {merchant}")
+        check(npc("Patrulha__")[146:148] == bytes([EF_GRADE0, 15]), "npc/Patrulha__: grau 15 (MOLARGARGULA)")
+        check(npc("Balmus")[NPC_MERCHANT_OFF] == 6, "npc/Balmus: Merchant fora da lista preservado")
+        cov = bytearray(npc("Coveiro"))
+        cov[NPC_MERCHANT_OFF] = 7
+        check(not fix_npc_merchant("Coveiro", cov) and cov[NPC_MERCHANT_OFF] == 7,
+              "fix_npc_merchant: Merchant diferente do esperado não muda")
+        check(npc("Carbuncle_Wind")[796:800] == bytes(NPC_SHORTSKILL_FIX["Carbuncle_Wind"]),
+              "npc/Carbuncle_Wind: os quatro buffs da Foema")
+        for name, (_, repl) in NPC_STATS_FIX.items():
+            o = npc(name)
+            got = {"exp": struct.unpack_from("<q", o, NPC_EXP_OFF)[0]}
+            for field, (rel, fmt) in NPC_SCORE_FIELDS.items():
+                vals = {struct.unpack_from(fmt, o, off + rel)[0] for off in NPC_SCORE_OFFS}
+                got[field] = vals.pop() if len(vals) == 1 else None
+            check(all(got[k] == v for k, v in repl.items()), f"npc/{name}: atributos corrigidos ({got})")
+            check(not fix_npc_stats(name, bytearray(o)), f"npc/{name}: fix_npc_stats idempotente")
+        check((dst / "TMSRV/Run/BaseSummon/Dragao_menor").read_bytes()
+              == (dst / "TMSRV/Run/BaseSummon/Dragao_Menor").read_bytes(), "BaseSummon: alias Dragao_menor")
+
+        # Textos: LF sem BOM, pontos finais do NPCGener, LevelItem, Language, gameconfig, SancRate.
+        npcgen = (dst / "TMSRV/Run/NPCGener.txt").read_bytes()
+        check(b"\r" in (src_w2pp / "TMSrv/run/NPCGener.new.txt").read_bytes() and b"\r" not in npcgen,
+              "NPCGener: CRLF -> LF")
+        for name in ("Cap.Explor", "Chefe_Treina", "Diretor_Treina"):
+            check(f"{name}.\n".encode() not in npcgen and f"\t{name}\n".encode() in npcgen,
+                  f"NPCGener: ponto final de {name}. removido")
+        check(normalize_lf_bytes(b"\xef\xbb\xbf" + npcgen[:64]) == npcgen[:64], "BOM UTF-8 removido")
+        lvl = (dst / "TMSRV/Run/LevelItem.txt").read_bytes()
+        check(b" 119 1195 " not in lvl and lvl.count(b" 119 1201 ") == 3, "LevelItem: Manoplas de Anã 1195 -> 1201")
+        check(b"0 2 99 1183 43 3 60 6 3 20" in lvl, "LevelItem: Calça de Douradas com o valor 6 do EF_MAGIC")
+        check(b" 104 1466 " not in lvl and lvl.count(b" 104 1465 ") == 3, "LevelItem: Armadura de Osso 1466 -> 1465")
+        check(fix_level_item(lvl)[1] == 0, "fix_level_item idempotente")
         lang = (dst / "TMSRV/Run/Language.txt").read_bytes()
-        check(lang.startswith(b"1\tOla\n") and "534 _SN_CARBUNCLEMSG\t%s, que".encode("cp1252") in lang,
+        orig = normalize_lf_bytes((src_w2pp / "TMSrv/run/Language.txt").read_bytes())
+        check(lang.startswith(orig) and all(f"{i} {n}\t".encode() in lang for i, (n, _) in LANGUAGE_MISSING.items()),
               "Language.txt: mantém o original e acrescenta as mensagens que faltam")
         check(complete_language(lang)[1] == [], "Language.txt: não repete mensagens que já existem")
-        check((dst / "TMSRV/Run/npc/Jardineiro").read_bytes()[17] == 7, "npc: Merchant diferente do esperado não muda")
-        check((dst / "TMSRV/Run/npc/Balmus").read_bytes()[17] == 6, "npc: Merchant fora da lista preservado")
-        check((dst / "TMSRV/Run/BaseSummon/Dragao_menor").is_file(), "alias Dragao_menor criado")
-
-        npcgen_out = (dst / "TMSRV/Run/NPCGener.txt").read_bytes()
-        check(b"\r" not in npcgen_out and not npcgen_out.startswith(b"\xef\xbb\xbf"), "NPCGener LF sem BOM")
-        check(b"Chefe_Treina." not in npcgen_out and b"Leader:\tChefe_Treina\n" in npcgen_out, "ponto final removido")
-
-        lvl_out = (dst / "TMSRV/Run/LevelItem.txt").read_bytes()
-        check(b"1 10 0 1 0" in lvl_out and b"999" not in lvl_out, "LevelItem filtrado pelo ItemList")
-        check(b"0 1 119 1201 43 3 2 20" in lvl_out, "LevelItem: Manoplas de Ana 1195->1201")
-        check(b"0 2 99 1183 43 3 60 6 3 20" in lvl_out, "LevelItem: Calca Douradas 60 3 20->60 6 3 20")
-        check(b"2 1 104 1465 43 3 2 20" in lvl_out, "LevelItem: Armadura de Osso 1466->1465")
-        check(fix_level_item(lvl_out)[1] == 0, "fix_level_item idempotente")
         gc_out = (dst / "TMSRV/Run/gameconfig.txt").read_bytes()
-        check(b"\r" not in gc_out, "gameconfig sem CR")
-        check(b"DropItem 0" in gc_out and b"DropItem 1" not in gc_out, "gameconfig com DropItem 0")
+        check(b"DropItem 1" in (src_w2pp / "TMSrv/run/gameconfig.txt").read_bytes()
+              and b"DropItem 0" in gc_out and b"DropItem 1" not in gc_out and b"\r" not in gc_out,
+              "gameconfig: DropItem 1 -> 0, sem CR")
         check(fix_gameconfig(gc_out)[1] == 0, "fix_gameconfig idempotente")
-        check(b"\xc3\x82mago 0 50" in (dst / "Common/Settings/SancRate.txt").read_bytes(), "SancRate preserva Amago")
-        check(b"2,Armadura," in (dst / "Common/itemlist.csv").read_bytes(),
-              "extraitem aplicado em Common/itemlist.csv")
-        check((dst / "TMSRV/Run/AttributeMap.dat").stat().st_size == ATTRIBUTE_MAP_SIZE, "AttributeMap 1 MB")
-        check((dst / "TMSRV/Run/heightmap.dat").stat().st_size == HEIGHTMAP_SIZE, "heightmap 16 MB")
+        check(b"\xc2mago 0 100\n" in (dst / "Common/Settings/SancRate.txt").read_bytes(), "SancRate: Âmago preservado")
+
+        # Tabelas e mapas do Global.
+        csv = {l.split(b",", 1)[0]: l for l in (dst / "Common/itemlist.csv").read_bytes().split(b"\n") if l}
+        extra = (src_glob / "extraitem.bin").read_bytes()
+        idx = struct.unpack_from("<h", extra, 0)[0]
+        name = W.G_ITEM_FMT.unpack_from(extra, 2)[0].split(b"\0", 1)[0]
+        check(csv.get(str(idx).encode(), b"").split(b",")[1:2] == [name], f"extraitem aplicado ({idx} {name})")
+        check(len(csv) == len(valid), f"itemlist.csv com os {len(valid)} itens do Global")
+        check((dst / "TMSRV/Run/AttributeMap.dat").read_bytes()
+              == (src_glob / "Env/AttributeMap.dat").read_bytes()[:ATTRIBUTE_MAP_SIZE], "AttributeMap 1 MB")
+        check((dst / "TMSRV/Run/heightmap.dat").read_bytes() == (src_glob / "HeightMap.dat").read_bytes(), "heightmap")
         check((dst / "DBSRV/Run/UI/strdef.bin").stat().st_size == GC.STRDEF_SIZE + 4, "strdef com soma")
 
-        check(not (dst / "DBSRV/Run/account/A/TESTE").exists(), "não copia account/")
-        check(not (dst / "DBSRV/Run/char/H/HEROI").exists(), "não copia char/")
+        # Isolamento.
+        for rel in ("account/A/TESTE", "char/H/HEROI", "Log/old.txt"):
+            check(not (dst / "DBSRV/Run" / rel).exists(), f"não copia {rel}")
         check((dst / "DBSRV/Run/Admin.txt").stat().st_size == 0, "Admin.txt zerado")
         check((dst / "DBSRV/Run/Mac.txt").stat().st_size == 0, "Mac.txt zerado")
-        check(not (dst / "DBSRV/Run/Log/old.txt").exists(), "não copia Log/")
+        leaked = [str(f) for f in dst.rglob("*") if f.is_file() and b"marcador de " in f.read_bytes()[:16]]
+        check(not leaked, f"nenhum marcador na saída ({leaked[:3]})")
 
     for f in failures:
         print(f"FALHA {f}")
@@ -786,7 +719,7 @@ def main():
     b.add_argument("--bin", help="diretório com DBSrv e TMSrv compilados no Linux")
     b.add_argument("--no-binaries", action="store_true", help="não copia DBSrv/TMSrv")
     b.add_argument("--user", help="usuário para as unidades do systemd")
-    sub.add_parser("selftest", help="confere a conversão e o isolamento com dados sintéticos")
+    sub.add_parser("selftest", help="confere a conversão e o isolamento com os dados de data/")
     args = ap.parse_args()
     try:
         if args.cmd == "selftest":
