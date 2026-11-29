@@ -106,9 +106,11 @@ Sem o w2db, o relato fica só no log do DBSrv.
 O pgBackRest guarda num bucket S3 compatível fora da VPS, com criptografia (`aes-256-cbc`):
 - **Completo:** um por semana, no domingo às 04:00 (`w2-backup-full.timer`).
 - **Diferencial:** nos outros dias (`w2-backup-diff.timer`).
-- **WAL:** contínuo, pelo `archive_command`. O `archive_timeout = 60` fecha o segmento a cada
-  minuto, então a perda máxima numa restauração é de cerca de 1 minuto.
-- **Retenção:** 4 backups completos, com os diferenciais e o WAL entre eles.
+- **WAL:** contínuo, pelo `archive_command`. O `archive_timeout = 300` fecha o segmento a cada
+  5 minutos quando houve escrita, então a perda máxima numa restauração é de cerca de 5 minutos.
+- **Retenção:** 2 backups completos, 7 diferenciais diários e WAL contínuo dos últimos 3 backups
+  (cerca de 3 dias de restauração ponto a ponto; os backups retidos mais antigos continuam
+  restauráveis no instante do próprio backup).
 
 Para instalar (Debian, Postgres 17):
 

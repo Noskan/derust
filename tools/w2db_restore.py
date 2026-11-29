@@ -149,7 +149,10 @@ repo1-path={repo}
 repo1-cipher-type=aes-256-cbc
 repo1-cipher-pass=senha-so-do-teste
 repo1-retention-full-type=count
-repo1-retention-full=4
+repo1-retention-full=2
+repo1-retention-diff=7
+repo1-retention-archive-type=diff
+repo1-retention-archive=3
 compress-type=zst
 start-fast=y
 log-path={work}/log
@@ -168,7 +171,7 @@ pg1-user={user}
     # Os mesmos parâmetros de deploy/postgres/derust.conf.
     (src_data / "postgresql.conf").open("a").write(
         "\nwal_level = replica\narchive_mode = on\n"
-        f"archive_command = '{archive}'\narchive_timeout = 60\nmax_wal_senders = 3\n")
+        f"archive_command = '{archive}'\narchive_timeout = 300\nmax_wal_senders = 3\n")
     src = Pg(pg_bin, src_data, sock, user)
     src.start(log=work / "src.log")
     metrics_port = free_port()
