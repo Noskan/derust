@@ -571,7 +571,13 @@ int BASE_InitializeServerList()
 
 	if (fpBin)
 	{
-		char szList[65] = { "¤¡¤¤¤§¤©¤±¤²¤µ¤·¤¸¤º¤»¤¼¤½¤¾¤¿¤Á¤Ã¤Å¤Ç¤Ë¤Ì¤Ð¤Ñ¤Ó¤¿¤Ä¤Ó¤Ç¤Ì°¡³ª´Ù"};
+		char szList[] = {
+			"\xA4\xA1\xA4\xA4\xA4\xA7\xA4\xA9\xA4\xB1\xA4\xB2\xA4\xB5\xA4\xB7"
+			"\xA4\xB8\xA4\xBA\xA4\xBB\xA4\xBC\xA4\xBD\xA4\xBE\xA4\xBF\xA4\xC1"
+			"\xA4\xC3\xA4\xC5\xA4\xC7\xA4\xCB\xA4\xCC\xA4\xD0\xA4\xD1\xA4\xD3"
+			"\xA4\xBF\xA4\xC4\xA4\xD3\xA4\xC7\xA4\xCC\xB0\xA1\xB3\xAA\xB4\xD9"
+		};
+		static_assert(sizeof(szList) == 65, "szList key must be 64 bytes + NUL");
 
 		memset(&g_pServerList, 0, sizeof g_pServerList);
 		fread(g_pServerList, 0x6E, 0x40u, fpBin);

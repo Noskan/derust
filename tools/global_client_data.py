@@ -184,12 +184,17 @@ def make_sn(real_name, recommended_name):
 
 
 def serverlist_key(basedef_path=BASEDEF_CPP):
-    """Chave de 64 bytes de BASE_InitializeServerList (`char szList[65]` em Basedef.cpp)."""
+    """Chave de 64 bytes de BASE_InitializeServerList (`szList` em Basedef.cpp)."""
     src = Path(basedef_path).read_bytes()
-    m = re.search(rb'char szList\[65\] = \{ "(.*?)"\}', src)
+    m = re.search(rb"char szList\[(?:65)?\] = \{(.*?)\};", src, re.S)
     if not m:
         raise ValueError(f"szList não encontrado em {basedef_path}")
-    key = m.group(1).decode("utf-8").encode("latin-1")
+    body = b"".join(re.findall(rb'"([^"]*)"', m.group(1)))
+    hex_bytes = re.findall(rb"\\x([0-9A-Fa-f]{2})", body)
+    if hex_bytes and len(hex_bytes) * 4 == len(body):
+        key = bytes(int(h, 16) for h in hex_bytes)
+    else:
+        key = body.decode("utf-8").encode("latin-1")
     if len(key) != SERVERLIST_FIELD:
         raise ValueError(f"chave do serverlist com {len(key)} bytes; o esperado é {SERVERLIST_FIELD}")
     return key
@@ -474,7 +479,13 @@ def selftest():
     check(rows[0][0] == b"http://10.0.0.1/serv00.htm" and rows[0][1] == b"10.0.0.2", "serverlist grupo 0")
     check(rows[1][0] == b"http://10.0.0.1/serv00.htm" and rows[1][1] == b"", "serverlist grupo recomendado")
     check(all(f == b"" for g in rows[2:] for f in g), "serverlist resto vazio")
-    check(len(serverlist_key()) == SERVERLIST_FIELD, "chave do serverlist lida de Basedef.cpp")
+    expected_key = bytes.fromhex(
+        "a4a1a4a4a4a7a4a9a4b1a4b2a4b5a4b7"
+        "a4b8a4baa4bba4bca4bda4bea4bfa4c1"
+        "a4c3a4c5a4c7a4cba4cca4d0a4d1a4d3"
+        "a4bfa4c4a4d3a4c7a4ccb0a1b3aab4d9"
+    )
+    check(serverlist_key() == expected_key, "chave do serverlist lida de Basedef.cpp")
 
     import contextlib
     import io
