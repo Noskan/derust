@@ -22,5 +22,5 @@ public:
     float m_fAngle;
     float m_fProgress;
     unsigned int m_dwLifeTime;
-    TMShade* m_pLightMap;
+    TMShade* m_pLightMap{};
 };

@@ -50,6 +50,24 @@ void Exec_MSG_Quest(int conn, char *pMsg)
 
 #pragma region Set npcMode Base
 
+	// Os NPCs de quest com Merchant 100 trazem o grau explícito no Equip[0] (EF_GRADE0, mesmo quando
+	// é 0, como o Coveiro). O BASE_GetItemAbilityNosanc devolve 0 também sem o efeito, e NPCs com 100
+	// sem grau (Loki, Sacerdote_Kruno) caíam no QUEST_COVEIRO.
+	if (npcMerc == 100)
+	{
+		bool bHasGrade = false;
+		for (int k = 0; k < 3; ++k)
+			if (pMob[npcIndex].MOB.Equip[0].stEffect[k].cEffect == EF_GRADE0)
+				bHasGrade = true;
+
+		if (!bHasGrade)
+		{
+			sprintf(temp, "etc,quest npc sem EF_GRADE0: %s", pMob[npcIndex].MOB.MobName);
+			Log(temp, pUser[conn].AccountName, pUser[conn].IP);
+			return;
+		}
+	}
+
 	if (npcMerc == 100 && npcGrade == 0)
 		npcMode = QUEST_COVEIRO;
 

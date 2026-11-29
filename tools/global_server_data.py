@@ -79,6 +79,98 @@ def load_valid_global_items(global_dir):
     return valid
 
 
+# NPCs cujo MOB.Merchant (e, nas Patrulhas, o grau EF_GRADE0 do Equip[0]) a distribuição W2PP traz
+# diferente do que o _MSG_Quest reconhece; com o valor errado o clique não faz nada ou cai na quest
+# de outro NPC (2026-11-29, docs/DADOS_GLOBAL.md). nome: (Merchant esperado, Merchant novo, grau novo).
+# Só troca quando o Merchant do arquivo é o esperado.
+#   - Coveiro, Jardineiro, Guarda (QUEST_ELFOS, grau 4), Chefe_de_Treino (TREINADORNEWBIE4, grau 16)
+#     e Sobrevivente (grau 22): 42 no lugar de 100; o grau já é o da quest.
+#   - Patrulhas: 42 e grau 0 (cópia do Coveiro), mas cada uma fica ao lado de uma área de quest do
+#     Submundo (as do ClearAreaQuest): Patrulha_ no Kaizen (grau 2), Patrulha nas Hidras (3) e
+#     Patrulha__ na Gárgula (MOLARGARGULA, 15). A Guarda faz o mesmo nos Elfos.
+#   - Treinador1, 2 e 3: 100 sem grau caíam no QUEST_COVEIRO; são as etapas 1 a 3 da quest de
+#     novato (TREINADORNEWBIE1..3: Merchant 36, 40 e 41). Seguem imunes pelo clã 6.
+#   - Mestre_Haby: 42 no lugar de 31 (MESTREHAB, reset de atributos com safiras).
+NPC_MERCHANT_FIX = {
+    "Coveiro": (42, 100, None),
+    "Jardineiro": (42, 100, None),
+    "Guarda": (42, 100, None),
+    "Chefe_de_Treino": (42, 100, None),
+    "Sobrevivente": (42, 100, None),
+    "Patrulha_": (42, 100, 2),
+    "Patrulha": (42, 100, 3),
+    "Patrulha__": (42, 100, 15),
+    "Treinador1": (100, 36, None),
+    "Treinador2": (100, 40, None),
+    "Treinador3": (100, 41, None),
+    "Mestre_Haby": (42, 31, None),
+}
+NPC_MERCHANT_OFF = 17
+NPC_EQUIP0_EFFECTS_OFF = 140 + 2  # Equip[0].stEffect[0..2] (cEffect, cValue)
+EF_GRADE0 = 100
+
+
+def fix_npc_merchant(name, mob):
+    """Aplica NPC_MERCHANT_FIX ao NPC (layout de 1024 bytes). Devolve se mudou algo."""
+    fix = NPC_MERCHANT_FIX.get(name)
+    if fix is None or mob[NPC_MERCHANT_OFF] != fix[0]:
+        return False
+    old, merchant, grade = fix
+    if grade is not None:
+        slots = [NPC_EQUIP0_EFFECTS_OFF + 2 * k for k in range(3) if mob[NPC_EQUIP0_EFFECTS_OFF + 2 * k] == EF_GRADE0]
+        if not slots:
+            raise ValueError(f"npc/{name}: sem EF_GRADE0 no Equip[0] para o grau {grade}")
+        mob[slots[0] + 1] = grade
+    mob[NPC_MERCHANT_OFF] = merchant
+    return True
+
+
+# Buffs dos NPCs que os dão pelo ShortSkill (o _MSG_Quest aplica cada um que não for 255). O
+# Carbuncle_Wind da distribuição W2PP vem com os quatro em 255 e não dava nada (2026-11-29); nem ela
+# nem o Global registram o conjunto, então ele dá as quatro skills de suporte da Foema: Haste (41),
+# Magic Shield (43), Magic Weapon (44) e Skill Amplify (45). Só troca quando os quatro são 255.
+NPC_SHORTSKILL_FIX = {
+    "Carbuncle_Wind": (41, 43, 44, 45),
+}
+NPC_SHORTSKILL_OFF = 796
+
+
+def fix_npc_shortskill(name, mob):
+    """Aplica NPC_SHORTSKILL_FIX ao NPC (layout de 1024 bytes). Devolve se mudou algo."""
+    skills = NPC_SHORTSKILL_FIX.get(name)
+    if skills is None or mob[NPC_SHORTSKILL_OFF:NPC_SHORTSKILL_OFF + 4] != b"\xff" * 4:
+        return False
+    mob[NPC_SHORTSKILL_OFF:NPC_SHORTSKILL_OFF + 4] = bytes(skills)
+    return True
+
+
+# Mensagens que o TMSrv usa (server/tmsrv/core/Language.h) e que o Language.txt da distribuição W2PP
+# não tem: ela termina no 532, e o servidor mandava o texto vazio (o balão do Carbuncle_Wind saía em
+# branco). A conversão acrescenta só os índices que faltam. CP1252, como o resto do arquivo.
+LANGUAGE_MISSING = {
+    533: ("_DN_REMAINDONATE", "Você possui %d pontos de doação."),
+    534: ("_SN_CARBUNCLEMSG", "%s, que os ventos te protejam!"),
+    535: ("_NN_GUILDCREATECLAN", "Escolha um reino antes de criar uma guilda."),
+    536: ("_SS_BASEWORKILLTOWER", "%s, da guilda %s, destruiu a torre."),
+    537: ("_NN_ENCAMPMENTBORN", "Você renasceu no acampamento."),
+}
+
+
+def complete_language(raw_lf):
+    """Acrescenta ao Language.txt (já em LF) as mensagens de LANGUAGE_MISSING que faltam."""
+    have = set()
+    for line in raw_lf.split(b"\n"):
+        m = re.match(rb"\s*(\d+)\s+\S+\t", line)
+        if m:
+            have.add(int(m.group(1)))
+    added = [i for i in sorted(LANGUAGE_MISSING) if i not in have]
+    out = raw_lf if not raw_lf or raw_lf.endswith(b"\n") else raw_lf + b"\n"
+    for i in added:
+        name, text = LANGUAGE_MISSING[i]
+        out += f"{i} {name}\t{text}\n".encode("cp1252")
+    return out, added
+
+
 def convert_mob_to_1024(raw, label, valid_items, preserve_face, removed_items=None):
     """Converte STRUCT_MOB legado (816B ou 1296B com cauda zerada) para 1024B e saneia itens."""
     if len(raw) == SIZEOF_MOB_1024:
@@ -277,15 +369,20 @@ def build(w2pp_dir, global_dir, dest_dir, ips, bin_dir=None, no_binaries=False, 
     (tm / "npc").mkdir(exist_ok=True)
     npc_names = set()
     npc_1296 = []
+    merchant_fixed = []
+    shortskill_fixed = []
     for p in sorted(npc_dir.iterdir()):
         if not p.is_file():
             continue
         raw = p.read_bytes()
         if len(raw) == SIZEOF_MOB_1296:
             npc_1296.append(p.name)
-        (tm / "npc" / p.name).write_bytes(
-            convert_mob_to_1024(raw, f"npc/{p.name}", valid_items, True, removed_items)
-        )
+        mob = bytearray(convert_mob_to_1024(raw, f"npc/{p.name}", valid_items, True, removed_items))
+        if fix_npc_merchant(p.name, mob):
+            merchant_fixed.append(p.name)
+        if fix_npc_shortskill(p.name, mob):
+            shortskill_fixed.append(p.name)
+        (tm / "npc" / p.name).write_bytes(mob)
         npc_names.add(p.name)
 
     # NPCGener.new.txt (preferido) ou NPCGener.txt -> TMSRV/Run/NPCGener.txt
@@ -310,13 +407,15 @@ def build(w2pp_dir, global_dir, dest_dir, ips, bin_dir=None, no_binaries=False, 
     else:
         (common / "InitItem.csv").write_bytes(b"")
 
-    for src_rel, dst_path in (
-        ("TMSrv/run/Language.txt", tm / "Language.txt"),
-        ("TMSrv/run/gameconfig.txt", tm / "gameconfig.txt"),
-    ):
-        found = LD.find_case_insensitive(w2pp, src_rel)
-        if found:
-            copy_text_lf(found, dst_path)
+    lang_src = LD.find_case_insensitive(w2pp, "TMSrv/run/Language.txt")
+    lang_bytes, lang_added = complete_language(normalize_lf_bytes(lang_src.read_bytes()) if lang_src else b"")
+    (tm / "Language.txt").write_bytes(lang_bytes)
+    if lang_added:
+        print(f"Language.txt: mensagens acrescentadas: {', '.join(map(str, lang_added))}")
+
+    gameconfig = LD.find_case_insensitive(w2pp, "TMSrv/run/gameconfig.txt")
+    if gameconfig:
+        copy_text_lf(gameconfig, tm / "gameconfig.txt")
 
     for cfg in SETTINGS_FILES:
         found = LD.find_case_insensitive(w2pp, f"Common/Settings/{cfg}")
@@ -346,6 +445,10 @@ def build(w2pp_dir, global_dir, dest_dir, ips, bin_dir=None, no_binaries=False, 
         f"Árvore montada em {dst}: 4 BaseMob, {summon_count} BaseSummon, {len(npc_names)} npc "
         f"(1296B: {len(npc_1296)}), {len(valid_items)} itens no ItemList"
     )
+    if merchant_fixed:
+        print(f"NPCs com Merchant/grau corrigido para o _MSG_Quest: {', '.join(merchant_fixed)}")
+    if shortskill_fixed:
+        print(f"NPCs com buffs (ShortSkill) preenchidos: {', '.join(shortskill_fixed)}")
     print(
         f"Ajustes aplicados: {fixed_dots} nome(s) sem ponto em NPCGener.txt, "
         f"{len(removed_items)} ID(s) de item ausente removidos de slots, {dropped_lvl} linha(s) de LevelItem.txt"
@@ -423,6 +526,14 @@ def selftest():
         (w2pp / "TMSrv/run/npc/Balmus").write_bytes(
             make_synthetic_mob_816("Balmus", merchant=6) + b"\x00" * (SIZEOF_MOB_1296 - SIZEOF_MOB_816)
         )
+        for npc_name, merchant in (("Coveiro", 42), ("Patrulha__", 42), ("Treinador1", 100), ("Jardineiro", 7)):
+            quest_npc = bytearray(make_synthetic_mob_816(npc_name, clan=6, merchant=merchant))
+            struct.pack_into("<h", quest_npc, 140, 60)            # Equip[0]: rosto
+            quest_npc[142:148] = bytes([43, 1, 86, 1, 100, 0])    # ... com EF_GRADE0 = 0
+            (w2pp / "TMSrv/run/npc" / npc_name).write_bytes(quest_npc)
+        carbuncle = bytearray(make_synthetic_mob_816("Carbuncle_Wind", clan=6, merchant=120))
+        carbuncle[796:800] = b"\xff" * 4                         # ShortSkill vazio, como na W2PP
+        (w2pp / "TMSrv/run/npc/Carbuncle_Wind").write_bytes(carbuncle)
         (w2pp / "TMSrv/run/NPCGener.new.txt").write_bytes(
             b"\xef\xbb\xbf#\t[   0]\r\n\tLeader:\tChefe_Treina.\r\n\tFollower:\tChefe_Treina.\r\n"
         )
@@ -481,6 +592,18 @@ def selftest():
         check(struct.unpack_from("<h", npc, 268)[0] == 1, "npc: Carry[0] valido preservado")
         check(struct.unpack_from("<i", npc, 44 + 20)[0] == 9000, "npc: MaxMp preservado")
         check(len((dst / "TMSRV/Run/npc/Balmus").read_bytes()) == SIZEOF_MOB_1024, "npc 1296B -> 1024B")
+        check((dst / "TMSRV/Run/npc/Coveiro").read_bytes()[17] == 100, "npc: Coveiro com Merchant 100 (QUEST_COVEIRO)")
+        patrulha = (dst / "TMSRV/Run/npc/Patrulha__").read_bytes()
+        check(patrulha[17] == 100 and patrulha[146:148] == bytes([100, 15]), "npc: Patrulha__ vira MOLARGARGULA (100, grau 15)")
+        check((dst / "TMSRV/Run/npc/Treinador1").read_bytes()[17] == 36, "npc: Treinador1 com Merchant 36 (TREINADORNEWBIE1)")
+        check((dst / "TMSRV/Run/npc/Carbuncle_Wind").read_bytes()[796:800] == bytes([41, 43, 44, 45]),
+              "npc: Carbuncle_Wind com os quatro buffs da Foema")
+        lang = (dst / "TMSRV/Run/Language.txt").read_bytes()
+        check(lang.startswith(b"1\tOla\n") and "534 _SN_CARBUNCLEMSG\t%s, que".encode("cp1252") in lang,
+              "Language.txt: mantém o original e acrescenta as mensagens que faltam")
+        check(complete_language(lang)[1] == [], "Language.txt: não repete mensagens que já existem")
+        check((dst / "TMSRV/Run/npc/Jardineiro").read_bytes()[17] == 7, "npc: Merchant diferente do esperado não muda")
+        check((dst / "TMSRV/Run/npc/Balmus").read_bytes()[17] == 6, "npc: Merchant fora da lista preservado")
         check((dst / "TMSRV/Run/BaseSummon/Dragao_menor").is_file(), "alias Dragao_menor criado")
 
         npcgen_out = (dst / "TMSRV/Run/NPCGener.txt").read_bytes()

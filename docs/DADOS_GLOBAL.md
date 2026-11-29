@@ -105,6 +105,32 @@ Global saem dos mobs e do `LevelItem.txt`. Os textos passam a LF, sem BOM. Os no
 `Leader:`/`Follower:` terminados em ponto (aceitos no Windows) perdem o ponto quando o arquivo
 sem ponto existe em `npc/`. Contas, personagens, listas administrativas, logs e binários da
 origem não são copiados. `--bin` põe os servidores e gera as unidades do systemd (`--user`).
+
+Os NPCs de quest são reconhecidos pelo `_MSG_Quest` pelo `MOB.Merchant` e, com `Merchant` 100, pelo
+grau (`EF_GRADE0` do `Equip[0]`). A distribuição W2PP traz vários com o valor errado, e o clique não
+fazia nada ou caía na quest de outro NPC. A conversão corrige os da tabela `NPC_MERCHANT_FIX`
+(2026-11-29), só quando o valor do arquivo é o esperado:
+
+| NPC | Era | Fica | Quest |
+|---|---|---|---|
+| Coveiro, Jardineiro | 42 | 100 (graus 0 e 1) | Coveiro, Jardineiro |
+| Guarda (ao lado da área dos Elfos) | 42 | 100 (grau 4) | Elfos |
+| Patrulha_, Patrulha, Patrulha__ (ao lado das áreas do Submundo) | 42, grau 0 | 100, graus 2, 3 e 15 | Kaizen, Hidra, Molar de Gárgula |
+| Chefe_de_Treino | 42 | 100 (grau 16) | etapa 4 da quest de novato |
+| Treinador1, 2 e 3 | 100 sem grau (caíam no Coveiro) | 36, 40 e 41 | etapas 1 a 3 da quest de novato |
+| Sobrevivente | 42 | 100 (grau 22) | Sobrevivente |
+| Mestre_Haby | 42 | 31 | reset de atributos |
+
+O `_MSG_Quest` também passou a exigir o `EF_GRADE0` explícito nos NPCs com `Merchant` 100: Loki e
+Sacerdote_Kruno (100 sem grau) caíam no Coveiro e agora ficam sem quest. Seguem sem função conhecida
+neste servidor: Loki, Sacerdote_Kruno, SacerdoteJester e Forseti (42), e os NPCs com graus que o
+`_MSG_Quest` não trata (Perzen 10, Juli 11 e 12, Camponesa_ 24, Ferreiro_Penado 26).
+
+O Carbuncle_Wind dá os buffs das suas quatro `ShortSkill`, que a distribuição W2PP traz vazias (255).
+Nem ela nem o Global registram o conjunto original, então a conversão põe as quatro skills de suporte
+da Foema: Haste, Magic Shield, Magic Weapon e Skill Amplify (`NPC_SHORTSKILL_FIX`). O `Language.txt`
+da W2PP termina na mensagem 532, e o TMSrv usa até a 537: a conversão acrescenta as que faltam
+(`LANGUAGE_MISSING`; sem elas o balão do Carbuncle saía vazio).
 `python3 tools/global_server_data.py selftest` confere a conversão e o isolamento com dados
 sintéticos.
 
@@ -171,5 +197,8 @@ e tooltips mostrou, porém, onde esse modelo falha quando aplicado de forma parc
      auditoria explícita contra `Lang/PT/`, normalizando UTF-16/UTF-8 para CP1252 de 1 byte.
 3. **Limites que seguem fora de escopo no híbrido:** sistemas exclusivos do Global (`NUI/*`,
    `CollectionData.bin`, `ArenaVisualData.bin`, `ItemSet.bin`), placeholders `%d` dinâmicos nos
-   `itemhelp.dat` de itens de evento recentes (`5184`, `5263`, `5281`) e a leitura de
-   `QuestSubjects*.txt` (cujas linhas no Global usam `\t` em vez de espaço na coluna 10).
+   `itemhelp.dat` de itens de evento recentes (`5184`, `5263`, `5281`).
+   Os `QuestSubjects*.txt` do Global (`LLL<TAB>CCCCCC<TAB>GG<TAB>[texto]`) já saem da camada no
+   formato da 7662 (`LLL CCCCCC [texto]`): o `LoadMsgText3` só aceita espaço na coluna 10, e com a
+   lista vazia o Mestre Grifo derrubava o cliente (2026-11-29). O `AirMove_ShowUI` também passou a
+   conferir as linhas antes de usá-las.

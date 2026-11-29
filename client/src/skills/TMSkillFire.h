@@ -19,5 +19,6 @@ public:
     unsigned int m_dwColor2;
     float m_fAngle;
     int m_nType;
-    TMShade* m_pLightMap;
+    // Os tipos 7 e 8 não criam a luz no chão.
+    TMShade* m_pLightMap{};
 };

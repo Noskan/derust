@@ -380,7 +380,7 @@ int SListBox::DeleteItem(SListBoxItem* ipItem)
 
 SListBoxItem* SListBox::GetItem(int inItemIndex)
 {
-	if (inItemIndex < 0 || inItemIndex > m_nNumItem)
+	if (inItemIndex < 0 || inItemIndex >= m_nNumItem)
 		return nullptr;
 
 	return m_pItemList[inItemIndex];

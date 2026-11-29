@@ -22,7 +22,8 @@ instalação original não é alterada.
   Itemname.bin, itemhelp.dat,  os arquivos em português de Lang/PT/, no lugar dos equivalentes em
   minimap.dat                  coreano ou desalinhados que ficam na raiz do Global.
   UI/*.txt, Mixhelp.dat        os textos de Lang/PT/, nos caminhos em que o cliente os abre
-                               (arquivos UTF-16, como etc.txt, são convertidos para CP1252).
+                               (arquivos UTF-16, como etc.txt, são convertidos para CP1252; os
+                               QuestSubjects*.txt passam das colunas com TAB para as da 7662).
   cdata.bin                    TMGround::m_nCheckSum[64][32] recalculado dos Field*.trn e Field*.dat do
                                Env (o do Global confere 99 de 120 .dat e nenhum .trn). Entradas sem
                                arquivo ficam como no cdata.bin do Global.
@@ -247,6 +248,21 @@ def text_for_client_ansi(raw):
     return raw
 
 
+QUEST_SUBJECT = re.compile(rb"^(\d{3})\t([0-9A-Fa-f]{6})\t[^\t]*\t(.*?)\t*$")
+
+
+def quest_subjects_for_client(data):
+    """QuestSubjects*.txt do Global: `LLL<TAB>CCCCCC<TAB>GG<TAB>[texto]`. O TMProject (LoadMsgText3,
+    LoadMsgText4) só aceita a linha com espaço na coluna 10 e lê o texto dali em diante, como no
+    `LLL CCCCCC [texto]` da 7662. A terceira coluna (grupo da quest na interface nova do Global) sai.
+    Sem a conversão as listas ficavam vazias e o Mestre Grifo derrubava o cliente."""
+    out = []
+    for line in data.splitlines():
+        m = QUEST_SUBJECT.match(line)
+        out.append(m.group(1) + b" " + m.group(2) + b" " + m.group(3) if m else line)
+    return b"\r\n".join(out) + (b"\r\n" if data.endswith((b"\n", b"\r")) else b"")
+
+
 def convert_tables(src, dst):
     items, trailer = W.read_table(src / "ItemList.bin", W.G_ITEM_FMT, W.G_MAX_ITEMLIST, "ItemList.bin")
     extra = find_ci(src, "extraitem.bin")
@@ -308,7 +324,10 @@ def build(src, dst, status_url, ip, name, recommended):
         shutil.copyfile(minimap, dst / "minimap.dat")
     texts = sorted(p for p in pt.iterdir() if p.suffix.lower() == ".txt" and p.name.isascii())
     for p in texts:
-        (dst / "UI" / p.name).write_bytes(text_for_client_ansi(p.read_bytes()))
+        data = text_for_client_ansi(p.read_bytes())
+        if re.fullmatch(r"questsubjects\d*\.txt", p.name.lower()):
+            data = quest_subjects_for_client(data)
+        (dst / "UI" / p.name).write_bytes(data)
     mixhelp = find_ci(pt, "Mixhelp.dat")
     if mixhelp:
         shutil.copyfile(mixhelp, dst / "Mixhelp.dat")
@@ -531,6 +550,8 @@ def selftest():
         (g_build / "Lang/PT/Mixhelp.dat").write_bytes(b"pt-mixhelp")
         (g_build / "Lang/PT/etc.txt").write_bytes("FFFFFF Ajuda em portugu\u00eas\r\n".encode("utf-16"))
         (g_build / "Lang/PT/atualiza\u00e7\u00f5es.txt").write_bytes(b"ignorar")
+        (g_build / "Lang/PT/QuestSubjects2.txt").write_bytes(
+            b"001\tFFFFFF\t00\t[Campo de Treino]\r\n040\tFFFFFF\t14\t[B\xeanc\xe3o]\t\t\r\n")
         built = Path(tmp) / "built_layer"
         with contextlib.redirect_stdout(io.StringIO()):
             build(g_build, built, "http://10.0.0.1/serv00.htm", "10.0.0.2", "Global", "Recomend")
@@ -539,6 +560,10 @@ def selftest():
         check((built / "minimap.dat").read_bytes() == b"pt-minimap", "build copia Lang/PT/minimap.dat")
         check((built / "UI/etc.txt").read_bytes() == b"FFFFFF Ajuda em portugu\xeas\r\n", "build converte UTF-16 para CP1252")
         check(not (built / "UI/atualiza\u00e7\u00f5es.txt").exists(), "build ignora .txt com nome fora do ASCII")
+        quest = (built / "UI/QuestSubjects2.txt").read_bytes()
+        check(quest == b"001 FFFFFF [Campo de Treino]\r\n040 FFFFFF [B\xeanc\xe3o]\r\n", f"QuestSubjects no formato da 7662: {quest!r}")
+        check(all(len(l) > 10 and l[10:11] == b" " for l in quest.splitlines()), "QuestSubjects com espaço na coluna 10")
+        check(quest_subjects_for_client(b"texto livre\r\n") == b"texto livre\r\n", "QuestSubjects mantém linha fora do formato")
 
         g, layer, out = Path(tmp) / "Global", Path(tmp) / "camada", Path(tmp) / "pacote"
         for rel in ("ItemList.bin", "extraitem.bin", "serverlist.bin", "WYD.exe", "version.dll",

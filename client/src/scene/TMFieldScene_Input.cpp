@@ -974,37 +974,6 @@ int TMFieldScene::MouseClick_NPC(int nX, int nY, D3DXVECTOR3 vec, unsigned int d
 		return 1;
 	}
 
-	if (pOver->m_dwID >= 1000 && (pOver->m_stScore.Merchant & 0xF) == 3)
-	{
-		if (!m_pShopPanel->IsVisible())
-		{
-			if (pOver->m_sHeadIndex == 58 && pOver->m_sHelmIndex == 1110)
-				m_nIsMP = 1;
-			else if (pOver->m_sHeadIndex == 59 && pOver->m_sHelmIndex == 1257)
-				m_nIsMP = 2;
-
-			if (pOver->m_sHeadIndex != 59 || pOver->m_sHelmIndex != 1260)
-				m_nIsMP = 0;
-			else
-				m_bEventCouponClick = 1;
-
-			MSG_REQShopList stReqShopList{};
-
-			stReqShopList.Header.Type = MSG_REQShopList_Opcode;
-			stReqShopList.Header.ID = m_pMyHuman->m_dwID;
-			stReqShopList.TargetID = pOver->m_dwID;
-
-			m_pGridShop->m_dwMerchantID = pOver->m_dwID;
-
-			SendOneMessage((char*)&stReqShopList, sizeof(stReqShopList));
-
-			m_dwNPCClickTime = dwServerTime;
-			m_sShopTarget = pOver->m_dwID;
-			m_bIsUndoShoplist = 0;
-		}
-		return 1;
-	}
-	
 	if (pOver->m_dwID >= 1000 && (pOver->m_stScore.Merchant & 0xF) == 2 && pOver->m_sHeadIndex != 51)
 	{
 		if (!m_pCargoPanel->IsVisible())
@@ -1016,6 +985,9 @@ int TMFieldScene::MouseClick_NPC(int nX, int nY, D3DXVECTOR3 vec, unsigned int d
 		return 1;
 	}
 	
+	// Mestre de tecnica (Merchant 19 no servidor, que responde com a lista do tipo 3). Uma copia do
+	// bloco da loja comum testava o mesmo tipo antes e abria a lista com o alvo em m_pGridShop: o
+	// m_pGridSkillMaster ficava sem o NPC e a compra saia com TargetID 0, recusada pelo servidor.
 	if (pOver->m_dwID >= 1000 && (pOver->m_stScore.Merchant & 0xF) == 3)
 	{
 		MouseClick_SkillMasterNPC(dwServerTime, pOver);

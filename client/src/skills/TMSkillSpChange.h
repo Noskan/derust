@@ -19,6 +19,7 @@ public:
     float m_fAngle;
     int m_nType;
     float m_fScale;
-    TMShade* m_pLightMap;
+    // Só os tipos 0 e 1 criam a luz no chão.
+    TMShade* m_pLightMap{};
     TMEffectParticle* m_pParticle;
 };

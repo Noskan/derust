@@ -1644,9 +1644,16 @@ int TMFieldScene::AirMove_ShowUI(bool bShow)
 
 		int i = 0;
 		char strAirMovePlaceName[10][64]{};
-		strncpy(strAirMovePlaceName[0], m_pQuestList[0]->m_pItemList[0]->GetText() + 1, 18);
-		strncpy(strAirMovePlaceName[1], m_pQuestList[0]->m_pItemList[1]->GetText() + 1, 18);
-		strncpy(strAirMovePlaceName[2], m_pQuestList[0]->m_pItemList[6]->GetText() + 1, 18);
+		// Os nomes vêm das linhas 0, 1 e 6 do UI\QuestSubjects.txt. Um arquivo curto ou fora do
+		// formato (o do Global, com TAB, deixa a lista vazia) derrubava o cliente aqui.
+		const int nPlaceLine[3] = { 0, 1, 6 };
+		for (int k = 0; k < 3; ++k)
+		{
+			SListBoxItem* pPlace = m_pQuestList[0]->GetItem(nPlaceLine[k]);
+			const char* szPlace = pPlace ? pPlace->GetText() : nullptr;
+			if (szPlace && szPlace[0])
+				strncpy(strAirMovePlaceName[k], szPlace + 1, 18);
+		}
 		sprintf(strAirMovePlaceName[3], g_pMessageStringTable[212]);
 		sprintf(strAirMovePlaceName[4], g_pMessageStringTable[218]);
 

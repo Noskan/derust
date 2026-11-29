@@ -19,8 +19,10 @@ public:
     unsigned int m_dwStartTime;
     TMVector3 m_vecStartPos;
     TMVector3 m_vecTargetPos;
-    TMShade* m_pLightMap;
-    TMEffectMesh* m_pEffectMesh;
+    // Os tipos 3, 4 e 5 não criam a luz no chão; sem o nullptr, o FrameMove e o destrutor usavam
+    // lixo (crash ao entrar em Erion, onde o tipo 3 faz as sementes de dente-de-leão).
+    TMShade* m_pLightMap{};
+    TMEffectMesh* m_pEffectMesh{};
     int m_nType;
     float m_fAngle;
     float m_fRotAngle;

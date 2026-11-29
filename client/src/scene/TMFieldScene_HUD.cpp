@@ -187,6 +187,10 @@ void TMFieldScene::UpdateScoreUI(unsigned int unFlag)
 		sprintf(szStr, "%d", pMobData->SpecialBonus);
 		if (m_pSpBonus)
 			m_pSpBonus->SetText(szStr, 0);
+
+		// Os pontos de técnica (compra de skills) são o SkillBonus; o texto repetia o SpecialBonus
+		// das maestrias, e os dois pareciam descer juntos.
+		sprintf(szStr, "%d", pMobData->SkillBonus);
 		if (m_pSkBonus)
 			m_pSkBonus->SetText(szStr, 0);
 
