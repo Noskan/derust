@@ -1,0 +1,211 @@
+# Testes do jogo todo
+
+A etapa 2 deixou o loop básico sólido na memória: o TMSrv e o DBSrv rodam com ASan e UBSan, e o
+smoke confere login, movimento, itens, combate e abate. As regras do jogo com os dados reais, no
+entanto, só foram testadas pelo playtest, e foi lá que apareceram os bugs: loja que não vendia,
+NPC de quest que não respondia, monstro com atributo errado, recompensa de nível no índice errado,
+compra de skill recusada. Nenhum teste com dados sintéticos pegaria esses bugs, porque eles estão nos
+dados ou na regra aplicada aos dados.
+
+Este plano cobre o jogo todo com os dados reais, no CI. A base é o harness do
+`tests/fuzz/fuzz_client_message.cpp`, que já roda o TMSrv inteiro dentro do processo de teste.
+
+## Decisões (2026-11-29)
+
+| Tema | Decisão |
+|---|---|
+| Dados de jogo | Os testes usam os dados reais (distribuição W2PP e WYD Global, PT), versionados em `data/` e no CI. Os dados de jogo sintéticos saem dos testes. Substitui a regra anterior, que só permitia dados sintéticos |
+| Dados de jogador | Contas, personagens, logs e o banco da produção nunca entram: são dados dos testadores. As contas dos testes são criadas pelos fluxos de verdade (`ImportUser`, registro pelo convite) |
+| Entradas inválidas | Fuzz, pacotes curtos e arquivos corrompidos continuam fabricados, porque testam robustez e não são dados de jogo. As sementes do fuzz passam a sair de sessões com os dados reais |
+| Base dos cenários | O harness do `fuzz_client_message`, transformado em biblioteca (T1) |
+| Ordem | Dados reais primeiro (B1), depois o harness e a cobertura (B2), a varredura (B3) e os bots (B4) |
+
+## Onde ficam os dados
+
+Decidido em 2026-11-29: `data/` fica no próprio repositório, que continua **público**. A outra
+opção era um repositório privado como submódulo, e a terceira, tornar o `derust` privado, o que
+traria a cota de minutos do Actions. Os dados ficam no histórico, então trocar de lugar depois não
+os despublica.
+
+Origens: a distribuição W2PP em `~/Documentos/Server` e a instalação do WYD Global no prefixo do
+wine (`~/.wine-wyd/drive_c/WYD Global`, `ls_version.nfo` 750). A árvore que o
+`global_server_data.py` monta a partir delas é igual, byte a byte, à que roda na VPS, menos os
+5 NPCs de imposto (Balmus, Bruce, Empis, Judith e Kara), em que o TMSrv grava o imposto acumulado a
+cada minuto (`ProcessSecMinTimer.cpp`).
+
+Tamanho: 965 arquivos, 35 MB, dos quais 16 MB são do `HeightMap.dat`. Do cliente entram só as
+tabelas que os geradores e os leitores usam. Texturas (`.wyt`), modelos e sons ficam de fora. Sem
+Git LFS: cada checkout do CI gastaria a cota de banda do LFS.
+
+## Conteúdo de `data/`
+
+- `data/w2pp/`: da distribuição W2PP, só o que o `tools/global_server_data.py` lê: `BaseMob`,
+  `BaseSummon`, `npc/`, `NPCGener.new.txt`, `LevelItem.txt`, `InitItem.csv`, `Language.txt`,
+  `gameconfig.txt` e os cinco de `Common/Settings/`. Sem `Admin.txt`, `Mac.txt`, contas,
+  guildas nem logs.
+- `data/global/`: do Global, só o que os dois geradores leem: `ItemList.bin`, `SkillData.bin`,
+  `extraitem.bin`, `HeightMap.dat`, `cdata.bin`, `Env/AttributeMap.dat`, `Env/Field*.trn` e
+  `Field*.dat` e os arquivos de `Lang/PT/` com nome ASCII. As tabelas visuais do cliente (listas
+  de textura, `MeshList.txt`, `object.bin`, `curse.bin`, `FieldScene2.bin`) entram com a T6.
+- `data/MANIFEST`: o sha256 e o tamanho de cada arquivo e a versão do Global. O
+  `tools/import_game_data.py import` copia das instalações originais pela lista de permitidos e
+  regrava o manifest, mostrando o que entrou, saiu ou mudou. O `check` confere `data/` com o
+  manifest, e o `selftest` confere a importação e a lista de permitidos. Arquivo fora da lista não
+  entra.
+- O `.gitattributes` marca `data/**` como binário: nenhuma plataforma converte fim de linha, e o
+  sha256 do manifest vale no checkout do Windows também.
+
+No CI, o `global_server_data.py build` e o `global_client_data.py build` rodam a partir de `data/`.
+Os testes rodam na saída deles, que é a mesma árvore que vai para a VPS. Assim, as correções
+dos geradores (`NPC_MERCHANT_FIX`, atributos de monstros) também ficam testadas.
+
+## O que muda nos testes de hoje
+
+| Teste | Hoje | Passa a |
+|---|---|---|
+| `tools/server_boot_smoke.py` | árvore sintética (`BaseMob` e NPCs fabricados por `synthetic_npc_mob`) | a árvore gerada de `data/`; os NPCs do passo 14 viram monstros reais do Campo de Treino |
+| `tools/fuzz_tmsrv.py` | árvore sintética | a árvore de `data/`; sementes gravadas de sessões dos cenários |
+| `w2pp_characterization_tests`, `tmproject_characterization_tests` | entradas fabricadas | cada item do `ItemList`, cada skill do `SkillData` e os mobs reais como entrada das `BASE_*`; hashes regravados uma vez com o código atual |
+| `global_server_data.py selftest`, `global_client_data.py selftest` | origens sintéticas | o build de `data/` conferido contra o manifest |
+| `tools/w2_bin_csv.py` | binários sintéticos | o `ItemList.bin` e o `SkillData.bin` reais, ida e volta |
+| `tests/data/server_boot` | `gameconfig.txt` de teste | removido |
+| `services/w2db` (`roundtrip.rs`) | contas sintéticas | **continua**: conta não é dado de jogo |
+
+## Camadas
+
+### T1 Harness de cenários (`tests/scenario/`)
+
+1. Biblioteca `tmsrv_scenario` a partir do harness do `fuzz_client_message`: o mundo real do
+   `tmsrv_core`, o jogador por um socket local e o DBSrv por um socketpair com as respostas
+   fabricadas.
+2. Captura e decodificação do que o servidor envia, com as structs de `shared/protocol`, e espera
+   por tipo com filtro, como o `Wait` do `LoginClient`. Hoje o harness descarta tudo.
+3. Relógio virtual. O `CurrentTime` já é controlável; as 47 chamadas de `time()` e `localtime`
+   do TMSrv passam por uma função de `common/System`, que o harness controla. Isso cobre os eventos
+   por horário, o bilhete do pesadelo e o `g_Hour`.
+4. Sorteio. O `W2Rand` (`common/Platform.h`) já é determinístico. O harness fixa a semente por
+   cenário e permite repetir uma ação milhares de vezes para medir taxas.
+5. Vários jogadores no mesmo mundo, para troca, party, guilda e duelo, e um jogador GM.
+6. Montagem de personagem por classe, nível, equipamento e posição, gravada no `STRUCT_MOB`
+   que o DBSrv falso entrega.
+
+A gravação pelo DBSrv e pelo w2db continua coberta pelo smoke. O harness testa o TMSrv.
+
+Saída: o abate do passo 14 e cenários de nível, drop e skill rodando no CI com ASan e UBSan, em
+segundos.
+
+### T2 Cobertura por funcionalidade
+
+1. Um arquivo de cenários por grupo de handlers (`account`, `combat`, `items`, `combine`,
+   `trade`, `social`, `world`) e por sistema (nascimento e IA de monstros, eventos, castelo).
+2. Primeiro, as lacunas da etapa 2: subir de nível com o `LevelItem` de cada classe, drop de
+   monstro e compra, aprendizado e uso de skill.
+3. Regressão dos relatos do `/bug` (tabela abaixo). Daqui em diante, todo bug do playtest
+   corrigido leva um cenário no mesmo commit.
+4. `tools/coverage_map.py`: quais dos 83 handlers e quais mensagens `_NN_*` os cenários alcançam,
+   medido com llvm-cov na rodada dos cenários e publicado no resumo do CI.
+
+Saída: todo handler alcançado por pelo menos um cenário que confere a resposta, não só a
+ausência de queda.
+
+### T3 Varredura dos dados
+
+Casos gerados a partir dos dados, um por entrada, com o harness da T1 rodando na árvore de `data/`:
+
+| Varredura | O que confere | Bug do playtest que pegaria |
+|---|---|---|
+| Lojas | cada NPC com loja lista a loja, e cada item é comprado com gold suficiente | armas do campo de treino |
+| NPCs de quest | cada NPC de quest responde na sua faixa de nível; NPC que não é de quest não roda a quest de outro | Coveiro; Loki e Sacerdote Kruno |
+| Monstros | um personagem de referência, do nível da área, enfrenta cada monstro do `NPCGener`: dano dado, dano recebido, tempo até o abate, EXP e drop | Tauron dando 1 de dano |
+| Níveis | do 1 ao máximo, por classe: EXP da tabela, pontos e `LevelItem` | recompensa por nível |
+| Skills | cada skill de cada classe: comprar do mestre, aprender e usar | compra de skill com `TargetID 0` |
+| Itens | cada item do `ItemList`: criar e, quando der, equipar, usar e vender | — |
+| Combinação e refinação | cada receita dos NPCs de combinação; as taxas do `SancRate` em 10 mil tentativas, dentro da tolerância | Âmago sobrescrevendo o PO |
+| Mapa | cada ponto de nascimento, rota, teleporte e cidade cai em casa andável | — |
+
+Para os monstros, a faixa é relativa aos monstros de nível próximo: o caso falha quando o monstro
+sai da curva, e não por um número fixo.
+
+Junto vem a checagem estática `tools/data_lint.py`:
+- os itens citados em `BaseMob`, `npc/`, `LevelItem`, `InitItem` e `MobMerc` existem no `ItemList`;
+- os nomes de `Leader:` e `Follower:` do `NPCGener` existem em `npc/`;
+- as mensagens `_NN_*` que o código usa (cerca de 500) existem no `Language.txt`;
+- os formatos que o cliente lê conferem: colunas do `QuestSubjects`, `extraitem.bin` com tamanho
+  múltiplo do registro;
+- o `ItemList` do cliente e o do servidor têm os mesmos itens nos mesmos índices.
+
+A primeira rodada vai achar muita coisa. As falhas aceitas ficam em
+`tests/scenario/known_failures.txt`, cada uma com o motivo, como o `mingw_known_failures.txt`.
+Falha nova quebra o CI, e a lista só cresce com decisão.
+
+No push roda a checagem estática, mais a varredura dos dados que mudaram. A varredura completa
+roda uma vez por dia (workflow agendado) e em toda mudança de `data/` ou dos geradores.
+
+Saída: a varredura completa no CI, com as falhas conhecidas listadas com motivo e nenhuma falha
+nova.
+
+### T4 Recusas na produção
+
+Uma métrica `w2_tmsrv_rejects_total{handler,motivo}` em cada ponto onde um handler recusa o
+pedido (mensagem de erro ao cliente, saída sem efeito) e um alerta de pico no Alertmanager. O
+bug da compra de skill teria aparecido no Grafana antes de alguém reportar.
+
+### T5 Bots de carga
+
+Um bot nativo do Linux, sem wine, com a decodificação de pacotes da T1. De 30 a 100 bots numa
+instância de staging (local, ou na VPS em outras portas, nunca no canal dos testadores), com
+ASan, por horas: andar, lutar, comprar, trocar e entrar e sair. Os bots vigiam o tick, as
+suspeitas de duplicação, as gravações pendentes do w2db e a memória.
+
+Saída: uma rodada longa sem queda nem alerta antes de cada nova leva de testadores.
+
+### T6 Cliente
+
+O cliente é DX9 descompilado e só roda no Windows, então não escala como o servidor:
+- os leitores de tabela de `client/src/common` (`BASE_ReadItemList` e os outros) rodam no
+  `tmproject_characterization_tests`, no MSVC e no wine, contra a camada gerada de `data/`
+  (pegaria o `extraitem.bin` que tirou o rosto dos personagens);
+- a lógica que der para separar da tela vira função testável: quebra de linha do chat, listas
+  (`SControl_List`) e leitura dos tooltips;
+- desenho e estado da interface continuam com o playtest.
+
+## Relatos do `/bug` e a camada de cada um
+
+| # | Relato | Correção | Camada |
+|---|---|---|---|
+| 1 | personagem sem rosto | `177080c` | T6 (leitor do `ItemList` com a camada) e lint (`extraitem.bin`) |
+| 2 | armas do campo de treino não compráveis | `c2d5d84` | T3, lojas |
+| 3 | quadrado preto em cima do Carbuncle Wind | aberto | playtest (desenho) |
+| 4 | queda no Mestre Grifo na saída do treino | `c2d5d84` | T6 e lint (formato do `QuestSubjects`) |
+| 5 | sem o buff do Carbuncle do Coveiro | `c2d5d84` | T2, cenário |
+| 6, 8 | Coveiro não responde ou não funciona | `c2d5d84` | T3, NPCs de quest |
+| 7 | ícone da carta não fecha | `7f8ed9f` | T6, se a lógica sair para função; senão, playtest |
+| 9 | recompensa por nível | `7f8ed9f` | T3, níveis |
+| 10 | Tauron dá 1 de dano | `7f8ed9f` | T3, monstros |
+| 11 | preview da compra de skill | aberto | T6 ou playtest |
+
+## Branches
+
+### B1 `test/real-data`
+
+1. O lugar dos dados (acima) e o `tools/import_game_data.py` com a lista de permitidos e o
+   manifest.
+2. `data/` preenchido, e os geradores rodando a partir dele no CI.
+3. Smoke, fuzz, caracterização, selftests e `w2_bin_csv` nos dados reais (tabela "O que muda").
+4. `tools/data_lint.py` no CI e no `global_server_data.py build`, antes do deploy.
+
+Saída: nenhum teste com dado de jogo sintético; o CI verde com os dados reais.
+
+### B2 `test/scenario-harness`
+
+T1 e T2: o harness, as lacunas da etapa 2, as regressões dos relatos e o mapa de cobertura.
+
+### B3 `test/data-sweep`
+
+T3 e T4: a varredura, a lista de falhas conhecidas, o workflow diário e a métrica de recusas.
+
+### B4 `test/load-bots`
+
+T5, antes da próxima leva de testadores.
+
+A T6 entra junto das correções de cliente que aparecerem, em qualquer branch.
