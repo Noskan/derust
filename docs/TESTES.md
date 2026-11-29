@@ -196,6 +196,20 @@ O cliente é DX9 descompilado e só roda no Windows, então não escala como o s
 
 Saída: nenhum teste com dado de jogo sintético; o CI verde com os dados reais.
 
+Estado (2026-11-29, conferido localmente; falta o CI):
+- `data/`: 965 arquivos, 35 MB, Global 750; `import_game_data.py check` e `selftest` no CI.
+- Teste de partida na árvore real, no build comum e no ASan/UBSan com w2db e duplicação forçada:
+  o personagem nasce com o `BaseMob` real (arma de reserva em `Carry[0]`, pilha de 5 poções em
+  `Carry[1]`), abate um Porco em 2 ataques (EXP 0 → 86) e troca a arma com o outro jogador. A
+  duplicação forçada usa a pilha de poções, que nunca sai de A, e a troca segue conferida à parte.
+- Caracterização: 4377 itens, 670 mobs no servidor e 632 no cliente (sem o `BaseSummon`, cujo
+  apelido `Dragao_menor` colide no Windows). `World` e `Strings` do servidor não leem tabela e
+  ficaram com os hashes da `pre-modularization`; os outros foram regravados.
+- `data_lint.py`: nenhuma falha nos dados de hoje (os geradores já corrigem itens, nomes e
+  mensagens); o selftest planta uma de cada tipo.
+- Fica de fora: o `tools/divergence/base_compare.cpp` (mapa de divergências, fora do CI) ainda dá
+  as mesmas tabelas sintéticas aos dois lados, de propósito, para isolar o código.
+
 ### B2 `test/scenario-harness`
 
 T1 e T2: o harness, as lacunas da etapa 2, as regressões dos relatos e o mapa de cobertura.

@@ -193,7 +193,7 @@ O despacho (`ProcessClientMessage`) descarta o pacote menor do que a estrutura d
 
 Dois alvos do libFuzzer, em `tests/fuzz`, compilados com clang, ASan e UBSan:
 - `fuzz_sock_read`: bytes crus no `CPSock::ReadMessage`;
-- `fuzz_client_message`: o TMSrv inteiro (`tmsrv_core`, o servidor sem o `main`) com a árvore sintética do teste de jogo. Cada entrada leva um jogador ao estágio escolhido (conectado, seleção de personagem ou em jogo, com o DBSrv imitado) e manda até 16 pacotes no `ProcessClientMessage`.
+- `fuzz_client_message`: o TMSrv inteiro (`tmsrv_core`, o servidor sem o `main`) com a árvore real do teste de jogo, montada de `data/`. Cada entrada leva um jogador ao estágio escolhido (conectado, seleção de personagem ou em jogo, com o DBSrv imitado) e manda até 16 pacotes no `ProcessClientMessage`.
 
 ```bash
 cmake -S . -B build/fuzz -DCMAKE_BUILD_TYPE=RelWithDebInfo \

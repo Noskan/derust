@@ -26,14 +26,30 @@ jobs:
       - name: Check module include boundaries
         run: python3 tools/check_boundaries.py
 
-      - name: Self-test the client data converter (synthetic data)
+      # Os dados reais do jogo (data/, W2PP + WYD Global): conferidos pelo sha256 do MANIFEST, e a
+      # lista de permitidos do importador (nada de conta, personagem, log ou binário).
+      - name: Check data/ against the MANIFEST and self-test the importer
+        run: |
+          python3 tools/import_game_data.py check
+          python3 tools/import_game_data.py selftest
+
+      - name: Self-test the client data converter (real ItemList.bin and SkillData.bin)
         run: python3 tools/w2_bin_csv.py selftest
 
-      - name: Self-test the WYD Global client data builder (synthetic data)
+      - name: Self-test the WYD Global client data builder (real data in data/global)
         run: python3 tools/global_client_data.py selftest
 
-      - name: Self-test the WYD Global server data builder (synthetic data)
+      - name: Self-test the WYD Global server data builder (real data in data/)
         run: python3 tools/global_server_data.py selftest
+
+      # A árvore do servidor e a camada do cliente montadas de data/, como no deploy, e a coerência
+      # entre elas (tools/data_lint.py; as falhas conhecidas ficam em tools/data_lint_known.txt).
+      - name: Lint the game data (server tree and client layer built from data/)
+        run: |
+          python3 tools/data_lint.py selftest
+          python3 tools/global_server_data.py build data/w2pp data/global "$RUNNER_TEMP/game-tree" --ip 127.0.0.1 --no-binaries --user derust
+          python3 tools/global_client_data.py build data/global "$RUNNER_TEMP/client-layer" --status-url http://127.0.0.1/serv00.htm --ip 127.0.0.1
+          python3 tools/data_lint.py "$RUNNER_TEMP/game-tree" --layer "$RUNNER_TEMP/client-layer"
 
   mingw-check:
     name: MinGW i686 Cross Check (Linux + wine)
@@ -124,7 +140,7 @@ jobs:
           UBSAN_OPTIONS: print_stacktrace=1
         run: |
           python3 tools/server_boot_smoke.py "$RUNNER_TEMP/linux-bin" --keep "$RUNNER_TEMP/server_boot_linux" --require-login
-          # A árvore do teste é a da produção: os nomes dos dados sintéticos batem com os que o código abre.
+          # A árvore do teste é a da produção, montada de data/: os nomes batem com os que o código abre.
           python3 tools/linux_deploy.py "$RUNNER_TEMP/server_boot_linux/boot" --check-only
 
       # O mesmo teste com as contas no w2db (Postgres): troca de mão dupla conferida pelo serial no

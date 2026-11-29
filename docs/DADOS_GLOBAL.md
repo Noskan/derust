@@ -83,8 +83,8 @@ Ficam fora:
 - as DLLs que só esses programas usam e o `WYD.log`;
 - os nomes fora do ASCII, como um texto de `Lang/PT` em CP850.
 
-`python3 tools/global_client_data.py selftest` confere as conversões e o pacote com dados
-sintéticos (roda no CI).
+`python3 tools/global_client_data.py selftest` confere as conversões e o pacote com os dados
+reais de `data/global` (roda no CI).
 
 ## Árvore do servidor Linux
 
@@ -148,8 +148,9 @@ A recompensa por nível (`LevelItem.txt`, `DoItemLevel`) também teve ajustes (2
 
 O `TMSRV/Run/gameconfig.txt` da distribuição W2PP vem com `DropItem 1`: a conversão força `DropItem 0` (`fix_gameconfig`) para manter desabilitado o drop manual de itens no chão.
 
-`python3 tools/global_server_data.py selftest` confere a conversão e o isolamento com dados
-sintéticos.
+`python3 tools/global_server_data.py selftest` confere a conversão e o isolamento com os dados
+reais de `data/` (W2PP e Global), com cópias em que planta registros alterados e arquivos que não
+podem passar (contas, personagens, logs, binários).
 
 ## Página de status dos canais
 
