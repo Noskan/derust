@@ -1,8 +1,8 @@
 /// @file fuzz_client_message.cpp
 /// @brief Fuzzing de ProcessClientMessage: sequências de pacotes do cliente contra o TMSrv inteiro.
 ///
-/// O mundo é o do TMSrv de verdade, carregado de uma árvore sintética
-/// (`tools/fuzz_tmsrv.py` monta a árvore e roda o alvo dentro de TMSRV/Run). Não há rede: o
+/// O mundo é o do TMSrv de verdade, carregado da árvore real de data/ (W2PP + WYD Global:
+/// `tools/fuzz_tmsrv.py` monta a árvore e roda o alvo dentro de TMSRV/Run). Não há rede: o
 /// jogador é aceito por um socket local de verdade (CUser::AcceptUser), o DBSrv é um socketpair, e
 /// o que o servidor envia é drenado e descartado. As respostas do DBSrv do login
 /// (`_MSG_DBCNFAccountLogin`, `_MSG_DBCNFCharacterLogin`, `_MSG_DBCNFAccountLogOut`) são

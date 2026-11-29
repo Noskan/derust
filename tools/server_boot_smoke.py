@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Teste de partida dos servidores Linux (DBSrv + TMSrv), com dados sintéticos.
+"""Teste de partida dos servidores Linux (DBSrv + TMSrv), com os dados reais do jogo.
 
-Não usa dados do jogo: monta uma árvore mínima com arquivos gerados aqui (listas vazias,
-mapas zerados, um itemlist.csv com alguns itens) e o `server/common/ItemEffect.h` do
-repositório, que o servidor lê em tempo de execução para montar a tabela de efeitos.
+Monta a árvore da produção com `tools/global_server_data.py build` a partir de data/ (W2PP +
+WYD Global, importados por tools/import_game_data.py): o mesmo itemlist.csv, SkillData.csv,
+BaseMob, npc, NPCGener.txt, mapas e Settings que o VPS usa. A única mudança é o `DropItem 1` no
+gameconfig.txt, para o LoginClient conferir soltar e pegar item no chão.
 
 O que confere:
   1. O DBSrv sobe e escuta na porta DB_PORT (7514).
@@ -21,13 +22,15 @@ confere também o login e uma sessão curta de jogo de ponta a ponta:
      ProcessSecTimer importa e apaga).
   7. O LoginClient entra na primeira conta, define a senha numérica, cria um personagem, cria e
      apaga outro e entra no jogo; depois entra com a segunda conta perto do primeiro. Os valores
-     do personagem vêm do BaseMob sintético (synthetic_base_mob), gravado no layout do cliente.
+     do personagem vêm do BaseMob real da classe, que o teste copia para o diretório do
+     LoginClient (BaseMob/<classe>).
   8. Com os dois no jogo: cada um vê o outro, chat, movimento (inclusive para uma casa ocupada),
-     soltar e pegar item, troca de posição com e sem bolsa, uso de poção, e saída e volta do
-     personagem com o inventário gravado pelo DBSrv. Cada resposta é conferida no layout do
+     soltar e pegar item, troca de posição (recusada nas grades das bolsas, que o personagem novo
+     não tem), uso de poção, saída e volta do personagem com o inventário gravado pelo DBSrv, e o
+     abate de um Porco do Campo de Treino, com a EXP. Cada resposta é conferida no layout do
      cliente (ver o cabeçalho de tools/login_client/LoginClient.cpp).
 
-Não cobre combate, troca entre jogadores, lojas nem NPCs (o mundo sintético não tem mobs).
+Não cobre lojas nem as falas dos NPCs (o cenário de cada handler é o tests/scenario de docs/TESTES.md).
 
 Antes, um autoteste sobe o DBSrv sem o SkillData.csv e exige que a MessageBox seja vista:
 garante que o detector funciona na plataforma em uso (desligue com --no-self-test).
@@ -44,10 +47,11 @@ sobe um cluster Postgres próprio (initdb no diretório de trabalho, só Unix so
 e aponta o DBSrv para ele (w2db.txt). Confere também, no banco:
   9. As contas e os personagens criados pelo caminho do jogo, sem senha em claro, e os itens de
      cada um com serial e evento de criação.
- 10. A troca de mão dupla do LoginClient pelo serial: a espada criada em cada conta está na outra.
+ 10. A troca de mão dupla do LoginClient pelo serial: a arma de reserva (Carry[0]) criada em cada
+     conta está na outra.
 Com --forced-dupe (TMSrv montado com DERUST_TEST_HOOKS), o LoginClient força uma duplicação numa
-segunda troca (/w2dupe: A dá a armadura e fica com uma cópia), e o teste exige que o w2db acuse o
-serial repetido (evento dupe_suspect) e que o DBSrv avise o operador.
+segunda troca (/w2dupe: A dá a B a pilha de poções e fica com uma cópia), e o teste exige que o
+w2db acuse o serial repetido (evento dupe_suspect) e que o DBSrv avise o operador.
 
 Operação (docs/OPS.md), conferida em todo teste com o LoginClient:
  11. O /bug do LoginClient (passo 17) chega ao log do TMSrv e do DBSrv; com --w2db, a linha de
@@ -73,6 +77,7 @@ Uso: python3 tools/server_boot_smoke.py <dir com DBSrv e TMSrv> [--keep DIR] [--
 """
 
 import argparse
+import contextlib
 import http.server
 import json
 import os
@@ -91,17 +96,18 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
-import linux_deploy  # noqa: E402  (WRITE_DIRS: a árvore da produção)
+import global_server_data  # noqa: E402  (build: a árvore da produção a partir de data/)
+import import_game_data  # noqa: E402  (check: data/ confere com o MANIFEST)
+import linux_deploy  # noqa: E402  (HARDENING: o isolamento das unidades de produção)
 import w2_bin_csv  # noqa: E402
-DATA = ROOT / "tests" / "data" / "server_boot"
+DATA = ROOT / "data"
 
 DB_PORT = 7514      # server/common/Basedef.h
 ADMIN_PORT = 8895   # server/common/Basedef.h
 GAME_PORT = 8281    # server/common/Basedef.h
-SIZEOF_STRUCT_MOB = 1024  # Win32, layout do cliente; o servidor lê até isso, um arquivo menor também passaria
 BASE_CLASSES = ("TK", "FM", "BM", "HT")  # ordem de g_pBaseSet no DBSrv
 
-# Contas e personagens do login sintético: A faz o login completo; B entra perto de A para o
+# Contas e personagens do teste de login (inventados: conta não é dado de jogo): A faz o login completo; B entra perto de A para o
 # teste de jogo. As duas usam a mesma senha e a mesma senha numérica.
 LOGIN_ACCOUNT, LOGIN_PASSWORD, LOGIN_NUMERIC = "derust", "senha123", "1234"
 
@@ -167,82 +173,6 @@ LOGIN_ACCOUNT_B, LOGIN_CHAR_B, LOGIN_CLASS_B = "derust2", "Parceiro", 2
 # O /bug do passo 17 do LoginClient (kBugText em tools/login_client/LoginClient.cpp).
 BUG_TEXT = "smoke: a porta do castelo nao abre @everyone"
 
-# Itens sintéticos no formato de BASE_ReadItemListFile:
-# índice, nome, malha.textura, nível.for.int.des.con, único, preço, pos, extra, grau, (efeito, valor)*
-ITEMLIST_CSV = (
-    "1,EspadaTeste,1.0,1.0.0.0.0,0,100,64,0,0,EF_DAMAGE,10,EF_GRID,0\n"
-    "2,ArmaduraTeste,2.0,1.0.0.0.0,0,100,2,0,0,EF_AC,5\n"
-    "412,PocaoTeste,3.0,.,0,10,0,0,0,EF_VOLATILE,1,EF_HP,50\n"
-    "3467,BolsaTeste,4.0,.,0,10,0,0,0\n"
-    # Casos difíceis do leitor, só para conferir tools/w2_bin_csv.py contra o ItemList.bin que o
-    # próprio servidor grava (check_bin_csv): negativos, valores que não cabem num short, tokens
-    # que o sscanf corta no meio, efeito que não existe (vira 128) e tab no lugar de vírgula.
-    "6001,Negativo,-5.-7,-1.2.-3.4.-5,-1,-100,-2,-3,-4,EF_DAMAGE,-9\n"
-    "6002,Prefixo,7x.3,1.2,5,12abc,1,0,0\n"
-    "6003,EfeitoDesconhecido,1.0,.,0,1,0,0,0,EF_NAO_EXISTE,5,EF_HP,3\n"
-    "6004\tTab,70000.1,0.0.0.0.0,0,1,0,0,0,EF_AC,40000\n"
-)
-
-
-def synthetic_base_mob(cls):
-    """BaseMob da classe `cls` no layout do cliente (offsets de STRUCT_MOB conferidos em
-    server/common/ProtocolLayoutCheck.cpp). Os valores são distintos por campo e por classe, para
-    o LoginClient (ExpectedFor) saber que cada um chegou no lugar certo; mantenha os dois iguais."""
-    mob = bytearray(SIZEOF_STRUCT_MOB)
-    struct.pack_into("<B", mob, 20, cls)                  # Class
-    struct.pack_into("<i", mob, 24, 1000 + cls)           # Coin
-    struct.pack_into("<q", mob, 32, 5000000000 + cls)     # Exp (passa de 32 bits)
-    # O DBSrv copia CurrentScore sobre BaseScore ao carregar o BaseMob (Server.cpp), e a lista de
-    # personagens mostra CurrentScore: grava o mesmo STRUCT_SCORE nos dois.
-    for score in (44, 92):                                # BaseScore, CurrentScore
-        struct.pack_into("<i", mob, score, 1)             # Level
-        struct.pack_into("<4h", mob, score + 32, 10 + cls, 20 + cls, 30 + cls, 40 + cls)  # Str/Int/Dex/Con
-    struct.pack_into("<h", mob, 140 + 8, 2)               # Equip[1].sIndex: ArmaduraTeste
-    struct.pack_into("<h", mob, 268, 412)                 # Carry[0].sIndex: PocaoTeste
-    # Carry[1] e Carry[2]: espada e armadura para as trocas, com o grau (EF_SANC) da classe, para
-    # os itens de A e de B serem diferentes.
-    struct.pack_into("<h6B", mob, 268 + 1 * 8, 1, 43, cls, 0, 0, 0, 0)
-    struct.pack_into("<h6B", mob, 268 + 2 * 8, 2, 43, cls, 0, 0, 0, 0)
-    # Carry[61]: bolsa (libera Carry[45..59]), válida até 31/12/2099 (dia, mês, ano - 2000 nos
-    # valores dos três efeitos, como BASE_CheckItemDate lê). Carry[60] fica sem bolsa.
-    struct.pack_into("<h6B", mob, 268 + 61 * 8, 3467, 0, 31, 0, 12, 0, 99)
-    struct.pack_into("<I", mob, 780, 0x00010203 + cls)    # LearnedSkill
-    return bytes(mob)
-
-
-def synthetic_npc_mob(name, *, level=1, hp=10, maxmp=0, merchant=0, exp=100):
-    """NPC/monstro sintético de 1024 bytes para TMSRV/Run/npc/."""
-    mob = bytearray(SIZEOF_STRUCT_MOB)
-    enc = name.encode("latin-1")[:15]
-    mob[0:len(enc)] = enc
-    mob[16] = 2          # Clan (monstro não agressivo, como Porco)
-    mob[17] = merchant   # Merchant
-    struct.pack_into("<q", mob, 32, exp)
-    for score in (44, 92):
-        struct.pack_into("<h2xii4B4i", mob, score, level, 0, 0, merchant, 1, 0, 0, hp, maxmp, hp, maxmp)
-    # Equip[0].sIndex: rosto de monstro (face = 202 / 10 >= 4). Com 0, BASE_GetCurrentScore trata o
-    # NPC como personagem e recalcula MaxHp a partir de Con = 0.
-    struct.pack_into("<h", mob, 140, 202)
-    return bytes(mob)
-
-
-def zero_file(path, size):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "wb") as f:
-        f.truncate(size)
-
-
-def summon_names():
-    """Nomes que CNPCSummon::Initialize lê de ./BaseSummon, tirados do próprio fonte."""
-    src = (ROOT / "server/tmsrv/entities/CNPCGene.cpp").read_text("latin-1")
-    body = src[src.index("void CNPCSummon::Initialize()"):]
-    body = body[:body.index("\n}\n")]
-    names = re.findall(r'strcpy\(\(char\*\)Mob\[\d+\]\.MobName, "([^"]+)"\)', body)
-    if not names:
-        raise SystemExit("não achei os nomes de CNPCSummon::Initialize em CNPCGene.cpp")
-    return names
-
-
 def local_ips():
     """Endereços IPv4 do host na ordem do getaddrinfo, que é o que DBSrv e TMSrv comparam
     com o serverlist.txt (DBSrv: getaddrinfo(gethostname()); TMSrv: LocalIP.txt)."""
@@ -258,73 +188,47 @@ def local_ips():
     return ips or ["127.0.0.1"]
 
 
+# Os itens do BaseMob real que o LoginClient usa (kWeaponPos/kPotionPos/kPotion em
+# tools/login_client/LoginClient.cpp): a arma de reserva da classe em Carry[0], diferente entre a
+# classe de A e a de B, e a Healing_Potion(S) em Carry[1].
+CARRY_WEAPON, CARRY_POTION, POTION = 0, 1, 400
+
+
+def base_mob_carry(db, cls):
+    """sIndex de Carry[0..63] do BaseMob da classe `cls` (índice em BASE_CLASSES)."""
+    raw = (db / "BaseMob" / BASE_CLASSES[cls]).read_bytes()
+    return struct.unpack_from("<" + "h6x" * 64, raw, 268)
+
+
 def build_tree(work, exe_dir):
     """Monta a árvore da produção, <work>/{Common,DBSRV/Run,TMSRV/Run} (os servidores abrem
-    ../../Common e ../../<outro>/Run), com os diretórios de gravação de tools/linux_deploy.py.
+    ../../Common e ../../<outro>/Run), com tools/global_server_data.py a partir de data/.
     Sem exe_dir, não copia os servidores (tools/fuzz_tmsrv.py usa só os dados)."""
-    common = work / "Common"
+    problems = import_game_data.check(DATA)
+    if problems:
+        raise SystemExit("data/ não confere com o MANIFEST (tools/import_game_data.py check):\n  "
+                         + "\n  ".join(problems[:20]))
+    ips = local_ips()[:global_server_data.MAX_SERVERGROUP]
+    log = work.parent / f"{work.name}-build.log"
+    with open(log, "w", encoding="utf-8") as f, contextlib.redirect_stdout(f):
+        global_server_data.build(DATA / "w2pp", DATA / "global", work, ips, no_binaries=True)
     db = work / "DBSRV" / "Run"
     tm = work / "TMSRV" / "Run"
-    for d in (common, db, tm):
-        d.mkdir(parents=True)  # work é <trabalho>/selftest ou <trabalho>/boot
-    # Log, DayLog, account/<inicial>, char/<inicial>, Common/ImportUser...: os servidores gravam
-    # neles mas não os criam.
-    for base, subs in linux_deploy.WRITE_DIRS.items():
-        for s in subs:
-            (work / base / s).mkdir(parents=True, exist_ok=True)
-
-    ips = local_ips()[:10]  # MAX_SERVERGROUP
-    # Um grupo por endereço: índice 0 é o DBSrv, índice 1 o TMSrv.
-    (common / "serverlist.txt").write_text("".join(f"{g} 0 {ip}\n{g} 1 {ip}\n" for g, ip in enumerate(ips)))
-    shutil.copy(ROOT / "server/common/ItemEffect.h", common / "ItemEffect.h")
-    (common / "itemlist.csv").write_text(ITEMLIST_CSV)
-    for name in ("SkillData.csv", "InitItem.csv", "Guilds.txt", "GuildInfo",
-                 "Settings/QuestsRate.txt", "Settings/CompRate.txt",
-                 "Settings/MobMerc.txt", "Settings/CastleQuest.txt"):
-        zero_file(common / name, 0)
-    # UTF-8 + CP1252 de Âmago para conferir CReadFiles::ReadSancRate sem sobrescrever PO.
-    (common / "Settings/SancRate.txt").write_bytes(b"PO 0 100\n\xc3\x82mago 0 50\n\xc2mago 1 40\n")
-
     if exe_dir is not None:
         shutil.copy(exe_dir / "DBSrv", db)
-    (db / "Config.txt").write_text("Sapphire 8\nLastCapsule 0\n")
-    zero_file(db / "AttributeMap.dat", 1024 * 1024)
-    (db / "BaseMob").mkdir()
-    for i, cls in enumerate(BASE_CLASSES):
-        (db / "BaseMob" / cls).write_bytes(synthetic_base_mob(i))
-
-    if exe_dir is not None:
         shutil.copy(exe_dir / "TMSrv", tm)
-    # O gameconfig.txt é o que o próprio TMSrv grava quando não o encontra (DrawConfig).
-    # Com DropItem 1, para o teste de jogo soltar item no chão.
-    config = (DATA / "gameconfig.txt").read_text()
-    assert config.count("DropItem 0") == 1
-    (tm / "gameconfig.txt").write_text(config.replace("DropItem 0", "DropItem 1"))
-    (tm / "localip.txt").write_text(ips[0] + "\n")  # o nome que o TMSrv abre (no Linux a caixa conta)
-    zero_file(tm / "AttributeMap.dat", 1024 * 1024)
-    zero_file(tm / "heightmap.dat", 4096 * 4096)  # MAX_GRIDY * MAX_GRIDX
-    (tm / "LevelItem.txt").write_bytes(b"")
-    (tm / "npc" / "AlvoTeste").write_bytes(synthetic_npc_mob("AlvoTeste", level=1, hp=8, exp=100, merchant=0))
-    (tm / "npc" / "AuraTeste").write_bytes(synthetic_npc_mob("AuraTeste", level=5, hp=50, maxmp=9000, merchant=0))
-    (tm / "npc" / "SegTeste").write_bytes(synthetic_npc_mob("SegTeste", level=2, hp=20, merchant=0))
-    (tm / "npc" / "ImpostoTeste").write_bytes(synthetic_npc_mob("ImpostoTeste", level=5, hp=50, merchant=6))
-    npcgen = (
-        "#\n" * 8
-        + "#\t[8]\n\tMinuteGenerate:\t1\n\tMaxNumMob:\t1\n\tMinGroup:\t1\n\tMaxGroup:\t1\n"
-          "\tRouteType:\t6\n\tStartX:\t2105\n\tStartY:\t2042\n\tLeader:\tAlvoTeste\n"
-        + "#\t[9]\n\tMinuteGenerate:\t1\n\tMaxNumMob:\t1\n\tMinGroup:\t6\n\tMaxGroup:\t6\n"
-          "\tFormation:\t2\n\tRouteType:\t6\n\tStartX:\t1000\n\tStartY:\t1000\n"
-          "\tStartRange:\t2\n\tLeader:\tAuraTeste\n\tFollower:\tSegTeste\n"
-        + "#\t[10]\n\tMinuteGenerate:\t1\n\tMaxNumMob:\t1\n\tMinGroup:\t1\n\tMaxGroup:\t1\n"
-          "\tRouteType:\t3\n\tStartX:\t1050\n\tStartY:\t1000\n\tSegment1X:\t1051\n\tSegment1Y:\t1000\n\tLeader:\tSegTeste\n"
-        + "#\t[11]\n\tMinuteGenerate:\t1\n\tMaxNumMob:\t1\n\tMinGroup:\t1\n\tMaxGroup:\t1\n"
-          "\tRouteType:\t1\n\tStartX:\t1080\n\tStartY:\t1000\n\tSegment1X:\t1081\n\tSegment1Y:\t1000\n\tLeader:\tSegTeste\n"
-        + "#\t[12]\n\tMinuteGenerate:\t1\n\tMaxNumMob:\t1\n\tMinGroup:\t1\n\tMaxGroup:\t1\n"
-          "\tRouteType:\t6\n\tStartX:\t1110\n\tStartY:\t1000\n\tLeader:\tImpostoTeste\n"
-    )
-    (tm / "NPCGener.txt").write_text(npcgen, encoding="ascii")
-    for name in summon_names():
-        zero_file(tm / "BaseSummon" / name, SIZEOF_STRUCT_MOB)
+
+    # O teste de jogo solta e pega item no chão: a produção deixa o DropItem em 0.
+    config = (tm / "gameconfig.txt").read_bytes()
+    config, n = re.subn(rb"\bDropItem([ \t]+)0\b", rb"DropItem\g<1>1", config)
+    if n != 1:
+        raise SystemExit(f"{tm / 'gameconfig.txt'}: esperava uma linha \"DropItem 0\", achei {n}")
+    (tm / "gameconfig.txt").write_bytes(config)
+
+    carry = [base_mob_carry(db, c) for c in (LOGIN_CLASS, LOGIN_CLASS_B)]
+    if any(c[CARRY_POTION] != POTION or not c[CARRY_WEAPON] for c in carry) or carry[0][0] == carry[1][0]:
+        raise SystemExit(f"BaseMob {BASE_CLASSES[LOGIN_CLASS]}/{BASE_CLASSES[LOGIN_CLASS_B]}: Carry[0..1] "
+                         f"{carry[0][:2]}/{carry[1][:2]}, o LoginClient espera armas diferentes e a poção {POTION}")
     return db, tm, ips[0]
 
 
@@ -780,27 +684,34 @@ ITEM_HOME = ("SELECT i.serial, a.name_key, (SELECT ca.name_key FROM item_events 
              "FROM items i JOIN accounts a ON a.id = i.account_id WHERE i.container <> 0 AND i.item_index = {}")
 
 
-def check_w2db_trade(db):
-    """A espada de cada conta (EF_SANC = classe) foi na troca de mão dupla para a outra, com o
-    serial que nasceu na conta de origem."""
+def trade_weapons(db_dir):
+    """A arma de reserva (Carry[0]) do BaseMob da classe de A e da de B."""
+    return base_mob_carry(db_dir, LOGIN_CLASS)[CARRY_WEAPON], base_mob_carry(db_dir, LOGIN_CLASS_B)[CARRY_WEAPON]
+
+
+def check_w2db_trade(db, db_dir):
+    """A arma de reserva de cada conta foi na troca de mão dupla para a outra, com o serial que
+    nasceu na conta de origem."""
     problems = []
-    rows = db.sql(ITEM_HOME.format(1))
-    want = {(LOGIN_ACCOUNT.upper(), LOGIN_ACCOUNT_B.upper(), LOGIN_CLASS),
-            (LOGIN_ACCOUNT_B.upper(), LOGIN_ACCOUNT.upper(), LOGIN_CLASS_B)}
-    got = {(r[2], r[1], int(r[3])) for r in rows}
-    if got != want:
-        problems.append(f"w2db: espadas depois da troca (criada em, está em, grau): {sorted(got)}, esperado "
-                        f"{sorted(want)}; linhas {rows}")
-    else:
-        hist = "; ".join(f"{r[0]}: {r[4]}" for r in rows)
-        print(f"w2db: troca de mão dupla pelo serial: cada espada está na outra conta ({hist})")
+    weapon_a, weapon_b = trade_weapons(db_dir)
+    got = {}
+    for index, origin in ((weapon_a, LOGIN_ACCOUNT.upper()), (weapon_b, LOGIN_ACCOUNT_B.upper())):
+        rows = [r for r in db.sql(ITEM_HOME.format(index)) if r[2] == origin]
+        got[index] = rows
+        other = LOGIN_ACCOUNT_B.upper() if origin == LOGIN_ACCOUNT.upper() else LOGIN_ACCOUNT.upper()
+        if [r[1] for r in rows] != [other]:
+            problems.append(f"w2db: a arma {index} criada em {origin} depois da troca está em "
+                            f"{[r[1] for r in rows]}, esperado [{other}]; linhas {rows}")
+    if not problems:
+        hist = "; ".join(f"{i} {r[0]}: {r[4]}" for i, rows in got.items() for r in rows)
+        print(f"w2db: troca de mão dupla pelo serial: cada arma está na outra conta ({hist})")
     return problems
 
 
 def check_w2db_dupe(db, servers, timeout=20):
-    """A duplicação forçada: a armadura de A foi para B com o serial dela, e a cópia que ficou com A
-    virou suspeita de duplicação (serial novo, evento dupe_suspect com o original), com aviso do
-    DBSrv ao operador."""
+    """A duplicação forçada: a pilha de poções de A foi para B com o serial dela, e a cópia que
+    ficou com A virou suspeita de duplicação (serial novo, evento dupe_suspect com o original),
+    com aviso do DBSrv ao operador."""
     end = time.time() + timeout
     dupes = []
     while time.time() < end and not dupes:
@@ -808,15 +719,16 @@ def check_w2db_dupe(db, servers, timeout=20):
                        "JOIN accounts a ON a.id = e.account_id WHERE e.kind = 'dupe_suspect'")
         time.sleep(0.5)
     problems = []
-    armor = {r[0]: r for r in db.sql(ITEM_HOME.format(2))}
+    homes = {r[0]: r for r in db.sql(ITEM_HOME.format(POTION))}
     if len(dupes) != 1:
-        return [f"w2db: esperava uma suspeita de duplicação (a armadura forçada), há {dupes}"]
+        return [f"w2db: esperava uma suspeita de duplicação (a pilha de poções forçada), há {dupes}"]
     serial, account, index, original = dupes[0]
-    if account != LOGIN_ACCOUNT.upper() or int(index) != 2:
-        problems.append(f"w2db: suspeita de duplicação em {account} item {index}, esperado {LOGIN_ACCOUNT.upper()} item 2")
-    home = armor.get(original)
+    if account != LOGIN_ACCOUNT.upper() or int(index) != POTION:
+        problems.append(f"w2db: suspeita de duplicação em {account} item {index}, esperado "
+                        f"{LOGIN_ACCOUNT.upper()} item {POTION}")
+    home = homes.get(original)
     if home is None or home[1] != LOGIN_ACCOUNT_B.upper() or home[2] != LOGIN_ACCOUNT.upper():
-        problems.append(f"w2db: o serial original {original} da armadura duplicada não está em "
+        problems.append(f"w2db: o serial original {original} da pilha duplicada não está em "
                         f"{LOGIN_ACCOUNT_B.upper()} vindo de {LOGIN_ACCOUNT.upper()}: {home}")
     db_server = next(s for s in servers if s.name == "DBSrv")
     text = db_server.log.read_bytes().decode("utf-8", "replace") if db_server.log.exists() else ""
@@ -928,6 +840,8 @@ def login(host, work, db_dir, game_host, client, import_files, timeout, db=None,
         print(f"conta \"{f.name}\" criada pelo ImportUser ({account.stat().st_size} bytes)")
     cwd = work / "login"
     cwd.mkdir()
+    # Os valores esperados do personagem (ExpectedFor no LoginClient): o BaseMob real da classe.
+    shutil.copytree(db_dir / "BaseMob", cwd / "BaseMob")
     args = [game_host, str(GAME_PORT), LOGIN_ACCOUNT, LOGIN_PASSWORD, LOGIN_NUMERIC, LOGIN_CHAR, str(LOGIN_CLASS),
             LOGIN_ACCOUNT_B, LOGIN_CHAR_B, str(LOGIN_CLASS_B)] + (["dupe"] if dupe else [])
     try:
@@ -944,13 +858,13 @@ def login(host, work, db_dir, game_host, client, import_files, timeout, db=None,
 
 def check_bin_csv(common):
     """Confere tools/w2_bin_csv.py contra o servidor: o ItemList.bin (e o ExtraItem.bin) que o
-    servidor gravou a partir do ITEMLIST_CSV tem que ser exatamente o que o leitor imitado pelo
-    script monta do mesmo csv, e o csv que o script tira do binário tem que voltar igual."""
+    servidor gravou a partir do itemlist.csv real tem que ser exatamente o que o leitor imitado
+    pelo script monta do mesmo csv, e o csv que o script tira do binário tem que voltar igual."""
     raw, _ = w2_bin_csv.read_table(common / "ItemList.bin", w2_bin_csv.ITEM_FMT, w2_bin_csv.MAX_ITEMLIST,
                                    "ItemList.bin")
     w2_bin_csv.apply_extra(raw, common / "ExtraItem.bin")
     effects, _ = w2_bin_csv.read_effect_names(common / "ItemEffect.h")
-    mirror = w2_bin_csv.server_read_itemlist(ITEMLIST_CSV.encode(), effects)
+    mirror = w2_bin_csv.server_read_itemlist((common / "itemlist.csv").read_bytes(), effects)
     problems = []
     for idx, rec in enumerate(raw):
         rec = w2_bin_csv.item_record(rec)
@@ -964,8 +878,7 @@ def check_bin_csv(common):
     out = common.parent / "itemlist.from_bin.csv"
     diffs, _ = w2_bin_csv.convert_itemlist(common / "ItemList.bin", out, common / "ExtraItem.bin",
                                            common / "ItemEffect.h", quiet=True)
-    # O 6003 tem o efeito 128, que não tem nome: é a única coisa que o csv não representa.
-    problems += [f"w2_bin_csv: {d}" for d in diffs if not d.startswith("item 6003:")]
+    problems += [f"w2_bin_csv: {d}" for d in diffs]
     if not problems:
         print(f"w2_bin_csv: o ItemList.bin do servidor confere com o leitor imitado ({len(mirror)} itens)")
     return problems
@@ -1033,7 +946,7 @@ def boot(host, work, exe_dir, args):
                 print("login e jogo de ponta a ponta conferidos")
             if db is not None and not problems:
                 problems += check_w2db(db)
-                problems += check_w2db_trade(db)
+                problems += check_w2db_trade(db, db_dir)
                 if args.forced_dupe:
                     problems += check_w2db_dupe(db, servers)
                 if not problems:

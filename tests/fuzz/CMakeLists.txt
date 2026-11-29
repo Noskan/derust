@@ -2,7 +2,7 @@
 #   cmake -S . -B build/fuzz -DCMAKE_CXX_COMPILER=clang++ -DDERUST_BUILD_FUZZERS=ON \
 #     -DCMAKE_CXX_FLAGS="-fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer" \
 #     -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
-# Quem roda é tools/fuzz_tmsrv.py, que monta a árvore sintética que o fuzz_client_message lê.
+# Quem roda é tools/fuzz_tmsrv.py, que monta de data/ a árvore real que o fuzz_client_message lê.
 if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   message(FATAL_ERROR "DERUST_BUILD_FUZZERS precisa do clang (libFuzzer).")
 endif()

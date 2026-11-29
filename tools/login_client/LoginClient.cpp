@@ -1,5 +1,5 @@
 /// @file LoginClient.cpp
-/// @brief Cliente sintético do login e do jogo, montado com os fontes do cliente (TMProject).
+/// @brief Cliente de teste do login e do jogo, montado com os fontes do cliente (TMProject).
 ///
 /// Usa o `CPSock` e as estruturas de `client/src/common/Basedef.h`, os mesmos que o jogo usa, e faz
 /// contra um DBSrv + TMSrv no ar o caminho do login e uma sessão curta de jogo com dois personagens.
@@ -17,21 +17,22 @@
 ///   6. cada um recebe o `MSG_CreateMob` (0x364) do outro;
 ///   7. chat de A (0x333) chega a B;
 ///   8. movimento de A (0x36C) chega a B; o movimento para a casa de B volta para A corrigido;
-///   9. A solta a poção de Carry[0] → `MSG_CNFDropItem` (0x175) e `MSG_CreateItem` (0x26E), que
-///      B também vê;
+///   9. A solta a poção de Carry[1] → `MSG_CNFDropItem` (0x175) e `MSG_CreateItem` (0x26E), que
+///      B também vê (o smoke liga o `DropItem` do gameconfig.txt, que a produção deixa em 0);
 ///  10. A pega a poção para Carry[5] → `MSG_CNFGetItem` (0x171) com o item, `MSG_SendItem` (0x182) e
 ///      o 0x16F que tira o item do chão (para B também);
-///  11. troca de posição (0x376): de e para Carry[35] é recusada (a bolsa de Carry[60] falta), para
-///      Carry[50] passa (a bolsa de Carry[61] está lá);
-///  12. A usa a poção de Carry[50] → `MSG_SetHpMp` (0x181);
+///  11. troca de posição (0x376): de e para Carry[35] é recusada (falta a bolsa de Carry[60]), para
+///      Carry[50] também (falta a de Carry[61]), e para Carry[7] passa;
+///  12. A usa uma poção da pilha de Carry[7] → `MSG_SetHpMp` (0x181);
 ///  13. A sai do personagem (0x215 → 0x116, B recebe o 0x165) e entra de novo: o 0x114 traz o
-///      inventário que o DBSrv gravou (poção gasta, bolsa no lugar).
-///  14. /day e combate com um NPC do NPCGener.txt.
-///  15. troca de mão dupla (`MSG_Trade`, 0x383): a espada de A (Carry[1]) pela de B; os dois
-///      confirmam e recebem o `MSG_Carry` (0x185) com a espada do outro. O smoke confere no w2db
-///      que cada espada levou o serial para a outra conta.
-///  16. só com o argumento `dupe` (TMSrv com DERUST_TEST_HOOKS): A pede /w2dupe e dá a armadura
-///      de Carry[2] a B, ficando com uma cópia, como num bug de duplicação. O smoke confere que o
+///      inventário que o DBSrv gravou (a pilha com uma poção a menos).
+///  14. /day, e combate com um Porco do Campo de Treino (NPCGener.txt real) até o abate, com a EXP
+///      do abate no 0x338.
+///  15. troca de mão dupla (`MSG_Trade`, 0x383): a arma de Carry[0] de A pela de B; os dois
+///      confirmam e recebem o `MSG_Carry` (0x185) com a arma do outro. O smoke confere no w2db
+///      que cada arma levou o serial para a outra conta.
+///  16. só com o argumento `dupe` (TMSrv com DERUST_TEST_HOOKS): A pede /w2dupe e dá a B a pilha de
+///      poções de Carry[7], ficando com uma cópia, como num bug de duplicação. O smoke confere que o
 ///      w2db acusa o serial repetido.
 ///  17. /bug (docs/OPS.md): sem texto volta o uso; com texto, "Relato enviado"; logo depois, o
 ///      intervalo entre relatos. O smoke confere o relato no w2db e no webhook falso do Discord.
@@ -41,8 +42,8 @@
 /// e o servidor fecha a conexão, sem `MSG_CNFAccountLogin`.
 ///
 /// Cada resposta é conferida campo a campo no layout do cliente. Os valores esperados do
-/// personagem vêm do BaseMob sintético que o `tools/server_boot_smoke.py` grava (ver
-/// `synthetic_base_mob` lá): se um campo chegar fora do lugar, o valor lido sai errado.
+/// personagem vêm do BaseMob real da classe (data/w2pp, convertido pelo global_server_data.py), que
+/// o `tools/server_boot_smoke.py` copia para `BaseMob\<classe>` no diretório do LoginClient.
 ///
 /// Uso: LoginClient <ip> <porta> <conta> <senha> <senha numérica> <personagem> <classe>
 ///                  <conta B> <personagem B> <classe B> [dupe]
@@ -82,10 +83,14 @@ constexpr unsigned short kTypeCNFCharacterLogout = 0x116;
 
 constexpr int kStepTimeoutMs = 30000;
 constexpr int kPlaceCarry = 1;
-constexpr short kPotion = 412;   // PocaoTeste (EF_VOLATILE 1, EF_HP), em Carry[0]
-constexpr short kBag = 3467;     // bolsa: libera Carry[45..59] em Carry[61]
-constexpr short kSword = 1;      // EspadaTeste em Carry[1], com EF_SANC = classe
-constexpr short kArmor = 2;      // ArmaduraTeste em Carry[2], com EF_SANC = classe
+// Os BaseMob da W2PP (data/w2pp/DBSrv/run/BaseMob) trazem a arma de reserva da classe em Carry[0]
+// e uma pilha de Healing_Potion(S) (EF_VOLATILE 1, EF_HP 50; EF_AMOUNT no item) em Carry[1]. Não
+// há bolsa em Carry[60..61].
+constexpr int kWeaponPos = 0;
+constexpr int kPotionPos = 1;
+constexpr short kPotion = 400;
+// O alvo do combate: o Porco do Campo de Treino (nível 3, 50 de Hp, clã 2, que não ataca primeiro).
+constexpr char kTarget[] = "Porco";
 
 int g_failures = 0;
 
@@ -102,23 +107,42 @@ void Fail(const char* fmt, ...)
 
 #define EXPECT(cond, ...) do { if (!(cond)) Fail(__VA_ARGS__); } while (0)
 
-/// @brief Valor esperado de cada campo do BaseMob sintético da classe `cls`.
-/// Mantenha igual a `synthetic_base_mob` em tools/server_boot_smoke.py.
+/// @brief O BaseMob real da classe `cls`, como o DBSrv o usa para criar o personagem: o
+/// `tools/server_boot_smoke.py` copia DBSRV/Run/BaseMob para BaseMob\ no diretório do LoginClient.
+/// O DBSrv copia CurrentScore sobre BaseScore ao carregar o BaseMob (Server.cpp).
 struct Expected
 {
-	int coin;
-	long long exp;
-	short str, intel, dex, con;
-	short equipArmor;      // Equip[1].sIndex
-	short carryFirst;      // Carry[0].sIndex
-	short carryBag;        // Carry[61].sIndex
-	unsigned int learned;  // LearnedSkill[0]
+	bool loaded = false;
+	STRUCT_MOB mob{};
 };
 
-Expected ExpectedFor(int cls)
+const Expected& ExpectedFor(int cls)
 {
-	return { 1000 + cls, 5000000000LL + cls, (short)(10 + cls), (short)(20 + cls), (short)(30 + cls),
-		(short)(40 + cls), 2, kPotion, kBag, 0x00010203u + (unsigned)cls };
+	static Expected cache[4];
+	static const char* const kNames[4] = { "TK", "FM", "BM", "HT" };
+	if (cls < 0 || cls > 3)
+	{
+		Fail("classe %d fora de 0..3", cls);
+		return cache[0];
+	}
+	Expected& e = cache[cls];
+	if (!e.loaded)
+	{
+		char path[32];
+		std::snprintf(path, sizeof(path), "BaseMob\\%s", kNames[cls]);
+		FILE* f = std::fopen(path, "rb");
+		const size_t n = f ? std::fread(&e.mob, 1, sizeof(e.mob), f) : 0;
+		if (f)
+			std::fclose(f);
+		if (n != sizeof(e.mob))
+			Fail("%s: não li os %d bytes do BaseMob (li %d)", path, (int)sizeof(e.mob), (int)n);
+		e.mob.BaseScore = e.mob.CurrentScore;
+		e.loaded = true;
+		if (e.mob.Carry[kPotionPos].sIndex != kPotion || e.mob.Carry[kWeaponPos].sIndex == 0)
+			Fail("%s: Carry[%d] %d (esperado a poção %d) e Carry[%d] %d (esperado uma arma); os dados mudaram?",
+				path, kPotionPos, e.mob.Carry[kPotionPos].sIndex, kPotion, kWeaponPos, e.mob.Carry[kWeaponPos].sIndex);
+	}
+	return e;
 }
 
 bool AllZero(const void* p, size_t n)
@@ -186,29 +210,55 @@ public:
 	/// servidor explica uma recusa. Copia o pacote para `out`.
 	bool Wait(unsigned short type, void* out, int outSize, int* gotSize = nullptr, const Match& match = nullptr)
 	{
-		const DWORD end = GetTickCount() + kStepTimeoutMs;
-		for (;;)
-		{
-			for (auto it = pending_.begin(); it != pending_.end(); ++it)
-			{
-				const MSG_STANDARD* h = reinterpret_cast<const MSG_STANDARD*>(it->data());
-				if (h->Type != type || (match && !match(it->data())))
-					continue;
-				std::memset(out, 0, outSize);
-				std::memcpy(out, it->data(), it->size() < (size_t)outSize ? it->size() : outSize);
-				if (gotSize)
-					*gotSize = (int)it->size();
-				pending_.erase(it);
-				return true;
-			}
-			if ((int)(end - GetTickCount()) <= 0)
-				break;
-			if (!Pump(type))
-				return false;
-		}
-		Fail("%s: tempo esgotado esperando 0x%X", name_, type);
+		if (Poll(type, out, outSize, kStepTimeoutMs, match, gotSize))
+			return true;
+		if (!closed_)
+			Fail("%s: tempo esgotado esperando 0x%X", name_, type);
 		return false;
 	}
+
+	/// @brief Como Wait, mas sem falha no tempo esgotado: espera até `timeoutMs` e devolve se o
+	/// pacote chegou. Para o que o servidor pode não mandar (um ataque fora do alcance).
+	bool Poll(unsigned short type, void* out, int outSize, int timeoutMs, const Match& match = nullptr,
+		int* gotSize = nullptr)
+	{
+		const DWORD end = GetTickCount() + timeoutMs;
+		for (;;)
+		{
+			if (Take(type, out, outSize, gotSize, match))
+				return true;
+			if ((int)(end - GetTickCount()) <= 0 || !Pump(type))
+				return false;
+		}
+	}
+
+	/// @brief Todos os pacotes do tipo que já chegaram (e passam em `match`), tirados da fila.
+	std::vector<std::vector<char>> TakeAll(unsigned short type, const Match& match = nullptr)
+	{
+		std::vector<std::vector<char>> out;
+		for (auto it = pending_.begin(); it != pending_.end();)
+		{
+			const MSG_STANDARD* h = reinterpret_cast<const MSG_STANDARD*>(it->data());
+			if (h->Type == type && (!match || match(it->data())))
+			{
+				out.push_back(*it);
+				it = pending_.erase(it);
+			}
+			else
+				++it;
+		}
+		return out;
+	}
+
+	/// @brief Lê o socket por `ms` sem tirar nada da fila (para os pacotes que chegam em rajada).
+	void Collect(int ms)
+	{
+		const DWORD end = GetTickCount() + ms;
+		while ((int)(end - GetTickCount()) > 0 && Pump(0))
+			;
+	}
+
+	bool Closed() const { return closed_; }
 
 	/// @brief Descarta o que já chegou (pacotes de entrada no jogo que o teste não confere).
 	void Drain()
@@ -224,9 +274,29 @@ public:
 	CPSock sock_;
 
 private:
+	/// @brief Tira da fila o primeiro pacote do tipo (e que passe em `match`) e o copia para `out`.
+	bool Take(unsigned short type, void* out, int outSize, int* gotSize, const Match& match)
+	{
+		for (auto it = pending_.begin(); it != pending_.end(); ++it)
+		{
+			const MSG_STANDARD* h = reinterpret_cast<const MSG_STANDARD*>(it->data());
+			if (h->Type != type || (match && !match(it->data())))
+				continue;
+			std::memset(out, 0, outSize);
+			std::memcpy(out, it->data(), it->size() < (size_t)outSize ? it->size() : outSize);
+			if (gotSize)
+				*gotSize = (int)it->size();
+			pending_.erase(it);
+			return true;
+		}
+		return false;
+	}
+
 	/// @brief Lê o que houver no socket (até 200 ms) para `pending_`.
 	bool Pump(unsigned short waiting)
 	{
+		if (closed_)
+			return false;
 		int err = 0, errType = 0;
 		while (char* msg = sock_.ReadMessage(&err, &errType))
 		{
@@ -243,6 +313,7 @@ private:
 		if (err)
 		{
 			Fail("%s: leitura do socket: erro %d (%d)", name_, err, errType);
+			closed_ = true;
 			return false;
 		}
 
@@ -256,11 +327,13 @@ private:
 		if (sock_.Receive() != 1 || sock_.nRecvPosition == before)
 		{
 			Fail("%s: o servidor fechou a conexão esperando 0x%X", name_, waiting);
+			closed_ = true;
 			return false;
 		}
 		return true;
 	}
 
+	bool closed_ = false;
 	bool hasServerClock_ = false;
 	long long serverClockDelta_ = 0;
 	std::deque<std::vector<char>> pending_;
@@ -286,7 +359,7 @@ struct InGame
 /// @brief Confere o 0x114 (entrada no jogo) e guarda o personagem em `out`.
 bool CheckCharacterLogin(Session& s, const Account& a, InGame& out)
 {
-	const Expected want = ExpectedFor(a.cls);
+	const STRUCT_MOB& want = ExpectedFor(a.cls).mob;
 	static MSG_CNFCharacterLogin r;
 	int size = 0;
 	if (!s.Wait(MSG_CNFCharacterLogin_Opcode, &r, sizeof(r), &size))
@@ -295,15 +368,21 @@ bool CheckCharacterLogin(Session& s, const Account& a, InGame& out)
 	const STRUCT_MOB& mob = r.MOB;
 	EXPECT(std::strncmp(mob.MobName, a.charName, 16) == 0, "0x114 MOB.MobName \"%.16s\"", mob.MobName);
 	EXPECT(mob.Class == a.cls, "0x114 MOB.Class %d, esperado %d", mob.Class, a.cls);
-	EXPECT(mob.Coin == want.coin, "0x114 MOB.Coin %d, esperado %d", mob.Coin, want.coin);
-	EXPECT(mob.Exp == want.exp, "0x114 MOB.Exp %lld, esperado %lld", mob.Exp, want.exp);
-	EXPECT(mob.BaseScore.Str == want.str && mob.BaseScore.Int == want.intel && mob.BaseScore.Dex == want.dex
-		&& mob.BaseScore.Con == want.con, "0x114 MOB.BaseScore Str/Int/Dex/Con %d/%d/%d/%d",
-		mob.BaseScore.Str, mob.BaseScore.Int, mob.BaseScore.Dex, mob.BaseScore.Con);
-	EXPECT(mob.Equip[1].sIndex == want.equipArmor, "0x114 MOB.Equip[1] %d, esperado %d", mob.Equip[1].sIndex, want.equipArmor);
-	EXPECT(mob.Carry[61].sIndex == want.carryBag, "0x114 MOB.Carry[61] %d, esperado %d (bolsa)", mob.Carry[61].sIndex, want.carryBag);
-	EXPECT(mob.LearnedSkill[0] == want.learned, "0x114 MOB.LearnedSkill[0] 0x%X, esperado 0x%X", mob.LearnedSkill[0], want.learned);
-	EXPECT(mob.LearnedSkill[1] == 0, "0x114 MOB.LearnedSkill[1] 0x%X, esperado 0", mob.LearnedSkill[1]);
+	EXPECT(mob.Coin == want.Coin, "0x114 MOB.Coin %d, esperado %d", mob.Coin, want.Coin);
+	EXPECT(mob.Exp == want.Exp, "0x114 MOB.Exp %lld, esperado %lld", mob.Exp, want.Exp);
+	EXPECT(mob.BaseScore.Str == want.BaseScore.Str && mob.BaseScore.Int == want.BaseScore.Int
+		&& mob.BaseScore.Dex == want.BaseScore.Dex && mob.BaseScore.Con == want.BaseScore.Con,
+		"0x114 MOB.BaseScore Str/Int/Dex/Con %d/%d/%d/%d, esperado %d/%d/%d/%d",
+		mob.BaseScore.Str, mob.BaseScore.Int, mob.BaseScore.Dex, mob.BaseScore.Con,
+		want.BaseScore.Str, want.BaseScore.Int, want.BaseScore.Dex, want.BaseScore.Con);
+	for (int i = 0; i < 16; ++i)
+		EXPECT(mob.Equip[i].sIndex == want.Equip[i].sIndex, "0x114 MOB.Equip[%d] %d, esperado %d", i, mob.Equip[i].sIndex,
+			want.Equip[i].sIndex);
+	EXPECT(mob.Carry[60].sIndex == 0 && mob.Carry[61].sIndex == 0, "0x114 MOB.Carry[60..61] %d/%d, esperado sem bolsa",
+		mob.Carry[60].sIndex, mob.Carry[61].sIndex);
+	EXPECT(mob.LearnedSkill[0] == want.LearnedSkill[0] && mob.LearnedSkill[1] == want.LearnedSkill[1],
+		"0x114 MOB.LearnedSkill 0x%X/0x%X, esperado 0x%X/0x%X", mob.LearnedSkill[0], mob.LearnedSkill[1],
+		want.LearnedSkill[0], want.LearnedSkill[1]);
 	EXPECT(AllZero(mob.dummy, sizeof(mob.dummy)) && mob.CurrentKill == 0 && mob.TotalKill == 0,
 		"0x114: MOB.dummy/CurrentKill/TotalKill não vieram zerados");
 	EXPECT(r.Slot == 0, "0x114 Slot %d", r.Slot);
@@ -324,7 +403,7 @@ bool CheckCharacterLogin(Session& s, const Account& a, InGame& out)
 /// criado e apagado na vaga 1) e entrada no jogo.
 bool Login(Session& s, const Account& a, bool deleteTest, InGame& out)
 {
-	const Expected want = ExpectedFor(a.cls);
+	const STRUCT_MOB& want = ExpectedFor(a.cls).mob;
 
 	// 1. Conta. Como TMSelectServerScene: Force = 1 e a versão do cliente.
 	{
@@ -384,10 +463,13 @@ bool Login(Session& s, const Account& a, bool deleteTest, InGame& out)
 		EXPECT(size == (int)sizeof(MSG_CNFNewCharacter), "0x110 com %d bytes, esperado %d", size, (int)sizeof(MSG_CNFNewCharacter));
 		const STRUCT_SELCHAR& sel = r.SelChar;
 		EXPECT(std::strncmp(sel.MobName[0], a.charName, 16) == 0, "0x110 MobName[0] \"%.16s\"", sel.MobName[0]);
-		EXPECT(sel.Coin[0] == want.coin, "0x110 Coin[0] %d, esperado %d", sel.Coin[0], want.coin);
-		EXPECT(sel.Exp[0] == want.exp, "0x110 Exp[0] %lld, esperado %lld", sel.Exp[0], want.exp);
-		EXPECT(sel.Score[0].Str == want.str && sel.Score[0].Con == want.con, "0x110 Score[0] Str/Con %d/%d", sel.Score[0].Str, sel.Score[0].Con);
-		EXPECT(sel.Equip[0][1].sIndex == want.equipArmor, "0x110 Equip[0][1] %d", sel.Equip[0][1].sIndex);
+		EXPECT(sel.Coin[0] == want.Coin, "0x110 Coin[0] %d, esperado %d", sel.Coin[0], want.Coin);
+		EXPECT(sel.Exp[0] == want.Exp, "0x110 Exp[0] %lld, esperado %lld", sel.Exp[0], want.Exp);
+		EXPECT(sel.Score[0].Str == want.CurrentScore.Str && sel.Score[0].Con == want.CurrentScore.Con,
+			"0x110 Score[0] Str/Con %d/%d, esperado %d/%d", sel.Score[0].Str, sel.Score[0].Con, want.CurrentScore.Str,
+			want.CurrentScore.Con);
+		EXPECT(sel.Equip[0][1].sIndex == want.Equip[1].sIndex, "0x110 Equip[0][1] %d, esperado %d", sel.Equip[0][1].sIndex,
+			want.Equip[1].sIndex);
 		std::printf("3. %s, personagem \"%s\" criado na vaga 0\n", s.name_, a.charName);
 	}
 
@@ -428,7 +510,9 @@ bool Login(Session& s, const Account& a, bool deleteTest, InGame& out)
 		std::printf("5. %s, entrada no jogo:\n", s.name_);
 		if (!CheckCharacterLogin(s, a, out))
 			return false;
-		EXPECT(out.mob.Carry[0].sIndex == want.carryFirst, "0x114 MOB.Carry[0] %d, esperado %d", out.mob.Carry[0].sIndex, want.carryFirst);
+		for (int i = 0; i < 64; ++i)
+			EXPECT(out.mob.Carry[i].sIndex == want.Carry[i].sIndex, "0x114 MOB.Carry[%d] %d, esperado %d", i,
+				out.mob.Carry[i].sIndex, want.Carry[i].sIndex);
 		s.clientId = out.clientId;
 	}
 	return true;
@@ -507,13 +591,13 @@ bool Play(Session& sa, InGame& a, const Account& accA, Session& sb, InGame& b)
 		std::printf("   movimento de A para %d,%d chegou a B\n", r.TargetX, r.TargetY);
 	}
 
-	// 9. A solta a poção de Carry[0] onde está.
+	// 9. A solta a poção de Carry[1] onde está.
 	MSG_CreateItem dropped{};
 	{
 		MSG_DropItem m{};
 		m.Header.Type = MSG_DropItem_Opcode;
 		m.SourType = kPlaceCarry;
-		m.SourPos = 0;
+		m.SourPos = kPotionPos;
 		m.GridX = (unsigned short)a.posX;
 		m.GridY = (unsigned short)a.posY;
 		sa.Send(&m, sizeof(m));
@@ -522,7 +606,7 @@ bool Play(Session& sa, InGame& a, const Account& accA, Session& sb, InGame& b)
 		if (!sa.Wait(kTypeCNFDropItem, &r, sizeof(r), &size))
 			return false;
 		EXPECT(size == (int)sizeof(MSG_CNFDropItem), "0x175 com %d bytes, o cliente espera %d", size, (int)sizeof(MSG_CNFDropItem));
-		EXPECT(r.SourType == kPlaceCarry && r.SourPos == 0, "0x175 SourType/SourPos %d/%d", r.SourType, r.SourPos);
+		EXPECT(r.SourType == kPlaceCarry && r.SourPos == kPotionPos, "0x175 SourType/SourPos %d/%d", r.SourType, r.SourPos);
 		if (!sa.Wait(kTypeCreateItem, &dropped, sizeof(dropped), &size))
 			return false;
 		EXPECT(size == (int)sizeof(MSG_CreateItem), "0x26E com %d bytes, o cliente espera %d", size, (int)sizeof(MSG_CreateItem));
@@ -568,9 +652,9 @@ bool Play(Session& sa, InGame& a, const Account& accA, Session& sb, InGame& b)
 	}
 
 	// 11. Troca de posição. No 0x376, Sour* é onde o item é solto e Dest* de onde ele sai. Carry[35]
-	// depende da bolsa de Carry[60], que A não tem: o TMSrv recusa soltar lá e também tirar de lá
-	// (a troca levaria o item de destino para a origem). Carry[50] depende da bolsa de Carry[61],
-	// que A tem: o TMSrv ecoa o pedido.
+	// depende da bolsa de Carry[60] e Carry[50] da de Carry[61], que A não tem: o TMSrv recusa soltar
+	// lá e também tirar de lá (a troca levaria o item de destino para a origem). Carry[7] está na
+	// grade básica: o TMSrv ecoa o pedido.
 	{
 		auto swap = [&](int to, int from) {
 			MSG_SwapItem m{};
@@ -584,20 +668,21 @@ bool Play(Session& sa, InGame& a, const Account& accA, Session& sb, InGame& b)
 		swap(35, 5);
 		swap(6, 35);
 		swap(50, 5);
+		swap(7, 5);
 		static MSG_SwapItem r;
 		if (!sa.Wait(MSG_SwapItem_Opcode, &r, sizeof(r)))
 			return false;
-		EXPECT(r.SourPos == 50 && r.DestPos == 5, "0x376 de Carry[%d] para Carry[%d]: uma troca com Carry[35], sem bolsa, passou",
+		EXPECT(r.SourPos == 7 && r.DestPos == 5, "0x376 de Carry[%d] para Carry[%d]: uma troca com Carry[35] ou [50], sem bolsa, passou",
 			r.DestPos, r.SourPos);
-		std::printf("11. trocas com Carry[35] recusadas (sem bolsa em Carry[60]); Carry[5] -> Carry[50] aceita\n");
+		std::printf("11. trocas com Carry[35] e Carry[50] recusadas (sem bolsa); Carry[5] -> Carry[7] aceita\n");
 	}
 
-	// 12. A usa a poção de Carry[50].
+	// 12. A usa a poção de Carry[7].
 	{
 		MSG_UseItem m{};
 		m.Header.Type = MSG_UseItem_Opcode;
 		m.SourType = kPlaceCarry;
-		m.SourPos = 50;
+		m.SourPos = 7;
 		m.GridX = (unsigned short)a.posX;
 		m.GridY = (unsigned short)a.posY;
 		sa.Send(&m, sizeof(m));
@@ -638,9 +723,21 @@ bool Play(Session& sa, InGame& a, const Account& accA, Session& sb, InGame& b)
 		a.posX = again.posX;
 		a.posY = again.posY;
 		EXPECT(again.clientId == id, "0x114 ClientID %d na volta, era %d", again.clientId, id);
-		for (int pos : { 0, 5, 35, 50 })
-			EXPECT(again.mob.Carry[pos].sIndex == 0, "0x114 na volta: Carry[%d] com %d (a poção foi gasta)", pos, again.mob.Carry[pos].sIndex);
-		std::printf("   inventário gravado: poção gasta, bolsa em Carry[61]\n");
+		for (int pos : { kPotionPos, 5, 35, 50 })
+			EXPECT(again.mob.Carry[pos].sIndex == 0, "0x114 na volta: Carry[%d] com %d, esperado vazio", pos, again.mob.Carry[pos].sIndex);
+		// A pilha do BaseMob com uma poção a menos, ou nada se era uma só.
+		STRUCT_ITEM stack = ExpectedFor(accA.cls).mob.Carry[kPotionPos];
+		const int left = BASE_GetItemAmount(&stack) - 1;
+		STRUCT_ITEM got = again.mob.Carry[7];
+		if (left > 0)
+			EXPECT(got.sIndex == kPotion && BASE_GetItemAmount(&got) == left, "0x114 na volta: Carry[7] %d com %d, esperado a poção %d com %d",
+				got.sIndex, BASE_GetItemAmount(&got), kPotion, left);
+		else
+			EXPECT(got.sIndex == 0, "0x114 na volta: Carry[7] com %d, esperado vazio (a única poção foi gasta)", got.sIndex);
+		EXPECT(again.mob.Carry[kWeaponPos].sIndex == a.mob.Carry[kWeaponPos].sIndex, "0x114 na volta: Carry[%d] com %d, era %d",
+			kWeaponPos, again.mob.Carry[kWeaponPos].sIndex, a.mob.Carry[kWeaponPos].sIndex);
+		a.mob = again.mob;
+		std::printf("   inventário gravado: %d poção(ões) em Carry[7], arma em Carry[%d]\n", left, kWeaponPos);
 	}
 
 	// 14. /day (literal curta em SendClientMessage) e spawn/combate/abate de NPC do NPCGener.txt.
@@ -658,76 +755,112 @@ bool Play(Session& sa, InGame& a, const Account& accA, Session& sb, InGame& b)
 			return false;
 		std::printf("14. /day respondido pelo servidor\n");
 
-		static MSG_CreateMob alvo;
-		int alvoSize = 0;
-		auto isAlvo = [](const char* p) {
+		// O Porco mais perto entre os que A vê (o 0x364 da volta ao jogo, no passo 13).
+		sa.Collect(1000);
+		auto isTarget = [](const char* p) {
 			const auto* cm = reinterpret_cast<const MSG_CreateMob*>(p);
-			return cm->MobID >= 1000 && std::strncmp(cm->MobName, "AlvoTeste", 16) == 0;
+			return cm->MobID >= 1000 && std::strncmp(cm->MobName, kTarget, 16) == 0;
 		};
-		if (!sa.Wait(MSG_CreateMob_Opcode, &alvo, sizeof(alvo), &alvoSize, isAlvo))
-			return false;
-
-		const int goalX = alvo.PosX + (a.posX >= alvo.PosX ? 1 : -1);
-		const int goalY = alvo.PosY;
-		while (a.posX != goalX || a.posY != goalY)
+		static MSG_CreateMob alvo;
+		int best = -1;
+		for (const auto& pkt : sa.TakeAll(MSG_CreateMob_Opcode, isTarget))
 		{
-			int dx = goalX - a.posX;
-			int dy = goalY - a.posY;
-			if (dx > 4) dx = 4;
-			if (dx < -4) dx = -4;
-			if (dy > 4) dy = 4;
-			if (dy < -4) dy = -4;
-
-			MSG_Action act{};
-			act.Header.Type = MSG_Action_Opcode;
-			act.PosX = static_cast<short>(a.posX);
-			act.PosY = static_cast<short>(a.posY);
-			act.TargetX = static_cast<unsigned short>(a.posX + dx);
-			act.TargetY = static_cast<unsigned short>(a.posY + dy);
-			act.Speed = a.mob.CurrentScore.AttackRun & 0xF;
-			Sleep(1000);
-			sa.Send(&act, sizeof(act));
-			a.posX += dx;
-			a.posY += dy;
+			const auto* cm = reinterpret_cast<const MSG_CreateMob*>(pkt.data());
+			const int d = std::abs(cm->PosX - a.posX) + std::abs(cm->PosY - a.posY);
+			if (best < 0 || d < best)
+			{
+				best = d;
+				std::memcpy(&alvo, pkt.data(), pkt.size() < sizeof(alvo) ? pkt.size() : sizeof(alvo));
+			}
 		}
+		if (best < 0 && !sa.Wait(MSG_CreateMob_Opcode, &alvo, sizeof(alvo), nullptr, isTarget))
+			return false;
+		std::printf("   alvo: %s (MobID %u) em %d,%d, A em %d,%d\n", kTarget, alvo.MobID, alvo.PosX, alvo.PosY, a.posX, a.posY);
 
-		bool damaged = false;
-		for (int hit = 0; hit < 10 && !damaged; ++hit)
+		// O Porco anda (rota 2) e revida: a posição dele vem dos 0x36C com o MobID dele, e a de A, do
+		// 0x36C que o TMSrv devolve quando corrige o destino.
+		int tx = alvo.PosX, ty = alvo.PosY;
+		const auto targetMoves = FromId(alvo.MobID);
+		const auto selfMoves = FromId(a.clientId);
+		auto refresh = [&]() {
+			for (const auto& pkt : sa.TakeAll(MSG_Action_Opcode, targetMoves))
+			{
+				const auto* mv = reinterpret_cast<const MSG_Action*>(pkt.data());
+				tx = mv->TargetX;
+				ty = mv->TargetY;
+			}
+			for (const auto& pkt : sa.TakeAll(MSG_Action_Opcode, selfMoves))
+			{
+				const auto* mv = reinterpret_cast<const MSG_Action*>(pkt.data());
+				a.posX = mv->TargetX;
+				a.posY = mv->TargetY;
+			}
+		};
+		auto isAlvoKill = [](const char* p) {
+			return reinterpret_cast<const MSG_CNFMobKill*>(p)->KilledMob == alvo.MobID;
+		};
+		auto byAttacker = [&a](const char* p) {
+			const auto* rsp = reinterpret_cast<const MSG_AttackOne*>(p);
+			return rsp->AttackerID == a.clientId && rsp->Dam[0].TargetID == alvo.MobID;
+		};
+
+		const long long expBefore = a.mob.Exp;
+		MSG_CNFMobKill mk{};
+		bool damaged = false, killed = false;
+		int attacks = 0;
+		for (int round = 0; round < 90 && !killed && !sa.Closed(); ++round)
 		{
+			refresh();
+			if (std::abs(tx - a.posX) > 1 || std::abs(ty - a.posY) > 1)
+			{
+				// Até 4 casas por movimento, para a casa ao lado do alvo.
+				const int goalX = tx + (a.posX >= tx ? 1 : -1);
+				int dx = goalX - a.posX, dy = ty - a.posY;
+				dx = dx > 4 ? 4 : dx < -4 ? -4 : dx;
+				dy = dy > 4 ? 4 : dy < -4 ? -4 : dy;
+				MSG_Action act{};
+				act.Header.Type = MSG_Action_Opcode;
+				act.PosX = static_cast<short>(a.posX);
+				act.PosY = static_cast<short>(a.posY);
+				act.TargetX = static_cast<unsigned short>(a.posX + dx);
+				act.TargetY = static_cast<unsigned short>(a.posY + dy);
+				act.Speed = a.mob.CurrentScore.AttackRun & 0xF;
+				Sleep(1000);  // o TMSrv recusa um movimento a menos de 900 ms do anterior
+				sa.Send(&act, sizeof(act));
+				a.posX += dx;
+				a.posY += dy;
+				continue;
+			}
 			Sleep(1050);
 			MSG_AttackOne atk{};
 			atk.Header.Type = MSG_Attack_One_Opcode;
 			atk.PosX = static_cast<unsigned short>(a.posX);
 			atk.PosY = static_cast<unsigned short>(a.posY);
-			atk.TargetX = static_cast<unsigned short>(alvo.PosX);
-			atk.TargetY = static_cast<unsigned short>(alvo.PosY);
+			atk.TargetX = static_cast<unsigned short>(tx);
+			atk.TargetY = static_cast<unsigned short>(ty);
 			atk.AttackerID = static_cast<unsigned short>(a.clientId);
 			atk.Motion = 4;
 			atk.SkillIndex = -1;
 			atk.Dam[0].TargetID = alvo.MobID;
 			atk.Dam[0].Damage = -2;
 			sa.Send(&atk, sizeof(atk));
-
+			++attacks;
 			static MSG_AttackOne atkEco;
-			auto byAttacker = [&a](const char* p) {
-				const auto* rsp = reinterpret_cast<const MSG_AttackOne*>(p);
-				return rsp->AttackerID == a.clientId && rsp->Dam[0].TargetID == alvo.MobID;
-			};
-			if (!sa.Wait(MSG_Attack_One_Opcode, &atkEco, sizeof(atkEco), nullptr, byAttacker))
-				return false;
-			if (atkEco.Dam[0].Damage > 0)
+			if (sa.Poll(MSG_Attack_One_Opcode, &atkEco, sizeof(atkEco), 1500, byAttacker) && atkEco.Dam[0].Damage > 0)
 				damaged = true;
+			killed = sa.Poll(MSG_CNFMobKill_Opcode, &mk, sizeof(mk), 200, isAlvoKill);
 		}
-		EXPECT(damaged, "0x39D contra AlvoTeste não causou dano");
-
-		MSG_CNFMobKill mk{};
-		auto isAlvoKill = [](const char* p) {
-			return reinterpret_cast<const MSG_CNFMobKill*>(p)->KilledMob == alvo.MobID;
-		};
-		if (!sa.Wait(MSG_CNFMobKill_Opcode, &mk, sizeof(mk), nullptr, isAlvoKill))
+		if (!killed)
+			killed = sa.Poll(MSG_CNFMobKill_Opcode, &mk, sizeof(mk), 2000, isAlvoKill);
+		EXPECT(damaged, "0x39D contra o %s não causou dano em %d ataque(s)", kTarget, attacks);
+		EXPECT(killed, "o %s não foi abatido em %d ataque(s) (alvo em %d,%d, A em %d,%d)", kTarget, attacks, tx, ty, a.posX, a.posY);
+		if (!killed)
 			return false;
 		EXPECT(mk.Killer == a.clientId, "0x338 Killer %u, esperado %d", mk.Killer, a.clientId);
-		std::printf("   AlvoTeste (MobID %u) abatido (Killer=%u)\n", alvo.MobID, mk.Killer);
+		EXPECT(mk.Exp > expBefore, "0x338 Exp %lld, antes do abate %lld: o abate não deu EXP", mk.Exp, expBefore);
+		a.mob.Exp = mk.Exp;
+		std::printf("   %s (MobID %u) abatido em %d ataque(s) (Killer=%u), EXP %lld -> %lld\n", kTarget, alvo.MobID,
+			attacks, mk.Killer, expBefore, mk.Exp);
 	}
 	return true;
 }
@@ -791,17 +924,17 @@ bool Trades(Session& sa, InGame& a, Session& sb, InGame& b, bool dupe)
 	sa.Drain();
 	sb.Drain();
 	{
-		const STRUCT_ITEM swordA = a.mob.Carry[1];
-		const STRUCT_ITEM swordB = b.mob.Carry[1];
-		EXPECT(swordA.sIndex == kSword && swordB.sIndex == kSword, "Carry[1] de A/B com %d/%d, esperado a espada %d",
-			swordA.sIndex, swordB.sIndex, kSword);
+		const STRUCT_ITEM weaponA = a.mob.Carry[kWeaponPos];
+		const STRUCT_ITEM weaponB = b.mob.Carry[kWeaponPos];
+		EXPECT(weaponA.sIndex && weaponB.sIndex && weaponA.sIndex != weaponB.sIndex,
+			"Carry[%d] de A/B com %d/%d, esperado duas armas diferentes", kWeaponPos, weaponA.sIndex, weaponB.sIndex);
 		STRUCT_ITEM ca[64], cb[64];
-		if (!Trade(sa, a, 1, sb, b, 1, ca, cb))
+		if (!Trade(sa, a, kWeaponPos, sb, b, kWeaponPos, ca, cb))
 			return false;
-		EXPECT(FindCarry(ca, swordB) >= 0 && FindCarry(ca, swordA) < 0, "0x185 de A: sem a espada de B ou ainda com a sua");
-		EXPECT(FindCarry(cb, swordA) >= 0 && FindCarry(cb, swordB) < 0, "0x185 de B: sem a espada de A ou ainda com a sua");
-		std::printf("15. troca de mão dupla: a espada de A (Carry[1]) foi para Carry[%d] de B, a de B para Carry[%d] de A\n",
-			FindCarry(cb, swordA), FindCarry(ca, swordB));
+		EXPECT(FindCarry(ca, weaponB) >= 0 && FindCarry(ca, weaponA) < 0, "0x185 de A: sem a arma de B ou ainda com a sua");
+		EXPECT(FindCarry(cb, weaponA) >= 0 && FindCarry(cb, weaponB) < 0, "0x185 de B: sem a arma de A ou ainda com a sua");
+		std::printf("15. troca de mão dupla: a arma de A (%d) foi para Carry[%d] de B, a de B (%d) para Carry[%d] de A\n",
+			weaponA.sIndex, FindCarry(cb, weaponA), weaponB.sIndex, FindCarry(ca, weaponB));
 	}
 	if (dupe)
 	{
@@ -818,14 +951,17 @@ bool Trades(Session& sa, InGame& a, Session& sb, InGame& b, bool dupe)
 			Fail("A: /w2dupe sem resposta (TMSrv sem DERUST_TEST_HOOKS?)");
 			return false;
 		}
-		const STRUCT_ITEM armorA = a.mob.Carry[2];
-		EXPECT(armorA.sIndex == kArmor, "Carry[2] de A com %d, esperado a armadura %d", armorA.sIndex, kArmor);
+		// A pilha de poções que A usou no passo 12: nunca saiu de A, então a troca do passo 15
+		// continua conferida à parte no w2db.
+		const STRUCT_ITEM potion = a.mob.Carry[7];
+		EXPECT(potion.sIndex == kPotion, "Carry[7] de A com %d, esperado a pilha de poções %d", potion.sIndex, kPotion);
 		STRUCT_ITEM ca[64], cb[64];
-		if (!Trade(sa, a, 2, sb, b, -1, ca, cb))
+		if (!Trade(sa, a, 7, sb, b, -1, ca, cb))
 			return false;
-		EXPECT(FindCarry(cb, armorA) >= 0, "0x185 de B: sem a armadura de A");
-		EXPECT(FindCarry(ca, armorA) >= 0, "0x185 de A: o gancho /w2dupe não deixou a cópia da armadura");
-		std::printf("16. duplicação forçada: A deu a armadura a B e ficou com uma cópia em Carry[%d]\n", FindCarry(ca, armorA));
+		EXPECT(FindCarry(cb, potion) >= 0, "0x185 de B: sem a pilha de poções de A");
+		EXPECT(FindCarry(ca, potion) >= 0, "0x185 de A: o gancho /w2dupe não deixou a cópia da pilha");
+		std::printf("16. duplicação forçada: A deu a pilha de poções a B e ficou com uma cópia em Carry[%d]\n",
+			FindCarry(ca, potion));
 	}
 	return true;
 }

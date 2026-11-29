@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Roda os alvos de fuzzing do servidor (tests/fuzz) com libFuzzer.
 
-O fuzz_client_message carrega o TMSrv inteiro a partir da árvore sintética do
-tools/server_boot_smoke.py (só dados, nenhum arquivo de fora do repositório). Como o TMSrv, ele
+O fuzz_client_message carrega o TMSrv inteiro a partir da árvore real que o
+tools/server_boot_smoke.py monta de data/ (W2PP + WYD Global, a mesma do VPS). Como o TMSrv, ele
 muda para o diretório do próprio executável ao iniciar, então o binário é copiado para TMSRV/Run
 da árvore. O fuzz_sock_read não lê arquivos.
 
@@ -29,7 +29,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
-import server_boot_smoke  # noqa: E402  (build_tree: a árvore sintética)
+import server_boot_smoke  # noqa: E402  (build_tree: a árvore real, de data/)
 
 TARGETS = {"client": "fuzz_client_message", "sock": "fuzz_sock_read"}
 REGRESS = ROOT / "tests" / "fuzz" / "regress"
