@@ -125,6 +125,21 @@ int BASE_ReadItemList()
 
     int Handle = _open(".\\ExtraItem.bin", _O_RDONLY | _O_BINARY, 0);
 
+    // Um ExtraItem.bin de outro layout (o extraitem.bin do WYD Global tem registros de 2 + 172
+    // bytes) seria lido desalinhado e sobrescreveria itens ao acaso, inclusive os rostos (o
+    // personagem perde o EF_CLASS). Fora do tamanho de registro do 7662, o arquivo é ignorado.
+    if (Handle != -1)
+    {
+        long nFileSize = _filelength(Handle);
+        if (nFileSize < 0 || nFileSize % (long)(sizeof(STRUCT_ITEMLIST) + 2) != 0)
+        {
+            LOG_WRITELOG("ExtraItem.bin: %ld bytes nao e multiplo de %d; arquivo ignorado\n",
+                nFileSize, (int)(sizeof(STRUCT_ITEMLIST) + 2));
+            _close(Handle);
+            Handle = -1;
+        }
+    }
+
     if (Handle != -1)
     {
         char buff[256]{};

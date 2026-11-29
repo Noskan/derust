@@ -133,9 +133,21 @@ o primeiro número.
   `tools/global_server_data.py` e o cliente com a camada, o personagem entra no Campo de Treino
   com o rosto do `BaseMob` real, entre NPCs e monstros. O chão sai sem as placas brancas (layout
   de tile do Global), a HUD sai sem o "Battlefield" e sem a barra "Classe", e o personagem anda.
-  O "Invalide Item Class 0" aparece só 3 vezes, ao entrar no campo. O loop básico (spawn,
-  combate, abate, EXP e gravação do personagem) passou com o DBSrv e o TMSrv compilados com ASan
-  e UBSan; os defeitos que eles acharam estão em docs/BUGS_LATENTES.md.
+  O "Invalide Item Class 0" aparece só 3 vezes, ao entrar no campo (a causa real está na nota
+  abaixo). O loop básico (spawn, combate, abate, EXP e gravação do personagem) passou com o DBSrv
+  e o TMSrv compilados com ASan e UBSan; os defeitos que eles acharam estão em
+  docs/BUGS_LATENTES.md.
+- **Personagens sem rosto e com corpo de TK (2026-11-28):** o `package` copiava o `extraitem.bin`
+  do Global para a pasta dos jogadores. O `BASE_ReadItemList` aplica o `ExtraItem.bin` em registros
+  de 2 + 140 bytes, e o do Global tem 2 + 172 (2087 registros, 363138 bytes): lido desalinhado, ele
+  sobrescrevia 476 itens do `ItemList.bin`, inclusive os rostos 1, 11, 21 e 31. Sem o `EF_CLASS` do
+  rosto, a classe saía 0 ("Invalide Item Class 0"), o `BASE_DefineSkinMeshType` caía no esqueleto 0
+  (o do TK) e o rosto vinha de uma malha qualquer: as quatro classes apareciam com o mesmo corpo.
+  O servidor estava certo (a Huntress é criada com o rosto 31 e a classe 3). O `extraitem.bin` já
+  entra no `ItemList.bin` da camada (`convert_tables`), então o `package` agora o deixa de fora, e o
+  cliente ignora, com uma linha no `WYD.log`, um `ExtraItem.bin` cujo tamanho não é múltiplo do
+  registro do 7662. Medido no cliente com a pasta do pacote: sem o arquivo, cada classe sai com o
+  próprio corpo, rosto e armadura, e o log fica sem "Invalide Item Class".
 
 ## Reflexão sobre o modelo híbrido
 

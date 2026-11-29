@@ -14,7 +14,8 @@ instalação original não é alterada.
                                e 248 x 96), com XOR 0x5A e o rodapé que o cliente em Release aceita.
                                O extraitem.bin do Global é aplicado antes, como o cliente do Global
                                faz; nenhum ExtraItem.bin é gravado (o do Global tem registros de 174
-                               bytes). Leitores e conversão: tools/w2_bin_csv.py.
+                               bytes) e o package deixa o do Global fora da pasta dos jogadores.
+                               Leitores e conversão: tools/w2_bin_csv.py.
   Env/AttributeMap.dat         o do Global (1 MB) com a soma BASE_GetSum no fim, que o cliente confere.
   UI/strdef.bin                o Lang/PT/strdef.bin (texto puro) com XOR 0x5A e soma BASE_GetSum dos
                                bytes cifrados (BASE_ReadMessageBin). O UI/strdef.bin do Global é coreano.
@@ -334,6 +335,10 @@ PACKAGE_EXCLUDE = {n.lower() for n in (
     "jlock101.sys", "jlock101.VXD", "jlock102.sys", "jlock102.VXD", "version.dll", "JPGLib.dll",
     "d3dx9_42.dll", "Newtonsoft.Json.dll", "Newtonsoft.Json.xml", "System.IO.Compression.dll",
     "System.IO.Compression.ZipFile.dll",
+    # Já aplicado no ItemList.bin da camada (convert_tables). Os registros do Global têm 174 bytes; o
+    # BASE_ReadItemList do cliente lê 142 e, desalinhado, sobrescreve 476 itens, inclusive os rostos
+    # 1, 11, 21 e 31: o personagem perde o EF_CLASS, cai no esqueleto do TK e fica sem rosto.
+    "extraitem.bin",
 )}
 
 README = """DERUST - teste fechado
@@ -516,8 +521,8 @@ def selftest():
         check(not (built / "UI/atualiza\u00e7\u00f5es.txt").exists(), "build ignora .txt com nome fora do ASCII")
 
         g, layer, out = Path(tmp) / "Global", Path(tmp) / "camada", Path(tmp) / "pacote"
-        for rel in ("ItemList.bin", "serverlist.bin", "WYD.exe", "version.dll", "Adobe AIR/a.dll",
-                    "mesh/x.msh", "Lang/PT/atualiza\u00e7\u00f5es.txt"):
+        for rel in ("ItemList.bin", "extraitem.bin", "serverlist.bin", "WYD.exe", "version.dll",
+                    "Adobe AIR/a.dll", "mesh/x.msh", "Lang/PT/atualiza\u00e7\u00f5es.txt"):
             (g / rel).parent.mkdir(parents=True, exist_ok=True)
             (g / rel).write_bytes(b"global")
         for rel in ("serverlist.bin", "UI/strdef.bin", "TMProject.exe"):
