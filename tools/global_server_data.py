@@ -9,6 +9,9 @@ Não lê nem copia contas (account/), personagens (char/), listas administrativa
 Mac.txt), logs de terceiros nem binários (.exe/.dll) da origem; apenas os arquivos estáticos de
 dados do jogo indicados explicitamente.
 
+No fim, o tools/data_lint.py confere a árvore (itens, nomes do NPCGener.txt, Language.txt): uma
+falha fora de tools/data_lint_known.txt recusa o build.
+
 Uso:
   python3 tools/global_server_data.py build <servidor_w2pp> <wyd_global> <destino>
                                             --ip <ip> [--extra-ip <ip> ...]
@@ -27,6 +30,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import data_lint                 # noqa: E402
 import global_client_data as GC  # noqa: E402
 import linux_deploy as LD        # noqa: E402
 import w2_bin_csv as W           # noqa: E402
@@ -534,6 +538,13 @@ def build(w2pp_dir, global_dir, dest_dir, ips, bin_dir=None, no_binaries=False, 
         details = ", ".join(f"{rel} (existe {f.relative_to(dst).as_posix()})" for rel, f in wrong)
         raise ValueError(f"arquivos com caixa divergente na saída: {details}")
 
+    # A coerência dos dados (tools/data_lint.py) antes de a árvore ir para o deploy: uma falha fora
+    # de tools/data_lint_known.txt recusa a árvore.
+    lint_found, lint_new, _ = data_lint.lint(dst)
+    if lint_new:
+        details = "; ".join(f"{c} {k}: {m}" for c, k, m in lint_new[:10])
+        raise ValueError(f"tools/data_lint.py: {len(lint_new)} falha(s) nova(s) nos dados: {details}")
+
     print(
         f"Árvore montada em {dst}: 4 BaseMob, {summon_count} BaseSummon, {len(npc_names)} npc "
         f"(1296B: {len(npc_1296)}), {len(valid_items)} itens no ItemList"
@@ -551,6 +562,7 @@ def build(w2pp_dir, global_dir, dest_dir, ips, bin_dir=None, no_binaries=False, 
         + (f", DropItem desabilitado em gameconfig.txt ({fixed_drop_cfg} ocorrência)" if fixed_drop_cfg else "")
     )
     print("Unidades systemd:", ", ".join(u.name for u in units))
+    print(f"data_lint: {len(lint_found)} falha(s), todas conhecidas (tools/data_lint_known.txt)")
     return 0
 
 

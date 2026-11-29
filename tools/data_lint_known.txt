@@ -1,0 +1,4 @@
+# Falhas conhecidas do tools/data_lint.py nos dados de data/, uma por linha:
+#   <check> <chave>  # motivo e onde está a correção pendente
+# Exemplo: item-missing npc/Porco:6499  # item fora do Global 750; corrigir em NPC_STATS_FIX
+# O lint avisa das que não acontecem mais, para tirá-las daqui.
