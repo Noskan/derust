@@ -203,17 +203,17 @@ void SGridControl::FrameMove2(stGeomList* pDrawList, TMVector2 ivParentPos, int 
 		return;
 	}
 	if (m_eItemType != TMEITEMTYPE::ITEMTYPE_NONE
-		&& m_eGridType == TMEGRIDTYPE::GRID_TRADENONE
-		&& m_eGridType == TMEGRIDTYPE::GRID_TRADEOP
-		&& m_eGridType == TMEGRIDTYPE::GRID_TRADEMY
-		&& m_eGridType == TMEGRIDTYPE::GRID_TRADEMY2
-		&& m_eGridType == TMEGRIDTYPE::GRID_ITEMMIX
-		&& m_eGridType == TMEGRIDTYPE::GRID_ITEMMIX4
-		&& m_eGridType == TMEGRIDTYPE::GRID_ITEMMIXRESULT
-		&& m_eGridType == TMEGRIDTYPE::GRID_ITEMMIXNEED
-		&& m_eGridType == TMEGRIDTYPE::GRID_MISSION_RESULT
-		&& m_eGridType == TMEGRIDTYPE::GRID_MISSION_NEED
-		&& m_eGridType == TMEGRIDTYPE::GRID_MISSION_NEEDLIST)
+		|| m_eGridType == TMEGRIDTYPE::GRID_TRADENONE
+		|| m_eGridType == TMEGRIDTYPE::GRID_TRADEOP
+		|| m_eGridType == TMEGRIDTYPE::GRID_TRADEMY
+		|| m_eGridType == TMEGRIDTYPE::GRID_TRADEMY2
+		|| m_eGridType == TMEGRIDTYPE::GRID_ITEMMIX
+		|| m_eGridType == TMEGRIDTYPE::GRID_ITEMMIX4
+		|| m_eGridType == TMEGRIDTYPE::GRID_ITEMMIXRESULT
+		|| m_eGridType == TMEGRIDTYPE::GRID_ITEMMIXNEED
+		|| m_eGridType == TMEGRIDTYPE::GRID_MISSION_RESULT
+		|| m_eGridType == TMEGRIDTYPE::GRID_MISSION_NEED
+		|| m_eGridType == TMEGRIDTYPE::GRID_MISSION_NEEDLIST)
 	{
 		if (!m_pItemList[0])
 			return;
@@ -810,8 +810,10 @@ SGridControlItem::SGridControlItem(SGridControl* pParent, STRUCT_ITEM* pItem, fl
 			m_GCObj.nTextureIndex = g_pItemList[m_pItem->sIndex].nIndexTexture;
 			m_nWidth = (float)m_nCellWidth * (23.0f * RenderDevice::m_fWidthRatio);
 			m_nHeight = (float)m_nCellHeight * (23.0f * RenderDevice::m_fHeightRatio);
-			m_GCObj.m_fWidth = (float)m_nCellWidth * (23.0f * RenderDevice::m_fWidthRatio);
-			m_GCObj.m_fHeight = (float)m_nCellHeight * (23.0f * RenderDevice::m_fHeightRatio);
+			m_GCObj.nWidth = m_nWidth;
+			m_GCObj.nHeight = m_nHeight;
+			m_GCObj.m_fWidth = m_nWidth;
+			m_GCObj.m_fHeight = m_nHeight;
 			return;
 		}
 
@@ -830,8 +832,10 @@ SGridControlItem::SGridControlItem(SGridControl* pParent, STRUCT_ITEM* pItem, fl
 
 		m_nWidth = 35.0f * RenderDevice::m_fWidthRatio;
 		m_nHeight = 35.0f * RenderDevice::m_fHeightRatio;
-		m_GCObj.m_fWidth = 35.0f * RenderDevice::m_fWidthRatio;
-		m_GCObj.m_fHeight = 35.0f * RenderDevice::m_fHeightRatio;
+		m_GCObj.nWidth = m_nWidth;
+		m_GCObj.nHeight = m_nHeight;
+		m_GCObj.m_fWidth = m_nWidth;
+		m_GCObj.m_fHeight = m_nHeight;
 		int nAmount = BASE_GetItemAmount(pItem);
 		if (pItem->sIndex >= 2330 && pItem->sIndex < 2390)
 			nAmount = 0;

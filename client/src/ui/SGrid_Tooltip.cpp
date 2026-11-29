@@ -571,20 +571,6 @@ int SGridControl::MouseOver(int nCellX, int nCellY, int bPtInRect)
 	if (pItem->m_pItem->sIndex >= 10000)
 		return 0;
 
-	if (g_pItemHelp[pItem->m_pItem->sIndex].Color[0])
-	{
-		int nId = 2;
-		for (int m = 0; m < 9; ++m)
-		{
-			if (strcmp(g_pItemHelp[pItem->m_pItem->sIndex].Help[m], ""))
-			{
-				pFScene->m_pParamText[nId]->SetTextColor(g_pItemHelp[pItem->m_pItem->sIndex].Color[m]);
-				pFScene->m_pParamText[nId]->SetText(g_pItemHelp[pItem->m_pItem->sIndex].Help[m], 0);
-			}
-			++nId;
-		}
-	}
-
 	char szDesc[128]{};
 	if (IsSkill(pItem->m_pItem->sIndex) == 1)
 	{
@@ -1531,6 +1517,25 @@ int SGridControl::MouseOver(int nCellX, int nCellY, int bPtInRect)
 		pFScene->m_pParamText[nLineId]->SetText(szDesc, 0);
 		pFScene->m_pParamText[nLineId]->SetTextColor(0xFF88AAFF);
 		++nLineId;
+	}
+
+	if (pItem->m_pItem->sIndex >= 0 && pItem->m_pItem->sIndex < MAX_ITEMLIST &&
+		g_pItemHelp[pItem->m_pItem->sIndex].Color[0])
+	{
+		int nHelpLineId = (nLineId > 2) ? nLineId : 2;
+		for (int nHelpIdx = 0; nHelpIdx < 9 && nHelpLineId < 13; ++nHelpIdx)
+		{
+			if (strcmp(g_pItemHelp[pItem->m_pItem->sIndex].Help[nHelpIdx], ""))
+			{
+				pFScene->m_pParamText[nHelpLineId]->SetTextColor(g_pItemHelp[pItem->m_pItem->sIndex].Color[nHelpIdx]);
+				pFScene->m_pParamText[nHelpLineId]->SetText(g_pItemHelp[pItem->m_pItem->sIndex].Help[nHelpIdx], 0);
+				++nHelpLineId;
+			}
+			else if (nLineId <= 2)
+			{
+				++nHelpLineId;
+			}
+		}
 	}
 
 	if (!pParamText)

@@ -119,8 +119,8 @@ struct STRUCT_REFER
 
 struct STRUCT_MIXHELP
 {
-	short Color[9];
-	short Icon;
+	unsigned int Color[9];
+	int Icon;
 	char Help[9][128];
 	char Name[128];
 };
@@ -305,7 +305,7 @@ struct STRUCT_RANDOMQUIZ
 
 struct STRUCT_ITEMHELP
 {
-	int Color[9];
+	unsigned int Color[9];
 	char Help[9][128];
 };
 
@@ -2671,6 +2671,10 @@ void ReadItemName();
 void ReadUIString();
 char ReadNameFiltraDataBase();
 char ReadChatFiltraDataBase();
+bool ParseItemHelpLine(const char* szLine, unsigned int* pOutColor, char* szOutHelp, size_t nHelpCap);
+int ReadItemHelpStream(FILE* fp, STRUCT_ITEMHELP* pOutTable, int nMaxIndex);
+int ReadMixHelpStream(FILE* fp, STRUCT_MIXHELP* pOutTable, int nMaxIndex);
+bool GetItemIconSheetCoord(int nIconIndex, int nSheetWidth, int* pOutSheet, int* pOutStartX, int* pOutStartY, int* pOutSize);
 
 /* String Related functions */
 int IsClearString(char* str, int target);

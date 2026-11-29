@@ -557,6 +557,111 @@ int CheckUserCountPage()
 	return failures;
 }
 
+/// @brief Leitores de itemhelp.dat / Mixhelp.dat (8 dígitos AARRGGBB, bounds) e coordenadas de itemicon%02d.wyt.
+int CheckItemHelpAndIcon()
+{
+	int failures = 0;
+	auto check = [&](bool ok, const char* what) {
+		if (!ok)
+		{
+			std::printf("FALHA itemhelp/icone: %s\n", what);
+			++failures;
+		}
+	};
+
+	unsigned int col = 0;
+	char helpText[128]{};
+	check(ParseItemHelpLine("FFFFFFFF Cura 50 de HP\r\n", &col, helpText, sizeof(helpText)) &&
+		col == 0xFFFFFFFFu && std::strcmp(helpText, "Cura 50 de HP") == 0, "linha 8-hex branca");
+	check(ParseItemHelpLine("FFFF0000 Atalho: Tecla Q.\n", &col, helpText, sizeof(helpText)) &&
+		col == 0xFFFF0000u && std::strcmp(helpText, "Atalho: Tecla Q.") == 0, "linha 8-hex vermelha");
+	check(ParseItemHelpLine("CC00CCFF Arenas\r\n", &col, helpText, sizeof(helpText)) &&
+		col == 0xCC00CCFFu && std::strcmp(helpText, "Arenas") == 0, "linha 8-hex preserva alfa e azul");
+	check(ParseItemHelpLine("FFAA00 Texto\r\n", &col, helpText, sizeof(helpText)) &&
+		col == 0xFFFFAA00u && std::strcmp(helpText, "Texto") == 0, "linha 6-hex legada");
+
+	if (FILE* fp = std::tmpfile())
+	{
+		std::fputs(
+			"10034 2\n"
+			"CC00CCFF Fora do limite\n"
+			"FFFFFFFF L2\n"
+			"FFFFFFFF L3\n"
+			"FFFFFFFF L4\n"
+			"FFFFFFFF L5\n"
+			"FFFFFFFF L6\n"
+			"FFFFFFFF L7\n"
+			"FFFFFFFF L8\n"
+			"FFFFFFFF L9\n"
+			"400 \r\n"
+			"FFFFFFFF Cura 50 de HP\r\n"
+			"FFFF0000 Atalho\r\n"
+			"FFFFFFFF \r\n"
+			"FFFFFFFF \r\n"
+			"FFFFFFFF \r\n"
+			"FFFFFFFF \r\n"
+			"FFFFFFFF \r\n"
+			"FFFFFFFF \r\n"
+			"FFFFFFFF \r\n",
+			fp);
+		std::rewind(fp);
+		std::vector<STRUCT_ITEMHELP> table(6500);
+		check(ReadItemHelpStream(fp, table.data(), 6500) == 2, "ReadItemHelpStream le dois blocos");
+		check(table[400].Color[0] == 0xFFFFFFFFu && std::strcmp(table[400].Help[0], "Cura 50 de HP") == 0,
+			"ReadItemHelpStream nao desalinha apos indice >= 6500");
+		check(table[400].Color[1] == 0xFFFF0000u && std::strcmp(table[400].Help[1], "Atalho") == 0,
+			"ReadItemHelpStream segunda linha");
+		std::fclose(fp);
+	}
+	else
+	{
+		check(false, "tmpfile para itemhelp");
+	}
+
+	if (FILE* fp = std::tmpfile())
+	{
+		std::fputs(
+			"Comb_II 10000 72\n"
+			"FFFFFFFF Desc 1\n"
+			"FFFF0000 Aviso\n"
+			"FFFFFFFF \n"
+			"FFFFFFFF \n"
+			"FFFFFFFF \n"
+			"FFFFFFFF \n"
+			"FFFFFFFF \n"
+			"FFFFFFFF \n"
+			"FFFFFFFF \n",
+			fp);
+		std::rewind(fp);
+		std::vector<STRUCT_MIXHELP> mixTable(11500);
+		check(ReadMixHelpStream(fp, mixTable.data(), 11500) == 1, "ReadMixHelpStream le bloco");
+		check(mixTable[10000].Icon == 72 && std::strcmp(mixTable[10000].Name, "Comb_II") == 0,
+			"ReadMixHelpStream nome e icone");
+		check(mixTable[10000].Color[1] == 0xFFFF0000u && std::strcmp(mixTable[10000].Help[1], "Aviso") == 0,
+			"ReadMixHelpStream cor hex");
+		std::fclose(fp);
+	}
+	else
+	{
+		check(false, "tmpfile para Mixhelp");
+	}
+
+	int sheet = 0, sx = 0, sy = 0, sz = 0;
+	check(!GetItemIconSheetCoord(-1, 1000, &sheet, &sx, &sy, &sz), "icone 0 (indice -1) recusado");
+	check(GetItemIconSheetCoord(0, 1000, &sheet, &sx, &sy, &sz) && sheet == 1 && sx == 0 && sy == 0 && sz == 100,
+		"icone 1 em folha 1000x1000");
+	check(GetItemIconSheetCoord(143, 1000, &sheet, &sx, &sy, &sz) && sheet == 2 && sx == 300 && sy == 400 && sz == 100,
+		"icone 144 em folha 2");
+	check(GetItemIconSheetCoord(1347, 1000, &sheet, &sx, &sy, &sz) && sheet == 14 && sx == 700 && sy == 400 && sz == 100,
+		"icone 1348 em folha 14");
+	check(GetItemIconSheetCoord(9016, 1000, &sheet, &sx, &sy, &sz) && sheet == 91 && sx == 600 && sy == 100 && sz == 100,
+		"icone 9017 em folha 91");
+	check(GetItemIconSheetCoord(11, 350, &sheet, &sx, &sy, &sz) && sheet == 1 && sx == 35 && sy == 35 && sz == 35,
+		"icone legado 35x35");
+
+	return failures;
+}
+
 struct Case
 {
 	const char* name;
@@ -596,7 +701,7 @@ int main(int argc, char** argv)
 	bool print = argc > 1 && std::strcmp(argv[1], "--print") == 0;
 	FillTables();
 
-	int failures = print ? 0 : CheckOutOfDomainInputs() + CheckUserCountPage();
+	int failures = print ? 0 : CheckOutOfDomainInputs() + CheckUserCountPage() + CheckItemHelpAndIcon();
 	for (size_t i = 0; i < sizeof(kCases) / sizeof(kCases[0]); ++i)
 	{
 		uint64_t got = kCases[i].fn();

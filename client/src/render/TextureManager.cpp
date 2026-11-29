@@ -1,5 +1,6 @@
 #include "core/pch.h"
 #include "render/TextureManager.h"
+#include "common/Basedef.h"
 #include "core/TMGlobal.h"
 #include "core/TMLog.h"
 #include <stdexcept>
@@ -84,6 +85,10 @@ TextureManager::TextureManager()
 		m_ppDynamicTexture[nIndex] = nullptr;
 
 	memset(m_dwDynamicLastUsedTime, 0, sizeof(m_dwDynamicLastUsedTime));
+	memset(m_ppItemIconTexture, 0, sizeof(m_ppItemIconTexture));
+	memset(m_dwItemIconLastUsedTime, 0, sizeof(m_dwItemIconLastUsedTime));
+	memset(m_dwItemIconShowTime, 0, sizeof(m_dwItemIconShowTime));
+	memset(m_nItemIconSheetWidth, 0, sizeof(m_nItemIconSheetWidth));
 
 	Initialize_GuildMarkList();
 
@@ -177,6 +182,11 @@ void TextureManager::ReleaseTexture()
 	{
 		SAFE_RELEASE(m_ppDynamicTexture[nIndex]);
 	}
+
+	for (int nSheet = 0; nSheet < MAX_ITEM_ICON_SHEET; ++nSheet)
+	{
+		SAFE_RELEASE(m_ppItemIconTexture[nSheet]);
+	}
 }
 
 void TextureManager::ReleaseNotUsingTexture()
@@ -227,6 +237,15 @@ void TextureManager::ReleaseNotUsingTexture()
 				&& dwCurrentTime - m_dwDynamicLastUsedTime[nIndex] > 1000)
 			{
 				SAFE_RELEASE(m_ppDynamicTexture[nIndex]);
+			}
+		}
+
+		for (int nSheet = 0; nSheet < MAX_ITEM_ICON_SHEET; ++nSheet)
+		{
+			if (m_ppItemIconTexture[nSheet] != nullptr
+				&& dwCurrentTime - m_dwItemIconLastUsedTime[nSheet] > m_dwItemIconShowTime[nSheet])
+			{
+				SAFE_RELEASE(m_ppItemIconTexture[nSheet]);
 			}
 		}
 	}
@@ -443,6 +462,104 @@ IDirect3DTexture9* TextureManager::GetUITexture(int nIndex, DWORD showTime)
 	}
 
 	return nullptr;
+}
+
+int TextureManager::LoadItemIconTexture(int nSheet)
+{
+	if (nSheet < 1 || nSheet >= MAX_ITEM_ICON_SHEET)
+		return 0;
+
+	if (m_ppItemIconTexture[nSheet] != nullptr)
+		return 1;
+
+	char szPath[64]{};
+	sprintf_s(szPath, "UI\\itemicon%02d.wyt", nSheet);
+	int handle = _open(szPath, _O_BINARY);
+	if (handle == -1)
+	{
+		sprintf_s(szPath, "UI\\ItemIcon%02d.wyt", nSheet);
+		handle = _open(szPath, _O_BINARY);
+		if (handle == -1)
+			return 0;
+	}
+
+	const int nFileLength = _filelength(handle);
+	if (nFileLength <= 4)
+	{
+		_close(handle);
+		return 0;
+	}
+
+	const int nLength = nFileLength - 4;
+	const int PlusLength = 18;
+	char* pBuffer = new char[nLength + PlusLength];
+	char szHeader[5]{};
+	_read(handle, szHeader, 4);
+	_read(handle, pBuffer, nLength);
+	memcpy(&pBuffer[nLength], m_szTGAHeader, PlusLength);
+	_close(handle);
+
+	D3DFORMAT texFormat = g_pDevice->m_eFormat;
+	if (g_pDevice->m_bVoodoo != 1 && g_pDevice->m_dwBitCount != 16)
+		texFormat = D3DFORMAT::D3DFMT_UNKNOWN;
+	else
+		texFormat = D3DFORMAT::D3DFMT_A4R4G4B4;
+
+	D3DXIMAGE_INFO srcInfo{};
+	if (SUCCEEDED(D3DXCreateTextureFromFileInMemoryEx(
+		g_pDevice->m_pd3dDevice,
+		pBuffer,
+		PlusLength + nLength,
+		-1,
+		-1,
+		1,
+		0,
+		texFormat,
+		D3DPOOL::D3DPOOL_MANAGED,
+		1,
+		1,
+		0xFF000000,
+		&srcInfo,
+		0,
+		&m_ppItemIconTexture[nSheet])))
+	{
+		m_nItemIconSheetWidth[nSheet] = srcInfo.Width > 0 ? static_cast<int>(srcInfo.Width) : 1000;
+		delete[] pBuffer;
+		return 1;
+	}
+
+	m_ppItemIconTexture[nSheet] = nullptr;
+	delete[] pBuffer;
+	return 0;
+}
+
+IDirect3DTexture9* TextureManager::GetItemIconTexture(int nIconIndex, DWORD showTime, ControlTextureCoord* pOutCoord)
+{
+	int nSheet = 0;
+	int nStartX = 0;
+	int nStartY = 0;
+	int nSize = 0;
+	if (!GetItemIconSheetCoord(nIconIndex, 1000, &nSheet, &nStartX, &nStartY, &nSize))
+		return nullptr;
+
+	if (m_ppItemIconTexture[nSheet] == nullptr && !LoadItemIconTexture(nSheet))
+		return nullptr;
+
+	GetItemIconSheetCoord(nIconIndex, m_nItemIconSheetWidth[nSheet], &nSheet, &nStartX, &nStartY, &nSize);
+	if (pOutCoord)
+	{
+		pOutCoord->nTextureIndex = -1;
+		pOutCoord->nStartX = nStartX;
+		pOutCoord->nStartY = nStartY;
+		pOutCoord->nWidth = nSize;
+		pOutCoord->nHeight = nSize;
+		pOutCoord->nDestX = 0;
+		pOutCoord->nDestY = 0;
+	}
+
+	m_dwItemIconLastUsedTime[nSheet] = timeGetTime();
+	m_dwItemIconShowTime[nSheet] = showTime;
+	return m_ppItemIconTexture[nSheet];
 }
 
 int TextureManager::InitUITextureSetList()

@@ -346,37 +346,7 @@ HRESULT NewApp::Initialize(HINSTANCE hInstance, int nFull)
 		return 0;
 	}
 
-	char szCol[8]{};
-	char szTemp[256]{};
-
-	int NumHelp = 0;
-	int ItemIndex = 0;
-	int Color = 0;
-
-	while (NumHelp < 6500)
-	{
-		for (int j = 0; j < 10 && fgets(szTemp, 256, fp); ++j)
-		{
-			if (j == 0)
-			{
-				sscanf(szTemp, "%d", &ItemIndex);
-			}
-			else
-			{
-				memset(szCol, 0, 8);
-				strncpy(szCol, szTemp, 6);
-				sscanf(szCol, "%x", &Color);
-				char* szRet = strstr(szTemp, "\n");
-				if (szRet)
-					*szRet = 0;
-				if (szTemp[8] == '\t' || szTemp[8] == ' ')
-					sprintf(g_pItemHelp[ItemIndex].Help[j - 1], "%s", &szTemp[9]);
-
-				g_pItemHelp[ItemIndex].Color[j - 1] = static_cast<short>(Color);
-			}
-		}
-		++NumHelp;
-	}
+	ReadItemHelpStream(fp, g_pItemHelp, MAX_ITEMLIST);
 
 	fclose(fp);
 
@@ -747,41 +717,7 @@ void NewApp::MixHelp()
 	if (fp == nullptr)
 		return;
 
-	int NumHelp = 10000;
-	int ItemIndex = 0;
-	int Icon = 0;
-	int Color = 0;
-	char Name[256]{};
-
-	while (NumHelp < 11500)
-	{
-		char szTemp[256];
-		for (int j = 0; j < 10 && fgets(szTemp, 256, fp); ++j)
-		{
-			if (j == 0)
-			{
-				sscanf(szTemp, "%s %d %d", Name, &ItemIndex, &Icon);
-				continue;
-			}
-			
-			char szCol[7];
-			memset(szCol, 0, 7);
-			strncpy(szCol, szTemp, 6u);
-			sscanf(szCol, "%d", &Color);
-			char* szRet = strstr(szTemp, "\n");
-			if (szRet)
-				*szRet = 0;
-
-			if (szTemp[8] == '\t' || szTemp[8] == ' ')
-				sprintf(g_pItemMixHelp[ItemIndex].Help[j - 1], "%s", &szTemp[9]);
-
-			g_pItemMixHelp[ItemIndex].Color[j - 1] = Color;
-			g_pItemMixHelp[ItemIndex].Icon = Icon;
-			strcpy(g_pItemMixHelp[ItemIndex].Name, Name);
-		}
-
-		++NumHelp;
-	}
+	ReadMixHelpStream(fp, g_pItemMixHelp, 11500);
 
 	fclose(fp);
 }
@@ -888,7 +824,7 @@ HRESULT NewApp::MsgProc(HWND hWnd, DWORD uMsg, DWORD wParam, int lParam)
 					}
 				}
 
-				if (!strcmp(static_cast<TMFieldScene*>(g_pCurrentScene)->m_pTextIMEDesc->GetText(), "Î"))
+				if (!strcmp(static_cast<TMFieldScene*>(g_pCurrentScene)->m_pTextIMEDesc->GetText(), "\xCE"))
 					SendMessage(hWnd, 0x281, 0, -1073741809);
 				else
 					SendMessage(hWnd, 0x281u, 0, -1);
@@ -1235,7 +1171,7 @@ HRESULT NewApp::MsgProc(HWND hWnd, DWORD uMsg, DWORD wParam, int lParam)
 	{
 		if (g_pCurrentScene != nullptr)
 		{
-			if (strcmp(g_pCurrentScene->m_pTextIMEDesc->GetText(), "Î"))
+			if (strcmp(g_pCurrentScene->m_pTextIMEDesc->GetText(), "\xCE"))
 				SendMessageA(hWnd, 0x281, 0, -1073741809);
 			else
 				SendMessageA(hWnd, 0x281, 0, -1);

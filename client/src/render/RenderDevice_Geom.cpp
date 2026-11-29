@@ -25,45 +25,59 @@ void RenderDevice::RenderGeomRectImage(GeomControl* ipControl)
 {
 	if (ipControl->nTextureSetIndex >= 0)
 	{
-		ControlTextureSet* pUISet = g_pTextureManager->GetUITextureSet(ipControl->nTextureSetIndex);
+		ControlTextureCoord coord{};
+		LPDIRECT3DTEXTURE9 pTexture = nullptr;
 
-		if (pUISet == nullptr)
+		if (ipControl->nTextureSetIndex == 526)
+			pTexture = g_pTextureManager->GetItemIconTexture(ipControl->nTextureIndex, 2000, &coord);
+
+		if (pTexture == nullptr)
+		{
+			ControlTextureSet* pUISet = g_pTextureManager->GetUITextureSet(ipControl->nTextureSetIndex);
+
+			if (pUISet == nullptr || pUISet->pTextureCoord == nullptr)
+				return;
+
+			if (ipControl->nTextureIndex < 0 || ipControl->nTextureIndex >= pUISet->nCount)
+				return;
+
+			coord = pUISet->pTextureCoord[ipControl->nTextureIndex];
+			pTexture = g_pTextureManager->GetUITexture(coord.nTextureIndex, 2000);
+		}
+
+		if (pTexture == nullptr || coord.nWidth <= 0 || coord.nHeight <= 0)
 			return;
 
-		if (pUISet->nCount < ipControl->nTextureIndex)
-			return;
-
-		if (pUISet->pTextureCoord == nullptr)
-			return;
-
-		LPDIRECT3DTEXTURE9 pTexture = g_pTextureManager->GetUITexture(pUISet->pTextureCoord[ipControl->nTextureIndex].nTextureIndex, 2000);
 		if (ipControl->eRenderType == RENDERCTRLTYPE::RENDER_IMAGE)
 		{
 			RenderRect(
-				(float)pUISet->pTextureCoord[ipControl->nTextureIndex].nStartX,
-				(float)pUISet->pTextureCoord[ipControl->nTextureIndex].nStartY,
-				(float)pUISet->pTextureCoord[ipControl->nTextureIndex].nWidth,
-				(float)pUISet->pTextureCoord[ipControl->nTextureIndex].nHeight,
-				(float)pUISet->pTextureCoord[ipControl->nTextureIndex].nDestX + (float)ipControl->nPosX,
-				(float)pUISet->pTextureCoord[ipControl->nTextureIndex].nDestY + (float)ipControl->nPosY,
+				(float)coord.nStartX,
+				(float)coord.nStartY,
+				(float)coord.nWidth,
+				(float)coord.nHeight,
+				(float)coord.nDestX + (float)ipControl->nPosX,
+				(float)coord.nDestY + (float)ipControl->nPosY,
 				pTexture,
 				1.0f,
 				1.0f);
 		}
 		else if (ipControl->eRenderType == RENDERCTRLTYPE::RENDER_IMAGE_STRETCH)
 		{
-			float fScaleX = ipControl->nWidth / (float)pUISet->pTextureCoord[ipControl->nTextureIndex].nWidth;
-			float fScaleY = ipControl->nHeight / (float)pUISet->pTextureCoord[ipControl->nTextureIndex].nHeight;
+			float fScaleX = ipControl->nWidth / (float)coord.nWidth;
+			float fScaleY = ipControl->nHeight / (float)coord.nHeight;
+			// A textura 338 (UI\efftest.wyt) tem celulas de 35x35 mesmo quando o icone do item vem de folhas 100x100.
+			float fEfScaleX = ipControl->nWidth / 35.0f;
+			float fEfScaleY = ipControl->nHeight / 35.0f;
 
 			if (ipControl->bClip == 1)
 			{
-				RenderRectRot(					
-					(float)pUISet->pTextureCoord[ipControl->nTextureIndex].nStartX,
-					(float)pUISet->pTextureCoord[ipControl->nTextureIndex].nStartY + ipControl->fTop,
-					(float)pUISet->pTextureCoord[ipControl->nTextureIndex].nWidth,
+				RenderRectRot(
+					(float)coord.nStartX,
+					(float)coord.nStartY + ipControl->fTop,
+					(float)coord.nWidth,
 					ipControl->fBottom - ipControl->fTop,
-					(float)pUISet->pTextureCoord[ipControl->nTextureIndex].nDestX + ipControl->nPosX,
-					(float)((float)pUISet->pTextureCoord[ipControl->nTextureIndex].nDestY + ipControl->nPosY) + ipControl->fTop,
+					(float)coord.nDestX + ipControl->nPosX,
+					(float)((float)coord.nDestY + ipControl->nPosY) + ipControl->fTop,
 					ipControl->nWidth / 2.0f,
 					ipControl->nHeight / 2.0f,
 					ipControl->fAngle,
@@ -85,19 +99,19 @@ void RenderDevice::RenderGeomRectImage(GeomControl* ipControl)
 				LPDIRECT3DTEXTURE9 pEfTexture = g_pTextureManager->GetUITexture(338, 2000);
 				if (pEfTexture != nullptr)
 				{
-					RenderRectRot(						
+					RenderRectRot(
 						lev,
 						0.0f,
 						35.0f,
 						35.0f,
-						(float)pUISet->pTextureCoord[ipControl->nTextureIndex].nDestX + ipControl->nPosX,
-						(float)pUISet->pTextureCoord[ipControl->nTextureIndex].nDestY + ipControl->nPosY,
+						(float)coord.nDestX + ipControl->nPosX,
+						(float)coord.nDestY + ipControl->nPosY,
 						ipControl->nWidth / 2.0f,
 						ipControl->nHeight / 2.0f,
 						ipControl->fAngle,
 						pEfTexture,
-						fScaleX,
-						fScaleY);
+						fEfScaleX,
+						fEfScaleY);
 				}
 			}
 			if (ipControl->sLegend > 0)
@@ -282,41 +296,41 @@ void RenderDevice::RenderGeomRectImage(GeomControl* ipControl)
 						fStartY,
 						35.0,
 						35.0,
-						(float)pUISet->pTextureCoord[ipControl->nTextureIndex].nDestX + ipControl->nPosX,
-						(float)pUISet->pTextureCoord[ipControl->nTextureIndex].nDestY + ipControl->nPosY,
+						(float)coord.nDestX + ipControl->nPosX,
+						(float)coord.nDestY + ipControl->nPosY,
 						ipControl->nWidth / 2.0f,
 						ipControl->nHeight / 2.0f,
 						ipControl->fAngle,
 						pEfTexture,
-						fScaleX,
-						fScaleY);
-				}				
+						fEfScaleX,
+						fEfScaleY);
+				}
 			}
 			RenderDevice::RenderRectRot(
-				(float)pUISet->pTextureCoord[ipControl->nTextureIndex].nStartX,
-				(float)pUISet->pTextureCoord[ipControl->nTextureIndex].nStartY,
-				(float)pUISet->pTextureCoord[ipControl->nTextureIndex].nWidth,
-				(float)pUISet->pTextureCoord[ipControl->nTextureIndex].nHeight,
-				(float)pUISet->pTextureCoord[ipControl->nTextureIndex].nDestX + ipControl->nPosX,
-				(float)pUISet->pTextureCoord[ipControl->nTextureIndex].nDestY + ipControl->nPosY,
+				(float)coord.nStartX,
+				(float)coord.nStartY,
+				(float)coord.nWidth,
+				(float)coord.nHeight,
+				(float)coord.nDestX + ipControl->nPosX,
+				(float)coord.nDestY + ipControl->nPosY,
 				ipControl->nWidth / 2.0f,
 				ipControl->nHeight / 2.0f,
 				ipControl->fAngle,
 				pTexture,
 				fScaleX,
 				fScaleY);
-		}	
+		}
 		else if (ipControl->eRenderType == RENDERCTRLTYPE::RENDER_IMAGE_TILE)
 		{
-			RenderRectCoord(			
-				(float)pUISet->pTextureCoord[ipControl->nTextureIndex].nDestX + ipControl->nPosX,
-				(float)pUISet->pTextureCoord[ipControl->nTextureIndex].nDestY + ipControl->nPosY,
+			RenderRectCoord(
+				(float)coord.nDestX + ipControl->nPosX,
+				(float)coord.nDestY + ipControl->nPosY,
 				ipControl->nWidth,
 				ipControl->nHeight,
 				pTexture,
 				ipControl->dwColor,
-				ipControl->nWidth / (float)pUISet->pTextureCoord[ipControl->nTextureIndex].nWidth,
-				ipControl->nHeight / (float)pUISet->pTextureCoord[ipControl->nTextureIndex].nHeight);
+				ipControl->nWidth / (float)coord.nWidth,
+				ipControl->nHeight / (float)coord.nHeight);
 		}
 	}
 	else if (ipControl->nTextureSetIndex < -2)
@@ -325,6 +339,9 @@ void RenderDevice::RenderGeomRectImage(GeomControl* ipControl)
 		if (pUISet != nullptr)
 		{
 			if (pUISet->pTextureCoord == nullptr)
+				return;
+
+			if (ipControl->nTextureIndex < 0 || ipControl->nTextureIndex >= pUISet->nCount)
 				return;
 
 			LPDIRECT3DTEXTURE9 pTexture = g_pTextureManager->GetUITexture(pUISet->pTextureCoord[ipControl->nTextureIndex].nTextureIndex,

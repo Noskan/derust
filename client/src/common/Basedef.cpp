@@ -1,9 +1,11 @@
-﻿#include "core/pch.h"
+#include "core/pch.h"
 #include "common/Basedef.h"
 #include "core/TMGlobal.h"
 #include "core/TMLog.h"
 #include "common/ItemEffect.h"
 #include <WinInet.h>
+#include <cctype>
+#include <cstdlib>
 
 char g_pAffectTable[MAX_EFFECT_STRING_TABLE][24];
 char g_pAffectSubTable[MAX_SUB_EFFECT_STRING_TABLE][24];
@@ -336,8 +338,8 @@ void BASE_ReadItemPrice()
     for (int k = 0; k < MAX_ITEM_PRICE_REPLACE && itemprice[k][0]; ++k)
     {
         int idx = itemprice[k][0];
-        int bufprice = g_pItemList[idx].nPrice;
-        g_pItemList[idx].nPrice = itemprice[k][1];   
+        if (idx > 0 && idx < MAX_ITEMLIST)
+            g_pItemList[idx].nPrice = itemprice[k][1];
     }
 }
 
@@ -673,4 +675,150 @@ char CheckGuildName(const char* GuildName, bool bSubguild)
             return 0;
 
     return 1;
+}
+
+bool ParseItemHelpLine(const char* szLine, unsigned int* pOutColor, char* szOutHelp, size_t nHelpCap)
+{
+    if (pOutColor)
+        *pOutColor = 0;
+    if (szOutHelp && nHelpCap > 0)
+        szOutHelp[0] = '\0';
+    if (!szLine)
+        return false;
+
+    char szBuf[256]{};
+    strncpy(szBuf, szLine, sizeof(szBuf) - 1);
+    size_t nLen = strlen(szBuf);
+    while (nLen > 0 && (szBuf[nLen - 1] == '\n' || szBuf[nLen - 1] == '\r'))
+        szBuf[--nLen] = '\0';
+
+    size_t nHex = 0;
+    while (nHex < 8 && std::isxdigit(static_cast<unsigned char>(szBuf[nHex])))
+        ++nHex;
+
+    unsigned int dwColor = 0;
+    const char* szText = "";
+    if (nHex == 8 && (szBuf[8] == ' ' || szBuf[8] == '\t' || szBuf[8] == '\0'))
+    {
+        char szCol[9]{};
+        memcpy(szCol, szBuf, 8);
+        dwColor = static_cast<unsigned int>(std::strtoul(szCol, nullptr, 16));
+        szText = (szBuf[8] == ' ' || szBuf[8] == '\t') ? &szBuf[9] : "";
+    }
+    else if (nHex == 6 && (szBuf[6] == ' ' || szBuf[6] == '\t' || szBuf[6] == '\0'))
+    {
+        char szCol[7]{};
+        memcpy(szCol, szBuf, 6);
+        dwColor = static_cast<unsigned int>(std::strtoul(szCol, nullptr, 16)) | 0xFF000000u;
+        szText = (szBuf[6] == ' ' || szBuf[6] == '\t') ? &szBuf[7] : "";
+    }
+    else
+    {
+        return false;
+    }
+
+    if (pOutColor)
+        *pOutColor = dwColor;
+    if (szOutHelp && nHelpCap > 0)
+    {
+        strncpy(szOutHelp, szText, nHelpCap - 1);
+        szOutHelp[nHelpCap - 1] = '\0';
+    }
+    return true;
+}
+
+int ReadItemHelpStream(FILE* fp, STRUCT_ITEMHELP* pOutTable, int nMaxIndex)
+{
+    if (!fp || !pOutTable || nMaxIndex <= 0)
+        return 0;
+
+    char szTemp[256]{};
+    int nBlocks = 0;
+    while (nBlocks < nMaxIndex)
+    {
+        if (!fgets(szTemp, sizeof(szTemp), fp))
+            break;
+
+        int nItemIndex = -1;
+        if (sscanf(szTemp, "%d", &nItemIndex) != 1)
+            nItemIndex = -1;
+
+        const bool bValid = (nItemIndex >= 0 && nItemIndex < nMaxIndex);
+        for (int j = 1; j < 10 && fgets(szTemp, sizeof(szTemp), fp); ++j)
+        {
+            if (!bValid)
+                continue;
+            ParseItemHelpLine(
+                szTemp,
+                &pOutTable[nItemIndex].Color[j - 1],
+                pOutTable[nItemIndex].Help[j - 1],
+                sizeof(pOutTable[nItemIndex].Help[j - 1]));
+        }
+        ++nBlocks;
+    }
+    return nBlocks;
+}
+
+int ReadMixHelpStream(FILE* fp, STRUCT_MIXHELP* pOutTable, int nMaxIndex)
+{
+    if (!fp || !pOutTable || nMaxIndex <= 0)
+        return 0;
+
+    char szTemp[256]{};
+    int nBlocks = 0;
+    while (nBlocks < 1500)
+    {
+        if (!fgets(szTemp, sizeof(szTemp), fp))
+            break;
+
+        char szName[128]{};
+        int nItemIndex = -1;
+        int nIcon = 0;
+        if (sscanf(szTemp, "%127s %d %d", szName, &nItemIndex, &nIcon) < 3)
+            nItemIndex = -1;
+
+        const bool bValid = (nItemIndex >= 0 && nItemIndex < nMaxIndex);
+        if (bValid)
+        {
+            pOutTable[nItemIndex].Icon = nIcon;
+            strncpy(pOutTable[nItemIndex].Name, szName, sizeof(pOutTable[nItemIndex].Name) - 1);
+            pOutTable[nItemIndex].Name[sizeof(pOutTable[nItemIndex].Name) - 1] = '\0';
+        }
+
+        for (int j = 1; j < 10 && fgets(szTemp, sizeof(szTemp), fp); ++j)
+        {
+            if (!bValid)
+                continue;
+            ParseItemHelpLine(
+                szTemp,
+                &pOutTable[nItemIndex].Color[j - 1],
+                pOutTable[nItemIndex].Help[j - 1],
+                sizeof(pOutTable[nItemIndex].Help[j - 1]));
+        }
+        ++nBlocks;
+    }
+    return nBlocks;
+}
+
+bool GetItemIconSheetCoord(int nIconIndex, int nSheetWidth, int* pOutSheet, int* pOutStartX, int* pOutStartY, int* pOutSize)
+{
+    if (nIconIndex < 0)
+        return false;
+
+    const int nSheet = nIconIndex / 100 + 1;
+    if (nSheet < 1 || nSheet >= 100)
+        return false;
+
+    // Folhas do WYD Global têm 1000x1000 (células 100x100 em grade 10x10); folhas legadas usam 35x35.
+    const int nCell = (nSheetWidth >= 1000) ? (nSheetWidth / 10) : 35;
+    const int nSlot = nIconIndex % 100;
+    if (pOutSheet)
+        *pOutSheet = nSheet;
+    if (pOutStartX)
+        *pOutStartX = (nSlot % 10) * nCell;
+    if (pOutStartY)
+        *pOutStartY = (nSlot / 10) * nCell;
+    if (pOutSize)
+        *pOutSize = nCell;
+    return true;
 }

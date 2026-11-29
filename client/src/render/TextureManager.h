@@ -16,6 +16,7 @@ constexpr auto TEXTURE_LIST_RECORD_SIZE = 528;
 constexpr auto TEXTURE_LIST_RECORD_NAME = 510;
 constexpr auto TEXTURE_LIST_RECORD_ALPHA = 510;
 constexpr auto MAX_DYNAMIC_TEXTURE = 72;
+constexpr auto MAX_ITEM_ICON_SHEET = 100;
 
 constexpr auto MAX_GUILD_MARK = 64;
 
@@ -69,6 +70,8 @@ public:
 	int InitUITextureList();
 	int LoadUITexture(int nIndex, int nSrcIndex);
 	IDirect3DTexture9* GetUITexture(int nIndex, DWORD showTime);
+	int LoadItemIconTexture(int nSheet);
+	IDirect3DTexture9* GetItemIconTexture(int nIconIndex, DWORD showTime, ControlTextureCoord* pOutCoord);
 
 	int InitUITextureSetList();
 	void ReleaseUITextureSetList();
@@ -125,6 +128,10 @@ public:
 	IDirect3DTexture9* m_ppEnvTexture[MAX_ENV_TEXTURE];
 	IDirect3DTexture9* m_ppDynamicTexture[72];
 	unsigned int m_dwDynamicLastUsedTime[72];
+	IDirect3DTexture9* m_ppItemIconTexture[MAX_ITEM_ICON_SHEET];
+	unsigned int m_dwItemIconLastUsedTime[MAX_ITEM_ICON_SHEET];
+	unsigned int m_dwItemIconShowTime[MAX_ITEM_ICON_SHEET];
+	int m_nItemIconSheetWidth[MAX_ITEM_ICON_SHEET];
 	IDirect3DTexture9* m_pAccumTexture;
 	IDirect3DSurface9* m_pAccumSurface;
 	IDirect3DTexture9* m_pRenderTexture;
