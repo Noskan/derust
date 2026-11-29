@@ -60,8 +60,29 @@ raiz. A instalação original não é alterada; a ferramenta recusa uma saída d
 | `cdata.bin` | as somas de `TMGround::m_nCheckSum` recalculadas dos `Field*.trn` e `Field*.dat`. O `cdata.bin` do Global confere 99 dos 120 `.dat` e nenhum dos 124 `.trn` com as regras deste cliente; sem a correção o campo para com "CheckSum Error" |
 | `sn.bin`, `serverlist.bin` | um grupo com um canal no IP dado e o grupo virtual "recomendado", ambos com a URL da página de status do DBSrv |
 
-`python3 tools/global_client_data.py selftest` confere as conversões com dados sintéticos (roda
-no CI).
+### Pacote para os jogadores
+
+```
+python3 tools/global_client_data.py package "<instalação do Global>" <camada> <TMProject.exe> <saída> \
+    --site https://<site do cadastro> [--folder Derust]
+```
+
+Grava em `<saída>/Derust/` a pasta pronta para jogar e o `<saída>/Derust.zip` dela. A pasta é a
+instalação do Global com a camada por cima, o `TMProject.exe` e um `LEIA-ME.txt` com os passos
+para o jogador. O LEIA-ME tem o Visual C++ 2015–2022 x86, de que o `TMProject.exe` precisa, e o
+cadastro pelo `/registrar`.
+
+Ficam fora:
+- o cliente e o updater originais (`WYD.exe`, `Updater.exe`), porque o Updater baixaria os
+  arquivos do Global por cima da camada;
+- o launcher Adobe AIR (`WydConfig`, `META-INF`);
+- o JProtect: as DLLs e os drivers de kernel `jlock*`;
+- o `version.dll`, que o Windows carregaria em qualquer `.exe` da pasta;
+- as DLLs que só esses programas usam e o `WYD.log`;
+- os nomes fora do ASCII, como um texto de `Lang/PT` em CP850.
+
+`python3 tools/global_client_data.py selftest` confere as conversões e o pacote com dados
+sintéticos (roda no CI).
 
 ## Árvore do servidor Linux
 

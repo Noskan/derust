@@ -25,9 +25,15 @@ instalação original não é alterada.
   sn.bin, serverlist.bin       um grupo de servidor real com um canal no IP dado e o grupo virtual
                                "recomendado", com a URL da página de status do DBSrv.
 
+O comando package monta a pasta para os jogadores baixarem: a instalação do Global sem o
+cliente original e o que só ele usa (WYD.exe, launcher Adobe AIR, Updater, JProtect, version.dll),
+com a camada por cima, o TMProject.exe e um LEIA-ME.txt, e o .zip dela.
+
 Uso:
   python3 tools/global_client_data.py build <instalação do Global> <saída> --status-url <url> --ip <ip>
                                               [--name Global] [--recommended Recomend]
+  python3 tools/global_client_data.py package <instalação do Global> <camada> <TMProject.exe> <saída>
+                                              --site <url do cadastro> [--folder Derust]
   python3 tools/global_client_data.py selftest
 """
 
@@ -287,6 +293,103 @@ def build(src, dst, status_url, ip, name, recommended):
     return 0
 
 
+# Da instalação do Global, o que o TMProject não abre e não deve ir para os jogadores: o cliente e o
+# updater originais (o Updater baixaria os arquivos do Global por cima da camada), o launcher Adobe
+# AIR, o JProtect (DLLs e drivers de kernel jlock), o version.dll (o Windows o carrega em qualquer
+# .exe da pasta), as DLLs que só eles usam e o log local. Nomes da raiz, sem diferenciar maiúsculas.
+PACKAGE_EXCLUDE = {n.lower() for n in (
+    "WYD.exe", "WYD.log", "Updater.exe", "Updater.exe.config", "Launcher.hat", "ls_version.nfo",
+    "Adobe AIR", "META-INF", "mimetype", "WydConfig.exe", "WydConfig.swf", "config.json",
+    "config_settings.json", "config_settings_origem.json", "JCore.dll", "JProtectDll.dll",
+    "jlock101.sys", "jlock101.VXD", "jlock102.sys", "jlock102.VXD", "version.dll", "JPGLib.dll",
+    "d3dx9_42.dll", "Newtonsoft.Json.dll", "Newtonsoft.Json.xml", "System.IO.Compression.dll",
+    "System.IO.Compression.ZipFile.dll",
+)}
+
+README = """DERUST - teste fechado
+======================
+
+1. Requisitos
+   - Windows 10 ou 11.
+   - Microsoft Visual C++ 2015-2022, versao x86 (instale a x86 mesmo com Windows 64 bits):
+     https://aka.ms/vs/17/release/vc_redist.x86.exe
+
+2. Instalacao
+   Extraia a pasta {folder} inteira para um lugar seu, por exemplo C:\\Jogos\\{folder}.
+   Nao rode o jogo de dentro do .zip.
+
+3. Conta
+   - Peca um convite a um GM no Discord.
+   - No Discord, use /registrar. O link que chega vale 30 minutos e uma vez so.
+   - Na pagina ({site}), escolha o nome da conta (ate 15 letras e numeros) e a senha.
+
+4. Jogar
+   Abra o TMProject.exe. No primeiro login o jogo pede a senha numerica.
+   O Windows pode avisar "editor desconhecido": clique em "Mais informacoes" e em
+   "Executar assim mesmo".
+
+5. Bugs
+   No chat do jogo: /bug o que aconteceu
+"""
+
+
+def package(src, layer, exe, dst, site, folder):
+    import zipfile
+
+    src, layer, exe, dst = Path(src), Path(layer), Path(exe), Path(dst)
+    if not (src / "ItemList.bin").is_file():
+        raise ValueError(f"{src} não parece uma instalação do WYD Global (falta ItemList.bin)")
+    if not (layer / "serverlist.bin").is_file():
+        raise ValueError(f"{layer} não parece a camada do build (falta serverlist.bin)")
+    if not exe.is_file():
+        raise ValueError(f"não achei {exe}")
+    if dst.exists() and any(dst.iterdir()):
+        raise ValueError(f"{dst} já existe e não está vazia")
+    if dst.resolve().is_relative_to(src.resolve()):
+        raise ValueError("a saída não pode ficar dentro da instalação do Global")
+    root = dst / folder
+    root.mkdir(parents=True)
+
+    # Nomes fora do ASCII (um texto de Lang/PT em CP850) viram lixo no Explorer e o cliente não os
+    # abre: ficam fora.
+    skipped = []
+
+    def copy_tree(base, top_exclude):
+        n = 0
+        for p in sorted(base.rglob("*")):
+            rel = p.relative_to(base)
+            if rel.parts[0].lower() in top_exclude:
+                continue
+            if not rel.as_posix().isascii():
+                skipped.append(rel.as_posix().encode("ascii", "replace").decode())
+                continue
+            out = root / rel
+            if p.is_dir():
+                out.mkdir(exist_ok=True)
+            else:
+                out.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(p, out)
+                n += 1
+        return n
+
+    n = copy_tree(src, PACKAGE_EXCLUDE)
+    print(f"{folder}: {n} arquivos do Global")
+    n = copy_tree(layer, {"tmproject.exe"})
+    print(f"{folder}: {n} arquivos da camada por cima")
+    shutil.copyfile(exe, root / "TMProject.exe")
+    (root / "LEIA-ME.txt").write_bytes(README.format(folder=folder, site=site).replace("\n", "\r\n").encode("ascii"))
+    for s in skipped:
+        print(f"  fora do pacote (nome fora do ASCII): {s}")
+
+    archive = dst / f"{folder}.zip"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+        for p in sorted(root.rglob("*")):
+            if p.is_file():
+                z.write(p, p.relative_to(dst).as_posix())
+    print(f"{archive}: {archive.stat().st_size / 2**20:.0f} MB")
+    return 0
+
+
 def selftest():
     failures = []
 
@@ -348,6 +451,31 @@ def selftest():
     check(all(f == b"" for g in rows[2:] for f in g), "serverlist resto vazio")
     check(len(serverlist_key()) == SERVERLIST_FIELD, "chave do serverlist lida de Basedef.cpp")
 
+    import contextlib
+    import io
+    import zipfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        g, layer, out = Path(tmp) / "Global", Path(tmp) / "camada", Path(tmp) / "pacote"
+        for rel in ("ItemList.bin", "serverlist.bin", "WYD.exe", "version.dll", "Adobe AIR/a.dll",
+                    "mesh/x.msh", "Lang/PT/atualiza\u00e7\u00f5es.txt"):
+            (g / rel).parent.mkdir(parents=True, exist_ok=True)
+            (g / rel).write_bytes(b"global")
+        for rel in ("serverlist.bin", "UI/strdef.bin", "TMProject.exe"):
+            (layer / rel).parent.mkdir(parents=True, exist_ok=True)
+            (layer / rel).write_bytes(b"camada")
+        (Path(tmp) / "novo.exe").write_bytes(b"exe")
+        with contextlib.redirect_stdout(io.StringIO()):
+            package(g, layer, Path(tmp) / "novo.exe", out, "https://exemplo", "D")
+        names = set(zipfile.ZipFile(out / "D.zip").namelist())
+        check(names == {"D/ItemList.bin", "D/serverlist.bin", "D/mesh/x.msh", "D/UI/strdef.bin",
+                        "D/TMProject.exe", "D/LEIA-ME.txt"}, f"package conteúdo {sorted(names)}")
+        check((out / "D/serverlist.bin").read_bytes() == b"camada", "package camada por cima")
+        check((out / "D/TMProject.exe").read_bytes() == b"exe", "package TMProject.exe dado")
+        readme = (out / "D/LEIA-ME.txt").read_bytes()
+        check(b"(https://exemplo)" in readme and readme.count(b"\n") == readme.count(b"\r\n"),
+              "package LEIA-ME com o site e CRLF")
+
     for f in failures:
         print(f"FALHA {f}")
     if failures:
@@ -366,11 +494,20 @@ def main():
     b.add_argument("--ip", required=True, help="IP do TMSrv (canal 1)")
     b.add_argument("--name", default="Global", help="nome do grupo de servidor (até 8 caracteres)")
     b.add_argument("--recommended", default="Recomend", help="nome do grupo recomendado (até 8 caracteres)")
+    k = sub.add_parser("package", help="monta a pasta e o .zip para os jogadores")
+    k.add_argument("src", help="instalação do WYD Global (só leitura)")
+    k.add_argument("layer", help="a saída do build")
+    k.add_argument("exe", help="o TMProject.exe (Release)")
+    k.add_argument("dst", help="pasta de saída, nova ou vazia")
+    k.add_argument("--site", required=True, help="endereço do site do cadastro, para o LEIA-ME")
+    k.add_argument("--folder", default="Derust", help="nome da pasta do jogo (e do .zip)")
     sub.add_parser("selftest", help="confere as conversões com dados sintéticos")
     args = ap.parse_args()
     try:
         if args.cmd == "selftest":
             return selftest()
+        if args.cmd == "package":
+            return package(args.src, args.layer, args.exe, args.dst, args.site, args.folder)
         return build(args.src, args.dst, args.status_url, args.ip, args.name, args.recommended)
     except (ValueError, OSError) as e:
         print(f"erro: {e}", file=sys.stderr)
