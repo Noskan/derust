@@ -1,26 +1,28 @@
 /// @file tmproject_characterization_tests.cpp
 /// @brief Testes de caracterização ("golden") das funções `BASE_*` do cliente (TMProject).
 ///
-/// Mesmo método de `w2pp_characterization_tests.cpp`: cada caso alimenta as funções com
-/// milhares de entradas geradas por um LCG próprio (semente fixa), acumula as saídas num
-/// hash FNV-1a de 64 bits e compara com `kExpected`. As tabelas que o jogo carrega de arquivo
-/// (`g_pItemList`, `g_pSpell`, `g_pAttribute`, lista de palavrões) e o mapa de alturas são
-/// preenchidos com dados sintéticos determinísticos: o teste não depende de arquivos do jogo.
+/// Mesmo método de `w2pp_characterization_tests.cpp`, com os dados reais do jogo:
+/// - `g_pItemList`, `g_pSpell` e `g_pAttribute` pelos leitores do próprio cliente
+///   (`BASE_ReadItemList`, `BASE_ReadSkillBin`, `BASE_InitializeAttribute`), dentro da camada que o
+///   `tools/global_client_data.py build` monta de data/global, a mesma do pacote dos jogadores;
+/// - o mapa de alturas: uma janela do `HeightMap.dat` do WYD Global em volta de Armia;
+/// - a lista de palavrões: vazia, como o cliente fica com o `curse.bin` do Global (outro formato,
+///   recusado em `ObjectManager::InitCurseList`);
+/// - os mobs: os 4 BaseMob e os npc da árvore do servidor (`tools/global_server_data.py build`),
+///   como o TMSrv os lê.
+/// As entradas são cada item com nome, cada skill e cada mob real; o que é estado de jogo e não
+/// dado (efeitos dinâmicos dos itens, posições, bolsas, textos) vem de um LCG de semente fixa. As
+/// saídas vão para um hash FNV-1a de 64 bits, comparado com `kExpected`.
 ///
-/// Os valores esperados foram gerados com o código da tag `pre-modularization`
-/// (`client/Projects/TMProject/Basedef.cpp`, que depois foi dividido em
-/// `client/src/common/Base*.cpp`) e conferidos contra o código atual.
-///
-/// Ficam de fora as funções que leem arquivo, rede, relógio ou dependem do dispositivo D3D
-/// e da janela (`BASE_Read*`, `BASE_GetHttpRequest`, `BASE_GetWeekNumber`,
-/// `BASE_ScreenResize`, `BASE_Get3DTo2DPos`).
+/// Ficam de fora as funções que leem rede, relógio ou dependem do dispositivo D3D e da janela
+/// (`BASE_GetHttpRequest`, `BASE_GetWeekNumber`, `BASE_ScreenResize`, `BASE_Get3DTo2DPos`).
 ///
 /// As entradas respeitam o domínio que o jogo garante. Fora dele, várias funções leem fora
 /// dos limites (ver docs/BUGS_LATENTES.md) e o resultado passaria a depender do layout de
 /// memória, não do código.
 ///
-/// Uso: `tmproject_characterization_tests` (compara) ou `tmproject_characterization_tests --print`
-/// (imprime a tabela atual, para regravar `kExpected` após uma mudança intencional).
+/// Uso: `tmproject_characterization_tests <camada> <data/global> <árvore do servidor> [--print]`
+/// (--print imprime a tabela atual, para regravar `kExpected` após uma mudança intencional).
 
 // Os headers do cliente dependem do header pré-compilado (Windows, D3D9), como nos fontes do cliente.
 #include "core/pch.h"
@@ -28,10 +30,14 @@
 #include "common/ItemEffect.h"
 #include "core/TMGlobal.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
 #include <vector>
 
 namespace
@@ -64,9 +70,7 @@ struct Hash
 	void Float(float f) { Bytes(&f, sizeof(f)); }
 };
 
-const int kSamples = 3000;
-
-// Mapa de alturas sintético e sua posição no mundo (g_HeightPosX/Y, g_HeightWidth/Height).
+// A janela do mapa de alturas (g_HeightPosX/Y, g_HeightWidth/Height): Armia e o Campo de Treino.
 const int kHeightPos = 2000;
 const int kHeightSize = 256;
 std::vector<char> g_height;
@@ -75,21 +79,128 @@ const unsigned char kEffects[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 26, 27, 28,
 	53, 54, 59, 60, 61, 62, 63, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 100, 101, 102, 103, 104, 105,
 	106, 107, 108, 109, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127 };
 
-/// @brief Item sintético com índice válido (1..MAX_ITEMLIST-1 ou vazio) e efeitos variados.
-/// BASE_GetItemAbility aceita `sIndex == MAX_ITEMLIST` (lê fora de g_pItemList), então esse
-/// valor fica de fora.
-STRUCT_ITEM RandomItem(Lcg& r)
+/// @brief Os dados reais, carregados uma vez (Load) e restaurados antes de cada caso.
+struct GameData
+{
+	std::vector<short> items;      // índices com nome no ItemList.bin da camada
+	std::vector<STRUCT_MOB> mobs;  // BaseMob e npc da árvore do servidor
+	STRUCT_ITEMLIST itemList[MAX_ITEMLIST];
+	STRUCT_SPELL spell[MAX_SPELL_LIST];
+	char attribute[1024][1024];
+	std::vector<char> height;
+};
+GameData g_data;
+
+bool Fail(const char* what, const std::string& detail)
+{
+	std::printf("tmproject_characterization_tests: %s %s\n", what, detail.c_str());
+	return false;
+}
+
+/// @brief Lê um mob como o ReadMob do TMSrv: sizeof(STRUCT_MOB) bytes e BaseScore = CurrentScore.
+bool ReadMobFile(const std::filesystem::path& path, STRUCT_MOB& mob)
+{
+	std::memset(&mob, 0, sizeof(mob));
+	std::ifstream in(path, std::ios::binary);
+	in.read(reinterpret_cast<char*>(&mob), sizeof(mob));
+	if (in.gcount() <= 0)
+		return Fail("não li o mob", path.u8string());
+	mob.MobName[15] = 0;
+	mob.BaseScore = mob.CurrentScore;
+	return true;
+}
+
+/// @brief Os mobs de `dir`, por nome. O BaseSummon fica de fora: o gerador grava o apelido
+/// Dragao_menor ao lado de Dragao_Menor, e no Windows (sem distinção de caixa) os dois são um só.
+bool ReadMobDir(const std::filesystem::path& dir)
+{
+	std::vector<std::filesystem::path> files;
+	std::error_code ec;
+	for (const auto& e : std::filesystem::directory_iterator(dir, ec))
+		if (e.is_regular_file())
+			files.push_back(e.path());
+	if (ec || files.empty())
+		return Fail("sem mobs em", dir.u8string());
+	std::sort(files.begin(), files.end());
+	for (const auto& f : files)
+	{
+		STRUCT_MOB m;
+		if (!ReadMobFile(f, m))
+			return false;
+		g_data.mobs.push_back(m);
+	}
+	return true;
+}
+
+/// @brief Carrega as tabelas, o mapa de alturas e os mobs.
+bool Load(const char* layer, const char* global, const char* tree)
+{
+	namespace fs = std::filesystem;
+	const fs::path treeDir = fs::absolute(fs::u8path(tree));
+	const fs::path heightPath = fs::absolute(fs::u8path(global)) / "HeightMap.dat";
+	std::error_code ec;
+	fs::current_path(fs::u8path(layer), ec);
+	if (ec)
+		return Fail("camada inexistente:", layer);
+	if (!BASE_ReadItemList())
+		return Fail("BASE_ReadItemList falhou em", layer);
+	if (!BASE_ReadSkillBin())
+		return Fail("BASE_ReadSkillBin falhou em", layer);
+	// A camada acrescenta a soma ao AttributeMap.dat do Global, que não a tem.
+	if (!BASE_InitializeAttribute())
+		return Fail("BASE_InitializeAttribute: soma do Env/AttributeMap.dat não confere em", layer);
+	for (int i = 1; i < MAX_ITEMLIST; ++i)
+		if (g_pItemList[i].Name[0])
+			g_data.items.push_back((short)i);
+	if (g_data.items.size() < 1000)
+		return Fail("ItemList.bin com poucos itens:", std::to_string(g_data.items.size()));
+
+	std::ifstream hm(heightPath, std::ios::binary);
+	std::vector<char> full(4096 * 4096);
+	hm.read(full.data(), (std::streamsize)full.size());
+	if (hm.gcount() != (std::streamsize)full.size())
+		return Fail("HeightMap.dat curto:", heightPath.u8string());
+	g_data.height.resize(kHeightSize * kHeightSize);
+	for (int y = 0; y < kHeightSize; ++y)
+		std::memcpy(&g_data.height[y * kHeightSize], &full[(kHeightPos + y) * 4096 + kHeightPos], kHeightSize);
+
+	for (const char* cls : { "TK", "FM", "BM", "HT" })
+	{
+		STRUCT_MOB m;
+		if (!ReadMobFile(treeDir / "DBSRV" / "Run" / "BaseMob" / cls, m))
+			return false;
+		g_data.mobs.push_back(m);
+	}
+	if (!ReadMobDir(treeDir / "TMSRV" / "Run" / "npc"))
+		return false;
+
+	std::memcpy(g_data.itemList, g_pItemList, sizeof(g_data.itemList));
+	std::memcpy(g_data.spell, g_pSpell, sizeof(g_data.spell));
+	std::memcpy(g_data.attribute, g_pAttribute, sizeof(g_data.attribute));
+	return true;
+}
+
+/// @brief Volta tudo ao que foi carregado: alguns BASE_* gravam em globais.
+void ResetTables()
+{
+	std::memcpy(g_pItemList, g_data.itemList, sizeof(g_data.itemList));
+	std::memcpy(g_pSpell, g_data.spell, sizeof(g_data.spell));
+	std::memcpy(g_pAttribute, g_data.attribute, sizeof(g_data.attribute));
+	g_HeightPosX = kHeightPos;
+	g_HeightPosY = kHeightPos;
+	g_HeightWidth = kHeightSize;
+	g_HeightHeight = kHeightSize;
+	g_height = g_data.height;
+	g_pCurseList.pCurseList = nullptr;
+	g_pCurseList.dnum = 0;
+	BASE_InitializeHitRate();
+}
+
+/// @brief Uma instância do item `index`, com efeitos dinâmicos sorteados (estado, não dado).
+STRUCT_ITEM ItemInstance(Lcg& r, short index)
 {
 	STRUCT_ITEM it{};
-	int k = r.Range(0, 9);
-	if (k == 0)
-		it.sIndex = (short)r.Range(2330, 2420);   // montarias e crias
-	else if (k == 1)
-		it.sIndex = (short)r.Range(3200, 4000);   // consumíveis/especiais
-	else if (k == 2)
-		it.sIndex = 0;
-	else
-		it.sIndex = (short)r.Range(1, MAX_ITEMLIST - 1);
+	it.sIndex = index;
 	for (int e = 0; e < 3; ++e)
 	{
 		it.stEffect[e].cEffect = kEffects[r.Range(0, (int)sizeof(kEffects) - 1)];
@@ -98,155 +209,43 @@ STRUCT_ITEM RandomItem(Lcg& r)
 	return it;
 }
 
-STRUCT_SCORE RandomScore(Lcg& r)
+/// @brief Um item real sorteado, ou vazio (um em dez), com efeitos dinâmicos sorteados.
+STRUCT_ITEM RandomItem(Lcg& r)
 {
-	STRUCT_SCORE s{};
-	s.Level = (short)r.Range(0, 400);
-	s.Ac = r.Range(0, 3000);
-	s.Damage = r.Range(0, 5000);
-	s.Merchant = (char)r.Range(0, 255);
-	s.AttackRun = (char)r.Range(0, 255);
-	s.MaxHp = r.Range(1, 60000);
-	s.MaxMp = r.Range(1, 60000);
-	s.Hp = r.Range(0, s.MaxHp);
-	s.Mp = r.Range(0, s.MaxMp);
-	s.Str = (short)r.Range(0, 32000);
-	s.Int = (short)r.Range(0, 32000);
-	s.Dex = (short)r.Range(0, 32000);
-	s.Con = (short)r.Range(0, 32000);
-	for (int i = 0; i < 4; ++i)
-		s.Special[i] = (unsigned short)r.Range(0, 255);
-	return s;
+	if (r.Range(0, 9) == 0)
+		return ItemInstance(r, 0);
+	return ItemInstance(r, g_data.items[r.Range(0, (int)g_data.items.size() - 1)]);
 }
 
-STRUCT_MOB RandomMob(Lcg& r)
+/// @brief Cada item real com uma instância sorteada, e depois cada item do Equip e do Carry dos
+/// mobs reais como está no arquivo.
+template <typename F>
+void ForEachItem(Lcg& r, F&& fn)
 {
-	STRUCT_MOB m{};
-	for (int i = 0; i < 15; ++i)
-		m.MobName[i] = (char)('a' + r.Range(0, 25));
-	m.Clan = (char)r.Range(0, 7);
-	m.Merchant = (char)r.Range(0, 255);
-	m.Guild = (unsigned short)r.Range(0, 4095);
-	m.Class = (char)r.Range(0, 3);
-	m.Quest = (unsigned short)r.Range(0, 255);
-	m.Coin = r.Range(0, 2000000000);
-	m.Exp = (long long)r.Range(0, 2000000000) * r.Range(1, 3);
-	m.BaseScore = RandomScore(r);
-	m.CurrentScore = RandomScore(r);
-	for (int i = 0; i < 16; ++i)
-		m.Equip[i] = r.Range(0, 3) ? RandomItem(r) : STRUCT_ITEM{};
-	for (int i = 0; i < MAX_CARRY; ++i)
-		m.Carry[i] = r.Range(0, 2) ? RandomItem(r) : STRUCT_ITEM{};
-	m.LearnedSkill[0] = r.Next() | (r.Next() << 24);
-	m.LearnedSkill[1] = r.Next() | (r.Next() << 24);
-	m.ScoreBonus = (short)r.Range(0, 3000);
-	m.SpecialBonus = (short)r.Range(0, 300);
-	m.SkillBonus = (short)r.Range(0, 300);
-	m.Critical = (char)r.Range(0, 255);
-	m.SaveMana = (char)r.Range(0, 255);
-	m.GuildLevel = (char)r.Range(0, 9);
-	m.Magic = (char)r.Range(0, 255);
-	for (int i = 0; i < 4; ++i)
-		m.Resist[i] = (char)r.Range(0, 100);
-	return m;
+	for (short index : g_data.items)
+		fn(ItemInstance(r, index));
+	for (const STRUCT_MOB& m : g_data.mobs)
+	{
+		for (const STRUCT_ITEM& it : m.Equip)
+			if (it.sIndex)
+				fn(it);
+		for (const STRUCT_ITEM& it : m.Carry)
+			if (it.sIndex)
+				fn(it);
+	}
 }
 
-/// @brief Lista de palavrões sintética (ASCII, sem uma tradução conter o original).
-stCurse g_curses[3];
-
-/// @brief Preenche as tabelas carregadas de arquivo com dados sintéticos determinísticos.
-void FillTables()
+const STRUCT_MOB& RandomMob(Lcg& r)
 {
-	Lcg r(0xC0FFEEu);
-	static const short staticEffects[] = { EF_LEVEL, EF_REQ_STR, EF_REQ_INT, EF_REQ_DEX, EF_REQ_CON, EF_POS,
-		EF_CLASS, EF_DAMAGE, EF_AC, EF_HP, EF_MP, EF_CRITICAL, EF_SANC, EF_AMOUNT, EF_UNIQUE, EF_RESIST1,
-		EF_HPADD, EF_MPADD, EF_ACADD, EF_DAMAGEADD, EF_MAGICADD, EF_PARRY, EF_HITRATE, EF_RUNSPEED, EF_ATTSPEED,
-		EF_SPECIALALL, EF_INCUBATE, EF_RANGE, EF_VOLATILE, EF_GRADE0, EF_REFLEVEL, EF_MAGIC };
-	for (int i = 0; i < MAX_ITEMLIST; ++i)
-	{
-		STRUCT_ITEMLIST& it = g_pItemList[i];
-		std::memset(&it, 0, sizeof(it));
-		std::snprintf(it.Name, sizeof(it.Name), "item%d", i);
-		it.nIndexMesh = (short)r.Range(0, 200);
-		it.nIndexTexture = (short)r.Range(0, 20);
-		it.nIndexVisualEffect = (short)r.Range(0, 20);
-		it.nReqLvl = (short)r.Range(0, 400);
-		it.nReqStr = (short)r.Range(0, 300);
-		it.nReqInt = (short)r.Range(0, 300);
-		it.nReqDex = (short)r.Range(0, 300);
-		it.nReqCon = (short)r.Range(0, 300);
-		for (int e = 0; e < 12; ++e)
-		{
-			if (r.Range(0, 2) == 0)
-				continue;
-			it.stEffect[e].sEffect = staticEffects[r.Range(0, (int)(sizeof(staticEffects) / sizeof(staticEffects[0])) - 1)];
-			it.stEffect[e].sValue = (short)r.Range(0, 300);
-		}
-		// Domínio do jogo: EF_GRID indexa g_pItemGrid[8] sem validar.
-		it.stEffect[11].sEffect = EF_GRID;
-		it.stEffect[11].sValue = (short)r.Range(0, 7);
-		it.nPrice = r.Range(0, 2000000);
-		it.nUnique = (short)r.Range(0, 60);
-		it.nPos = (short)(1 << r.Range(0, 15));
-		it.nExtra = (short)r.Range(0, 3000);
-		it.nGrade = (short)r.Range(0, 10);
-	}
-	for (int i = 0; i < MAX_SPELL_LIST; ++i)
-	{
-		STRUCT_SPELL& s = g_pSpell[i];
-		std::memset(&s, 0, sizeof(s));
-		s.SkillPoint = r.Range(0, 10);
-		s.TargetType = r.Range(0, 5);
-		s.ManaSpent = r.Range(0, 500);
-		s.Delay = r.Range(0, 30);
-		s.Range = r.Range(0, 10);
-		s.InstanceType = r.Range(0, 12);
-		s.InstanceValue = r.Range(0, 2000);
-		s.TickType = r.Range(0, 5);
-		s.TickValue = r.Range(0, 500);
-		s.AffectType = r.Range(0, 40);
-		s.AffectValue = r.Range(0, 500);
-		s.AffectTime = r.Range(0, 600);
-		s.InstanceAttribute = r.Range(0, 5);
-		s.TickAttribute = r.Range(0, 5);
-		s.Aggressive = r.Range(0, 1);
-		s.MaxTarget = r.Range(0, 13);
-		s.bParty = r.Range(0, 1);
-		s.AffectResist = r.Range(0, 5);
-		s.Passive = r.Range(0, 1);
-		s.ForceDamage = r.Range(0, 3000);
-	}
-	for (int y = 0; y < 1024; ++y)
-		for (int x = 0; x < 1024; ++x)
-			g_pAttribute[y][x] = (char)r.Range(0, 255);
-
-	g_HeightPosX = kHeightPos;
-	g_HeightPosY = kHeightPos;
-	g_HeightWidth = kHeightSize;
-	g_HeightHeight = kHeightSize;
-	g_height.resize(kHeightSize * kHeightSize);
-	for (auto& h : g_height)
-		h = (char)(r.Range(0, 9) ? r.Range(-20, 40) : 127);
-
-	std::strcpy(g_curses[0].szOriginal, "abc");
-	std::strcpy(g_curses[0].szTrans, "***");
-	std::strcpy(g_curses[1].szOriginal, "zz");
-	std::strcpy(g_curses[1].szTrans, "y");
-	std::strcpy(g_curses[2].szOriginal, "qwe");
-	std::strcpy(g_curses[2].szTrans, "Q");
-	g_pCurseList.pCurseList = g_curses;
-	g_pCurseList.dnum = 3;
-
-	BASE_InitializeHitRate();
+	return g_data.mobs[r.Range(0, (int)g_data.mobs.size() - 1)];
 }
 
 uint64_t CaseItemAbility()
 {
 	Lcg r(1);
 	Hash h;
-	for (int n = 0; n < kSamples; ++n)
-	{
-		STRUCT_ITEM it = RandomItem(r);
+	ForEachItem(r, [&](const STRUCT_ITEM& item) {
+		STRUCT_ITEM it = item;
 		for (int t = 0; t < 128; ++t)
 		{
 			h.Int(BASE_GetItemAbility(&it, (char)t));
@@ -255,7 +254,7 @@ uint64_t CaseItemAbility()
 			h.Int(BASE_GetBonusItemAbilityNosanc(&it, (char)t));
 			h.Int(BASE_GetItemAbilityNosanc(&it, (char)t));
 		}
-	}
+	});
 	return h.h;
 }
 
@@ -263,9 +262,8 @@ uint64_t CaseItemSancAndColor()
 {
 	Lcg r(2);
 	Hash h;
-	for (int n = 0; n < kSamples * 4; ++n)
-	{
-		STRUCT_ITEM it = RandomItem(r);
+	ForEachItem(r, [&](const STRUCT_ITEM& item) {
+		STRUCT_ITEM it = item;
 		h.Int(BASE_GetItemSanc(&it));
 		h.Int(BASE_GetItemTenColor(&it));
 		h.Int(BASE_GetItemColorEffect(&it));
@@ -280,7 +278,7 @@ uint64_t CaseItemSancAndColor()
 		h.Int(BASE_GetItemAmount(&it));
 		h.Int(BASE_GetEffectValue(&it, kEffects[r.Range(0, (int)sizeof(kEffects) - 1)]));
 		h.Int(BASE_GetSubGuild(r.Range(-2, 12)));
-		h.Int(BASE_GetMeshIndex((short)r.Range(0, MAX_ITEMLIST - 1)));
+		h.Int(BASE_GetMeshIndex(it.sIndex));
 		h.Int(BASE_GetOptionColor(r.Range(0, 255), (unsigned int)kEffects[r.Range(0, (int)sizeof(kEffects) - 1)],
 			r.Range(0, 255)));
 
@@ -296,7 +294,7 @@ uint64_t CaseItemSancAndColor()
 		copy = it;
 		BASE_ClearItem(&copy);
 		h.Bytes(&copy, sizeof(copy));
-	}
+	});
 	return h.h;
 }
 
@@ -304,45 +302,49 @@ uint64_t CaseEquipCarryTrade()
 {
 	Lcg r(3);
 	Hash h;
-	for (int n = 0; n < kSamples; ++n)
+	for (const STRUCT_MOB& real : g_data.mobs)
 	{
-		STRUCT_MOB mob = RandomMob(r);
-		STRUCT_ITEM it = RandomItem(r);
-		STRUCT_SCORE score = RandomScore(r);
-		int pos = r.Range(-1, 15);
-		int cls = r.Range(0, 3);
-		int face = r.Range(0, 40);
-		bool soul = r.Range(0, 1) != 0;
-		h.Int(BASE_CanEquip(&it, &score, pos, cls, mob.Equip, face, soul));
+		for (int k = 0; k < 4; ++k)
+		{
+			STRUCT_MOB mob = real;
+			STRUCT_ITEM it = RandomItem(r);
+			STRUCT_SCORE score = RandomMob(r).CurrentScore;
+			int pos = r.Range(-1, 15);
+			int cls = r.Range(0, 3);
+			int face = r.Range(0, 40);
+			bool soul = r.Range(0, 1) != 0;
+			h.Int(BASE_CanEquip(&it, &score, pos, cls, mob.Equip, face, soul));
 
-		STRUCT_REQ req{};
-		h.Int(BASE_CanEquip_RecvRes(&req, &it, &score, pos, cls, mob.Equip, face));
-		h.Bytes(&req, sizeof(req));
+			STRUCT_REQ req{};
+			h.Int(BASE_CanEquip_RecvRes(&req, &it, &score, pos, cls, mob.Equip, face));
+			h.Bytes(&req, sizeof(req));
 
-		if (r.Range(0, 3) == 0)
-			mob.Carry[60].sIndex = 3467;
-		if (r.Range(0, 3) == 0)
-			mob.Carry[61].sIndex = 3467;
-		h.Int(BASE_CanCarry(mob.Carry, r.Range(0, MAX_CARRY - 1)));
+			// As bolsas são estado do personagem: com e sem.
+			if (r.Range(0, 3) == 0)
+				mob.Carry[60].sIndex = 3467;
+			if (r.Range(0, 3) == 0)
+				mob.Carry[61].sIndex = 3467;
+			h.Int(BASE_CanCarry(mob.Carry, r.Range(0, MAX_CARRY - 1)));
 
-		STRUCT_ITEM cargo[MAX_CARGO]{};
-		for (int i = 0; i < MAX_CARGO; ++i)
-			cargo[i] = r.Range(0, 2) ? RandomItem(r) : STRUCT_ITEM{};
-		h.Int(BASE_CanCargo(&it, cargo, r.Range(0, 8), r.Range(0, 13)));
+			STRUCT_ITEM cargo[MAX_CARGO]{};
+			for (int i = 0; i < MAX_CARGO; ++i)
+				cargo[i] = r.Range(0, 2) ? RandomItem(r) : STRUCT_ITEM{};
+			h.Int(BASE_CanCargo(&it, cargo, r.Range(0, 8), r.Range(0, 13)));
 
-		// Domínio do jogo: cada entrada de MyTrade é um slot do inventário (CanTrade não valida).
-		char myTrade[MAX_TRADE];
-		for (int i = 0; i < MAX_TRADE; ++i)
-			myTrade[i] = (char)r.Range(0, MAX_CARRY - 1);
-		STRUCT_ITEM opponent[MAX_TRADE];
-		for (int i = 0; i < MAX_TRADE; ++i)
-			opponent[i] = RandomItem(r);
-		STRUCT_ITEM dest[MAX_CARRY]{};
-		h.Int(BASE_CanTrade(dest, mob.Carry, myTrade, opponent));
-		h.Bytes(dest, sizeof(dest));
+			// Domínio do jogo: cada entrada de MyTrade é um slot do inventário (CanTrade não valida).
+			char myTrade[MAX_TRADE];
+			for (int i = 0; i < MAX_TRADE; ++i)
+				myTrade[i] = (char)r.Range(0, MAX_CARRY - 1);
+			STRUCT_ITEM opponent[MAX_TRADE];
+			for (int i = 0; i < MAX_TRADE; ++i)
+				opponent[i] = RandomItem(r);
+			STRUCT_ITEM dest[MAX_CARRY]{};
+			h.Int(BASE_CanTrade(dest, mob.Carry, myTrade, opponent));
+			h.Bytes(dest, sizeof(dest));
 
-		BASE_SortTradeItem(opponent, r.Range(0, 1) ? EF_GRID : EF_LEVEL);
-		h.Bytes(opponent, sizeof(opponent));
+			BASE_SortTradeItem(opponent, r.Range(0, 1) ? EF_GRID : EF_LEVEL);
+			h.Bytes(opponent, sizeof(opponent));
+		}
 	}
 	return h.h;
 }
@@ -352,13 +354,12 @@ uint64_t CaseCombat()
 	Lcg r(4);
 	Hash h;
 	std::srand(1234);
-	for (int n = 0; n < kSamples; ++n)
+	for (const STRUCT_MOB& real : g_data.mobs)
 	{
-		STRUCT_MOB mob = RandomMob(r);
+		STRUCT_MOB mob = real;
+		const STRUCT_SCORE& def = RandomMob(r).CurrentScore;
 		h.Int(BASE_GetSpeed(&mob.CurrentScore));
-		h.Int(BASE_GetManaSpent(r.Range(0, MAX_SPELL_LIST - 1), r.Range(0, 100), r.Range(0, 255)));
-		h.Int(BASE_GetSkillDamage(r.Range(0, 5000), r.Range(0, 3000), r.Range(-5, 30)));
-		h.Int(BASE_GetSkillDamage(r.Range(0, MAX_SPELL_LIST - 1), &mob, r.Range(0, 3), r.Range(0, 3000), r.Range(0, 40)));
+		h.Int(BASE_GetSkillDamage(mob.CurrentScore.Damage, def.Ac, r.Range(-5, 30)));
 		for (int t = 0; t < 128; t += 3)
 		{
 			h.Int(BASE_GetMobAbility(&mob, (char)t));
@@ -372,6 +373,16 @@ uint64_t CaseCombat()
 		h.Int(cp);
 		h.Int(dc);
 	}
+	// Cada skill da tabela, com o atacante sorteado entre os mobs reais.
+	for (int skill = 0; skill < MAX_SPELL_LIST; ++skill)
+	{
+		for (int k = 0; k < 4; ++k)
+		{
+			STRUCT_MOB mob = RandomMob(r);
+			h.Int(BASE_GetManaSpent(skill, r.Range(0, 100), r.Range(0, 255)));
+			h.Int(BASE_GetSkillDamage(skill, &mob, r.Range(0, 3), r.Range(0, 3000), r.Range(0, 40)));
+		}
+	}
 	return h.h;
 }
 
@@ -381,7 +392,7 @@ uint64_t CaseWorld()
 	Hash h;
 	const int lo = kHeightPos + 40;
 	const int hi = kHeightPos + kHeightSize - 40;
-	for (int n = 0; n < kSamples * 4; ++n)
+	for (int n = 0; n < 12000; ++n)
 	{
 		h.Int(BASE_DefineSkinMeshType(r.Range(-1, 40)));
 		h.Float(BASE_GetMountScale(r.Range(0, 40), r.Range(0, 10)));
@@ -420,7 +431,7 @@ uint64_t CaseWorld()
 	}
 
 	std::vector<char> height = g_height;
-	for (int n = 0; n < kSamples; ++n)
+	for (int n = 0; n < 3000; ++n)
 		h.Int(BASE_UpdateItem2(r.Range(-1, 10), r.Range(0, 3), r.Range(0, 3), r.Range(kHeightPos - 4, kHeightPos + kHeightSize + 4),
 			r.Range(kHeightPos - 4, kHeightPos + kHeightSize + 4), height.data(), r.Range(0, 3), r.Range(-20, 60)));
 	h.Bytes(height.data(), height.size());
@@ -432,7 +443,7 @@ uint64_t CaseStrings()
 	Lcg r(6);
 	Hash h;
 	static const char alphabet[] = "abcqwezAZ09-_ !\xb0\xc1";
-	for (int n = 0; n < kSamples * 4; ++n)
+	for (int n = 0; n < 12000; ++n)
 	{
 		char s[64]{};
 		int len = r.Range(0, 20);
@@ -745,33 +756,41 @@ const Case kCases[] = {
 	{ "Strings", CaseStrings },
 };
 
-/// Valores gerados com o código da tag `pre-modularization` (ver @file), em ponto flutuante SSE2
-/// (padrão do MSVC Win32; o mingw usa `-msse2 -mfpmath=sse`). Conferem também com `-O0` e x87.
-/// Mudança intencional: `ItemSancAndColor` e `EquipCarryTrade` foram regravados quando
-/// `BASE_ClearItem` passou a zerar o item inteiro (antes, `sizeof` do ponteiro: 4 de 8 bytes).
+/// Valores gerados com o código de 2026-11-29 e os dados do data/MANIFEST da mesma data (WYD
+/// Global 750), em ponto flutuante SSE2 (padrão do MSVC Win32; o mingw usa `-msse2 -mfpmath=sse`).
+/// Regravados quando as tabelas sintéticas deram lugar aos dados reais; antes, os valores eram os
+/// da tag `pre-modularization`.
 const struct
 {
 	const char* name;
 	uint64_t hash;
 } kExpected[] = {
-	{ "ItemAbility", 0x393f6ea542d818c0ull },
-	{ "ItemSancAndColor", 0x17120ba33e0148ceull },
-	{ "EquipCarryTrade", 0xc8aa3ff1bf557a6aull },
-	{ "Combat", 0xf878e16dd2d152b6ull },
-	{ "World", 0x76117c6002db538aull },
-	{ "Strings", 0xff7b3c1c5a0c6e8eull },
+	{ "ItemAbility", 0xe2307c7f33aaee6eull },
+	{ "ItemSancAndColor", 0x720eb78ba916d592ull },
+	{ "EquipCarryTrade", 0x37b87041bab251ffull },
+	{ "Combat", 0xe225d601d0dff549ull },
+	{ "World", 0xb008c8beae61cbc6ull },
+	{ "Strings", 0x7215a73b45e7c280ull },
 };
 
 } // namespace
 
 int main(int argc, char** argv)
 {
-	bool print = argc > 1 && std::strcmp(argv[1], "--print") == 0;
-	FillTables();
-
+	const bool print = argc > 4 && std::strcmp(argv[4], "--print") == 0;
+	if (argc < 4 || (argc > 4 && !print))
+	{
+		std::printf("uso: %s <camada> <data/global> <árvore do servidor> [--print]\n", argv[0]);
+		return 2;
+	}
+	if (!Load(argv[1], argv[2], argv[3]))
+		return 1;
+	std::printf("tmproject_characterization_tests: %d itens, %d mobs\n", (int)g_data.items.size(), (int)g_data.mobs.size());
+	ResetTables();
 	int failures = print ? 0 : CheckOutOfDomainInputs() + CheckUserCountPage() + CheckItemHelpAndIcon() + CheckChatWrap() + CheckQuestStackParity();
 	for (size_t i = 0; i < sizeof(kCases) / sizeof(kCases[0]); ++i)
 	{
+		ResetTables();
 		uint64_t got = kCases[i].fn();
 		if (print)
 		{

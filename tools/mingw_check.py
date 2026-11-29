@@ -10,8 +10,10 @@ O que faz:
      (ex.: <Windows.h> -> <windows.h>), já que o mingw no Linux é case-sensitive.
   2. Compila todas as TUs de client/src.
   3. Linka e executa no wine (se disponível) os testes do cliente em tests/, com os fontes de
-     client/src/common. Linka também o LoginClient.exe (tools/login_client), que o
-     tools/server_boot_smoke.py usa contra os servidores Linux.
+     client/src/common. O tmproject_characterization_tests roda nos dados reais: a camada do
+     cliente e a árvore do servidor que os geradores montam de data/ (como no CTest). Linka também
+     o LoginClient.exe (tools/login_client), que o tools/server_boot_smoke.py usa contra os
+     servidores Linux.
   4. Compara os avisos do GCC de uma lista curada (WARN_TRACKED: sombreamento, não inicializada,
      fora dos limites, memset/memcpy suspeitos, return ausente...) com a linha de base em
      tools/mingw_warning_baseline.txt. A checagem falha se um arquivo ganhar avisos de algum tipo;
@@ -82,7 +84,7 @@ MODULES = {
 # Testes do cliente: linkados com estes fontes do cliente (como em tests/CMakeLists.txt), não com w2pp_common.
 CLIENT_TEST_SOURCES = [f"client/src/common/{n}.cpp" for n in ("Basedef", "BaseItem", "BaseCombat", "BaseWorld")] + \
     ["client/src/core/TMGlobal.cpp", "client/src/core/TMLog.cpp"]
-# Cliente sintético do login: linkado como LoginClient.exe, mas não executado
+# Cliente de teste do login: linkado como LoginClient.exe, mas não executado
 # aqui (precisa dos servidores no ar; quem o roda é tools/server_boot_smoke.py).
 LOGIN_CLIENT_SOURCES = CLIENT_TEST_SOURCES + ["client/src/net/CPSock.cpp"]
 
@@ -184,6 +186,22 @@ def check_warnings(warns, update, baseline=None, header=None):
     return status
 
 
+def game_data_args(work):
+    """Argumentos do tmproject_characterization_tests (ver tests/CMakeLists.txt): a camada do
+    cliente, data/global e a árvore do servidor, montadas de data/ em <work>, em caminhos Z: do wine."""
+    layer, tree = work / "client-layer", work / "game-tree"
+    for out, cmd in ((layer, ["global_client_data.py", "build", "data/global", str(layer),
+                              "--status-url", "http://127.0.0.1/serv00.htm", "--ip", "127.0.0.1"]),
+                     (tree, ["global_server_data.py", "build", "data/w2pp", "data/global", str(tree),
+                             "--ip", "127.0.0.1", "--no-binaries", "--user", "derust"])):
+        if not out.exists():
+            r = subprocess.run([sys.executable, str(ROOT / "tools" / cmd[0]), *cmd[1:]], cwd=ROOT,
+                               capture_output=True, text=True)
+            if r.returncode:
+                sys.exit(f"{cmd[0]} build falhou:\n{r.stdout}{r.stderr}")
+    return [f"Z:{p.resolve().as_posix()}" for p in (layer, ROOT / "data" / "global", tree)]
+
+
 def run(cmd, **kw):
     shown = [Path(str(c)).name if str(c).startswith("/") else str(c) for c in cmd]
     print("+", " ".join(shown[:4]), "..." if len(shown) > 8 else "", " ".join(shown[-4:]) if len(shown) > 8 else " ".join(shown[4:]))
@@ -263,7 +281,8 @@ def main():
                 status = 1
             elif not args.no_wine and shutil.which("wine"):
                 env = dict(os.environ, WINEDEBUG="-all")
-                r = run(["wine", exe], env=env, timeout=300)
+                extra = game_data_args(work) if name == "tmproject_characterization_tests" else []
+                r = run(["wine", exe, *extra], env=env, timeout=300)
                 if r.returncode:
                     print(f"::error::{name} falhou no wine")
                     status = 1

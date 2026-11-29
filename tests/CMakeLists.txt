@@ -1,5 +1,38 @@
 cmake_minimum_required(VERSION 3.24)
 
+# Os dados reais do jogo (data/, conferidos pelo data/MANIFEST) passam pelos mesmos geradores do
+# deploy, e os testes de caracterização rodam na saída deles. Refeitos quando data/ ou um gerador
+# mudam.
+# Os geradores rodam com PYTHONUTF8=1: no Windows o console é cp1252 e eles imprimem em UTF-8.
+if(DERUST_BUILD_SERVER OR DERUST_BUILD_CLIENT)
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  set(_gen_deps
+    ${CMAKE_SOURCE_DIR}/data/MANIFEST
+    ${CMAKE_SOURCE_DIR}/tools/global_server_data.py
+    ${CMAKE_SOURCE_DIR}/tools/global_client_data.py
+    ${CMAKE_SOURCE_DIR}/tools/w2_bin_csv.py
+    ${CMAKE_SOURCE_DIR}/tools/linux_deploy.py
+    ${CMAKE_SOURCE_DIR}/tools/data_lint.py
+    ${CMAKE_SOURCE_DIR}/tools/data_lint_known.txt
+    ${CMAKE_SOURCE_DIR}/server/tmsrv/core/Language.h
+    ${CMAKE_SOURCE_DIR}/server/common/ItemEffect.h
+  )
+  # A árvore do servidor (tools/global_server_data.py build): tabelas, BaseMob e npc.
+  set(DERUST_GAME_TREE "${CMAKE_BINARY_DIR}/game-tree")
+  add_custom_command(
+    OUTPUT "${DERUST_GAME_TREE}.stamp"
+    COMMAND ${CMAKE_COMMAND} -E rm -rf "${DERUST_GAME_TREE}"
+    COMMAND ${CMAKE_COMMAND} -E env PYTHONUTF8=1 $<TARGET_FILE:Python3::Interpreter> tools/global_server_data.py build data/w2pp data/global "${DERUST_GAME_TREE}"
+      --ip 127.0.0.1 --no-binaries --user derust
+    COMMAND ${CMAKE_COMMAND} -E touch "${DERUST_GAME_TREE}.stamp"
+    DEPENDS ${_gen_deps}
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    COMMENT "Montando a árvore do servidor de data/ (tools/global_server_data.py build)"
+    VERBATIM
+  )
+  add_custom_target(game_tree ALL DEPENDS "${DERUST_GAME_TREE}.stamp")
+endif()
+
 # Testes das regras do servidor (w2pp_common).
 if(DERUST_BUILD_SERVER)
   add_executable(w2pp_common_tests
@@ -10,14 +43,15 @@ if(DERUST_BUILD_SERVER)
 
   add_test(NAME w2pp_common_tests COMMAND w2pp_common_tests)
 
-  # Testes de caracterização das funções BASE_* (hashes de referência da tag pre-modularization).
+  # Testes de caracterização das funções BASE_* nas tabelas e nos mobs reais (hashes em kExpected).
   add_executable(w2pp_characterization_tests
     w2pp_characterization_tests.cpp
   )
 
   target_link_libraries(w2pp_characterization_tests PRIVATE w2pp_common)
+  add_dependencies(w2pp_characterization_tests game_tree)
 
-  add_test(NAME w2pp_characterization_tests COMMAND w2pp_characterization_tests)
+  add_test(NAME w2pp_characterization_tests COMMAND w2pp_characterization_tests "${DERUST_GAME_TREE}")
 
   # Layout do arquivo de conta, referência do codec do w2db (services/w2db/src/legacy.rs).
   add_executable(account_layout_dump
@@ -46,6 +80,22 @@ endif()
 # fontes usam (client/src/common/Base*.cpp e as variáveis globais de TMGlobal/TMLog), sem o
 # restante do cliente.
 if(DERUST_BUILD_CLIENT)
+  # A camada do cliente (tools/global_client_data.py build): o ItemList.bin no layout do 7662, o
+  # SkillData.bin e o AttributeMap.dat com a soma, como no pacote dos jogadores.
+  set(DERUST_CLIENT_LAYER "${CMAKE_BINARY_DIR}/client-layer")
+  add_custom_command(
+    OUTPUT "${DERUST_CLIENT_LAYER}.stamp"
+    COMMAND ${CMAKE_COMMAND} -E rm -rf "${DERUST_CLIENT_LAYER}"
+    COMMAND ${CMAKE_COMMAND} -E env PYTHONUTF8=1 $<TARGET_FILE:Python3::Interpreter> tools/global_client_data.py build data/global "${DERUST_CLIENT_LAYER}"
+      --status-url http://127.0.0.1/serv00.htm --ip 127.0.0.1
+    COMMAND ${CMAKE_COMMAND} -E touch "${DERUST_CLIENT_LAYER}.stamp"
+    DEPENDS ${_gen_deps}
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    COMMENT "Montando a camada do cliente de data/global (tools/global_client_data.py build)"
+    VERBATIM
+  )
+  add_custom_target(client_layer ALL DEPENDS "${DERUST_CLIENT_LAYER}.stamp")
+
   set(_tm_src "${CMAKE_SOURCE_DIR}/client/src")
   add_executable(tmproject_characterization_tests
     tmproject_characterization_tests.cpp
@@ -69,9 +119,11 @@ if(DERUST_BUILD_CLIENT)
     $<$<CXX_COMPILER_ID:MSVC>:/W3 /permissive->
   )
   target_link_libraries(tmproject_characterization_tests PRIVATE w2_shared tm_directx wininet)
-  add_test(NAME tmproject_characterization_tests COMMAND tmproject_characterization_tests)
+  add_dependencies(tmproject_characterization_tests client_layer game_tree)
+  add_test(NAME tmproject_characterization_tests COMMAND tmproject_characterization_tests
+    "${DERUST_CLIENT_LAYER}" "${CMAKE_SOURCE_DIR}/data/global" "${DERUST_GAME_TREE}")
 
-  # Cliente sintético do login e do jogo (tools/login_client), com o CPSock e as estruturas do cliente. Não
+  # Cliente de teste do login e do jogo (tools/login_client), com o CPSock e as estruturas do cliente. Não
   # é um teste do CTest: precisa do DBSrv e do TMSrv no ar, e quem o roda é
   # tools/server_boot_smoke.py.
   add_executable(LoginClient
