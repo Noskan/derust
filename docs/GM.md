@@ -29,6 +29,17 @@ read -rs P; printf '%s\n' "$P" | sudo -u <usuário> sh -c \
   'set -a; . /etc/derust/w2gm.env; exec /srv/derust/W2GM/w2gm gm-add <nome>'
 ```
 
+Do seu computador, a senha é lida no terminal local e segue pelo SSH. Isso precisa de um
+terminal interativo: sem ele, como no `!` do Claude Code, o `read` lê vazio.
+
+O atalho `deploy/sbin/w2-gm-add` vai em `/usr/local/sbin/`. Cole uma linha por vez: um comando
+quebrado no meio pode fazer o shell rodar a senha como comando e mostrá-la na tela.
+
+```bash
+read -rs -p "Senha GM: " P; echo; echo "${#P} caracteres"
+printf '%s\n' "$P" | ssh <operador>@<vps> sudo w2-gm-add <nome>; unset P
+```
+
 O comando imprime um endereço `otpauth://` (e o segredo em base32) para o aplicativo autenticador: Aegis, FreeOTP, Google Authenticator. O mesmo comando com um nome que já existe troca a senha e o segredo e derruba as sessões. `w2gm gm-disable <nome>` desativa a conta e derruba as sessões dela.
 
 - A senha de GM tem pelo menos 12 caracteres e vai em argon2id, como a do jogo.

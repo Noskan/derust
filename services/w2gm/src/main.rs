@@ -149,7 +149,10 @@ async fn main() -> anyhow::Result<()> {
         Cmd::GmAdd { name } => {
             let pool = connect(cli.database_url).await?;
             let mut password = String::new();
-            std::io::stdin().lock().read_line(&mut password)?;
+            // A senha vem pela entrada padrão (num pipe, para não ficar no histórico nem no ps).
+            if std::io::stdin().lock().read_line(&mut password)? == 0 {
+                bail!("nenhuma senha chegou pela entrada padrão: passe-a num pipe (docs/GM.md)");
+            }
             let password = password.trim_end_matches(['\r', '\n']);
             let secret = gmauth::add_gm(&pool, &name, password).await?;
             println!("Conta de GM {name} pronta. Cadastre no aplicativo autenticador:");

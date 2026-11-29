@@ -113,14 +113,44 @@ O pgBackRest guarda num bucket S3 compatível fora da VPS, com criptografia (`ae
 Para instalar (Debian, Postgres 17):
 
 1. `deploy/postgres/derust.conf` em `/etc/postgresql/17/main/conf.d/`; reinicie o Postgres.
-2. `deploy/pgbackrest/pgbackrest.conf` em `/etc/pgbackrest/pgbackrest.conf`, com o bucket, o
-   endpoint e a região. As chaves e a `repo1-cipher-pass` ficam em
-   `/etc/pgbackrest/conf.d/secrets.conf` (modo 0600, dono `postgres`). **Guarde a
-   `repo1-cipher-pass` também fora da VPS:** sem ela o backup não abre.
-3. `sudo -u postgres pgbackrest --stanza=w2db stanza-create` e
-   `sudo -u postgres pgbackrest --stanza=w2db check`.
-4. Ative os timers: `systemctl enable --now w2-backup-full.timer w2-backup-diff.timer`. Rode o
-   primeiro completo à mão: `systemctl start w2-backup@full.service`.
+   Enquanto o bucket não existir, o `archive_command` falha e o WAL se acumula em `pg_wal`. Se
+   o bucket vier depois, instale com `archive_mode = off`. O `w2-setup-secrets` liga o
+   `archive_mode` de novo.
+2. `deploy/pgbackrest/pgbackrest.conf` em `/etc/pgbackrest/pgbackrest.conf` (dono `postgres`,
+   modo 0640). O bucket, o endpoint e a região podem ficar como `TROQUE-PELO-...`: o
+   `w2-setup-secrets` pergunta por eles. No Cloudflare R2, o endpoint é
+   `<account id>.r2.cloudflarestorage.com` e a região é `auto`.
+3. Os segredos e o resto do backup, com o `w2-setup-secrets` (seção abaixo).
+
+Sem o assistente, os passos são:
+1. As chaves e a `repo1-cipher-pass` em `/etc/pgbackrest/conf.d/secrets.conf` (modo 0600, dono
+   `postgres`). **Guarde a `repo1-cipher-pass` fora da VPS:** sem ela o backup não abre.
+2. `sudo -u postgres pgbackrest --stanza=w2db stanza-create` e depois `check`.
+3. `systemctl enable --now w2-backup-full.timer w2-backup-diff.timer` e o primeiro completo à
+   mão, com `systemctl start w2-backup@full.service`.
+
+O `repo1-bundle=y` junta os arquivos pequenos do Postgres em poucos objetos no bucket. Sem ele,
+o primeiro completo de 31 MB levou 6 minutos, um pedido HTTPS por arquivo.
+
+### Segredos
+
+`deploy/sbin/w2-setup-secrets` grava os segredos da VPS, cada um com o dono e o modo 0600 que o
+serviço espera, e liga o que depende deles:
+- **Backup:** grava o bucket e as chaves e gera a `repo1-cipher-pass`. Ela só aparece na tela na
+  primeira vez: guarde-a num gerenciador de senhas e não a cole em chat nenhum. Depois o
+  assistente liga o `archive_mode`, cria a stanza, roda o `check`, ativa os timers e faz o
+  primeiro completo.
+- **Discord:** grava o webhook dos alertas (Alertmanager e `w2-notify`), o webhook do `/bug`
+  (`W2DB_DISCORD_WEBHOOK_FILE`) e o bot do w2gm (token, servidor e cargo de GM; `docs/GM.md`).
+
+Enter em branco pula o item e mantém o que já está gravado, então dá para rodar de novo só para
+trocar um segredo. Os segredos não passam pela linha de comando. O script fica fora da árvore
+`/srv/derust`, que é do usuário `derust`, porque roda como root:
+
+```bash
+sudo install -m 0755 -o root -g root deploy/sbin/w2-setup-secrets /usr/local/sbin/
+sudo w2-setup-secrets
+```
 
 ## Restauração
 
@@ -174,16 +204,27 @@ Na ordem, depois do Postgres e do pgBackRest acima:
    Ele monta a árvore e gera as units em `/srv/derust/systemd`. O pacote
    `prometheus-node-exporter` precisa ler `/srv/derust/metrics`, então a árvore não pode ficar
    numa pasta pessoal fechada.
-2. `/etc/derust/w2db.env` a partir de `systemd/w2db.env.example` (modo 0600). Coloque também os
-   webhooks do Discord em `/etc/derust/`. Com o painel de GM (`--w2gm`), o `/etc/derust/w2gm.env`
-   e o Caddy, como em `docs/GM.md`.
+2. `/etc/derust/w2db.env` a partir de `systemd/w2db.env.example` (modo 0600). Com o painel de GM
+   (`--w2gm`), o `/etc/derust/w2gm.env` e o Caddy, como em `docs/GM.md`. Os webhooks e o bot do
+   Discord são gravados pelo `w2-setup-secrets` (seção "Segredos").
+   **IP do DBSrv:** o DBSrv descobre o próprio grupo resolvendo o hostname da máquina e
+   comparando com os IPs do `serverlist`. No Debian, o `/etc/hosts` liga o hostname a
+   `127.0.1.1`; aí o DBSrv não acha o grupo, escreve `Can't get Server Group Index` no log e
+   sai, e a unit reinicia em laço. Ligue o hostname ao IP público, o mesmo do `serverlist`:
+   ```bash
+   echo "<IP público>	$(hostname -f) $(hostname -s)" | sudo tee -a /etc/hosts   # tire a linha 127.0.1.1 do hostname
+   getent ahostsv4 "$(hostname)"                                               # tem que mostrar o IP público
+   ```
+   Se a VPS usa cloud-init, ele refaz o `/etc/hosts` no boot. Para evitar isso, grave
+   `manage_etc_hosts: false` em `/etc/cloud/cloud.cfg.d/99-derust-hosts.cfg`.
 3. Copie as units e ative-as. O script imprime o comando.
 4. **node_exporter:** em `/etc/default/prometheus-node-exporter`, `ARGS="--web.listen-address=127.0.0.1:9100 --collector.systemd --collector.textfile.directory=/srv/derust/metrics"`.
 5. **Prometheus:** `deploy/prometheus/prometheus.yml` em `/etc/prometheus/` e as regras em
    `/etc/prometheus/rules/`. Faça-o ouvir só em `127.0.0.1:9090`, com
    `--web.listen-address=127.0.0.1:9090` em `/etc/default/prometheus`.
 6. **Alertmanager:** `deploy/alertmanager/alertmanager.yml` em `/etc/prometheus/`, com
-   `--web.listen-address=127.0.0.1:9093` e `--cluster.listen-address=`.
+   `--web.listen-address=127.0.0.1:9093` e `--cluster.listen-address=`. Ele não carrega sem o
+   arquivo do webhook: rode o `w2-setup-secrets` antes.
 7. **Grafana:** os arquivos de `deploy/grafana/provisioning/` em `/etc/grafana/provisioning/` e o
    painel em `/var/lib/grafana/dashboards/derust/`. O acesso é pelo HTTPS do proxy, como no painel
    de GM.

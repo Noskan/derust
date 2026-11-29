@@ -1,0 +1,14 @@
+#!/bin/sh
+# Cria (ou recria) uma conta de GM (docs/GM.md). A senha vem pela entrada padrão, nunca pela linha
+# de comando. Roda o w2gm como o usuário derust, com o w2gm.env. Do seu computador:
+#
+#   read -rs -p "Senha GM: " P; echo; echo "${#P} caracteres"
+#   printf '%s\n' "$P" | ssh <operador>@<vps> sudo w2-gm-add <nome>; unset P
+#
+# Instale com: sudo install -m 0755 -o root -g root deploy/sbin/w2-gm-add /usr/local/sbin/
+set -eu
+if [ $# -ne 1 ]; then
+	echo "uso: printf '%s\\n' \"\$SENHA\" | sudo w2-gm-add <nome>" >&2
+	exit 2
+fi
+exec runuser -u derust -- sh -c 'set -a; . /etc/derust/w2gm.env; exec /srv/derust/W2GM/w2gm gm-add "$1"' w2-gm-add "$1"

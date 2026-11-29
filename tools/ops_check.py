@@ -10,6 +10,7 @@
 3. Com o amtool: a configuração do Alertmanager.
 4. O painel do Grafana é JSON válido, com ids únicos e a fonte de dados provisionada.
 5. Com o caddy: o Caddyfile do HTTPS do painel de GM (deploy/caddy, docs/GM.md).
+6. Os scripts em Python de deploy/bin e deploy/sbin compilam.
 
 Uso: ops_check.py [--promtool BIN] [--amtool BIN] [--caddy BIN] [--require-tools]
 """
@@ -112,6 +113,16 @@ def main():
             errors.append(f"{where}: a métrica {name} não existe no código")
     errors += check_dashboard()
     print(f"métricas do derust: {len(defined)}; usadas nas regras e no painel conferidas")
+
+    # Os scripts em Python de deploy/bin e deploy/sbin rodam na VPS e nada mais os importa: um
+    # erro de sintaxe só apareceria lá.
+    for script in sorted(p for d in ("bin", "sbin") for p in (DEPLOY / d).iterdir() if p.is_file()):
+        if "python" not in script.read_text().partition("\n")[0]:
+            continue
+        try:
+            compile(script.read_text(), str(script), "exec")
+        except SyntaxError as e:
+            errors.append(f"{script.relative_to(ROOT)}: {e}")
 
     promtool = tool("promtool", args.promtool, args.require_tools)
     if promtool:

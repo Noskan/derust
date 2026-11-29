@@ -34,8 +34,10 @@ pub fn otpauth_uri(name: &str, secret: &[u8]) -> String {
 
 /// Cria (ou recria) a conta de GM. Devolve o segredo do TOTP.
 pub async fn add_gm(pool: &PgPool, name: &str, password: &str) -> anyhow::Result<Vec<u8>> {
-    if password.len() < 12 {
-        anyhow::bail!("a senha de GM precisa de pelo menos 12 caracteres");
+    // Caracteres, não bytes: "ação" conta 4.
+    let n = password.chars().count();
+    if n < 12 {
+        anyhow::bail!("a senha de GM precisa de pelo menos 12 caracteres (chegaram {n})");
     }
     let hash = auth::hash_async(password.as_bytes().to_vec()).await?;
     let secret = new_secret()?;
