@@ -18,7 +18,10 @@ instalação original não é alterada.
   Env/AttributeMap.dat         o do Global (1 MB) com a soma BASE_GetSum no fim, que o cliente confere.
   UI/strdef.bin                o Lang/PT/strdef.bin (texto puro) com XOR 0x5A e soma BASE_GetSum dos
                                bytes cifrados (BASE_ReadMessageBin). O UI/strdef.bin do Global é coreano.
-  UI/*.txt, Mixhelp.dat        os textos de Lang/PT/, nos caminhos em que o cliente os abre.
+  Itemname.bin, itemhelp.dat,  os arquivos em português de Lang/PT/, no lugar dos equivalentes em
+  minimap.dat                  coreano ou desalinhados que ficam na raiz do Global.
+  UI/*.txt, Mixhelp.dat        os textos de Lang/PT/, nos caminhos em que o cliente os abre
+                               (arquivos UTF-16, como etc.txt, são convertidos para CP1252).
   cdata.bin                    TMGround::m_nCheckSum[64][32] recalculado dos Field*.trn e Field*.dat do
                                Env (o do Global confere 99 de 120 .dat e nenhum .trn). Entradas sem
                                arquivo ficam como no cdata.bin do Global.
@@ -227,6 +230,15 @@ def find_ci(folder, name):
     return next((p for p in folder.iterdir() if p.name.lower() == name.lower()), None)
 
 
+def text_for_client_ansi(raw):
+    """Normaliza texto para CP1252 de 1 byte esperado pelos leitores ANSI do TMProject."""
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16").encode("cp1252", errors="replace")
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw[3:]
+    return raw
+
+
 def convert_tables(src, dst):
     items, trailer = W.read_table(src / "ItemList.bin", W.G_ITEM_FMT, W.G_MAX_ITEMLIST, "ItemList.bin")
     extra = find_ci(src, "extraitem.bin")
@@ -272,14 +284,27 @@ def build(src, dst, status_url, ip, name, recommended):
     print("Env/AttributeMap.dat: soma acrescentada")
 
     pt = find_ci(find_ci(src, "Lang"), "PT")
+    if pt is None:
+        raise ValueError(f"{src}: pasta Lang/PT não encontrada")
     (dst / "UI" / "strdef.bin").write_bytes(strdef_for_client(find_ci(pt, "strdef.bin").read_bytes()))
-    texts = sorted(p for p in pt.iterdir() if p.suffix.lower() == ".txt")
+    itemname = find_ci(pt, "Itemname.bin")
+    if itemname is None:
+        raise ValueError(f"{pt}: Itemname.bin não encontrado")
+    shutil.copyfile(itemname, dst / "Itemname.bin")
+    itemhelp = find_ci(pt, "itemhelp.dat")
+    if itemhelp is None:
+        raise ValueError(f"{pt}: itemhelp.dat não encontrado")
+    shutil.copyfile(itemhelp, dst / "itemhelp.dat")
+    minimap = find_ci(pt, "minimap.dat")
+    if minimap:
+        shutil.copyfile(minimap, dst / "minimap.dat")
+    texts = sorted(p for p in pt.iterdir() if p.suffix.lower() == ".txt" and p.name.isascii())
     for p in texts:
-        shutil.copyfile(p, dst / "UI" / p.name)
+        (dst / "UI" / p.name).write_bytes(text_for_client_ansi(p.read_bytes()))
     mixhelp = find_ci(pt, "Mixhelp.dat")
     if mixhelp:
         shutil.copyfile(mixhelp, dst / "Mixhelp.dat")
-    print(f"UI/strdef.bin e {len(texts)} textos de Lang/PT")
+    print(f"UI/strdef.bin, Itemname.bin, itemhelp.dat{', minimap.dat' if minimap else ''} e {len(texts)} textos de Lang/PT")
 
     base = find_ci(src, "cdata.bin")
     cdata, stats = make_cdata(env, base.read_bytes())
@@ -456,6 +481,29 @@ def selftest():
     import zipfile
 
     with tempfile.TemporaryDirectory() as tmp:
+        g_build = Path(tmp) / "GlobalBuild"
+        (g_build / "Env").mkdir(parents=True, exist_ok=True)
+        (g_build / "Lang/PT").mkdir(parents=True, exist_ok=True)
+        (g_build / "ItemList.bin").write_bytes(W.xor(b"\x00" * (W.G_MAX_ITEMLIST * W.G_ITEM_FMT.size), 0x5A) + struct.pack("<i", 0))
+        (g_build / "SkillData.bin").write_bytes(W.xor(b"\x00" * (W.MAX_SPELL_LIST * W.G_SPELL_FMT.size), 0x5A) + struct.pack("<i", 0))
+        (g_build / "Env/AttributeMap.dat").write_bytes(b"\x00" * ATTRIBUTE_MAP_SIZE)
+        (g_build / "cdata.bin").write_bytes(b"\x00" * (CDATA_ENTRIES * 4))
+        (g_build / "Lang/PT/strdef.bin").write_bytes(b"\x00" * STRDEF_SIZE)
+        (g_build / "Lang/PT/Itemname.bin").write_bytes(b"pt-itemname")
+        (g_build / "Lang/PT/itemhelp.dat").write_bytes(b"pt-itemhelp")
+        (g_build / "Lang/PT/minimap.dat").write_bytes(b"pt-minimap")
+        (g_build / "Lang/PT/Mixhelp.dat").write_bytes(b"pt-mixhelp")
+        (g_build / "Lang/PT/etc.txt").write_bytes("FFFFFF Ajuda em portugu\u00eas\r\n".encode("utf-16"))
+        (g_build / "Lang/PT/atualiza\u00e7\u00f5es.txt").write_bytes(b"ignorar")
+        built = Path(tmp) / "built_layer"
+        with contextlib.redirect_stdout(io.StringIO()):
+            build(g_build, built, "http://10.0.0.1/serv00.htm", "10.0.0.2", "Global", "Recomend")
+        check((built / "Itemname.bin").read_bytes() == b"pt-itemname", "build copia Lang/PT/Itemname.bin")
+        check((built / "itemhelp.dat").read_bytes() == b"pt-itemhelp", "build copia Lang/PT/itemhelp.dat")
+        check((built / "minimap.dat").read_bytes() == b"pt-minimap", "build copia Lang/PT/minimap.dat")
+        check((built / "UI/etc.txt").read_bytes() == b"FFFFFF Ajuda em portugu\xeas\r\n", "build converte UTF-16 para CP1252")
+        check(not (built / "UI/atualiza\u00e7\u00f5es.txt").exists(), "build ignora .txt com nome fora do ASCII")
+
         g, layer, out = Path(tmp) / "Global", Path(tmp) / "camada", Path(tmp) / "pacote"
         for rel in ("ItemList.bin", "serverlist.bin", "WYD.exe", "version.dll", "Adobe AIR/a.dll",
                     "mesh/x.msh", "Lang/PT/atualiza\u00e7\u00f5es.txt"):

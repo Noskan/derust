@@ -24,6 +24,7 @@ mundo com esses dados, e dela saiu a decisão de **modelo híbrido** (2026-11-27
 | `curse.bin` | outro formato, sem contagem | contagem + pares de `stCurse` | contagem que não cabe no arquivo deixa a lista vazia em vez de derrubar o cliente |
 | `Env/Field*.trn` (tiles de 12 bytes) | altura, coordenada, coordenada do fundo, reservado, índice do tile (`short`), índice do fundo (`short`), cor; fundos a partir da textura 1024 | índice e coordenada em bytes alternados; fundos a partir da 256 | `FileTileInfo` em `world/TMGround.h`, conferido no desenho do chão do `WYD.exe` do Global |
 | `UI/FieldScene2.bin` | dois painéis a mais (90631 "Battlefield" e a barra 90624), visíveis no arquivo | — | a cena de campo os esconde ao carregar |
+| `UI/itemicon01..19.wyt`, `itemicon91..94.wyt` | folhas `1000×1000` (grade `10×10` de células `100×100`, `g_itemicon` até `9335`), sem usar `SetIndex: 526` (`35×35`) | 13 folhas até `1300` em `35×35` no `Set 526` | `TextureManager::GetItemIconTexture` carrega `UI\itemicon%02d.wyt` sob demanda pela largura real (`D3DXIMAGE_INFO`), mantendo `35×35` para `efftest.wyt` |
 
 `Mesh/BoneAni4.txt` (até o índice 87, limite 100) e `Mesh/ValidIndex.bin` (exatamente
 100 x 186 x 4 bytes) já cabiam e não mudaram.
@@ -56,7 +57,8 @@ raiz. A instalação original não é alterada; a ferramenta recusa uma saída d
 | `ItemList.bin`, `SkillData.bin` | layout do Global (14500 x 172 e 248 x 104) levado ao do 7662 por `tools/w2_bin_csv.py`, com o `extraitem.bin` do Global aplicado antes. O relatório lista os campos do Global que não existem no 7662 |
 | `Env/AttributeMap.dat` | o do Global com a soma `BASE_GetSum` no fim, que o cliente confere |
 | `UI/strdef.bin` | o `Lang/PT/strdef.bin` (texto puro) com XOR 0x5A e soma. O `UI/strdef.bin` do Global é coreano |
-| `UI/*.txt`, `Mixhelp.dat` | os textos de `Lang/PT/` |
+| `Itemname.bin`, `itemhelp.dat`, `minimap.dat` | os equivalentes de `Lang/PT/` (na raiz do Global, `Itemname.bin` e `minimap.dat` são coreanos e `itemhelp.dat` tem 4.829 linhas desalinhadas com aspas CSV) |
+| `UI/*.txt`, `Mixhelp.dat` | os textos de `Lang/PT/` (arquivos UTF-16, como `etc.txt`, são convertidos para CP1252; nomes fora do ASCII ficam de fora) |
 | `cdata.bin` | as somas de `TMGround::m_nCheckSum` recalculadas dos `Field*.trn` e `Field*.dat`. O `cdata.bin` do Global confere 99 dos 120 `.dat` e nenhum dos 124 `.trn` com as regras deste cliente; sem a correção o campo para com "CheckSum Error" |
 | `sn.bin`, `serverlist.bin` | um grupo com um canal no IP dado e o grupo virtual "recomendado", ambos com a URL da página de status do DBSrv |
 
@@ -134,3 +136,28 @@ o primeiro número.
   O "Invalide Item Class 0" aparece só 3 vezes, ao entrar no campo. O loop básico (spawn,
   combate, abate, EXP e gravação do personagem) passou com o DBSrv e o TMSrv compilados com ASan
   e UBSan; os defeitos que eles acharam estão em docs/BUGS_LATENTES.md.
+
+## Reflexão sobre o modelo híbrido
+
+O modelo híbrido continua sendo a escolha certa para o teste fechado: evita perda de centenas de
+texturas e mantém o protocolo e a persistência do servidor estáveis no 7662. O diagnóstico de ícones
+e tooltips mostrou, porém, onde esse modelo falha quando aplicado de forma parcial:
+
+1. **Arquivos mortos na raiz do Global (falsos positivos silenciosos):** a instalação do Global mistura
+   o que o cliente atual usa (`UI/itemicon%02d.wyt`, `UI/UITextureListN.bin`, `Lang/PT/*`) com
+   resíduos congelados da geração 7662/KR (`SetIndex: 526` de `35×35` em `UITextureSetList.txt`,
+   `Itemname.bin` e `minimap.dat` em coreano na raiz, `itemhelp.dat` truncado na raiz, `UI/strdef.bin`
+   em coreano, `UI/UITextureList.bin`). Como esses arquivos existem, abrem sem erro e seguem quase o
+   mesmo cabeçalho, o `TMProject` não avisa nada no log e os consome silenciosamente com lixo visual.
+2. **Regra prática de fronteira:**
+   - **Tabelas compartilhadas com o servidor (`ItemList`, `SkillData`, `AttributeMap`, `cdata`):**
+     conversão offline em `tools/global_client_data.py`.
+   - **Recursos visuais ativos do Global (texturas, malhas, tiles, folhas `itemicon%02d`):**
+     leitura nativa no `TMProject` guiada pelas dimensões reais do arquivo (ex.: `D3DXIMAGE_INFO` na
+     folha de ícones, aceitando tanto `1000×1000` do Global quanto `350×350` legado).
+   - **Localização (`Lang/PT/`):** toda leitura (`fopen`/`_open`) na raiz ou em `UI/` precisa de
+     auditoria explícita contra `Lang/PT/`, normalizando UTF-16/UTF-8 para CP1252 de 1 byte.
+3. **Limites que seguem fora de escopo no híbrido:** sistemas exclusivos do Global (`NUI/*`,
+   `CollectionData.bin`, `ArenaVisualData.bin`, `ItemSet.bin`), placeholders `%d` dinâmicos nos
+   `itemhelp.dat` de itens de evento recentes (`5184`, `5263`, `5281`) e a leitura de
+   `QuestSubjects*.txt` (cujas linhas no Global usam `\t` em vez de espaço na coluna 10).
