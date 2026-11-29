@@ -106,6 +106,7 @@ public:
 	int m_bCleanUp;
 	int m_bBilling;
 	stMemo m_stMemo[100];
+	int m_bHasUnreadMemo;
 	int m_bVisualControl;
 	int m_bTvControl;
 	stPlayTime m_stPlayTime[64];

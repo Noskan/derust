@@ -1061,6 +1061,125 @@ void BASE_SetItemAmount(STRUCT_ITEM *item, int amount)
 	BASE_ChangeOrAddEffectValue(item, EF_AMOUNT, amount);
 }
 
+/// Retorna TRUE para itens de quest que devem empilhar automaticamente ao cair no inventario.
+int BASE_IsQuestStackItem(short sIndex)
+{
+	if (sIndex >= 4038 && sIndex <= 4042)
+		return TRUE;
+
+	if (sIndex >= 4117 && sIndex <= 4122)
+		return TRUE;
+
+	if (sIndex == 4127)
+		return TRUE;
+
+	return FALSE;
+}
+
+/// Retorna TRUE para todos os itens empilhaveis (poeiras, amagos e itens de quest).
+int BASE_IsStackableItem(short sIndex)
+{
+	if (sIndex == 412 || sIndex == 413 || sIndex == 419 || sIndex == 420)
+		return TRUE;
+
+	if (sIndex >= 2390 && sIndex <= 2419)
+		return TRUE;
+
+	return BASE_IsQuestStackItem(sIndex);
+}
+
+/// Consome `count` unidades de um slot empilhavel, limpando o slot quando zera.
+void BASE_ConsumeItemAmount(STRUCT_ITEM *item, int count)
+{
+	if (item == NULL || item->sIndex <= 0)
+		return;
+
+	if (count <= 0)
+		count = 1;
+
+	int amount = BASE_GetItemAmount(item);
+	if (amount > count)
+		BASE_SetItemAmount(item, amount - count);
+	else
+		BASE_ClearItem(item);
+}
+
+/// Empilha `item` no inventario `carry` (ate 120 por slot), retornando a quantidade de slots modificados ou -1 se faltar espaco.
+int BASE_StackItemInCarry(STRUCT_ITEM *carry, const STRUCT_ITEM *item, int *modifiedSlots, int maxModifiedSlots)
+{
+	if (carry == NULL || item == NULL || item->sIndex <= 0)
+		return -1;
+
+	STRUCT_ITEM probe = *item;
+	int addAmount = BASE_GetItemAmount(&probe);
+	if (addAmount <= 0)
+		addAmount = 1;
+
+	int capacity = 0;
+	for (int pos = 0; pos < MAX_CARRY - 4; pos = BASE_NextCarry(carry, pos))
+	{
+		if (carry[pos].sIndex == item->sIndex)
+		{
+			int cur = BASE_GetItemAmount(&carry[pos]);
+			if (cur <= 0)
+				cur = 1;
+			if (cur < 120)
+				capacity += (120 - cur);
+		}
+		else if (carry[pos].sIndex == 0)
+		{
+			capacity += 120;
+		}
+	}
+
+	if (capacity < addAmount)
+		return -1;
+
+	int remaining = addAmount;
+	int modified = 0;
+
+	for (int pos = 0; pos < MAX_CARRY - 4 && remaining > 0; pos = BASE_NextCarry(carry, pos))
+	{
+		if (carry[pos].sIndex != item->sIndex)
+			continue;
+
+		int cur = BASE_GetItemAmount(&carry[pos]);
+		if (cur <= 0)
+			cur = 1;
+		if (cur >= 120)
+			continue;
+
+		int space = 120 - cur;
+		int take = remaining < space ? remaining : space;
+		BASE_SetItemAmount(&carry[pos], cur + take);
+
+		if (modifiedSlots != NULL && modified < maxModifiedSlots)
+			modifiedSlots[modified] = pos;
+		modified++;
+		remaining -= take;
+	}
+
+	for (int pos = 0; pos < MAX_CARRY - 4 && remaining > 0; pos = BASE_NextCarry(carry, pos))
+	{
+		if (carry[pos].sIndex != 0)
+			continue;
+
+		int take = remaining > 120 ? 120 : remaining;
+		STRUCT_ITEM slotItem = *item;
+		if (take > 1 || BASE_GetItemAmount(&slotItem) > 0)
+			BASE_SetItemAmount(&slotItem, take);
+
+		memcpy(&carry[pos], &slotItem, sizeof(STRUCT_ITEM));
+
+		if (modifiedSlots != NULL && modified < maxModifiedSlots)
+			modifiedSlots[modified] = pos;
+		modified++;
+		remaining -= take;
+	}
+
+	return modified;
+}
+
 /// Localiza o ponteiro para um STRUCT_ITEM em Equip, Carry ou Cargo.
 STRUCT_ITEM *GetItemPointer(STRUCT_MOB *mob, STRUCT_ITEM *cargo, int type, int pos)
 {

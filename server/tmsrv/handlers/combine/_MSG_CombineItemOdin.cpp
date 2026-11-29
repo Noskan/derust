@@ -94,7 +94,11 @@ void Exec_MSG_CombineItemOdin(int conn, char *pMsg)
 		if (m->Item[i].sIndex == 0)
 			continue;
 
-		memset(&pMob[conn].MOB.Carry[m->InvenPos[i]], 0, sizeof(STRUCT_ITEM));
+		if (m->Item[i].sIndex == 4127)
+			BASE_ConsumeItemAmount(&pMob[conn].MOB.Carry[m->InvenPos[i]], 1);
+		else
+			memset(&pMob[conn].MOB.Carry[m->InvenPos[i]], 0, sizeof(STRUCT_ITEM));
+
 		SendItem(conn, ITEM_PLACE_CARRY, m->InvenPos[i], &pMob[conn].MOB.Carry[m->InvenPos[i]]);
 	}
 

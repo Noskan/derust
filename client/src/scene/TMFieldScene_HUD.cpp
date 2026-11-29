@@ -1152,36 +1152,61 @@ void TMFieldScene::SetAutoTarget()
 void TMFieldScene::SetWhisper(char cOn)
 {
 	m_cWhisper = cOn;
+	const int bSelected = cOn ? 1 : 0;
 
-	m_pChatWhisper->m_bSelected = m_pChatWhisper->m_bSelected == 0;
-	m_pChatWhisper_C->m_bSelected = m_pChatWhisper->m_bSelected == 0;
-
-	m_pChatWhisper->Update();
-	m_pChatWhisper_C->Update();
+	if (m_pChatWhisper)
+	{
+		m_pChatWhisper->m_bSelected = bSelected;
+		m_pChatWhisper->Update();
+	}
+	if (m_pChatWhisper_C)
+	{
+		m_pChatWhisper_C->m_bSelected = !bSelected;
+		m_pChatWhisper_C->Update();
+	}
 }
 
 void TMFieldScene::SetPartyChat(char cOn)
 {
-	m_pChatParty->m_bSelected = m_pChatParty->m_bSelected == 0;
-	m_pChatParty_C->m_bSelected = m_pChatParty->m_bSelected == 0;
+	const int bSelected = cOn ? 1 : 0;
 
-	m_pChatParty->Update();
-	m_pChatParty_C->Update();
+	if (m_pChatParty)
+	{
+		m_pChatParty->m_bSelected = bSelected;
+		m_pChatParty->Update();
+	}
+	if (m_pChatParty_C)
+	{
+		m_pChatParty_C->m_bSelected = !bSelected;
+		m_pChatParty_C->Update();
+	}
 }
 
 void TMFieldScene::SetGuildChat(char cOn)
 {
-	m_pChatGuild->m_bSelected = m_pChatGuild->m_bSelected == 0;
-	m_pChatGuild_C->m_bSelected = m_pChatGuild->m_bSelected == 0;
+	const int bSelected = cOn ? 1 : 0;
 
-	m_pChatGuild->Update();
-	m_pChatGuild_C->Update();
+	if (m_pChatGuild)
+	{
+		m_pChatGuild->m_bSelected = bSelected;
+		m_pChatGuild->Update();
+	}
+	if (m_pChatGuild_C)
+	{
+		m_pChatGuild_C->m_bSelected = !bSelected;
+		m_pChatGuild_C->Update();
+	}
 }
 
 void TMFieldScene::SetKingDomChat(char cOn)
 {
-	m_pKingDomGuild->m_bSelected = m_pKingDomGuild->m_bSelected == 0;
-	m_pKingDomGuild->Update();
+	const int bSelected = cOn ? 1 : 0;
+
+	if (m_pKingDomGuild)
+	{
+		m_pKingDomGuild->m_bSelected = bSelected;
+		m_pKingDomGuild->Update();
+	}
 }
 
 void TMFieldScene::SetMyHumanMagic()
@@ -1652,48 +1677,17 @@ void TMFieldScene::InsertInChatList(SListBox* pChatList, STRUCT_MOB *pMobData, S
 	stMsgWhisper.Color = colorId;
 
 	sprintf(stMsgWhisper.MobName, "");
-	sprintf(stMsgWhisper.String, "%s", pEditChat->GetText());
+	snprintf(stMsgWhisper.String, sizeof(stMsgWhisper.String), "%s", pEditChat->GetText());
 	BASE_TransCurse(stMsgWhisper.String);
 
 	pEditChat->SetText((char*)"");
 
 	SendOneMessage((char*)&stMsgWhisper, sizeof(stMsgWhisper));
 
-	int len = strlen(stMsgWhisper.String) + strlen(pMobData->MobName);
-	const size_t maxLen = 40;
-	if (len <= maxLen)
-	{
-		char istrText[128]{};
-		sprintf(istrText, "[%s]> %s", pMobData->MobName, &stMsgWhisper.String[startId]);
-
-		auto ipNewItem = new SListBoxItem(istrText, dwColor, 0.0, 0.0, 280.0f, 16.0f, 0, 0x77777777, 1, 0);
-		if (ipNewItem && pChatList)
-			pChatList->AddItem(ipNewItem);
-	}
-	else
-	{
-		char dest[128]{};
-		char dest2[128]{};
-		if (IsClearString(stMsgWhisper.String, maxLen - 1))
-		{
-			strncpy(dest, stMsgWhisper.String, maxLen);
-			sprintf(dest2, "%s", &stMsgWhisper.String[maxLen]);
-		}
-		else
-		{
-			strncpy(dest, stMsgWhisper.String, maxLen - 1);
-			sprintf(dest2, "%s", &stMsgWhisper.String[maxLen - 1]);
-		}
-
-		char istrText[128]{};
-		sprintf(istrText, "[%s]> %s", g_pObjectManager->m_stMobData.MobName, &dest[maxLen]);
-
-		auto ipNewItem = new SListBoxItem(istrText, dwColor, 0.0, 0.0, 280.0f, 16.0f, 0, 0x77777777, 1, 0);
-		if (ipNewItem && pChatList)
-			pChatList->AddItem(ipNewItem);
-
-		auto ipNewItem2 = new SListBoxItem(dest2, dwColor, 0.0, 0.0, 280.0f, 16.0f, 0, 0x77777777, 1, 0);
-		if (strlen(stMsgWhisper.String) > maxLen && ipNewItem && pChatList)
-			pChatList->AddItem(ipNewItem);
-	}
+	const size_t nMsgLen = strlen(stMsgWhisper.String);
+	const char* szBody = (startId <= nMsgLen) ? &stMsgWhisper.String[startId] : "";
+	char istrText[160]{};
+	snprintf(istrText, sizeof(istrText), "[%s]> %s", pMobData->MobName, szBody);
+	if (pChatList)
+		pChatList->AddWrappedText(istrText, dwColor, 280.0f);
 }

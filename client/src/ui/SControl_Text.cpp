@@ -529,8 +529,6 @@ int SEditableText::OnCharEvent(char iCharCode, int lParam)
 	if (m_bFocused != 1)
 		return 0;
 
-	if (iCharCode == VK_LEFT)
-		return 0;
 	if (iCharCode == VK_ESCAPE)
 	{
 		if (g_nKeyType == 0)
@@ -538,6 +536,14 @@ int SEditableText::OnCharEvent(char iCharCode, int lParam)
 			SetText((char*)"");
 			m_bFocused = 0;
 			g_pCurrentScene->m_pControlContainer->SetFocusedControl(nullptr);
+			if (g_pCurrentScene && g_pCurrentScene->GetSceneType() == ESCENE_TYPE::ESCENE_FIELD && m_dwControlID == E_CHAT)
+			{
+				auto pFieldScene = static_cast<TMFieldScene*>(g_pCurrentScene);
+				if (pFieldScene->m_pEditChatPanel)
+					pFieldScene->m_pEditChatPanel->SetVisible(0);
+				if (pFieldScene->m_pChatPanel)
+					pFieldScene->m_pChatPanel->SetVisible(1);
+			}
 		}
 		return 1;
 	}
@@ -578,7 +584,7 @@ int SEditableText::OnCharEvent(char iCharCode, int lParam)
 				strcpy(static_cast<TMFieldScene*>(g_pCurrentScene)->m_cChatType, "=");
 				break;
 			case '@':
-				Button = static_cast<SButton*>(g_pCurrentScene->m_pControlContainer->FindControl(B_CHAT_SELECT_KINGDOM));
+				Button = static_cast<SButton*>(g_pCurrentScene->m_pControlContainer->FindControl(B_CHAT_SELECT_CITY));
 				strcpy(static_cast<TMFieldScene*>(g_pCurrentScene)->m_cChatType, "@");
 				break;
 			}
@@ -598,7 +604,7 @@ int SEditableText::OnCharEvent(char iCharCode, int lParam)
 		}
 		else if (iCharCode == '@' && m_strText[0] == '@')
 		{
-			Button = static_cast<SButton*>(g_pCurrentScene->m_pControlContainer->FindControl(B_CHAT_SELECT_CITY));
+			Button = static_cast<SButton*>(g_pCurrentScene->m_pControlContainer->FindControl(B_CHAT_SELECT_KINGDOM));
 			strcpy(static_cast<TMFieldScene*>(g_pCurrentScene)->m_cChatType, "@@");
 			Button2 = static_cast<SButton*>(g_pCurrentScene->m_pControlContainer->FindControl(B_CHAT_SELECT));
 			Button2->SetText(Button->m_GCPanel.strString);
@@ -675,14 +681,14 @@ int SEditableText::OnCharEvent(char iCharCode, int lParam)
 			}
 			else if (!strcmp(m_strText, "@"))
 			{
-				Button = static_cast<SButton*>(g_pCurrentScene->m_pControlContainer->FindControl(B_CHAT_SELECT_KINGDOM));
+				Button = static_cast<SButton*>(g_pCurrentScene->m_pControlContainer->FindControl(B_CHAT_SELECT_CITY));
 				strcpy(static_cast<TMFieldScene*>(g_pCurrentScene)->m_cChatType, "@");
 				Button2 = static_cast<SButton*>(g_pCurrentScene->m_pControlContainer->FindControl(B_CHAT_SELECT));
 				Button2->SetText(Button->m_GCPanel.strString);
 			}
 			else if (!strcmp(m_strText, "@@"))
 			{
-				Button = static_cast<SButton*>(g_pCurrentScene->m_pControlContainer->FindControl(B_CHAT_SELECT_CITY));
+				Button = static_cast<SButton*>(g_pCurrentScene->m_pControlContainer->FindControl(B_CHAT_SELECT_KINGDOM));
 				strcpy(static_cast<TMFieldScene*>(g_pCurrentScene)->m_cChatType, "@@");
 				Button2 = static_cast<SButton*>(g_pCurrentScene->m_pControlContainer->FindControl(B_CHAT_SELECT));
 				Button2->SetText(Button->m_GCPanel.strString);
@@ -710,7 +716,7 @@ int SEditableText::OnCharEvent(char iCharCode, int lParam)
 		if (nTextLen == 0)
 			return 1;
 
-		if (!IsClearString(m_strText, nTextLen - 1))
+		if (IsDBCSLeadByte(static_cast<unsigned char>(m_strText[nTextLen - 1])) && !IsClearString(m_strText, nTextLen - 1))
 		{
 			m_strText[nTextLen - 1] = 0;
 			m_strComposeText[0] = 0;

@@ -902,7 +902,7 @@ int TMHuman::OnPacketSendItem(MSG_STANDARD* pStd)
                 SGridControlItem* pOldGridItem = pGrid->PickupAtItem(CellIndexX, CellIndexY);
 
                 if (g_pCursor->m_pAttachedItem && g_pCursor->m_pAttachedItem == pOldGridItem)
-                    g_pCursor->m_pAttachedItem = nullptr;
+                    g_pCursor->DetachItem();
 
                 delete pOldGridItem;
 
@@ -1612,46 +1612,12 @@ int TMHuman::OnPacketMessageChat(MSG_STANDARD* pStd)
     else
         m_dwChatDelayTime = 3000;
 
-    char szMsg[128]{};
+    char szMsg[160]{};
+    snprintf(szMsg, sizeof(szMsg), "[%s]> %s", m_szName, &pMsgChat->String[nIndex]);
 
-    if (strlen(pMsgChat->String) + strlen(m_szName) <= 50)
-    {
-        sprintf(szMsg, "[%s]> %s", m_szName, &pMsgChat->String[nIndex]);
+    if (pChatList)
+        pChatList->AddWrappedText(szMsg, 0xFFFFFFFF, 280.0f);
 
-        auto ipNewItem = new SListBoxItem(szMsg, 0xFFFFFFFF, 0.0, 0.0, 280.0f, 16.0f, 0, 0x77777777u, 1u, 0);
-
-        if (ipNewItem && pChatList)
-            pChatList->AddItem(ipNewItem);
-    }
-    else
-    {
-        char szMsg3[128]{};
-        char szMsg2[128]{};
-        if (IsClearString(pMsgChat->String, 39))
-        {
-            strncpy(szMsg3, pMsgChat->String, 40);
-            sprintf(szMsg2, "%s", &pMsgChat->String[40]);
-        }
-        else
-        {
-            strncpy(szMsg3, pMsgChat->String, 39);
-            sprintf(szMsg2, "%s", &pMsgChat->String[39]);
-        }
-
-        sprintf(szMsg, "[%s]> %s", m_szName, &szMsg3[nIndex]);
-
-        auto ipNewItem = new SListBoxItem(szMsg, 0xFFFFFFFF, 0.0, 0.0, 280.0f, 16.0f, 0, 0x77777777, 1u, 0);
-
-        if (ipNewItem && pChatList)
-            pChatList->AddItem(ipNewItem);
-
-        auto ipNewItem2 = new SListBoxItem(szMsg2, 0xFFFFFFFF, 0.0, 0.0, 280.0f, 16.0f, 0, 0x77777777, 1u, 0);
-
-        if (strlen(pMsgChat->String) > 40 && ipNewItem2 && pChatList)
-            pChatList->AddItem(ipNewItem2);
-    }
-
-    sprintf(szMsg, "[%s]> %s", m_szName, &pMsgChat->String[nIndex]);
     pScene->m_dwChatTime = g_pTimerManager->GetServerTime();
 
     if (pMsgChat->String[0] != '=' && pMsgChat->String[0] != '-' && pMsgChat->String[0] != '@')
@@ -1684,11 +1650,11 @@ int TMHuman::OnPacketMessageWhisper(MSG_MessageWhisper* pMsg)
     unsigned int dwColor = 0xFFFFFF00;
     int bDrawText = 1;
 
-    char szMsg[128]{};
+    char szMsg[160]{};
 
     if (pMsg->String[0] == '-' && pMsg->Color == 3)
     {
-        if (!pScene->m_pChatGuild->m_bSelected)
+        if (pScene->m_pChatGuild && !pScene->m_pChatGuild->m_bSelected)
             bDrawText = 0;
 
         dwColor = 0xFFAAFFFF;
@@ -1700,21 +1666,21 @@ int TMHuman::OnPacketMessageWhisper(MSG_MessageWhisper* pMsg)
             nIndex = 2;
         }
 
-        sprintf_s(szMsg, "[%s]> %s", pMsg->MobName, &pMsg->String[nIndex]);
+        snprintf(szMsg, sizeof(szMsg), "[%s]> %s", pMsg->MobName, &pMsg->String[nIndex]);
     }
     else if (pMsg->Color == 7)
     {
         dwColor = 0xFFBBBBBB;
-        sprintf_s(szMsg, "[%s]> %s", pMsg->MobName, pMsg->String);
+        snprintf(szMsg, sizeof(szMsg), "[%s]> %s", pMsg->MobName, pMsg->String);
     }
     else if (pMsg->String[0] == '=')
     {
-        if (pScene->m_pPartyList->m_nNumItem > 1)
+        if (pScene->m_pPartyList && pScene->m_pPartyList->m_nNumItem > 1)
         {
             dwColor = 0xFFFF99FF;
             nIndex = 1;
         }
-        sprintf_s(szMsg, "[%s]> %s", pMsg->MobName, &pMsg->String[nIndex]);
+        snprintf(szMsg, sizeof(szMsg), "[%s]> %s", pMsg->MobName, &pMsg->String[nIndex]);
     }
     else if (pMsg->String[0] == '@')
     {
@@ -1728,71 +1694,49 @@ int TMHuman::OnPacketMessageWhisper(MSG_MessageWhisper* pMsg)
             dwColor = 0xFF00AAFF;
             nIndex = 1;
         }
-        sprintf_s(szMsg, "[%s]> %s", pMsg->MobName, &pMsg->String[nIndex]);
+        snprintf(szMsg, sizeof(szMsg), "[%s]> %s", pMsg->MobName, &pMsg->String[nIndex]);
     }
-    else if (pMsg->String[0] != '!')
+    else if (pMsg->String[0] == '!')
     {
-        if (g_pCurrentScene->GetSceneType() == ESCENE_TYPE::ESCENE_FIELD && !pScene->m_pChatWhisper->m_bSelected)
-            bDrawText = 0;
-
-        sprintf_s(szMsg, "[%s] : %s> %s", pMsg->MobName, m_szName, pMsg->String);
-
         _SYSTEMTIME sysTime;
         GetLocalTime(&sysTime);
 
         if (pScene->m_pHelpList[3] != nullptr)
+        {
             pScene->m_pHelpList[3]->AddItem(new SListBoxItem(" ", 0xFFFFFFFF, 0.0f, 0.0f, 280.0f, 16.0f, 0, 0x77777777u, 1u, 0));
 
-        sprintf_s(szMsg, g_pMessageStringTable[226], pMsg->MobName);
+            char szHeader[128]{};
+            snprintf(szHeader, sizeof(szHeader), g_pMessageStringTable[226], pMsg->MobName);
 
-        char szTime[128]{};
-        sprintf_s(szTime, "%s [%02d:%02d:%02d]", szMsg, sysTime.wHour, sysTime.wMinute, sysTime.wSecond);
-
-        if (pScene->m_pHelpList[3] != nullptr)
+            char szTime[128]{};
+            snprintf(szTime, sizeof(szTime), "%s [%02d:%02d:%02d]", szHeader, sysTime.wHour, sysTime.wMinute, sysTime.wSecond);
             pScene->m_pHelpList[3]->AddItem(new SListBoxItem(szTime, 0xFFFFFFFF, 0.0f, 0.0f, 280.0f, 16.0f, 0, 0x77777777u, 1u, 0));
 
-        sprintf_s(szMsg, "%s", &pMsg->String[1]);
-
-        if (pScene->m_pHelpList[3] != nullptr)
-            pScene->m_pHelpList[3]->AddItem(new SListBoxItem(szMsg, 0xFFFFFFCC, 0.0f, 0.0f, 280.0f, 16.0f, 0, 0x77777777u, 1u, 0));
+            pScene->m_pHelpList[3]->AddWrappedText(&pMsg->String[1], 0xFFFFFFCC, 280.0f, 56);
+        }
 
         if (pScene->m_pHelpMemo)
             pScene->m_pHelpMemo->SetVisible(1);
+        if (g_pObjectManager)
+            g_pObjectManager->m_bHasUnreadMemo = 1;
+
+        return 1;
+    }
+    else
+    {
+        if (g_pCurrentScene->GetSceneType() == ESCENE_TYPE::ESCENE_FIELD && pScene->m_pChatWhisper && !pScene->m_pChatWhisper->m_bSelected)
+            bDrawText = 0;
+
+        snprintf(szMsg, sizeof(szMsg), "[%s] : %s> %s", pMsg->MobName, m_szName, pMsg->String);
     }
 
     if (!bDrawText)
         return 1;
 
-    if (strlen(pMsg->MobName) + strlen(szMsg) <= 55)
-    {
-        if (pChatList)
-            pChatList->AddItem(new SListBoxItem(szMsg, dwColor, 0.0f, 0.0f, 280.0f, 16.0f, 0, 0x77777777u, 1u, 0));
-    }
-    else
-    {
-        char szMsg2[128]{};
-        char szMsg3[128]{};
+    if (pChatList)
+        pChatList->AddWrappedText(szMsg, dwColor, 280.0f);
 
-        if (IsClearString(szMsg, 54))
-        {
-            strncpy(szMsg3, szMsg, 55);
-            sprintf(szMsg2, "%s", &szMsg[55]);
-        }
-        else
-        {
-            strncpy(szMsg3, szMsg, 54);
-            sprintf(szMsg2, "%s", &szMsg[54]);
-        }
-
-        if (pChatList)
-            pChatList->AddItem(new SListBoxItem(szMsg3, dwColor, 0.0f, 0.0f, 280.0f, 16.0f, 0, 0x77777777u, 1u, 0));
-
-        if (strlen(szMsg) > 55)
-        {
-            if (pChatList)
-                pChatList->AddItem(new SListBoxItem(szMsg2, dwColor, 0.0f, 0.0f, 280.0f, 16.0f, 0, 0x77777777u, 1u, 0));
-        }
-    }
+    pScene->m_dwChatTime = g_pTimerManager->GetServerTime();
     return 1;
 }
 

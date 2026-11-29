@@ -272,7 +272,7 @@ STRUCT_BLOCKMAC pMac[MAX_MAC];
 
 STRUCT_TREASURE g_pTreasure[8];
 
-STRUCT_ITEM LevelItem[4][4][400];
+STRUCT_ITEM LevelItem[4][4][400][MAX_LEVEL_ITEM_PER_LEVEL];
 
 char temp[4096];
 

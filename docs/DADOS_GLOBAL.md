@@ -131,6 +131,23 @@ Nem ela nem o Global registram o conjunto original, então a conversão põe as 
 da Foema: Haste, Magic Shield, Magic Weapon e Skill Amplify (`NPC_SHORTSKILL_FIX`). O `Language.txt`
 da W2PP termina na mensagem 532, e o TMSrv usa até a 537: a conversão acrescenta as que faltam
 (`LANGUAGE_MISSING`; sem elas o balão do Carbuncle saía vazio).
+
+Três mobs da distribuição W2PP vêm com atributos editados/quebrados (dano `50` ou `1`, que vira `1`
+de dano em qualquer jogador com `Ac >= 200`). A conversão ajusta quando todos os campos do arquivo
+batem com os esperados (`NPC_STATS_FIX`, 2026-11-29):
+
+| Mob | Era | Fica | Motivo |
+|---|---|---|---|
+| `Tauron` | `Ac` 100, `Damage` 50, `Dex` 400, `Exp` 42000 | `Ac` 2500, `Damage` 1450, `Dex` 100, `Exp` 4900 | Batia 1 em jogadores e dava ~8× a EXP dos outros Taurons do Deserto |
+| `Dragao_de_Cobre` | `Ac` 50, `Damage` 50 | `Ac` 2200, `Damage` 900 | Batia 1 em jogadores e estava sem defesa |
+| `KalintzAmald` | `Damage` 1 | `Damage` 600 | Batia 1 em jogadores (o clone `KalintzAmald_` tem dano 600) |
+
+A recompensa por nível (`LevelItem.txt`, `DoItemLevel`) também teve ajustes (2026-11-29):
+- No TMSrv (`DoItemLevel` / `ReadLevelItemConfig`), `type` passou a alinhar com o `LevelItem.txt` (`1` = STR, `2` = INT, `3` = DEX; antes usava `0..3` e deixava builds de STR/HT DEX sem prêmio ou trocadas), ignorando `Con` com fallback pela classe, suportando múltiplos itens no mesmo nível (par de armas do TK) e com fallback para o inventário (`PutItem`) se o baú estiver cheio.
+- Na conversão (`LEVEL_ITEM_FIXES`), foram corrigidos os 3 defeitos do `LevelItem.txt` da W2PP: `1195 → 1201` (Manoplas de Anã do TK lvl 119, builds 1–3), `60 3 20 → 60 6 3 20` (Calça Dourada MG do TK lvl 99) e `1466 → 1465` (Peito de Osso Mystic do BM lvl 104, builds 1–3).
+
+O `TMSRV/Run/gameconfig.txt` da distribuição W2PP vem com `DropItem 1`: a conversão força `DropItem 0` (`fix_gameconfig`) para manter desabilitado o drop manual de itens no chão.
+
 `python3 tools/global_server_data.py selftest` confere a conversão e o isolamento com dados
 sintéticos.
 

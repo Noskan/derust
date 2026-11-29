@@ -2641,6 +2641,7 @@ int BASE_GetBonusItemAbility(STRUCT_ITEM* item, char Type);
 int BASE_GetItemAbilityNosanc(STRUCT_ITEM* item, char type);
 unsigned int BASE_GetOptionColor(int nPos, unsigned int dwParam, int nValue);
 void BASE_SetItemAmount(STRUCT_ITEM* item, int amount);
+int BASE_IsQuestStackItem(short sIndex);
 int BASE_GetMobAbility(STRUCT_MOB* mob, char Type);
 int BASE_GetMaxAbility(STRUCT_MOB* mob, char Type);
 char BASE_CheckChatValid(const char* Chat);
@@ -2679,6 +2680,7 @@ bool GetItemIconSheetCoord(int nIconIndex, int nSheetWidth, int* pOutSheet, int*
 /* String Related functions */
 int IsClearString(char* str, int target);
 int IsClearString2(char* str, int nTarget);
+int BASE_WrapChatText(const char* szText, size_t nMaxLineLen, char (*pOutLines)[128], int nMaxLines);
 
 /* System functions */
 void EnableSysKey();

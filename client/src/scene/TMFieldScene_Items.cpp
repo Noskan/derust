@@ -61,37 +61,16 @@
 
 void TMFieldScene::DropItem(unsigned int dwServerTime)
 {
-	auto pAttachItem = g_pCursor->m_pAttachedItem;
-	if (!pAttachItem)
+	if (!g_pCursor || !g_pCursor->m_pAttachedItem)
 		return;
 
-	static int dwLastDropTime = 0;
-	if (dwServerTime - dwLastDropTime <= 1000)
-		return;
+	g_pCursor->DetachItem();
 
-	int nAX = pAttachItem->m_nCellIndexX;
-	int nAY = pAttachItem->m_nCellIndexY;
-
-	MSG_DropItem stDrop{};
-	stDrop.Header.ID = m_pMyHuman->m_dwID;
-	stDrop.Header.Type = MSG_DropItem_Opcode;
-	stDrop.Rotate = 0;
-	stDrop.SourType = pAttachItem->m_pGridControl->CheckType(pAttachItem->m_pGridControl->m_eItemType,
-		pAttachItem->m_pGridControl->m_eGridType);
-
-	if (stDrop.SourType)
+	static unsigned int dwLastMsgTime = 0;
+	if (m_pChatList && (dwLastMsgTime == 0 || dwServerTime - dwLastMsgTime > 1000))
 	{
-		if (stDrop.SourType == 1)
-			stDrop.SourPos = nAX + 5 * nAY;
-		else if (stDrop.SourType == 2)
-			stDrop.SourPos = nAX + 5 * nAY;
-		else
-			stDrop.SourPos = pAttachItem->m_pGridControl->CheckPos(pAttachItem->m_pGridControl->m_eItemType);
-
-		stDrop.GridX = (int)m_pMyHuman->m_vecPosition.x;
-		stDrop.GridY = (int)m_pMyHuman->m_vecPosition.y;
-		SendOneMessage((char*)&stDrop, sizeof(stDrop));
-		dwLastDropTime = dwServerTime;
+		m_pChatList->AddWrappedText("N\xe3o \xe9 poss\xedvel dropar itens no ch\xe3o.", 0xFFFFAAAA);
+		dwLastMsgTime = dwServerTime;
 	}
 }
 
@@ -756,8 +735,14 @@ void TMFieldScene::UseItem(SGridControlItem* pItem, int nType, int nItemSIndex, 
 
 		UpdateScoreUI(0);
 
-		if (nAmount <= delAmountCnt)
-			memset(&g_pObjectManager->m_stMobData.Carry[SourPos], 0, sizeof(STRUCT_ITEM));
+		const int carryPos = SourPage + SourPos;
+		if (carryPos >= 0 && carryPos < MAX_CARRY)
+		{
+			if (nAmount > delAmountCnt)
+				BASE_SetItemAmount(&g_pObjectManager->m_stMobData.Carry[carryPos], nAmount - delAmountCnt);
+			else
+				memset(&g_pObjectManager->m_stMobData.Carry[carryPos], 0, sizeof(STRUCT_ITEM));
+		}
 	}
 }
 

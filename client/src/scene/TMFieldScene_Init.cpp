@@ -509,11 +509,12 @@ TMFieldScene::~TMFieldScene()
 	if (m_pHelpList[3])
 	{
 		memset(g_pObjectManager->m_stMemo, 0, sizeof(g_pObjectManager->m_stMemo));
-		for (int i = 0; i < m_pHelpList[3]->m_nNumItem; ++i)
+		for (int i = 0; i < m_pHelpList[3]->m_nNumItem && i < 100; ++i)
 		{
 			g_pObjectManager->m_stMemo[i].dwColor = m_pHelpList[3]->m_pItemList[i]->m_GCText.dwColor;
-			sprintf(g_pObjectManager->m_stMemo[i].szString, "%s", m_pHelpList[3]->m_pItemList[i]->m_GCText.strString);
+			snprintf(g_pObjectManager->m_stMemo[i].szString, sizeof(g_pObjectManager->m_stMemo[i].szString), "%s", m_pHelpList[3]->m_pItemList[i]->m_GCText.strString);
 		}
+		g_pObjectManager->m_bHasUnreadMemo = (m_pHelpMemo && m_pHelpMemo->IsVisible()) ? 1 : 0;
 	}
 
 	g_pDevice->m_nWidthShift = 0;
@@ -706,7 +707,7 @@ int TMFieldScene::InitializeScene()
 	m_pKingDomGuild->m_bSelected = 0;
 	m_pChatList->m_pScrollBar->SetVisible(1);
 	m_pChatListnotice->m_nPosX = 490.0f * RenderDevice::m_fWidthRatio;
-	m_pChatListnotice->m_nPosX = 440.0f * RenderDevice::m_fHeightRatio;
+	m_pChatListnotice->m_nPosY = 440.0f * RenderDevice::m_fHeightRatio;
 	m_pChatListnotice->m_pScrollBar->SetVisible(0);
 
 	m_pAutoRunBtn = (SButton*)m_pControlContainer->FindControl(316);
@@ -1951,7 +1952,7 @@ int TMFieldScene::InitializeScene()
 			m_pHelpList[3]->AddItem(pItem);
 		}
 
-		if (n > 0 && m_pHelpMemo)
+		if (n > 0 && g_pObjectManager->m_bHasUnreadMemo && m_pHelpMemo)
 			m_pHelpMemo->SetVisible(1);
 	}
 

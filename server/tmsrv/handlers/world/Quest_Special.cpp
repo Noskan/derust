@@ -543,7 +543,7 @@ DiretoReset:
 
 		if (i != MAX_CARRY - 4)
 		{
-			BASE_ClearItem(&pMob[conn].MOB.Carry[i]);
+			BASE_ConsumeItemAmount(&pMob[conn].MOB.Carry[i], 1);
 			SendItem(conn, ITEM_PLACE_CARRY, i, &pMob[conn].MOB.Carry[i]);
 
 			pMob[conn].extra.KefraTicket += 100;

@@ -51,6 +51,8 @@ ObjectManager::ObjectManager()
 	memset(&m_stMobData, 0, sizeof(m_stMobData));
 	memset(m_stCapsuleInfo, 0, sizeof(m_stCapsuleInfo));
 	memset(m_strGuildName, 0, sizeof(m_strGuildName));
+	memset(m_stMemo, 0, sizeof(m_stMemo));
+	m_bHasUnreadMemo = 0;
 
 	for (int i = 0; i < 20; ++i)
 		m_cShortSkill[i] = -1;

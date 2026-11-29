@@ -42,13 +42,32 @@
 /// @brief Criacao, sorteio de adicionais, refinamento, decaimento e combinacao de itens no mundo.
 
 /// Insere item diretamente no inventario do jogador notificando o cliente.
-BOOL PutItem(int conn, STRUCT_ITEM *item)
+BOOL PutItem(int conn, STRUCT_ITEM *item, BOOL bStack)
 {
 	if (conn <= 0 || conn >= MAX_USER)
 		return FALSE;
 
 	if (pUser[conn].Mode != USER_PLAY)
 		return FALSE;
+
+	if (item == NULL || item->sIndex <= 0)
+		return FALSE;
+
+	if (bStack && BASE_IsQuestStackItem(item->sIndex))
+	{
+		int modifiedSlots[MAX_CARRY]{};
+		int count = BASE_StackItemInCarry(pMob[conn].MOB.Carry, item, modifiedSlots, MAX_CARRY);
+		if (count < 0)
+		{
+			SendClientMessage(conn, g_pMessageStringTable[_NN_You_Have_No_Space_To_Trade]);
+			return FALSE;
+		}
+
+		for (int i = 0; i < count; i++)
+			SendItem(conn, ITEM_PLACE_CARRY, modifiedSlots[i], &pMob[conn].MOB.Carry[modifiedSlots[i]]);
+
+		return TRUE;
+	}
 
 	int pos = 0;
 
@@ -1640,55 +1659,89 @@ void Combine(int conn, int item, int PrizeItem)
 		CreateItem(pMob[conn].TargetX, pMob[conn].TargetY, &Prize, W2Rand() % 4, 1);
 }
 
-/// Evolui/ajusta nivel de item conforme tabela configurada.
+/// Entrega ao personagem Mortal os itens configurados em LevelItem.txt para sua classe/build e nivel.
 void DoItemLevel(int conn)
 {
-	int type = 0;
+	if (conn <= 0 || conn >= MAX_USER)
+		return;
 
-	if(pMob[conn].MOB.BaseScore.Str > pMob[conn].MOB.BaseScore.Int && pMob[conn].MOB.BaseScore.Str > pMob[conn].MOB.BaseScore.Dex && pMob[conn].MOB.BaseScore.Str > pMob[conn].MOB.BaseScore.Con)
-		type = 0;
-			
-	else if(pMob[conn].MOB.BaseScore.Int > pMob[conn].MOB.BaseScore.Str && pMob[conn].MOB.BaseScore.Int > pMob[conn].MOB.BaseScore.Dex && pMob[conn].MOB.BaseScore.Int > pMob[conn].MOB.BaseScore.Con)
+	int cls = pMob[conn].MOB.Class;
+	int level = pMob[conn].MOB.BaseScore.Level;
+	if (cls < 0 || cls >= 4 || level < 0 || level >= 400)
+		return;
+
+	// Em LevelItem.txt: type 1=STR, 2=INT, 3=DEX, 0=independente de pontos.
+	// Builds com CON maior ou empate caem no padrao da classe (TK/BM->STR, FM->INT, HT->DEX).
+	static const int defaultTypeByClass[4] = { 1, 2, 1, 3 };
+	int strAttr = pMob[conn].MOB.BaseScore.Str;
+	int intAttr = pMob[conn].MOB.BaseScore.Int;
+	int dexAttr = pMob[conn].MOB.BaseScore.Dex;
+
+	int type = defaultTypeByClass[cls];
+	if (strAttr > intAttr && strAttr > dexAttr)
 		type = 1;
-
-	else if(pMob[conn].MOB.BaseScore.Dex > pMob[conn].MOB.BaseScore.Str && pMob[conn].MOB.BaseScore.Dex > pMob[conn].MOB.BaseScore.Int && pMob[conn].MOB.BaseScore.Dex > pMob[conn].MOB.BaseScore.Con)
+	else if (intAttr > strAttr && intAttr > dexAttr)
 		type = 2;
-
-	else
+	else if (dexAttr > strAttr && dexAttr > intAttr)
 		type = 3;
 
-	if(LevelItem[pMob[conn].MOB.Class][type][pMob[conn].MOB.BaseScore.Level].sIndex != 0)
+	if (LevelItem[cls][type][level][0].sIndex == 0)
 	{
+		if (LevelItem[cls][defaultTypeByClass[cls]][level][0].sIndex != 0)
+			type = defaultTypeByClass[cls];
+		else if (LevelItem[cls][0][level][0].sIndex != 0)
+			type = 0;
+		else
+			return;
+	}
+
+	bool deliveredAny = false;
+	for (int slot = 0; slot < MAX_LEVEL_ITEM_PER_LEVEL; slot++)
+	{
+		STRUCT_ITEM *reward = &LevelItem[cls][type][level][slot];
+		if (reward->sIndex <= 0 || reward->sIndex >= MAX_ITEMLIST)
+			break;
+
+		bool delivered = false;
 		for (int i = 0; i < MAX_CARGO - 2; i++)
 		{
-			int retsour = pUser[conn].Cargo[i].sIndex;
-
-			if (retsour != 0)
+			if (pUser[conn].Cargo[i].sIndex != 0)
 				continue;
 
-			pUser[conn].Cargo[i] = LevelItem[pMob[conn].MOB.Class][type][pMob[conn].MOB.BaseScore.Level];
-
-			SendItem(conn, ITEM_PLACE_CARGO, i, &LevelItem[pMob[conn].MOB.Class][type][pMob[conn].MOB.BaseScore.Level]);
+			pUser[conn].Cargo[i] = *reward;
+			SendItem(conn, ITEM_PLACE_CARGO, i, reward);
 
 			char cMsg[128];
-
-			W2Format(cMsg, sizeof(cMsg), "%s [%s]", g_pMessageStringTable[_NN_Item_Arrived], g_pItemList[LevelItem[pMob[conn].MOB.Class][type][pMob[conn].MOB.BaseScore.Level].sIndex].Name);
-
+			W2Format(cMsg, sizeof(cMsg), "%s [%s]", g_pMessageStringTable[_NN_Item_Arrived], g_pItemList[reward->sIndex].Name);
 			SendClientMessage(conn, cMsg);
 
 			char ItemCode[256];
-
-			sprintf(temp, "tra,%s %d", pUser[conn].AccountName, i);
-			BASE_GetItemCode(&LevelItem[pMob[conn].MOB.Class][type][pMob[conn].MOB.BaseScore.Level], ItemCode);
-			strcat(temp, ItemCode);
+			BASE_GetItemCode(reward, ItemCode);
+			W2Format(temp, sizeof(temp), "tra,%s %d%s", pUser[conn].AccountName, i, ItemCode);
 			Log(temp, "_lvlreward_", pUser[conn].IP);
 
-			if (pUser[conn].Mode == USER_SELCHAR)
-				SaveUser(conn, 0);
+			delivered = true;
+			deliveredAny = true;
+			break;
+		}
 
-			return;
+		if (!delivered && PutItem(conn, reward) != FALSE)
+		{
+			char cMsg[128];
+			W2Format(cMsg, sizeof(cMsg), "%s [%s]", g_pMessageStringTable[_NN_Item_Arrived], g_pItemList[reward->sIndex].Name);
+			SendClientMessage(conn, cMsg);
+
+			char ItemCode[256];
+			BASE_GetItemCode(reward, ItemCode);
+			W2Format(temp, sizeof(temp), "tra,%s carry%s", pUser[conn].AccountName, ItemCode);
+			Log(temp, "_lvlreward_", pUser[conn].IP);
+
+			deliveredAny = true;
 		}
 	}
+
+	if (deliveredAny && pUser[conn].Mode == USER_SELCHAR)
+		SaveUser(conn, 0);
 }
 
 /// Configura atributos da coroa/tiara de sub-deus.

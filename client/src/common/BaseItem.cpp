@@ -1,4 +1,4 @@
-﻿#include "core/pch.h"
+#include "core/pch.h"
 #include "common/Basedef.h"
 #include "core/TMGlobal.h"
 #include "core/TMLog.h"
@@ -1435,6 +1435,20 @@ void BASE_SetItemAmount(STRUCT_ITEM* item, int amount)
     }
 
     BASE_ChangeOrAddEffectValue(item, EF_AMOUNT, amount);
+}
+
+int BASE_IsQuestStackItem(short sIndex)
+{
+    if (sIndex >= 4038 && sIndex <= 4042)
+        return TRUE;
+
+    if (sIndex >= 4117 && sIndex <= 4122)
+        return TRUE;
+
+    if (sIndex == 4127)
+        return TRUE;
+
+    return FALSE;
 }
 
 int BASE_GetMeshIndex(short sIndex)

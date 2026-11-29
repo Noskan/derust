@@ -673,6 +673,58 @@ char BASE_CheckChatValid(const char* Chat)
     return 1;
 }
 
+int BASE_WrapChatText(const char* szText, size_t nMaxLineLen, char (*pOutLines)[128], int nMaxLines)
+{
+    if (!szText || szText[0] == '\0' || !pOutLines || nMaxLines <= 0 || nMaxLineLen == 0)
+        return 0;
+
+    if (nMaxLineLen > 127)
+        nMaxLineLen = 127;
+
+    int nLines = 0;
+    const char* p = szText;
+
+    while (*p != '\0' && nLines < nMaxLines)
+    {
+        size_t nRem = strlen(p);
+        if (nRem <= nMaxLineLen)
+        {
+            memcpy(pOutLines[nLines], p, nRem);
+            pOutLines[nLines][nRem] = '\0';
+            ++nLines;
+            break;
+        }
+
+        size_t nCut = nMaxLineLen;
+        size_t nSkip = 0;
+        if (p[nMaxLineLen] == ' ')
+        {
+            nCut = nMaxLineLen;
+            nSkip = 1;
+        }
+        else
+        {
+            for (size_t k = nMaxLineLen - 1; k >= nMaxLineLen / 2 && k > 0; --k)
+            {
+                if (p[k] == ' ')
+                {
+                    nCut = k;
+                    nSkip = 1;
+                    break;
+                }
+            }
+        }
+
+        memcpy(pOutLines[nLines], p, nCut);
+        pOutLines[nLines][nCut] = '\0';
+        ++nLines;
+
+        p += nCut + nSkip;
+    }
+
+    return nLines;
+}
+
 char CheckGuildName(const char* GuildName, bool bSubguild)
 {
     int nLen = strlen(GuildName);

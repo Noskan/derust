@@ -415,14 +415,15 @@ int TMFieldScene::OnControl_ChatInput(unsigned int idwControlID, unsigned int id
 		stMsgWhisper.Header.ID = g_pObjectManager->m_dwCharID;
 		stMsgWhisper.Header.Type = MSG_MessageWhisper_Opcode;
 
-		sprintf(stMsgWhisper.MobName, "%s", str1);
-		strcpy(m_cWhisperName, str1);
-
+		const size_t nCmdLen = strlen(str1);
 		if (strlen(str1) >= 16)
 		{
 			str1[15] = 0;
 			str1[14] = 0;
 		}
+		snprintf(stMsgWhisper.MobName, sizeof(stMsgWhisper.MobName), "%s", str1);
+		snprintf(m_cWhisperName, sizeof(m_cWhisperName), "%s", str1);
+
 		if (m_szWhisperList[0][0])
 		{
 			if (strcmp(m_szWhisperList[0], str1))
@@ -441,10 +442,9 @@ int TMFieldScene::OnControl_ChatInput(unsigned int idwControlID, unsigned int id
 
 		m_sWhisperIndex = 0;
 		auto pChatText = pEditChat->GetText();
-		char* str = &pChatText[strlen(str1) + 1];
-		if (str[0])
+		if (strlen(pChatText) > nCmdLen + 2)
 		{
-			sprintf(stMsgWhisper.String, "%s", &pChatText[strlen(str1) + 2]);
+			snprintf(stMsgWhisper.String, sizeof(stMsgWhisper.String), "%s", &pChatText[nCmdLen + 2]);
 		}
 
 		BASE_TransCurse(stMsgWhisper.String);
@@ -511,6 +511,7 @@ int TMFieldScene::OnControl_ChatInput(unsigned int idwControlID, unsigned int id
 		}
 		else if (!strcmp(str1, "srv"))
 		{
+			pEditChat->SetText((char*)"");
 			return 1;
 		}
 		else if (!strcmp(str1, g_pMessageStringTable[496]))
@@ -538,49 +539,20 @@ int TMFieldScene::OnControl_ChatInput(unsigned int idwControlID, unsigned int id
 		else
 			SendOneMessage((char*)&stMsgWhisper, sizeof(stMsgWhisper));
 
+		pEditChat->SetText((char*)"");
+
+		char szFormatted[160]{};
 		if (!strcmp(str1, "r") || !(strcmp(str1, "re")))
 		{
-			sprintf(str1, g_pMessageStringTable[61]);
-			sprintf(istrText, "[%s] [%s]> %s", g_pObjectManager->m_stMobData.MobName, str1, stMsgWhisper.String);
+			snprintf(szFormatted, sizeof(szFormatted), "[%s] [%s]> %s", g_pObjectManager->m_stMobData.MobName, g_pMessageStringTable[61], stMsgWhisper.String);
 		}
 		else
 		{
-			sprintf(istrText, "[%s] : %s> %s", g_pObjectManager->m_stMobData.MobName, str1, stMsgWhisper.String);
+			snprintf(szFormatted, sizeof(szFormatted), "[%s] : %s> %s", g_pObjectManager->m_stMobData.MobName, str1, stMsgWhisper.String);
 		}
 
-		int len = strlen(istrText) + strlen(pMobData->MobName);
-		const size_t maxLen = 55;
-		if (len <= maxLen)
-		{
-			auto ipNewItem = new SListBoxItem(istrText, idwFontColor, 0.0, 0.0, 300.0f, 16.0f, 0, 0x77777777, 1, 0);
-			if (ipNewItem && pChatList)
-				pChatList->AddItem(ipNewItem);
-		}
-		else
-		{
-			char dest[128]{};
-			char dest2[128]{};
-			if (IsClearString(stMsgWhisper.String, maxLen - 1))
-			{
-				strncpy(dest, stMsgWhisper.String, maxLen);
-				sprintf(dest2, "%s", &stMsgWhisper.String[maxLen]);
-			}
-			else
-			{
-				strncpy(dest, stMsgWhisper.String, maxLen - 1);
-				// Mesmo endereço que a decompilação escrevia como &MobName[maxLen + 15] (String vem
-				// logo depois de MobName[16]), sem passar do fim de MobName.
-				sprintf(dest2, "%s", &stMsgWhisper.String[maxLen - 1]);
-			}
-
-			auto ipNewItem = new SListBoxItem(istrText, idwFontColor, 0.0, 0.0, 280.0f, 16.0f, 0, 0x77777777, 1, 0);
-			if (ipNewItem && pChatList)
-				pChatList->AddItem(ipNewItem);
-
-			auto ipNewItem2 = new SListBoxItem(dest2, idwFontColor, 0.0, 0.0, 280.0f, 16.0f, 0, 0x77777777, 1, 0);
-			if (strlen(istrText) > maxLen && ipNewItem && pChatList)
-				pChatList->AddItem(ipNewItem);
-		}
+		if (pChatList)
+			pChatList->AddWrappedText(szFormatted, idwFontColor, 280.0f);
 	}
 	break;
 	default:
@@ -590,7 +562,7 @@ int TMFieldScene::OnControl_ChatInput(unsigned int idwControlID, unsigned int id
 		stMsgChat.Header.ID = g_pObjectManager->m_dwCharID;
 		stMsgChat.Header.Type = MSG_MessageChat_Opcode;
 
-		sprintf(stMsgChat.String, "%s", pEditChat->GetText());
+		snprintf(stMsgChat.String, sizeof(stMsgChat.String), "%s", pEditChat->GetText());
 
 		BASE_TransCurse(stMsgChat.String);
 
@@ -598,55 +570,17 @@ int TMFieldScene::OnControl_ChatInput(unsigned int idwControlID, unsigned int id
 
 		SendOneMessage((char*)&stMsgChat, sizeof(stMsgChat));
 
-		size_t len = strlen(stMsgChat.String) + strlen(pMobData->MobName);
-		const size_t maxLen = 40;
-		if (len <= maxLen)
-		{
-			sprintf(istrText, "[%s]> %s", pMobData->MobName, stMsgChat.String);
+		const char* szDisplay = (stMsgChat.String[0] == '*') ? &stMsgChat.String[1] : stMsgChat.String;
+		char szFormatted[160]{};
+		snprintf(szFormatted, sizeof(szFormatted), "[%s]> %s", pMobData->MobName, szDisplay);
+		if (pChatList)
+			pChatList->AddWrappedText(szFormatted, idwFontColor, 280.0f);
 
-			auto ipNewItem = new SListBoxItem(istrText, idwFontColor, 0.0, 0.0, 300.0f, 16.0f, 0, 0x77777777, 1, 0);
-			if (ipNewItem && pChatList)
-				pChatList->AddItem(ipNewItem);
-		}
-		else
-		{
-			char dest[128]{};
-			char dest2[128]{};
-			if (IsClearString(stMsgChat.String, maxLen - 1))
-			{
-				strncpy(dest, stMsgChat.String, maxLen);
-				dest[maxLen] = 0;
-				dest[maxLen + 1] = 0;
-				sprintf(dest2, "%s", &stMsgChat.String[maxLen]);
-			}
-			else
-			{
-				strncpy(dest, stMsgChat.String, maxLen - 1);
-				dest2[maxLen - 1] = 0;
-				sprintf(dest2, "%s", &stMsgChat.String[maxLen - 1]);
-			}
-
-			sprintf(istrText, "[%s]> %s", g_pObjectManager->m_stMobData.MobName, dest);
-
-			auto ipNewItem = new SListBoxItem(istrText, idwFontColor, 0.0, 0.0, 280.0f, 16.0f, 0, 0x77777777, 1, 0);
-			if (ipNewItem && pChatList)
-				pChatList->AddItem(ipNewItem);
-
-			auto ipNewItem2 = new SListBoxItem(dest2, idwFontColor, 0.0, 0.0, 280.0f, 16.0f, 0, 0x77777777, 1, 0);
-			if (strlen(stMsgChat.String) > maxLen && ipNewItem && pChatList)
-				pChatList->AddItem(ipNewItem);
-		}
-
-		sprintf(istrText, "%s", stMsgChat.String);
+		snprintf(istrText, sizeof(istrText), "%s", szDisplay);
 		if (stMsgChat.String[0] == '*')
-		{
 			m_pMyHuman->m_dwChatDelayTime = 10000;
-			sprintf(istrText, "%s", &stMsgChat.String[1]);
-		}
 		else
-		{
 			m_pMyHuman->m_dwChatDelayTime = 3000;
-		}
 	}
 	break;
 	}
@@ -1098,10 +1032,10 @@ int TMFieldScene::OnControl_ChatSelect(unsigned int idwControlID, unsigned int i
 		strcpy(m_cChatType, "--");
 		break;
 	case B_CHAT_SELECT_CITY:
-		strcpy(m_cChatType, "@@");
+		strcpy(m_cChatType, "@");
 		break;
 	case B_CHAT_SELECT_KINGDOM:
-		strcpy(m_cChatType, "@");
+		strcpy(m_cChatType, "@@");
 		break;
 	case B_CHAT_SELECT_SHOUT:
 		char src[128]{};
@@ -2649,6 +2583,10 @@ int TMFieldScene::OnControl_HelpButton4(unsigned int idwControlID, unsigned int 
 		m_pHelpList[2]->SetVisible(0);
 	if (m_pHelpList[3])
 		m_pHelpList[3]->SetVisible(1);
+	if (m_pHelpMemo)
+		m_pHelpMemo->SetVisible(0);
+	if (g_pObjectManager)
+		g_pObjectManager->m_bHasUnreadMemo = 0;
 	return 1;
 }
 

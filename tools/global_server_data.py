@@ -144,6 +144,57 @@ def fix_npc_shortskill(name, mob):
     return True
 
 
+# Mobs da distribuição W2PP com atributos editados/quebrados (dano 50 ou 1 vira 1 de dano em
+# qualquer jogador com Ac >= 200; Tauron também veio com Ac 100, Dex 400 e Exp 42000, ~8x os
+# outros Taurons do Deserto). Só altera quando os valores do arquivo batem com os esperados.
+NPC_STATS_FIX = {
+    "Tauron": (
+        {"ac": 100, "dmg": 50, "dex": 400, "exp": 42000},
+        {"ac": 2500, "dmg": 1450, "dex": 100, "exp": 4900},
+    ),
+    "Dragao_de_Cobre": (
+        {"ac": 50, "dmg": 50},
+        {"ac": 2200, "dmg": 900},
+    ),
+    "KalintzAmald": (
+        {"dmg": 1},
+        {"dmg": 600},
+    ),
+}
+NPC_EXP_OFF = 32
+NPC_SCORE_OFFS = (44, 92)  # BaseScore, CurrentScore
+NPC_SCORE_FIELDS = {
+    "ac": (4, "<i"),
+    "dmg": (8, "<i"),
+    "dex": (36, "<h"),
+}
+
+
+def fix_npc_stats(name, mob):
+    """Aplica NPC_STATS_FIX ao NPC (layout de 1024 bytes). Devolve se mudou algo."""
+    fix = NPC_STATS_FIX.get(name)
+    if fix is None:
+        return False
+    expected, replacement = fix
+    for field, want in expected.items():
+        if field == "exp":
+            got = struct.unpack_from("<q", mob, NPC_EXP_OFF)[0]
+        else:
+            rel_off, fmt = NPC_SCORE_FIELDS[field]
+            got = struct.unpack_from(fmt, mob, NPC_SCORE_OFFS[0] + rel_off)[0]
+        if got != want:
+            return False
+
+    for field, val in replacement.items():
+        if field == "exp":
+            struct.pack_into("<q", mob, NPC_EXP_OFF, val)
+        else:
+            rel_off, fmt = NPC_SCORE_FIELDS[field]
+            for score_off in NPC_SCORE_OFFS:
+                struct.pack_into(fmt, mob, score_off + rel_off, val)
+    return True
+
+
 # Mensagens que o TMSrv usa (server/tmsrv/core/Language.h) e que o Language.txt da distribuição W2PP
 # não tem: ela termina no 532, e o servidor mandava o texto vazio (o balão do Carbuncle_Wind saía em
 # branco). A conversão acrescenta só os índices que faltam. CP1252, como o resto do arquivo.
@@ -252,6 +303,33 @@ def strip_npcgener_trailing_dots(raw_lf, npc_names):
     return b"\n".join(out_lines), fixed
 
 
+# Defeitos de dados no LevelItem.txt da distribuição W2PP (2026-11-29):
+#   - TK nível 120 (lvl 119): ID 1195 (peito) repetido no lugar de 1201 (Manoplas de Anã).
+#   - TK MG nível 100 (lvl 99): falta o valor 6 após EF_MAGIC (60) na Calça de Douradas.
+#   - BM nível 105 (lvl 104): ID 1466 (Arcane) no lugar de 1465 (Bone_Spirit_Breastplate Mystic).
+LEVEL_ITEM_FIXES = (
+    (re.compile(rb"^(\s*0\s+[123]\s+119\s+)1195(\b.*)$"), rb"\g<1>1201\g<2>"),
+    (re.compile(rb"^(\s*0\s+2\s+99\s+1183\s+43\s+3\s+60\s+)3(\s+20\b.*)$"), rb"\g<1>6 3\g<2>"),
+    (re.compile(rb"^(\s*2\s+[123]\s+104\s+)1466(\b.*)$"), rb"\g<1>1465\g<2>"),
+)
+
+
+def fix_level_item(raw_lf):
+    """Corrige IDs/efeitos quebrados no LevelItem.txt da W2PP. Devolve (bytes, qtd_corrigida)."""
+    fixed = 0
+    out_lines = []
+    for line in raw_lf.split(b"\n"):
+        updated = line
+        for rx, repl in LEVEL_ITEM_FIXES:
+            new_line, n = rx.subn(repl, updated, count=1)
+            if n:
+                updated = new_line
+                fixed += 1
+                break
+        out_lines.append(updated)
+    return b"\n".join(out_lines), fixed
+
+
 def filter_level_item(raw_lf, valid_items):
     """Remove de LevelItem.txt linhas que referenciem índice de item ausente no ItemList do Global."""
     kept = []
@@ -267,6 +345,14 @@ def filter_level_item(raw_lf, valid_items):
                     continue
         kept.append(line)
     return b"\n".join(kept), dropped
+
+
+DROP_ITEM_RX = re.compile(rb"\bDropItem([ \t]+)1\b")
+
+
+def fix_gameconfig(raw_lf: bytes) -> tuple[bytes, int]:
+    """Desabilita o drop manual de itens no chão (`DropItem 0`) no gameconfig.txt."""
+    return DROP_ITEM_RX.subn(rb"DropItem\g<1>0", raw_lf)
 
 
 def build(w2pp_dir, global_dir, dest_dir, ips, bin_dir=None, no_binaries=False, user=None):
@@ -371,6 +457,7 @@ def build(w2pp_dir, global_dir, dest_dir, ips, bin_dir=None, no_binaries=False, 
     npc_1296 = []
     merchant_fixed = []
     shortskill_fixed = []
+    stats_fixed = []
     for p in sorted(npc_dir.iterdir()):
         if not p.is_file():
             continue
@@ -382,6 +469,8 @@ def build(w2pp_dir, global_dir, dest_dir, ips, bin_dir=None, no_binaries=False, 
             merchant_fixed.append(p.name)
         if fix_npc_shortskill(p.name, mob):
             shortskill_fixed.append(p.name)
+        if fix_npc_stats(p.name, mob):
+            stats_fixed.append(p.name)
         (tm / "npc" / p.name).write_bytes(mob)
         npc_names.add(p.name)
 
@@ -395,8 +484,10 @@ def build(w2pp_dir, global_dir, dest_dir, ips, bin_dir=None, no_binaries=False, 
     # LevelItem.txt, InitItem.csv, Language.txt, gameconfig.txt e Settings/
     lvl_src = LD.find_case_insensitive(w2pp, "TMSrv/run/LevelItem.txt")
     dropped_lvl = 0
+    fixed_lvl = 0
     if lvl_src:
-        lvl_bytes, dropped_lvl = filter_level_item(normalize_lf_bytes(lvl_src.read_bytes()), valid_items)
+        lvl_fixed, fixed_lvl = fix_level_item(normalize_lf_bytes(lvl_src.read_bytes()))
+        lvl_bytes, dropped_lvl = filter_level_item(lvl_fixed, valid_items)
         (tm / "LevelItem.txt").write_bytes(lvl_bytes)
     else:
         (tm / "LevelItem.txt").write_bytes(b"")
@@ -414,8 +505,10 @@ def build(w2pp_dir, global_dir, dest_dir, ips, bin_dir=None, no_binaries=False, 
         print(f"Language.txt: mensagens acrescentadas: {', '.join(map(str, lang_added))}")
 
     gameconfig = LD.find_case_insensitive(w2pp, "TMSrv/run/gameconfig.txt")
+    fixed_drop_cfg = 0
     if gameconfig:
-        copy_text_lf(gameconfig, tm / "gameconfig.txt")
+        gc_bytes, fixed_drop_cfg = fix_gameconfig(normalize_lf_bytes(gameconfig.read_bytes()))
+        (tm / "gameconfig.txt").write_bytes(gc_bytes)
 
     for cfg in SETTINGS_FILES:
         found = LD.find_case_insensitive(w2pp, f"Common/Settings/{cfg}")
@@ -449,9 +542,13 @@ def build(w2pp_dir, global_dir, dest_dir, ips, bin_dir=None, no_binaries=False, 
         print(f"NPCs com Merchant/grau corrigido para o _MSG_Quest: {', '.join(merchant_fixed)}")
     if shortskill_fixed:
         print(f"NPCs com buffs (ShortSkill) preenchidos: {', '.join(shortskill_fixed)}")
+    if stats_fixed:
+        print(f"NPCs com atributos corrigidos: {', '.join(stats_fixed)}")
     print(
         f"Ajustes aplicados: {fixed_dots} nome(s) sem ponto em NPCGener.txt, "
-        f"{len(removed_items)} ID(s) de item ausente removidos de slots, {dropped_lvl} linha(s) de LevelItem.txt"
+        f"{len(removed_items)} ID(s) de item ausente removidos de slots, "
+        f"{fixed_lvl} linha(s) corrigida(s) e {dropped_lvl} filtrada(s) de LevelItem.txt"
+        + (f", DropItem desabilitado em gameconfig.txt ({fixed_drop_cfg} ocorrência)" if fixed_drop_cfg else "")
     )
     print("Unidades systemd:", ", ".join(u.name for u in units))
     return 0
@@ -534,15 +631,31 @@ def selftest():
         carbuncle = bytearray(make_synthetic_mob_816("Carbuncle_Wind", clan=6, merchant=120))
         carbuncle[796:800] = b"\xff" * 4                         # ShortSkill vazio, como na W2PP
         (w2pp / "TMSrv/run/npc/Carbuncle_Wind").write_bytes(carbuncle)
+        (w2pp / "TMSrv/run/npc/Tauron").write_bytes(
+            make_synthetic_mob_816("Tauron", clan=1, merchant=0, ac=100, dmg=50, dex_v=400, exp=42000)
+        )
+        (w2pp / "TMSrv/run/npc/Dragao_de_Cobre").write_bytes(
+            make_synthetic_mob_816("Dragao_de_Cobre", clan=2, merchant=0, ac=50, dmg=50)
+        )
+        (w2pp / "TMSrv/run/npc/KalintzAmald").write_bytes(
+            make_synthetic_mob_816("KalintzAmald", clan=1, merchant=0, ac=2000, dmg=1)
+        )
         (w2pp / "TMSrv/run/NPCGener.new.txt").write_bytes(
             b"\xef\xbb\xbf#\t[   0]\r\n\tLeader:\tChefe_Treina.\r\n\tFollower:\tChefe_Treina.\r\n"
         )
         (w2pp / "TMSrv/run/LevelItem.txt").write_bytes(
-            b"#\r\n1 10 0 1 0\r\n2 10 0 999 0\r\n"
+            b"#\r\n"
+            b"1 10 0 1 0\r\n"
+            b"2 10 0 999 0\r\n"
+            b"0 1 119 1195 43 3 2 20 Manoplas de Ana\r\n"
+            b"0 2 99 1183 43 3 60 3 20 Calca de Douradas\r\n"
+            b"2 1 104 1466 43 3 2 20 3 20 Armadura de Osso\r\n"
         )
         (w2pp / "TMSrv/run/InitItem.csv").write_bytes(b"1,0\r\n")
         (w2pp / "TMSrv/run/Language.txt").write_bytes(b"1\tOla\r\n")
-        (w2pp / "TMSrv/run/gameconfig.txt").write_bytes(b"Drop Item Event Settings:\r\n")
+        (w2pp / "TMSrv/run/gameconfig.txt").write_bytes(
+            b"Drop Item Event Settings:\r\n   partydif 250    DropItem 1   PotionDelay 100\r\n"
+        )
         (w2pp / "Common/Settings/SancRate.txt").write_bytes(b"PO 0 100\r\n\xc3\x82mago 0 50\r\n")
 
         # Mini instalação Global sintética.
@@ -551,6 +664,9 @@ def selftest():
         g_items = [[b""] + [0] * 51 for _ in range(W.G_MAX_ITEMLIST)]
         g_items[1][0] = b"Espada"
         g_items[1][1] = 1
+        for idx, nm in ((1183, b"CalcaDourada"), (1201, b"ManoplaAna"), (1465, b"OssoMystic")):
+            g_items[idx][0] = nm
+            g_items[idx][1] = 1
         g_body = b"".join(W.G_ITEM_FMT.pack(*r) for r in g_items)
         (glob / "ItemList.bin").write_bytes(W.xor(g_body, 0x5A) + struct.pack("<i", 0x4823))
 
@@ -598,6 +714,23 @@ def selftest():
         check((dst / "TMSRV/Run/npc/Treinador1").read_bytes()[17] == 36, "npc: Treinador1 com Merchant 36 (TREINADORNEWBIE1)")
         check((dst / "TMSRV/Run/npc/Carbuncle_Wind").read_bytes()[796:800] == bytes([41, 43, 44, 45]),
               "npc: Carbuncle_Wind com os quatro buffs da Foema")
+        tauron = (dst / "TMSRV/Run/npc/Tauron").read_bytes()
+        check(struct.unpack_from("<q", tauron, 32)[0] == 4900, "npc: Tauron Exp corrigida")
+        for off in NPC_SCORE_OFFS:
+            check(struct.unpack_from("<ii", tauron, off + 4) == (2500, 1450)
+                  and struct.unpack_from("<h", tauron, off + 36)[0] == 100,
+                  f"npc: Tauron score em {off} corrigido")
+        tauron_copy = bytearray(tauron)
+        check(not fix_npc_stats("Tauron", tauron_copy) and tauron_copy == tauron,
+              "npc: fix_npc_stats ignora atributos diferentes do esperado")
+        cobre = (dst / "TMSRV/Run/npc/Dragao_de_Cobre").read_bytes()
+        for off in NPC_SCORE_OFFS:
+            check(struct.unpack_from("<ii", cobre, off + 4) == (2200, 900),
+                  f"npc: Dragao_de_Cobre score em {off} corrigido")
+        kalintz = (dst / "TMSRV/Run/npc/KalintzAmald").read_bytes()
+        for off in NPC_SCORE_OFFS:
+            check(struct.unpack_from("<i", kalintz, off + 8)[0] == 600,
+                  f"npc: KalintzAmald dano em {off} corrigido")
         lang = (dst / "TMSRV/Run/Language.txt").read_bytes()
         check(lang.startswith(b"1\tOla\n") and "534 _SN_CARBUNCLEMSG\t%s, que".encode("cp1252") in lang,
               "Language.txt: mantém o original e acrescenta as mensagens que faltam")
@@ -612,7 +745,14 @@ def selftest():
 
         lvl_out = (dst / "TMSRV/Run/LevelItem.txt").read_bytes()
         check(b"1 10 0 1 0" in lvl_out and b"999" not in lvl_out, "LevelItem filtrado pelo ItemList")
-        check(b"\r" not in (dst / "TMSRV/Run/gameconfig.txt").read_bytes(), "gameconfig sem CR")
+        check(b"0 1 119 1201 43 3 2 20" in lvl_out, "LevelItem: Manoplas de Ana 1195->1201")
+        check(b"0 2 99 1183 43 3 60 6 3 20" in lvl_out, "LevelItem: Calca Douradas 60 3 20->60 6 3 20")
+        check(b"2 1 104 1465 43 3 2 20" in lvl_out, "LevelItem: Armadura de Osso 1466->1465")
+        check(fix_level_item(lvl_out)[1] == 0, "fix_level_item idempotente")
+        gc_out = (dst / "TMSRV/Run/gameconfig.txt").read_bytes()
+        check(b"\r" not in gc_out, "gameconfig sem CR")
+        check(b"DropItem 0" in gc_out and b"DropItem 1" not in gc_out, "gameconfig com DropItem 0")
+        check(fix_gameconfig(gc_out)[1] == 0, "fix_gameconfig idempotente")
         check(b"\xc3\x82mago 0 50" in (dst / "Common/Settings/SancRate.txt").read_bytes(), "SancRate preserva Amago")
         check(b"2,Armadura," in (dst / "Common/itemlist.csv").read_bytes(),
               "extraitem aplicado em Common/itemlist.csv")

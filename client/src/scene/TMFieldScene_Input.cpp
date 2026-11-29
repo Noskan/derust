@@ -1233,7 +1233,15 @@ void TMFieldScene::OnESC()
 	else if (m_pHelpPanel && m_pHelpPanel->IsVisible() == 1)
 	{
 		m_pHelpPanel->SetVisible(0);
-		m_pHelpBtn->SetSelected(0);
+		if (m_pHelpBtn)
+			m_pHelpBtn->SetSelected(0);
+		if (m_pHelpList[3] && m_pHelpList[3]->IsVisible())
+		{
+			if (m_pHelpMemo)
+				m_pHelpMemo->SetVisible(0);
+			if (g_pObjectManager)
+				g_pObjectManager->m_bHasUnreadMemo = 0;
+		}
 
 		if (g_pSoundManager)
 		{
@@ -1533,7 +1541,7 @@ int TMFieldScene::OnKeyPlus(char iCharCode, int lParam)
 
 	m_pChatBack->SetSize(BASE_ScreenResize(10.0) + pChatList->m_nWidth, pChatList->m_nHeight);
 
-	pChatList->m_pScrollBar->SetMaxValue(1000);
+	pChatList->m_pScrollBar->SetMaxValue(pChatList->m_nNumItem);
 	auto pChatPanel = (SPanel*)m_pControlContainer->FindControl(65672u);
 
 	if (pChatPanel)
@@ -1548,7 +1556,13 @@ int TMFieldScene::OnKeyPlus(char iCharCode, int lParam)
 		m_pChatBack->SetVisible(1);
 
 	pChatList->m_nVisibleCount = 10 * m_nChatListSize + 5;
-	pChatList->m_pScrollBar->Down();
+	{
+		int nBottom = pChatList->m_nNumItem - pChatList->m_nVisibleCount;
+		if (nBottom < 0)
+			nBottom = 0;
+		pChatList->SetStartItemIndex(nBottom);
+		pChatList->m_pScrollBar->SetCurrentPos(nBottom);
+	}
 
 	if (m_nChatListSize == 3)
 		pChatList->SetVisible(0);
@@ -1983,11 +1997,11 @@ int TMFieldScene::OnKeyReturn(char iCharCode, int lParam)
 	}
 	else if (!strcmp(Button1->m_GCPanel.strString, Button6->m_GCPanel.strString))
 	{
-		pEdit->SetText((char*)"@@");
+		pEdit->SetText((char*)"@");
 	}
 	else if (!strcmp(Button1->m_GCPanel.strString, Button7->m_GCPanel.strString))
 	{
-		pEdit->SetText((char*)"@");
+		pEdit->SetText((char*)"@@");
 	}
 	else if (!strcmp(Button1->m_GCPanel.strString, Button8->m_GCPanel.strString))
 	{

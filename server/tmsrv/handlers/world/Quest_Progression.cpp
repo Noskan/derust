@@ -173,7 +173,7 @@ bool HandleQuest_Progression(int conn, int npcIndex, int confirm, int npcMode, i
 								if (pMob[conn].MOB.Carry[i].sIndex != 4038)
 									continue;
 
-								BASE_ClearItem(&pMob[conn].MOB.Carry[i]);
+								BASE_ConsumeItemAmount(&pMob[conn].MOB.Carry[i], 1);
 								SendItem(conn, ITEM_PLACE_CARRY, i, &pMob[conn].MOB.Carry[i]);
 								break;
 							}
@@ -218,7 +218,7 @@ bool HandleQuest_Progression(int conn, int npcIndex, int confirm, int npcMode, i
 								if (pMob[conn].MOB.Carry[i].sIndex != 4039)
 									continue;
 
-								BASE_ClearItem(&pMob[conn].MOB.Carry[i]);
+								BASE_ConsumeItemAmount(&pMob[conn].MOB.Carry[i], 1);
 								SendItem(conn, ITEM_PLACE_CARRY, i, &pMob[conn].MOB.Carry[i]);
 								break;
 							}
@@ -262,7 +262,7 @@ bool HandleQuest_Progression(int conn, int npcIndex, int confirm, int npcMode, i
 							if (pMob[conn].MOB.Carry[i].sIndex != 4040)
 								continue;
 
-							BASE_ClearItem(&pMob[conn].MOB.Carry[i]);
+							BASE_ConsumeItemAmount(&pMob[conn].MOB.Carry[i], 1);
 							SendItem(conn, ITEM_PLACE_CARRY, i, &pMob[conn].MOB.Carry[i]);
 							break;
 						}
@@ -306,7 +306,7 @@ bool HandleQuest_Progression(int conn, int npcIndex, int confirm, int npcMode, i
 							if (pMob[conn].MOB.Carry[i].sIndex != 4041)
 								continue;
 
-							BASE_ClearItem(&pMob[conn].MOB.Carry[i]);
+							BASE_ConsumeItemAmount(&pMob[conn].MOB.Carry[i], 1);
 							SendItem(conn, ITEM_PLACE_CARRY, i, &pMob[conn].MOB.Carry[i]);
 							break;
 						}
@@ -350,7 +350,7 @@ bool HandleQuest_Progression(int conn, int npcIndex, int confirm, int npcMode, i
 							if (pMob[conn].MOB.Carry[i].sIndex != 4042)
 								continue;
 
-							BASE_ClearItem(&pMob[conn].MOB.Carry[i]);
+							BASE_ConsumeItemAmount(&pMob[conn].MOB.Carry[i], 1);
 							SendItem(conn, ITEM_PLACE_CARRY, i, &pMob[conn].MOB.Carry[i]);
 							break;
 						}

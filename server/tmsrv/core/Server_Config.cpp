@@ -414,15 +414,22 @@ void ReadLevelItemConfig(void)
 		return;
 	}
 
-	memset(&LevelItem, 0, sizeof(LevelItem));
+	memset(LevelItem, 0, sizeof(LevelItem));
 
-	while(1)
+	while (1)
 	{
 		char tmp[256];
 		char *ret = fgets(tmp, 256, fp);
 
-		if(ret == NULL)
+		if (ret == NULL)
 			break;
+
+		const char *p = tmp;
+		while (*p == ' ' || *p == '\t')
+			p++;
+
+		if (*p == '\0' || *p == '\n' || *p == '\r' || *p == '#')
+			continue;
 
 		int cls = 0;
 		int type = 0;
@@ -433,7 +440,15 @@ void ReadLevelItemConfig(void)
 		int ival1 = 0, ival2 = 0, ival3 = 0;
 		int ival4 = 0, ival5 = 0, ival6 = 0, ival7 = 0;
 
-		sscanf(tmp, "%d %d %d %d %d %d %d %d %d %d", &cls, &type, &level, &ival1, &ival2, &ival3, &ival4, &ival5, &ival6, &ival7);
+		int parsed = sscanf(p, "%d %d %d %d %d %d %d %d %d %d", &cls, &type, &level, &ival1, &ival2, &ival3, &ival4, &ival5, &ival6, &ival7);
+		if (parsed < 4)
+			continue;
+
+		if (cls < 0 || cls > 4 || type < 0 || type > 4 || level < 0 || level >= 400)
+			continue;
+
+		if (ival1 <= 0 || ival1 >= MAX_ITEMLIST)
+			continue;
 
 		Item.sIndex = ival1;
 		Item.stEffect[0].cEffect = ival2;
@@ -443,34 +458,25 @@ void ReadLevelItemConfig(void)
 		Item.stEffect[2].cEffect = ival6;
 		Item.stEffect[2].cValue = ival7;
 
-		if(cls == 4 && type != 4)//Item para todas as classes mais não para todas build
-		{
-			LevelItem[0][type][level] = Item;
-			LevelItem[1][type][level] = Item;
-			LevelItem[2][type][level] = Item;
-			LevelItem[3][type][level] = Item;
-		}
+		int clsStart = (cls == 4) ? 0 : cls;
+		int clsEnd = (cls == 4) ? 3 : cls;
+		int typeStart = (type == 4) ? 0 : type;
+		int typeEnd = (type == 4) ? 3 : type;
 
-		else if(cls == 4 && type == 4)//Item para todas as classes e todas as build
+		for (int c = clsStart; c <= clsEnd; c++)
 		{
-			for(int j = 0; j < 4; j++)
+			for (int t = typeStart; t <= typeEnd; t++)
 			{
-				for(int k = 0; k < 4; k++)
-					LevelItem[j][k][level] = Item;
+				for (int s = 0; s < MAX_LEVEL_ITEM_PER_LEVEL; s++)
+				{
+					if (LevelItem[c][t][level][s].sIndex == 0)
+					{
+						LevelItem[c][t][level][s] = Item;
+						break;
+					}
+				}
 			}
-			
 		}
-
-		else if(type == 4)//Item para todas as build
-		{
-			LevelItem[cls][0][level] = Item;
-			LevelItem[cls][1][level] = Item;
-			LevelItem[cls][2][level] = Item;
-			LevelItem[cls][3][level] = Item;
-		}
-
-		else
-			LevelItem[cls][type][level] = Item;
 	}
 
 	fclose(fp);

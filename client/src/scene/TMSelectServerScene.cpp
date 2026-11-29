@@ -839,6 +839,7 @@ int TMSelectServerScene::OnPacketEvent(unsigned int dwCode, char* buf)
 
 		g_pObjectManager->m_nCargoCoin = selChar->Coin;
 		memset(g_pObjectManager->m_stMemo, 0, sizeof g_pObjectManager->m_stMemo);
+		g_pObjectManager->m_bHasUnreadMemo = 0;
 
 		for (int i = 0; i < 16; ++i)
 			g_pSocketManager->SendQueue[i] = selChar->SecretCode[i];

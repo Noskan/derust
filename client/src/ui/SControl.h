@@ -532,6 +532,7 @@ public:
     ~SListBox();
 
     int AddItem(SListBoxItem* ipNewItem);
+    int AddWrappedText(const char* istrText, unsigned int idwFontColor, float inWidth = 300.0f, size_t nMaxLineLen = 42);
     int DeleteItem(int inItemIndex);
     int DeleteItem(SListBoxItem* ipItem);
     SListBoxItem* GetItem(int inItemIndex);

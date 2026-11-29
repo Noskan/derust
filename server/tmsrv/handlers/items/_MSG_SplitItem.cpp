@@ -41,9 +41,7 @@ void Exec_MSG_SplitItem(int conn, char *pMsg)
 
 	int slot = m->Slot;
 
-	if(pMob[conn].MOB.Carry[slot].sIndex != 413 && pMob[conn].MOB.Carry[slot].sIndex != 412
-	&& pMob[conn].MOB.Carry[slot].sIndex != 419 && pMob[conn].MOB.Carry[slot].sIndex != 420
-	&& (pMob[conn].MOB.Carry[slot].sIndex < 2390 || pMob[conn].MOB.Carry[slot].sIndex > 2419))
+	if (!BASE_IsStackableItem(pMob[conn].MOB.Carry[slot].sIndex))
 	{
 		Log("splititem, no validitem", pUser[conn].AccountName, pUser[conn].IP);
 		return;
@@ -81,15 +79,11 @@ void Exec_MSG_SplitItem(int conn, char *pMsg)
 	else
 		memset(&pMob[conn].MOB.Carry[slot], 0, sizeof(STRUCT_ITEM));
 
-	STRUCT_ITEM nItem;
+	STRUCT_ITEM nItem = pMob[conn].MOB.Carry[slot];
 
-	memset(&nItem, 0, sizeof(STRUCT_ITEM));
-
-	nItem.sIndex = pMob[conn].MOB.Carry[slot].sIndex;
-							 
 	BASE_SetItemAmount(&nItem, m->Num);
 
-	PutItem(conn, &nItem);
+	PutItem(conn, &nItem, FALSE);
 	SendItem(conn, ITEM_PLACE_CARRY, slot, &pMob[conn].MOB.Carry[slot]);
 	return;
 }

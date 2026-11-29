@@ -121,7 +121,7 @@ int TMFieldScene::OnControlEvent(unsigned int idwControlID, unsigned int idwEven
 	if (idwControlID == E_CHAT && (idwEvent == 2 || idwEvent == 3))
 	{
 		char szText[128]{};
-		sprintf_s(szText, m_szLastChatList[m_sChatIndex]);
+		sprintf_s(szText, "%s", m_szLastChatList[m_sChatIndex]);
 
 		m_pEditChat->SetText(szText);
 		++m_sChatIndex;
@@ -377,7 +377,17 @@ int TMFieldScene::OnControlEvent(unsigned int idwControlID, unsigned int idwEven
 		return OnControl_HelpButton4(idwControlID, idwEvent);
 	if (idwControlID == TMB_HELP_BUTTON5)
 	{
-		m_pHelpPanel->SetVisible(0);
+		if (m_pHelpPanel)
+			m_pHelpPanel->SetVisible(0);
+		if (m_pHelpBtn)
+			m_pHelpBtn->SetSelected(0);
+		if (m_pHelpList[3] && m_pHelpList[3]->IsVisible())
+		{
+			if (m_pHelpMemo)
+				m_pHelpMemo->SetVisible(0);
+			if (g_pObjectManager)
+				g_pObjectManager->m_bHasUnreadMemo = 0;
+		}
 		return 1;
 	}
 	if (idwControlID == TMB_HELP_MEMO)
@@ -385,9 +395,14 @@ int TMFieldScene::OnControlEvent(unsigned int idwControlID, unsigned int idwEven
 		if (m_pHelpPanel)
 		{
 			m_pHelpPanel->SetVisible(1);
-			m_pHelpBtn->SetSelected(1);
-			OnControlEvent(873, 0);
+			if (m_pHelpBtn)
+				m_pHelpBtn->SetSelected(1);
+			OnControlEvent(TMB_HELP_BUTTON4, 0);
 		}
+		if (m_pHelpMemo)
+			m_pHelpMemo->SetVisible(0);
+		if (g_pObjectManager)
+			g_pObjectManager->m_bHasUnreadMemo = 0;
 		return 1;
 	}
 	if (idwControlID == TMB_HELP_SUMMON)
@@ -406,7 +421,15 @@ int TMFieldScene::OnControlEvent(unsigned int idwControlID, unsigned int idwEven
 		if (m_pHelpPanel)
 		{
 			m_pHelpPanel->SetVisible(0);
-			m_pHelpBtn->SetSelected(0);
+			if (m_pHelpBtn)
+				m_pHelpBtn->SetSelected(0);
+			if (m_pHelpList[3] && m_pHelpList[3]->IsVisible())
+			{
+				if (m_pHelpMemo)
+					m_pHelpMemo->SetVisible(0);
+				if (g_pObjectManager)
+					g_pObjectManager->m_bHasUnreadMemo = 0;
+			}
 		}
 
 		return 0;

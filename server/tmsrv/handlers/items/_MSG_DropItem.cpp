@@ -49,7 +49,10 @@ void Exec_MSG_DropItem(int conn, char *pMsg)
 	}
 
 	if (isDropItem == 0)
+	{
+		SendClientMessage(conn, "N\xe3o \xe9 poss\xedvel dropar itens no ch\xe3o.");
 		return;
+	}
 
 	int gridx = m->GridX;
 	int gridy = m->GridY;

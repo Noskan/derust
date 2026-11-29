@@ -1271,12 +1271,14 @@ void Exec_MSG_MessageWhisper(int conn, char *pMsg)
 			if (pUser[myleader].Mode != USER_PLAY)
 				return;
 
-			if (myleader != conn)
+			m->ID = conn;
+
+			if (myleader != conn && !pUser[myleader].PartyChat)
 				pUser[myleader].cSock.AddMessage((char*)m, sizeof(MSG_MessageWhisper));
 
 			for (int i = 0; i < MAX_PARTY; i++)
 			{
-				int partyconn = pMob[conn].PartyList[i];
+				int partyconn = pMob[myleader].PartyList[i];
 
 				if (partyconn <= 0 || partyconn >= MAX_USER)
 					continue;
@@ -1290,7 +1292,6 @@ void Exec_MSG_MessageWhisper(int conn, char *pMsg)
 				if (pUser[partyconn].PartyChat)
 					continue;
 
-				m->ID = conn;
 				pUser[partyconn].cSock.AddMessage((char*)m, sizeof(MSG_MessageWhisper));
 			}
 

@@ -187,11 +187,8 @@ bool UseItem_QuestsAndDungeons(int conn, MSG_UseItem* m, STRUCT_ITEM* item, int 
 		sprintf(temp, "useitem,%s level:%d classmaster:%d", g_pItemList[item->sIndex].Name, pMob[conn].MOB.BaseScore.Level, pMob[conn].extra.ClassMaster);
 		ItemLog(temp, pUser[conn].AccountName, pUser[conn].IP);
 
-		if (amount > 1)
-			BASE_SetItemAmount(item, amount - 1);
-
-		else
-			memset(item, 0, sizeof(STRUCT_ITEM));
+		BASE_ConsumeItemAmount(item, 1);
+		SendItem(conn, m->SourType, m->SourPos, item);
 		return true;
 	}
 #pragma endregion
@@ -241,11 +238,8 @@ bool UseItem_QuestsAndDungeons(int conn, MSG_UseItem* m, STRUCT_ITEM* item, int 
 		sprintf(temp, "useitem,itemquest molar %d", pMob[conn].extra.QuestInfo.Mortal.MolarGargula);
 		ItemLog(temp, pUser[conn].AccountName, pUser[conn].IP);
 
-		if (amount > 1)
-			BASE_SetItemAmount(item, amount - 1);
-
-		else
-			memset(item, 0, sizeof(STRUCT_ITEM));
+		BASE_ConsumeItemAmount(item, 1);
+		SendItem(conn, m->SourType, m->SourPos, item);
 
 		return true;
 	}

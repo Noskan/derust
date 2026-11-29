@@ -194,6 +194,8 @@ int SGridControl::OnMouseEvent(unsigned int dwFlags, unsigned int wParam, int nX
 			itemcheck = true;
 		else if (pItem->m_pItem->sIndex >= 3200 && pItem->m_pItem->sIndex <= 3220)
 			itemcheck = true;
+		else if (BASE_IsQuestStackItem(pItem->m_pItem->sIndex))
+			itemcheck = true;
 
 		if (!itemcheck)
 			return 0;

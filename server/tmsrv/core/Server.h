@@ -70,7 +70,7 @@ extern STRUCT_BLOCKMAC pMac[MAX_MAC];
 
 void  ClearCrown(int conn);
 BOOL  AddCrackError(int conn, int val, int Type);
-BOOL  PutItem(int conn, STRUCT_ITEM *item);
+BOOL  PutItem(int conn, STRUCT_ITEM *item, BOOL bStack = TRUE);
 void  GuildZoneReport();
 void  ReadConfig();
 /// @brief Grava a configuração dos eventos em gameconfig.txt (ver Server_Window.cpp).
@@ -233,8 +233,10 @@ extern CNPCSummon mSummon;
 extern CUser pUser[MAX_USER];
 extern CMob pMob[MAX_MOB];
 
+constexpr int MAX_LEVEL_ITEM_PER_LEVEL = 4;
+
 extern STRUCT_TREASURE g_pTreasure[8];
-extern STRUCT_ITEM LevelItem[4][4][400];
+extern STRUCT_ITEM LevelItem[4][4][400][MAX_LEVEL_ITEM_PER_LEVEL];
 
 extern CItem pItem[MAX_ITEM];
 

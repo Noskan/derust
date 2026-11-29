@@ -50,12 +50,32 @@ void Exec_MSG_CombineItemAlquimia(int conn, char *pMsg)
 		return;
 	}
 
+	if (m->Item[0].sIndex == 4127 && BASE_GetItemAmount(&m->Item[0]) > 1)
+	{
+		int emptyPos = 0;
+		for (emptyPos = 0; emptyPos < MAX_CARRY - 4; emptyPos = BASE_NextCarry(pMob[conn].MOB.Carry, emptyPos))
+		{
+			if (pMob[conn].MOB.Carry[emptyPos].sIndex == 0)
+				break;
+		}
+		if (!BASE_CarryUsable(pMob[conn].MOB.Carry, emptyPos))
+		{
+			SendClientMessage(conn, g_pMessageStringTable[_NN_You_Have_No_Space_To_Trade]);
+			SendClientSignalParm(conn, ESCENE_FIELD, _MSG_CombineComplete, 0);
+			return;
+		}
+	}
+
 	for (int i = 0; i < MAX_COMBINE; i++)
 	{
 		if (m->Item[i].sIndex == 0)
 			continue;
 
-		memset(&pMob[conn].MOB.Carry[m->InvenPos[i]], 0, sizeof(STRUCT_ITEM));
+		if (m->Item[i].sIndex == 4127)
+			BASE_ConsumeItemAmount(&pMob[conn].MOB.Carry[m->InvenPos[i]], 1);
+		else
+			memset(&pMob[conn].MOB.Carry[m->InvenPos[i]], 0, sizeof(STRUCT_ITEM));
+
 		SendItem(conn, ITEM_PLACE_CARRY, m->InvenPos[i], &pMob[conn].MOB.Carry[m->InvenPos[i]]);
 	}
 
@@ -83,15 +103,24 @@ void Exec_MSG_CombineItemAlquimia(int conn, char *pMsg)
 
 	if (_rand <= chance || LOCALSERVER)
 	{
-		pMob[conn].MOB.Carry[m->InvenPos[0]].sIndex = 3200 + combine;
-		pMob[conn].MOB.Carry[m->InvenPos[0]].stEffect[0].cEffect = 0;
-		pMob[conn].MOB.Carry[m->InvenPos[0]].stEffect[0].cValue = 0;
-		pMob[conn].MOB.Carry[m->InvenPos[0]].stEffect[1].cEffect = 0;
-		pMob[conn].MOB.Carry[m->InvenPos[0]].stEffect[1].cValue = 0;
-		pMob[conn].MOB.Carry[m->InvenPos[0]].stEffect[2].cEffect = 0;
-		pMob[conn].MOB.Carry[m->InvenPos[0]].stEffect[2].cValue = 0;
+		if (pMob[conn].MOB.Carry[m->InvenPos[0]].sIndex == 0)
+		{
+			pMob[conn].MOB.Carry[m->InvenPos[0]].sIndex = 3200 + combine;
+			pMob[conn].MOB.Carry[m->InvenPos[0]].stEffect[0].cEffect = 0;
+			pMob[conn].MOB.Carry[m->InvenPos[0]].stEffect[0].cValue = 0;
+			pMob[conn].MOB.Carry[m->InvenPos[0]].stEffect[1].cEffect = 0;
+			pMob[conn].MOB.Carry[m->InvenPos[0]].stEffect[1].cValue = 0;
+			pMob[conn].MOB.Carry[m->InvenPos[0]].stEffect[2].cEffect = 0;
+			pMob[conn].MOB.Carry[m->InvenPos[0]].stEffect[2].cValue = 0;
 
-		SendItem(conn, ITEM_PLACE_CARRY, m->InvenPos[0], &pMob[conn].MOB.Carry[m->InvenPos[0]]);
+			SendItem(conn, ITEM_PLACE_CARRY, m->InvenPos[0], &pMob[conn].MOB.Carry[m->InvenPos[0]]);
+		}
+		else
+		{
+			STRUCT_ITEM reward{};
+			reward.sIndex = 3200 + combine;
+			PutItem(conn, &reward);
+		}
 
 		SendClientMessage(conn, g_pMessageStringTable[_NN_Processing_Complete]);
 

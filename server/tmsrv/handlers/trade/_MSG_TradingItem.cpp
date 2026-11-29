@@ -250,12 +250,8 @@ void Exec_MSG_TradingItem(int conn, char *pMsg)
 			save2.stEffect[2].cEffect = DestItem->stEffect[2].cEffect;
 			save2.stEffect[2].cValue = DestItem->stEffect[2].cValue;
 
-			if((save1.sIndex == save2.sIndex && save1.sIndex == 413
-			|| save1.sIndex == save2.sIndex && save1.sIndex == 412
-			|| save1.sIndex == save2.sIndex && save1.sIndex == 419
-			|| save1.sIndex == save2.sIndex && save1.sIndex == 420
-			|| save1.sIndex == save2.sIndex && save1.sIndex >= 2390 && save1.sIndex <= 2419)
-			&& BASE_GetItemAmount(&save1) < 120 && BASE_GetItemAmount(&save2) < 120)
+			if (save1.sIndex == save2.sIndex && BASE_IsStackableItem(save1.sIndex)
+				&& BASE_GetItemAmount(&save1) < 120 && BASE_GetItemAmount(&save2) < 120)
 			{
 				int amount1 = BASE_GetItemAmount(&save1);
 				int amount2 = BASE_GetItemAmount(&save2);
@@ -263,8 +259,7 @@ void Exec_MSG_TradingItem(int conn, char *pMsg)
 
 				if(tamount <= 119)
 				{
-					save1.stEffect[0].cEffect = 61;
-					save1.stEffect[0].cValue = tamount;
+					BASE_SetItemAmount(&save1, tamount);
 
 					BASE_ClearItem(&save2);
 
@@ -273,8 +268,7 @@ void Exec_MSG_TradingItem(int conn, char *pMsg)
 				}
 				else if(tamount >= 120)
 				{
-					save1.stEffect[0].cEffect = 61;
-					save1.stEffect[0].cValue = 120;
+					BASE_SetItemAmount(&save1, 120);
 
 					tamount -= 120;
 

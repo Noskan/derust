@@ -261,7 +261,7 @@ int TMScene::OnPacketEvent(unsigned int dwCode, char* pSBuffer)
 					pMsgPanel->String[iSt] = '_';
 			}
 		}
-		else if (pMsgPanel->String[0] == '!' || pMsgPanel->String[1] == '!')
+		else if (pMsgPanel->String[0] == '!' && pMsgPanel->String[1] == '!')
 		{
 			if (g_pCurrentScene->m_eSceneType == ESCENE_TYPE::ESCENE_FIELD)
 			{
@@ -288,23 +288,23 @@ int TMScene::OnPacketEvent(unsigned int dwCode, char* pSBuffer)
 			{
 				auto pFScene = static_cast<TMFieldScene*>(g_pCurrentScene);
 
-				auto pItem3 = new SListBoxItem(" ", 0xFFFFFFFF, 0.0f, 0.0f, 300.0f, 16.0f, 0, 0x77777777u, 1u, 0);
-				pFScene->m_pHelpList[3]->AddItem(pItem3);
+				if (pFScene->m_pHelpList[3])
+				{
+					auto pItem3 = new SListBoxItem(" ", 0xFFFFFFFF, 0.0f, 0.0f, 300.0f, 16.0f, 0, 0x77777777u, 1u, 0);
+					pFScene->m_pHelpList[3]->AddItem(pItem3);
 
-				char szTime[128]{ 0 };
-				char _Buffer[128]{ 0 };
+					char szTime[128]{ 0 };
+					sprintf_s(szTime, "SMS [%02d:%02d:%02d]", sysTime.wHour, sysTime.wMinute, sysTime.wSecond);
+					auto pItem = new SListBoxItem(szTime, 0xFFBBFFFF, 0.0f, 0.0f, 300.0f, 16.0f, 0, 0x77777777u, 1u, 0);
+					pFScene->m_pHelpList[3]->AddItem(pItem);
 
-				sprintf_s(szTime, "SMS [%02d:%02d:%02d]", sysTime.wHour, sysTime.wMinute, sysTime.wSecond);
-				auto pItem = new SListBoxItem(szTime, 0xFFBBFFFF, 0.0f, 0.0f, 300.0f, 16.0f, 0, 0x77777777u, 1u, 0);
-				pFScene->m_pHelpList[3]->AddItem(pItem);
-
-				sprintf_s(_Buffer, "%s", &pMsgPanel->String[1]);
-
-				auto pItem2 = new SListBoxItem(_Buffer, 0xFFBBFFCC, 0.0f, 0.0f, 300.0f, 16.0f, 0, 0x77777777u, 1u, 0);
-				pFScene->m_pHelpList[3]->AddItem(pItem2);
+					pFScene->m_pHelpList[3]->AddWrappedText(&pMsgPanel->String[1], 0xFFBBFFCC, 300.0f, 56);
+				}
 
 				if (pFScene->m_pHelpMemo)
 					pFScene->m_pHelpMemo->SetVisible(1);
+				if (g_pObjectManager)
+					g_pObjectManager->m_bHasUnreadMemo = 1;
 			}
 			else
 			{
@@ -318,7 +318,9 @@ int TMScene::OnPacketEvent(unsigned int dwCode, char* pSBuffer)
 						sprintf_s(g_pObjectManager->m_stMemo[l + 1].szString, "SMS [%02d:%02d:%02d]", sysTime.wHour, sysTime.wMinute, sysTime.wSecond);
 
 						g_pObjectManager->m_stMemo[l + 2].dwColor = 0xFFBBFFCC;
-						sprintf_s(g_pObjectManager->m_stMemo[l + 2].szString, "%s", &pMsgPanel->String[1]);
+						snprintf(g_pObjectManager->m_stMemo[l + 2].szString, sizeof(g_pObjectManager->m_stMemo[l + 2].szString), "%s", &pMsgPanel->String[1]);
+						g_pObjectManager->m_bHasUnreadMemo = 1;
+						break;
 					}
 				}
 			}
@@ -346,83 +348,55 @@ int TMScene::OnPacketEvent(unsigned int dwCode, char* pSBuffer)
 
 		SListBox* pChatList = static_cast<SListBox*>(m_pControlContainer->FindControl(65667));
 
-		int len = strlen(pMsgPanel->String);
-		int size = 50;
-		if (len > size)
+		if (g_pCurrentScene->m_eSceneType == ESCENE_TYPE::ESCENE_FIELD)
 		{
-			char szMsg2[128]{};
-			char szMsg3[128]{};
-
-			if (IsClearString(pMsgPanel->String, size - 1))
+			TMFieldScene* pFScene = static_cast<TMFieldScene*>(g_pCurrentScene);
+			if (!strcmp(pMsgPanel->String, "Whisper : Off"))
 			{
-				strncpy(szMsg3, pMsgPanel->String, size);
-				sprintf(szMsg2, "%s", &pMsgPanel->String[size]);
+				sprintf(pMsgPanel->String, "%s%s", g_pMessageStringTable[448], g_pMessageStringTable[447]);
+				pFScene->SetWhisper(0);
 			}
-			else
+			else if (!strcmp(pMsgPanel->String, "Whisper : On"))
 			{
-				strncpy(szMsg3, pMsgPanel->String, size - 1);
-				sprintf(szMsg2, "%s", &pMsgPanel->String[size - 1]);
+				sprintf(pMsgPanel->String, "%s%s", g_pMessageStringTable[448], g_pMessageStringTable[446]);
+				pFScene->SetWhisper(1);
+			}
+			else if (!strcmp(pMsgPanel->String, "Party Chatting : Off") || !strcmp(pMsgPanel->String, "Citizen Chatting : Off"))
+			{
+				sprintf(pMsgPanel->String, "%s%s", g_pMessageStringTable[449], g_pMessageStringTable[447]);
+				pFScene->SetPartyChat(0);
+			}
+			else if (!strcmp(pMsgPanel->String, "Party Chatting : On") || !strcmp(pMsgPanel->String, "Citizen Chatting : On"))
+			{
+				sprintf(pMsgPanel->String, "%s%s", g_pMessageStringTable[449], g_pMessageStringTable[446]);
+				pFScene->SetPartyChat(1);
+			}
+			else if (!strcmp(pMsgPanel->String, "Guild Chatting : Off"))
+			{
+				sprintf(pMsgPanel->String, "%s%s", g_pMessageStringTable[450], g_pMessageStringTable[447]);
+				pFScene->SetGuildChat(0);
+			}
+			else if (!strcmp(pMsgPanel->String, "Guild Chatting : On"))
+			{
+				sprintf(pMsgPanel->String, "%s%s", g_pMessageStringTable[450], g_pMessageStringTable[446]);
+				pFScene->SetGuildChat(1);
+			}
+			else if (!strcmp(pMsgPanel->String, "Kingdom Chatting : On"))
+			{
+				sprintf(pMsgPanel->String, "%s%s", g_pMessageStringTable[451], g_pMessageStringTable[446]);
+				pFScene->SetKingDomChat(1);
+			}
+			else if (!strcmp(pMsgPanel->String, "Kingdom Chatting : Off"))
+			{
+				sprintf(pMsgPanel->String, "%s%s", g_pMessageStringTable[451], g_pMessageStringTable[447]);
+				pFScene->SetKingDomChat(0);
 			}
 
-			SListBoxItem* ipNewItem = new SListBoxItem(szMsg3, 0xFFCCAAFF, 0.0f, 0.0f, 280.0f, 16.0f, 0, 0x77777777, 1u, 0);
-			if (ipNewItem && pChatList)
-				pChatList->AddItem(ipNewItem);
-
-			SListBoxItem* ipNewItem2 = new SListBoxItem(szMsg2, 0xFFCCAAFF, 0.0f, 0.0f, 280.0f, 16.0, 0, 0x77777777, 1u, 0);
-			if (ipNewItem2 && pChatList)
-				pChatList->AddItem(ipNewItem2);
+			pFScene->m_dwChatTime = g_pTimerManager->GetServerTime();
 		}
-		else
-		{
-			if (g_pCurrentScene->m_eSceneType == ESCENE_TYPE::ESCENE_FIELD)
-			{
-				TMFieldScene* pFScene = static_cast<TMFieldScene*>(g_pCurrentScene);
-				if (!strcmp(pMsgPanel->String, "Whisper : Off"))
-				{
-					sprintf(pMsgPanel->String, "%s%s", g_pMessageStringTable[448], g_pMessageStringTable[447]);
-					pFScene->SetWhisper(0);
-				}
-				if (!strcmp(pMsgPanel->String, "Whisper : On"))
-				{
-					sprintf(pMsgPanel->String, "%s%s", g_pMessageStringTable[448], g_pMessageStringTable[446]);
-					pFScene->SetWhisper(1);
-				}
-				if (!strcmp(pMsgPanel->String, "Citizen Chatting : Off"))
-				{
-					sprintf(pMsgPanel->String, "%s%s", g_pMessageStringTable[449], g_pMessageStringTable[447]);
-					pFScene->SetPartyChat(0);
-				}
-				if (!strcmp(pMsgPanel->String, "Citizen Chatting : On"))
-				{
-					sprintf(pMsgPanel->String, "%s%s", g_pMessageStringTable[449], g_pMessageStringTable[446]);
-					pFScene->SetPartyChat(1);
-				}
-				if (!strcmp(pMsgPanel->String, "Guild Chatting : Off"))
-				{
-					sprintf(pMsgPanel->String, "%s%s", g_pMessageStringTable[450], g_pMessageStringTable[447]);
-					pFScene->SetGuildChat(0);
-				}
-				if (!strcmp(pMsgPanel->String, "Guild Chatting : On"))
-				{
-					sprintf(pMsgPanel->String, "%s%s", g_pMessageStringTable[450], g_pMessageStringTable[446]);
-					pFScene->SetGuildChat(1);
-				}
-				if (!strcmp(pMsgPanel->String, "Kingdom Chatting : On"))
-				{
-					sprintf(pMsgPanel->String, "%s%s", g_pMessageStringTable[451], g_pMessageStringTable[446]);
-					pFScene->SetKingDomChat(1);
-				}
-				if (!strcmp(pMsgPanel->String, "Kingdom Chatting : Off"))
-				{
-					sprintf(pMsgPanel->String, "%s%s", g_pMessageStringTable[451], g_pMessageStringTable[447]);
-					pFScene->SetKingDomChat(0);
-				}
-			}
 
-			SListBoxItem* ipNewItem = new SListBoxItem(pMsgPanel->String, 0xFFCCAAFF, 0.0f, 0.0f, 280.0f, 16.0f, 0, 0x77777777, 1u, 0);
-			if (ipNewItem && pChatList)
-				pChatList->AddItem(ipNewItem);
-		}
+		if (pChatList)
+			pChatList->AddWrappedText(pMsgPanel->String, 0xFFCCAAFF, 280.0f);
 
 		SControl* pLoginOK = m_pControlContainer->FindControl(65873);
 		if (pLoginOK)
@@ -432,39 +406,22 @@ int TMScene::OnPacketEvent(unsigned int dwCode, char* pSBuffer)
 	if (pStd->Type == MSG_MessageShout_Opcode)
 	{
 		MSG_MessageWhisper* pShoutMessage = reinterpret_cast<MSG_MessageWhisper*>(pStd);
-		pShoutMessage->String[111] = 0;
-		pShoutMessage->String[110] = 0;
-
 		TMFieldScene* pFScene = static_cast<TMFieldScene*>(g_pCurrentScene);
-		if (!pFScene->m_pChatGeneral || pFScene->GetSceneType() != ESCENE_TYPE::ESCENE_FIELD || pFScene->m_pCHP->m_bSelectEnable)
+		if (pFScene && (pFScene->GetSceneType() != ESCENE_TYPE::ESCENE_FIELD || !pFScene->m_pChatGeneral || pFScene->m_pChatGeneral->m_bSelected))
 		{
-			int nIndex = 0;
 			unsigned int dwColor = 0xFF00CD00;
-
 			SListBox* pChatList = pFScene->m_pChatList;
 
-			int nLen = strlen(pShoutMessage->MobName);
+			char szShout[128]{};
+			memcpy(szShout, reinterpret_cast<const char*>(pShoutMessage) + offsetof(MSG_MessageWhisper, MobName), 126);
+			szShout[126] = '\0';
 
-			SListBoxItem* ipNewItem = new SListBoxItem(pShoutMessage->MobName,
-				dwColor,
-				0.0f,
-				0.0f,
-				(float)nLen * 6.6999998f,
-				16.0f,
-				0,
-				0xFFFFFF00,
-				1u,
-				0);
-
-			ipNewItem->m_bBGColor = 0;
-			if (ipNewItem && pChatList)
-				pChatList->AddItem(ipNewItem);
+			if (pChatList)
+				pChatList->AddWrappedText(szShout, dwColor, 300.0f);
 
 			pFScene->m_dwChatTime = g_pTimerManager->GetServerTime();
-			return 1;
 		}
-		else
-			return 1;
+		return 1;
 	}
 	if (pStd->Type == 0x7DB)
 	{

@@ -293,6 +293,8 @@ SListBox::~SListBox()
 
 int SListBox::AddItem(SListBoxItem* ipNewItem)
 {
+	bool bAtBottom = (m_nNumItem <= m_nVisibleCount) || (m_nStartItemIndex >= m_cEditable + m_nNumItem - m_nVisibleCount);
+
 	if (m_nNumItem >= m_nMaxCount - m_cEditable)
 	{
 		SAFE_DELETE(m_pItemList[0]);
@@ -308,6 +310,22 @@ int SListBox::AddItem(SListBoxItem* ipNewItem)
 			m_pItemList[m_nNumItem - 1]->m_GCText.bVisible = 1;
 		}
 
+		if (m_cScrollBar != 0 && m_pScrollBar != nullptr)
+		{
+			if (bAtBottom && m_nNumItem >= m_nVisibleCount)
+			{
+				int nBottom = m_cEditable + m_nNumItem - m_nVisibleCount;
+				SetStartItemIndex(nBottom);
+				m_pScrollBar->SetMaxValue(m_nNumItem);
+				m_pScrollBar->SetCurrentPos(nBottom);
+			}
+			else if (!bAtBottom && m_nStartItemIndex > 0)
+			{
+				--m_nStartItemIndex;
+				m_pScrollBar->SetCurrentPos(m_nStartItemIndex);
+			}
+		}
+
 		return 1;
 	}
 
@@ -320,15 +338,29 @@ int SListBox::AddItem(SListBoxItem* ipNewItem)
 	if (m_cScrollBar != 0 && m_pScrollBar != nullptr)
 	{
 		m_pScrollBar->SetMaxValue(m_nNumItem);
-		if (m_nNumItem >= m_nVisibleCount)
+		if (bAtBottom && m_nNumItem >= m_nVisibleCount)
 		{
-			SetStartItemIndex(m_cEditable + m_nNumItem - m_nVisibleCount);
+			int nBottom = m_cEditable + m_nNumItem - m_nVisibleCount;
+			SetStartItemIndex(nBottom);
 			m_pScrollBar->SetMaxValue(m_nNumItem);
-			m_pScrollBar->SetCurrentPos(m_cEditable + m_nNumItem - m_nVisibleCount);
+			m_pScrollBar->SetCurrentPos(nBottom);
 		}
 	}
 
 	return 1;
+}
+
+int SListBox::AddWrappedText(const char* istrText, unsigned int idwFontColor, float inWidth, size_t nMaxLineLen)
+{
+	char szLines[4][128]{};
+	int nLines = BASE_WrapChatText(istrText, nMaxLineLen, szLines, 4);
+	for (int i = 0; i < nLines; ++i)
+	{
+		auto pItem = new SListBoxItem(szLines[i], idwFontColor, 0.0f, 0.0f, inWidth, 16.0f, 0, 0x77777777u, 1u, 0);
+		if (pItem)
+			AddItem(pItem);
+	}
+	return nLines;
 }
 
 int SListBox::DeleteItem(int inItemIndex)
@@ -410,15 +442,16 @@ void SListBox::SetSelectedIndex(int nIndex)
 
 void SListBox::SetStartItemIndex(int nIndex)
 {
-	if (nIndex <= m_nNumItem - m_nVisibleCount)
-	{
-		m_nStartItemIndex = nIndex;
-		return;
-	}
+	int nMaxStart = m_cEditable + m_nNumItem - m_nVisibleCount;
+	if (nMaxStart < 0)
+		nMaxStart = 0;
 
-	m_nStartItemIndex = m_nNumItem - m_nVisibleCount + 1;
-	if (m_nStartItemIndex < 0)
+	if (nIndex < 0)
 		m_nStartItemIndex = 0;
+	else if (nIndex > nMaxStart)
+		m_nStartItemIndex = nMaxStart;
+	else
+		m_nStartItemIndex = nIndex;
 }
 
 void SListBox::SetSize(float nWidth, float nHeight)
@@ -429,7 +462,7 @@ void SListBox::SetSize(float nWidth, float nHeight)
 	m_fPickHeight = m_nHeight;
 
 	if (m_pScrollBar != nullptr)
-		m_pScrollBar->SetSize(m_nWidth, nHeight - 1.0f);
+		m_pScrollBar->SetSize(m_pScrollBar->m_nWidth, nHeight - 1.0f);
 }
 
 void SListBox::SetPickSize(float nWidth, float nHeight)

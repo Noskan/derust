@@ -549,6 +549,106 @@ void TestMetrics()
 	unsetenv("W2_METRICS_DIR");
 }
 
+/// @brief Testa predicados, empilhamento automático no Carry e consumo 1-a-1 de itens de quest.
+void TestQuestItemStacking()
+{
+	// Predicados de empilhamento
+	for (short id = 4038; id <= 4042; ++id)
+	{
+		CHECK(BASE_IsQuestStackItem(id) == TRUE);
+		CHECK(BASE_IsStackableItem(id) == TRUE);
+	}
+	for (short id = 4117; id <= 4122; ++id)
+	{
+		CHECK(BASE_IsQuestStackItem(id) == TRUE);
+		CHECK(BASE_IsStackableItem(id) == TRUE);
+	}
+	CHECK(BASE_IsQuestStackItem(4127) == TRUE);
+	CHECK(BASE_IsStackableItem(4127) == TRUE);
+
+	// Emblemas equipaveis e itens comuns nao auto-empilham; poeiras/amagos sao empilhaveis mas nao quest.
+	CHECK(BASE_IsQuestStackItem(4080) == FALSE);
+	CHECK(BASE_IsQuestStackItem(4081) == FALSE);
+	CHECK(BASE_IsQuestStackItem(413) == FALSE);
+	CHECK(BASE_IsQuestStackItem(0) == FALSE);
+	CHECK(BASE_IsQuestStackItem(1200) == FALSE);
+	CHECK(BASE_IsStackableItem(413) == TRUE);
+	CHECK(BASE_IsStackableItem(2390) == TRUE);
+	CHECK(BASE_IsStackableItem(4080) == FALSE);
+
+	// Empilhamento em Carry sem bolsa 3/4 (apenas 30 slots desbloqueados)
+	STRUCT_ITEM carry[MAX_CARRY]{};
+	STRUCT_ITEM lagrima{};
+	lagrima.sIndex = 4118;
+
+	int modified[MAX_CARRY]{};
+	int n = BASE_StackItemInCarry(carry, &lagrima, modified, MAX_CARRY);
+	CHECK(n == 1 && modified[0] == 0);
+	CHECK(carry[0].sIndex == 4118);
+	CHECK(BASE_GetItemAmount(&carry[0]) == 0);
+	CHECK(BASE_GetItemAmount(&lagrima) == 0);	// nao muta entrada
+
+	// Segundo drop empilha no slot 0 para quantidade 2
+	n = BASE_StackItemInCarry(carry, &lagrima, modified, MAX_CARRY);
+	CHECK(n == 1 && modified[0] == 0);
+	CHECK(BASE_GetItemAmount(&carry[0]) == 2);
+
+	// Transborda de 120: 119 + 5 -> completa 120 no slot 0 e coloca 4 no slot 1 (preservando EF_SANC da Vela)
+	STRUCT_ITEM carrySanc[MAX_CARRY]{};
+	STRUCT_ITEM vela{};
+	vela.sIndex = 4038;
+	vela.stEffect[0].cEffect = EF_SANC;
+	vela.stEffect[0].cValue = 9;
+	BASE_SetItemAmount(&vela, 119);
+	CHECK(BASE_StackItemInCarry(carrySanc, &vela, modified, MAX_CARRY) == 1);
+
+	STRUCT_ITEM vela5{};
+	vela5.sIndex = 4038;
+	vela5.stEffect[0].cEffect = EF_SANC;
+	vela5.stEffect[0].cValue = 9;
+	BASE_SetItemAmount(&vela5, 5);
+	n = BASE_StackItemInCarry(carrySanc, &vela5, modified, MAX_CARRY);
+	CHECK(n == 2 && modified[0] == 0 && modified[1] == 1);
+	CHECK(BASE_GetItemAmount(&carrySanc[0]) == 120);
+	CHECK(BASE_GetItemSanc(&carrySanc[0]) == 9);
+	CHECK(BASE_GetItemAmount(&carrySanc[1]) == 4);
+	CHECK(BASE_GetItemSanc(&carrySanc[1]) == 9);
+
+	// Com 30 slots preenchidos e bolsas 3/4 fechadas: ainda empilha em slot < 120, falha atomicamente se tudo = 120
+	STRUCT_ITEM fullCarry[MAX_CARRY]{};
+	for (int i = 0; i < 30; ++i)
+	{
+		fullCarry[i].sIndex = 4118;
+		BASE_SetItemAmount(&fullCarry[i], i == 29 ? 119 : 120);
+	}
+	n = BASE_StackItemInCarry(fullCarry, &lagrima, modified, MAX_CARRY);
+	CHECK(n == 1 && modified[0] == 29);
+	CHECK(BASE_GetItemAmount(&fullCarry[29]) == 120);
+
+	STRUCT_ITEM beforeFail[MAX_CARRY]{};
+	std::memcpy(beforeFail, fullCarry, sizeof(beforeFail));
+	CHECK(BASE_StackItemInCarry(fullCarry, &lagrima, modified, MAX_CARRY) == -1);
+	CHECK(std::memcmp(beforeFail, fullCarry, sizeof(beforeFail)) == 0);
+
+	// Consumo 1-a-1 preserva EF_SANC e limpa ao zerar
+	STRUCT_ITEM stacked{};
+	stacked.sIndex = 4038;
+	stacked.stEffect[0].cEffect = EF_SANC;
+	stacked.stEffect[0].cValue = 9;
+	BASE_SetItemAmount(&stacked, 3);
+	BASE_ConsumeItemAmount(&stacked, 1);
+	CHECK(stacked.sIndex == 4038 && BASE_GetItemAmount(&stacked) == 2 && BASE_GetItemSanc(&stacked) == 9);
+	BASE_ConsumeItemAmount(&stacked, 1);
+	CHECK(stacked.sIndex == 4038 && BASE_GetItemAmount(&stacked) == 1 && BASE_GetItemSanc(&stacked) == 9);
+	BASE_ConsumeItemAmount(&stacked, 1);
+	CHECK(stacked.sIndex == 0);
+
+	STRUCT_ITEM single{};
+	single.sIndex = 4118;
+	BASE_ConsumeItemAmount(&single, 1);
+	CHECK(single.sIndex == 0);
+}
+
 int main()
 {
 	TestProtocolSizes();
@@ -564,6 +664,7 @@ int main()
 	TestItemDate();
 	TestRateLimit();
 	TestMetrics();
+	TestQuestItemStacking();
 
 	if (g_failures != 0)
 	{

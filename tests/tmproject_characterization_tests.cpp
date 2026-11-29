@@ -662,6 +662,74 @@ int CheckItemHelpAndIcon()
 	return failures;
 }
 
+int CheckChatWrap()
+{
+	int failures = 0;
+	auto check = [&](bool cond, const char* msg) {
+		if (!cond)
+		{
+			std::printf("FALHA wrap: %s\n", msg);
+			++failures;
+		}
+	};
+
+	char lines[4][128]{};
+	check(BASE_WrapChatText("", 42, lines, 4) == 0, "string vazia");
+	check(BASE_WrapChatText(nullptr, 42, lines, 4) == 0, "nullptr");
+
+	check(BASE_WrapChatText("Oi", 42, lines, 4) == 1 && std::strcmp(lines[0], "Oi") == 0, "mensagem curta");
+
+	const char exact42[] = "123456789012345678901234567890123456789012";
+	check(BASE_WrapChatText(exact42, 42, lines, 4) == 1 && std::strcmp(lines[0], exact42) == 0, "exatos 42 bytes");
+
+	const char multi[] = "[Noskan]> Esta mensagem longa deve quebrar no espaco certinho";
+	int n = BASE_WrapChatText(multi, 42, lines, 4);
+	check(n == 2, "quebra em espaco produz 2 linhas");
+	check(std::strlen(lines[0]) <= 42 && std::strlen(lines[1]) <= 42, "linhas cabem no limite 42");
+	std::string rejoined = std::string(lines[0]) + " " + std::string(lines[1]);
+	check(rejoined == multi, "conteudo preservado na quebra por espaco");
+
+	const char unbroken[] = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBCCCCCC";
+	n = BASE_WrapChatText(unbroken, 42, lines, 4);
+	check(n == 3 && std::strlen(lines[0]) == 42 && std::strlen(lines[1]) == 42 && std::strlen(lines[2]) == 6,
+		"string sem espaco 90 bytes divide 42+42+6");
+	check(std::string(lines[0]) + lines[1] + lines[2] == unbroken, "conteudo sem espaco preservado");
+
+	// Bytes CP1252 acentuados (>= 0x80) atravessando os indices 41/42 nao podem ser corrompidos
+	const char ptbr[] = "1234567890123456789012345678901234567890\xe1\xe3\xe7\xe9\xf3\xfa";
+	n = BASE_WrapChatText(ptbr, 42, lines, 4);
+	check(n == 2 && std::strlen(lines[0]) == 42 && std::strlen(lines[1]) == 4, "CP1252 acentuado corta em 42+4");
+	check(std::string(lines[0]) + lines[1] == ptbr, "CP1252 acentuado preservado byte a byte");
+
+	check(BASE_WrapChatText(unbroken, 10, lines, 2) == 2, "respeita limite nMaxLines");
+
+	return failures;
+}
+
+int CheckQuestStackParity()
+{
+	int failures = 0;
+	auto check = [&](bool cond, const char* msg)
+	{
+		if (!cond)
+		{
+			std::fprintf(stderr, "CheckQuestStackParity FALHOU: %s\n", msg);
+			++failures;
+		}
+	};
+
+	for (short id = 4038; id <= 4042; ++id)
+		check(BASE_IsQuestStackItem(id) == TRUE, "4038..4042 stackavel no cliente");
+	for (short id = 4117; id <= 4122; ++id)
+		check(BASE_IsQuestStackItem(id) == TRUE, "4117..4122 stackavel no cliente");
+	check(BASE_IsQuestStackItem(4127) == TRUE, "4127 stackavel no cliente");
+	check(BASE_IsQuestStackItem(4080) == FALSE, "4080 nao stackavel");
+	check(BASE_IsQuestStackItem(4081) == FALSE, "4081 nao stackavel");
+	check(BASE_IsQuestStackItem(413) == FALSE, "413 nao eh quest stack");
+
+	return failures;
+}
+
 struct Case
 {
 	const char* name;
@@ -701,7 +769,7 @@ int main(int argc, char** argv)
 	bool print = argc > 1 && std::strcmp(argv[1], "--print") == 0;
 	FillTables();
 
-	int failures = print ? 0 : CheckOutOfDomainInputs() + CheckUserCountPage() + CheckItemHelpAndIcon();
+	int failures = print ? 0 : CheckOutOfDomainInputs() + CheckUserCountPage() + CheckItemHelpAndIcon() + CheckChatWrap() + CheckQuestStackParity();
 	for (size_t i = 0; i < sizeof(kCases) / sizeof(kCases[0]); ++i)
 	{
 		uint64_t got = kCases[i].fn();

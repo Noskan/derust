@@ -239,10 +239,11 @@ int TMFieldScene::OnPacketMessageChat(MSG_MessageChat* pStd)
 
 				auto pChatList = m_pChatList;
 
-				char szMsg[128]{};
-				sprintf(szMsg, "[%s]> %s", pPartyItem->GetText(), pStd->String);
+				char szMsg[160]{};
+				snprintf(szMsg, sizeof(szMsg), "[%s]> %s", pPartyItem->GetText(), pStd->String);
 
-				pChatList->AddItem(new SListBoxItem(szMsg, 0xFFAAFFAA, 0.0f, 0.0f, 300.0f, 16.0f, 0, 0x77777777, 1, 0));
+				if (pChatList)
+					pChatList->AddWrappedText(szMsg, 0xFFAAFFAA, 300.0f);
 
 				m_dwChatTime = g_pTimerManager->GetServerTime();
 				return 0;
@@ -288,10 +289,11 @@ int TMFieldScene::OnPacketMessageChat_Index(MSG_MessageChat* pStd)
 
 				auto pChatList = m_pChatList;
 
-				char szMsg[128]{};
-				sprintf(szMsg, "[%s]> %s", pPartyItem->GetText(), pStd->String);
+				char szMsg[160]{};
+				snprintf(szMsg, sizeof(szMsg), "[%s]> %s", pPartyItem->GetText(), str);
 
-				pChatList->AddItem(new SListBoxItem(szMsg, 0xFFAAFFAA, 0.0f, 0.0f, 300.0f, 16.0f, 0, 0x77777777, 1, 0));
+				if (pChatList)
+					pChatList->AddWrappedText(szMsg, 0xFFAAFFAA, 300.0f);
 
 				m_dwChatTime = g_pTimerManager->GetServerTime();
 				return 0;
@@ -322,7 +324,7 @@ int TMFieldScene::OnPacketMessageWhisper(MSG_MessageWhisper* pMsg)
 	unsigned int dwColor = 0xFFFFFF00;
 	bool bDrawText = true;
 	
-	char szMsg[128]{};
+	char szMsg[160]{};
 	if (pMsg->String[0] == '-' && pMsg->Color == 3)
 	{
 		if (m_pChatGuild && !m_pChatGuild->m_bSelected)
@@ -336,23 +338,23 @@ int TMFieldScene::OnPacketMessageWhisper(MSG_MessageWhisper* pMsg)
 			nIndex = 2;
 		}
 
-		sprintf(szMsg, "[%s]> %s", pMsg->MobName, &pMsg->String[nIndex]);	
+		snprintf(szMsg, sizeof(szMsg), "[%s]> %s", pMsg->MobName, &pMsg->String[nIndex]);	
 	}
 	else if (pMsg->Color == 7)
 	{
 		dwColor = 0xFFBBBBBB;
 		nIndex = 0;
-		sprintf(szMsg, "[%s]> %s", pMsg->MobName, pMsg->String);		
+		snprintf(szMsg, sizeof(szMsg), "[%s]> %s", pMsg->MobName, pMsg->String);		
 	}
 	else if (pMsg->String[0] == '=')
 	{
-		if (m_pPartyList->m_nNumItem > 1)
+		if (m_pPartyList && m_pPartyList->m_nNumItem > 1)
 		{
 			dwColor = 0xFFFF99FF;
 			nIndex = 1;
 		}
 
-		sprintf(szMsg, "[%s]> %s", pMsg->MobName, &pMsg->String[nIndex]);		
+		snprintf(szMsg, sizeof(szMsg), "[%s]> %s", pMsg->MobName, &pMsg->String[nIndex]);		
 	}
 	else if (pMsg->String[0] == '@')
 	{
@@ -370,63 +372,45 @@ int TMFieldScene::OnPacketMessageWhisper(MSG_MessageWhisper* pMsg)
 			nIndex = 1;
 		}
 
-		sprintf(szMsg, "[%s]> %s", pMsg->MobName, &pMsg->String[nIndex]);
+		snprintf(szMsg, sizeof(szMsg), "[%s]> %s", pMsg->MobName, &pMsg->String[nIndex]);
 	}
-	else if (pMsg->String[0] != '!')
+	else if (pMsg->String[0] == '!')
 	{
 		SYSTEMTIME sysTime{};
 		GetLocalTime(&sysTime);
 
-		m_pHelpList[3]->AddItem(new SListBoxItem((char*)" ", 0xFFFFFFFF, 0.0f, 0.0f, 300.0f, 16.0f, 0, 0x77777777, 1, 0));
+		if (m_pHelpList[3])
+		{
+			m_pHelpList[3]->AddItem(new SListBoxItem((char*)" ", 0xFFFFFFFF, 0.0f, 0.0f, 300.0f, 16.0f, 0, 0x77777777, 1, 0));
 
-		sprintf(szMsg, g_pMessageStringTable[226], pMsg->MobName);
-		char szTime[128]{};
-		sprintf(szTime, "%s [%02d:%02d:%02d]", szMsg, sysTime.wHour, sysTime.wMinute, sysTime.wSecond);
-		m_pHelpList[3]->AddItem(new SListBoxItem(szTime, 0xFFFFFFFF, 0.0f, 0.0f, 300.0f, 16.0f, 0, 0x77777777, 1, 0));
+			snprintf(szMsg, sizeof(szMsg), g_pMessageStringTable[226], pMsg->MobName);
+			char szTime[128]{};
+			snprintf(szTime, sizeof(szTime), "%s [%02d:%02d:%02d]", szMsg, sysTime.wHour, sysTime.wMinute, sysTime.wSecond);
+			m_pHelpList[3]->AddItem(new SListBoxItem(szTime, 0xFFFFFFFF, 0.0f, 0.0f, 300.0f, 16.0f, 0, 0x77777777, 1, 0));
 
-		sprintf(szMsg, "%s", &pMsg->String[1]);
-		m_pHelpList[3]->AddItem(new SListBoxItem(szMsg, 0xFFFFFFCC, 0.0f, 0.0f, 300.0f, 16.0f, 0, 0x77777777, 1, 0));
+			m_pHelpList[3]->AddWrappedText(&pMsg->String[1], 0xFFFFFFCC, 300.0f, 56);
+		}
 
 		if (m_pHelpMemo)
 			m_pHelpMemo->SetVisible(1);
+		if (g_pObjectManager)
+			g_pObjectManager->m_bHasUnreadMemo = 1;
 
 		return 1;
+	}
+	else
+	{
+		if (m_pChatWhisper && !m_pChatWhisper->m_bSelected)
+			bDrawText = false;
+
+		snprintf(szMsg, sizeof(szMsg), "[%s] : %s> %s", pMsg->MobName, g_pObjectManager->m_stMobData.MobName, pMsg->String);
 	}
 
 	if (!bDrawText)
 		return 1;
 
-	if (strlen(pMsg->MobName) + strlen(pMsg->String) <= 43)
-	{
-		sprintf(szMsg, "[%s]> %s", pMsg->MobName, &pMsg->String[nIndex]);
-
-		if(pChatList)
-			pChatList->AddItem(new SListBoxItem(szMsg, dwColor, 0.0, 0.0, 280.0f, 16.0f, 0, 0x77777777, 1, 0));
-	}
-	else
-	{
-		char szMsg2[128]{};
-		char szMsg3[128]{};
-
-		if (IsClearString(pMsg->String, 42))
-		{
-			strncpy(szMsg3, pMsg->String, 43);
-			sprintf(szMsg2, "%s", &pMsg->String[43]);
-		}
-		else
-		{
-			strncpy(szMsg3, pMsg->String, 42);
-			sprintf(szMsg2, "%s", &pMsg->String[42]);
-		}
-
-		sprintf(szMsg, "[%s]> %s", pMsg->MobName, &szMsg3[nIndex]);
-
-		if(pChatList)
-			pChatList->AddItem(new SListBoxItem(szMsg, dwColor, 0.0f, 0.0f, 280.0f, 16.0f, 0, 0x77777777, 1, 0));
-
-		if (strlen(pMsg->String) > 43 && pChatList)
-			pChatList->AddItem(new SListBoxItem(szMsg2, dwColor, 0.0f, 0.0f, 280.0f, 16.0f, 0, 0x77777777, 1, 0));
-	}
+	if (pChatList)
+		pChatList->AddWrappedText(szMsg, dwColor, 280.0f);
 
 	m_dwChatTime = g_pTimerManager->GetServerTime();
 	return 1;
@@ -1288,6 +1272,7 @@ int TMFieldScene::OnPacketCNFAccountLogin(MSG_CNFRemoveServerLogin* pStd)
 	memcpy(g_pObjectManager->m_stItemCargo, pStd->Cargo, sizeof(pStd->Cargo));
 	g_pObjectManager->m_nCargoCoin = pStd->Coin;
 	memset(g_pObjectManager->m_stMemo, 0, sizeof(g_pObjectManager->m_stMemo));
+	g_pObjectManager->m_bHasUnreadMemo = 0;
 
 	/*for (int i = 0; i < 16; ++i)
 		g_pSocketManager->SendQueue[i] = *((unsigned char*)&pStd->Tick + i + 4);*/
@@ -1390,10 +1375,13 @@ int TMFieldScene::OnPacketCNFMobKill(MSG_CNFMobKill* pStd)
 
 			sprintf(szTime,	"[%02d:%02d:%02d] Killer[%s] ",	sysTime.wHour, sysTime.wMinute,	sysTime.wSecond, pAttacker->m_szName);
 
-			m_pHelpList[3]->AddItem(new SListBoxItem(szTime, 0xFFFFFFFF, 0.0f, 0.0f, 300.0f, 16.0f, 0, 0x77777777, 1, 0));
+			if (m_pHelpList[3])
+				m_pHelpList[3]->AddItem(new SListBoxItem(szTime, 0xFFFFFFFF, 0.0f, 0.0f, 300.0f, 16.0f, 0, 0x77777777, 1, 0));
 
 			if (m_pHelpMemo)
 				m_pHelpMemo->SetVisible(1);
+			if (g_pObjectManager)
+				g_pObjectManager->m_bHasUnreadMemo = 1;
 		}
 	}
 
