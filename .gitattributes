@@ -23,3 +23,7 @@ CMakePresets.json text eol=lf
 *.png binary
 *.bmp binary
 *.jpg binary
+
+# Dados do jogo (tools/import_game_data.py): bytes exatos, conferidos pelo sha256 do data/MANIFEST.
+# Sem conversão de fim de linha em nenhuma plataforma, e fora das estatísticas de linguagem.
+data/** -text linguist-vendored

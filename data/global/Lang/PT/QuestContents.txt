@@ -1,0 +1,280 @@
+FFFFAA << Campo de Treino >>
+FFFFFF Ao leste de Armia, há um campo de treinamento  
+FFFFFF para forjar os próximos heróis. Cada etapa desta
+FFFFFF desta jornada testará suas habilidades, mas irá
+FFFFFF revelar o verdadeiro valor de um guerreiro.
+FFFFFF Derrote os monstros e colete as chaves para
+FFFFFF abrir os portões.
+AAFFFF 1ª Derrote o GremlinDecoy na localização
+AAFFFF X:2076 Y:2022 para obter a Chave da primeira 
+AAFFFF Porta.
+AAFFFF 2ª Derrote o GiantCrill na localização   
+AAFFFF X:2146 Y:1997 para obter a Chave da segunda
+AAFFFF porta.
+AAFFFF 3ª Derrote o OrcSniper na localização
+AAFFFF X:2078 Y:1971 para abrir o ultimo portão.
+AAFFFF 4ª Derrote o OrcWarrior na localização
+AAFFFF X:2135 Y:1948 para adquirir o Emblema Orc.
+AAFFFF 5º Mostre o Emblema Orc para o TrainerChief
+AAFFFF localizado em X:2122 Y:2041.
+FFAAAA 
+FFFFAA << Defensor da Alma >>
+FFFFFF O cemitério de Armia sempre foi um lugar de 
+FFFFFF respeito e memória, guardando os restos de
+FFFFFF heróis e famílias ancestrais. No entanto,
+FFFFFF criaturas se levantaram recentemente,para 
+FFFFFF profanar estas terras sagradas. Torne-se o
+FFFFFF ultima defensor das almas que ali repousam.
+FFAAAA Categoria: Leveling.
+AAFFFF 1ª Dirija-se ao cemitério em Armia, ao
+AAFFFF atravessar o portão e a ponte ao norte da 
+AAFFFF cidade, seguindo pelas planícies infestadas  
+AAFFFF de Gremlin's até encontrar o Gravekeeper.
+AAFFFF 2ª Utilize o item especial Caixa de sabedoria
+AAFFFF ao derrotar os monstros profanadores.
+FFFFFF Lembre-se de usar a gema estelar para poder  
+FFFFFF retornar rapidamente quando tempo acabar.
+FFAAFF NPC Gravekeeper: X:2372 Y:2098.
+FFAAFF Limite de Level: 40 ~ 115 LV
+FFAAFF Limite de Tempo: 10 minutos
+FFAAAA Recompensa: Caixa da Sabedoria 
+FFFFAA << Conquista do Castelo Orc >>
+FFFFFF Há gerações, o Castelo Orc permanece como 
+FFFFFF um astião de terror, erguido sob o comando do
+FFFFFF OrcLord, um ser de poder indescritível e crueldade
+FFFFFF sem igual. É necessário um herói que enfrente os
+FFFFFF perigos do castelo. Encerre esta ameaça de uma
+FFFFFF vez por todas indo ao Castelo Orc ao norte de
+FFFFFF Armia.
+AAFFFF 
+AAFFFF Castelo Orc: X:2472 Y:2130.
+AAFFFF 1ª Derrote o OrcKeeper em (X:2472 Y:2130) e
+AAFFFF abra o portão sul.
+AAFFFF 2ª Derrote o OrcGuard em (X:2495 Y:2118) e
+AAFFFF abra o segundo portão.
+AAFFFF 3ª Derrote o CheifOrc em (X:2533 Y:2150) e
+AAFFFF abra o  ultimo portão.
+AAFFFF 4ª Derrote o OrcLord (X:2533 Y:2120) para
+AAFFFF adquirir a Pílula Mágica. 
+FFAAFF Recompensa: Pílula Mágica (uso único)
+FFAAAA Efeito: aumenta 9 Pontos de Skill.
+FFFFAA << Defensor da Terra Mística >>
+FFFFFF As Terras Místicas sempre foram envoltas em 
+FFFFFF mistérios, escondendo tesouros inimagináveis em
+FFFFFF suas profundezas. Designado como um local  
+FFFFFF sagrado pelos antigos, Acreditando na antiga
+FFFFFF profecia que prediz a chegada de um defensor  
+FFFFFF capaz de restaurar a harmonia, os líderes de 
+FFFFFF Azran convocam por heróis que possam cumprir
+FFFFFF esta lenda.
+FFFFFF Vá em Azran defender o ExploitLeader
+AAFFFF 1ª Inicie sua jornada conversando com o NPC
+AAFFFF KnightsLeader (X:2445 Y:1718) em Azran;
+AAFFFF 2ª Vá para as Terras Místicas e elimine os
+AAFFFF monstros localizado em X:2389 Y:1593.
+AAFFFF 3ª Proteja o NPC ExploitLeader dos ataques
+AAFFFF na posição X:2384 Y:1603.
+AAFFFF 4ª Após derrotar todos os monstros fale com o 
+AAFFFF NPC exploitLeader.
+FFAAFF 
+FFAAAA Recompensa: Amuleto Prata, Ouro ou Místico.
+FFFFAA << Benção de Deus >>
+FFFFFF Desde tempos imemoriais, o "Pedaço da Salvação" 
+FFFFFF tem sido uma relíquia venerada, simbolizando a 
+FFFFFF proteção e o poder divino sobre as terras de Erion. 
+FFFFFF O ataque ao sacerdote Kruno e o subsequente 
+FFFFFF roubo da relíquia ameaçam não apenas a paz  
+FFFFFF entre as cidades, mas também o equilíbrio.
+FFFFFF A recuperação do "Pedaço da Salvação" não é 
+FFFFFF apenas uma missão de fé.
+AAFFFF 1ª Converse com o NPC Zesty Priest em  
+AAFFFF X:2627 Y:1984 à norte de Erion;
+AAFFFF 2ª Derrote os monstros NainTrollChief, até 
+AAFFFF até dropar item Pedaço da Chance.
+AAFFFF 3ª Fale com o NPC Kruno Priest em  
+AAFFFF X:2662 Y:1972.
+FFAAFF Recompensas: [01] Composto de Chance  
+FFAAAA Efeito: Reinicia 50 pontos de Skill aprendidos
+FFAAAA permitindo uma redistribuição.
+FFAAFF 
+FFAAAA 
+FFFFAA << Formatura de Cavaleiros Aprendizes >>
+FFFFFF Nas terras ao sul de Azran, o Campo de 
+FFFFFF Treinamento de Cavaleiros tem moldado
+FFFFFF heróis e protetores do reino por gerações.
+FFFFFF Aqueles que entram como aprendizes saem
+FFFFFF como guardiões venerados. Os TaursKing,
+FFFFFF criaturas tão antigas quanto o próprio
+FFFFFF reino, servem como o último teste para
+FFFFFF os aprendizes. A obtenção do Manto do
+FFFFFF Aprendiz marca a conclusão de um capítulo
+FFFFFF e o inicio de uma jornada ainda mais 
+FFFFFF grandiosa.
+AAFFFF 1ª Inicie a quest conversando com o NPC 
+AAFFFF TS Chief em X:2244 Y:1597 em Azran.
+AAFFFF 2ª Derrote os TaursKing até obter o emblema
+AAFFFF da Aprendizagem.
+AAFFFF 3ª Equipe o Emblema da Aprendizagem e vá 
+AAFFFF ao NPC TS Leader em X:2235 Y:1569.
+FFAAAA Recompensas: [01] Manto do Aprendiz.
+FFAAAA 
+FFFFAA << Jardim de Deus >>
+FFFFFF Desde os tempos antigos, o Jardim de Deus foi 
+FFFFFF um oásis de serenidade, um pedaço do paraíso 
+FFFFFF na Terra onde os deuses encontraram repouso
+FFFFFF após uma batalha celestial. No entanto, a 
+FFFFFF recente invasão de criaturas malignas ameaça
+FFFFFF desequilibrar este local sagrado, arriscando
+FFFFFF a ira divida e o desamparo do mundo.
+FFAAAA Categoria: Leveling.
+AAFFFF 1ª Vá ao Jardim de Deus, localizado ao sul de 
+AAFFFF Azran e fale com o NPC Gardener na localizado
+AAFFFF em X:2223 Y:1712.
+AAFFFF 2ª Derrote os monstros que corrompem o local
+AAFFFF sagrado.
+AAFFFF 3ª Colete o item especial, Lágrima Angelical
+AAFFFF e use para receber experiência.
+FFAAFF Limite de Level: 116 ~ 190 
+FFAAFF Limite de Tempo: 10 minutos. 
+FFAAAA Recompensa: Lágrima Angelical
+FFAAAA 
+FFFFAA << Equilíbrio da Força >>
+FFFFFF Por gerações, a catedral de Achro serviu como 
+FFFFFF um elo de ligação entre Akelonia e Hekalotia,
+FFFFFF promovendo a paz e harmonia. A sacerdotisa
+FFFFFF Amelia, descendente de uma longa linhagem de
+FFFFFF guardiões do equilíbrio, agora enfrenta sozinha.
+FFFFFF Seu papel como defensor é muito importante.
+FFFFFF É uma cruzada para assegurar a continuidade da
+FFFFFF trégua.
+AAFFFF 1ª Inicie sua jornada conversando com o NPC 
+AAFFFF Guard em X:1968 Y:1577 ao sul de Azran;
+AAFFFF 2ª Derrote os monstros InionTrollChief, até 
+AAFFFF obter o item Pedaço do Equilíbrio.
+AAFFFF 3ª Fale com o NPC Amelia Priest em posse do
+AAFFFF Pedaço do Equilíbrio para obter o item
+AAFFFF Composto do Equilíbrio na localização
+AAFFFF X:1972 Y:1580.
+FFAAFF Limite de Level: 120 ~ 125 Lvl
+FFAAFF Recompensa: Composto de equilíbrio
+FFAAAA Efeito: Skill Mastering 100 de volta
+FFFFAA << Ressurreição do Cav Negro >>
+FFFFFF O túmulo de Kaizen na Dungeon deveria ser um 
+FFFFFF monumento de eterno repouso e honra, mas
+FFFFFF tornou-se cenário de um terror inimaginável.  
+FFFFFF A ressurreição de Kaizen pelo Esqueleto 
+FFFFFF Consery não é apenas uma afronta à memória
+FFFFFF do herói, mas uma clara declaração de guerra
+FFFFFF contra o reino de Armia. 
+FFAAAA Categoria: Leveling
+AAFFFF 1ª Dirija-se até o 1º andar da Dungeon,
+AAFFFF o acesso à Dungeon é feito ao norte de Armia 
+AAFFFF em (X:2669 Y:2157).
+AAFFFF 2ª Fale com NPC Scout em (X:452 Y:3910)
+AAFFFF dentro da dungeon.
+AAFFFF 3ª Enfrente os monstros corrompidos e colete
+AAFFFF Coração de Kaizen para obter experiência.
+FFFFFF Lembre-se de usar Gema estelar.
+FFAAAA Limite de level: 191 ~ 265 lvl
+FFAAAA Limite de tempo: 10 minutos
+FFAAFF Recompensa: Coração do Kaizen
+FFFFAA << Molar do Gárgula >>
+FFFFFF Desde tempos imemoriais, os GagoilChief têm
+FFFFFF sido os guardiões dos segredos mais obscuros
+FFFFFF da Dungeon. Entre esses segredos, o Molar
+FFFFFF do Gárgula se destaca como um dos artefatos
+FFFFFF mais cobiçados.
+FFFFFF Diz a lenda que este item carrega a essência
+FFFFFF da defesa intransponível dos gárgulas, capaz
+FFFFFF de tornar qualquer armadura impenetrável.
+FFFFFF Muitos tentara e falharam na  busca deste
+FFFFFF tesouro.
+AAFFFF 1ª Vá local da quest, localizado no 1º andar 
+AAFFFF da Dungeon ao norte de Armia X:2669 Y:2157
+AAFFFF e fale com NPC Scout em X:786 Y:4060.
+AAFFFF 2ª Derrote os monstros GagoilChief até obter
+AAFFFF o item Molar do Gárgula.
+FFAAFF Limite de level: 201 ~255 lvl 
+FFAAFF Limite de tempo: 10 minutos.
+FFAAAA Recompensa: Molar do Gárgula
+FFAAAA Efeito: Ao usar eleva a armadura para +6.
+FFFFAA << Cavaleiro do Reino >>
+FFFFFF Em um mundo dividido entre o Hekalotia e o
+FFFFFF Akelonia; Ao escolher seu caminho e obter
+FFFFFF o Emblema do Reino, você se compromete
+FFFFFF a lutar por seu reino, mas também a carregar
+FFFFFF os valores e a honra que vêm com o título
+FFFFFF de Cavaleiro do Reino.
+AAFFFF 1ª Fale com o RoyalGuard em X:1744 
+AAFFFF Y:1889. 
+AAFFFF 2ª Derrote os DarkKnightKing para obter          
+AAFFFF o Emblema.
+AAFFFF 3ª Com o Emblema em mãos, apresente-se  
+AAFFFF ao Rei do reino escolhido:
+FFAAAA KingGlantuar Reino Red: X:1749 Y:1879.
+AAFFFF KingHarabard Reino Blue: X:1748 Y:1573. 
+FFAAFF Recompensas: [01] Manto Akelonia (Red) ou 
+FFAAFF [01] Manto Hekalotia (Blue), um símbolo de 
+FFAAFF lealdade e um novo status como Cavaleiro do
+FFAAFF Reino.
+FFAAAA 
+FFFFAA << Hidra Imortal >>
+FFFFFF Expulsas de suas terras natais nos pântanos 
+FFFFFF do norte, as Hidras encontraram refúgio nas
+FFFFFF profundezas da Dungeon. A batalha contra as
+FFFFFF Hidras Douradas não é apenas um teste de 
+FFFFFF força, mas uma corrida contra o tempo para
+FFFFFF evitar que o poder do Olho desencadeie uma
+FFFFFF era de trevas.
+FFAAAA Categoria: Leveling
+FFFFFF
+AAFFFF 1ª Navegue até o 1º andar da Dungeon entrada 
+AAFFFF fica em X:2669 Y:2157 e encontre NPC Scout
+AAFFFF na localização X:669 Y:3770 para iniciar
+AAFFFF a quest.
+AAFFFF 2º Colete o Olho de Sangue e utilize-o para
+AAFFFF obter pontos de experiência.
+FFAAFF   
+FFAAFF Limite de level:  266 ~ 320 lvl
+FFAAFF Limite de tempo:  10 minutos
+FFAAAA Recompensa: Olho Sangrento
+FFFFAA << Início da Infelicidade >>
+FFFFFF O exílio dos Elfos para o Submundo foi o estopim
+FFFFFF para uma série de eventos trágicos. Transformados
+FFFFFF pela vingança e pelo poder sombrio de Haden, os
+FFFFFF Elfos Negros são uma lembrança dolorosa das
+FFFFFF consequências do ódio e do medo. A busca pelas
+FFFFFF Pedras Espirituais dos Elfos não é apenas uma
+FFFFFF missão por poder.
+FFAAAA Categoria: Leveling
+AAFFFF 1ª Navegue até o Submundo e se dirija para o  
+AAFFFF NPC Guard X:1300 Y:4037.
+AAFFFF 2ª Enfrente os monstros corrompidos que 
+AAFFFF guardam este lugar sagrado;
+AAFFFF 3ª Colete a Pedra Espiritual dos Elfos para
+AAFFFF obter pontos de experiência substancial.
+AAFFFF Entrada do submundo: X:1826 Y:1775
+FFAAAA Limite de level: 321 ~ 355 lvl
+FFAAAA Limite de tempo: 10 minutos 
+FFAAFF Recompensa: Pedra Espiritual dos Elfos
+FFAAAA 
+FFFFAA << Desbloqueio de capa 355 >>
+FFFFFF Ao alcançar o nível 355, o personagem Mortal
+FFFFFF poderá aprimorar a sua capa para a versão mais
+FFFFFF poderosa.
+FFFFFF 
+FFFFFF Para aprimorar a capa, utilize o item 'Selo do
+FFFFFF Guerreiro' após atingir o nível 355. 
+FFFFFF O item Selo do Guerreiro pode ser adquirido 
+FFFFFF através do comercio entre jogadores ou pelo 
+FFFFFF NPC Farche, localizado na cidade de Erion.
+FFFFFF X:2468 Y:2008.
+AAFFFF A capa só pode ser adquirida após o 
+AAFFFF nível 355. Caso o Selo do Guerreiro seja 
+AAFFFF utilizado antes deste nível, o personagem 
+AAFFFF ganhará pontos em Fama
+AAFFFF 
+FFAAFF Limite de level: 355 ~ 400.
+FFAAFF Recompensa: Elite de Hekalotia, 
+FFAAFF Akelonia ou Capa dos 
+FFAAFF Aventureiros (Branca)

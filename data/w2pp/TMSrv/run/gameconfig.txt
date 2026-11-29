@@ -1,0 +1,32 @@
+Drop Item Event Settings:
+   evindex 1   evdelete 0   evon 0   evitem 475   evrate 40   evstart 1 126 30000 1
+Etc Event Settings:
+   double 0   deadpoint 0   dungeonevent 1   statsapphire 30    battleroyal 0
+Billing Settings:
+   billmode 0   freeexp 35   charselbill 0    potioncount 100   partybonus 82   guildboard 0
+Item Drop Bonus Settings:
+   100 100 100 100 100 100 100 100   100 100 100 100 100 100 100 100
+   100 100 100 100 100 100 100 100   100 100 100 100 100 100 100 100
+   100 100 100 100 100 100 100 100   100 100 100 100 100 100 100 100
+   100 100 100 100 100 100 100 100   100 100 100 100 100 100 100 100
+Treasure Settings:
+0      0     0  0  0  0     0     0  0  0  0     0     0  0  0  0     0     0  0  0  0     0     0  0  0  0   
+       0                    0                    0                    0                    0    
+0      0     0  0  0  0     0     0  0  0  0     0     0  0  0  0     0     0  0  0  0     0     0  0  0  0   
+       0                    0                    0                    0                    0    
+0      0     0  0  0  0     0     0  0  0  0     0     0  0  0  0     0     0  0  0  0     0     0  0  0  0   
+       0                    0                    0                    0                    0    
+0      0     0  0  0  0     0     0  0  0  0     0     0  0  0  0     0     0  0  0  0     0     0  0  0  0   
+       0                    0                    0                    0                    0    
+0      0     0  0  0  0     0     0  0  0  0     0     0  0  0  0     0     0  0  0  0     0     0  0  0  0   
+       0                    0                    0                    0                    0    
+0      0     0  0  0  0     0     0  0  0  0     0     0  0  0  0     0     0  0  0  0     0     0  0  0  0   
+       0                    0                    0                    0                    0    
+0      0     0  0  0  0     0     0  0  0  0     0     0  0  0  0     0     0  0  0  0     0     0  0  0  0   
+       0                    0                    0                    0                    0    
+0      0     0  0  0  0     0     0  0  0  0     0     0  0  0  0     0     0  0  0  0     0     0  0  0  0   
+       0                    0                    0                    0                    0    
+Etc Settings:
+   partydif 250   kefrastatus 0   GTorreHour 21    RVRHour 20    DropItem 1   BRHour 19   maxNightmare 3   PotionDelay 100
+Guerras Settings:
+   TorreHour 22   
