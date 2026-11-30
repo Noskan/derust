@@ -23,12 +23,19 @@
 #include "common/ItemEffect.h"
 #include "common/RateLimit.h"
 #include "common/Metrics.h"
+#include "common/CPSock.h"
 
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <unistd.h>
+
+// O CPSock usa o relógio e o log que cada servidor define (core/Server.cpp).
+unsigned int CurrentTime = 0;
+unsigned int LastSendTime = 0;
+void Log(char*, char*, unsigned int) {}
 
 namespace
 {
@@ -688,6 +695,39 @@ void TestMessageTable()
 	std::memset(g_pMessageStringTable, 0, sizeof(g_pMessageStringTable));
 }
 
+/// @brief O ReadMessage devolve cada mensagem num endereço alinhado. No buffer de recepção a
+/// mensagem começa onde a anterior terminou: depois de uma de 12 bytes, a seguinte ficava num
+/// múltiplo de 4, e os handlers a leem como struct (o MSG_CNFCharacterLogin tem `long long`; o
+/// UBSan acusou no TMSrv com 30 jogadores entrando).
+void TestReadMessageAligned()
+{
+	CPSock out;
+	out.Sock = 1;	// o AddMessage recusa socket inválido; nada é enviado
+	MSG_STANDARD a{};
+	a.Type = 0x101;
+	MSG_STANDARDPARM b{};
+	b.Type = 0x102;
+	b.Parm = 0x12345678;
+	CHECK(out.AddMessage(reinterpret_cast<char*>(&a), sizeof(a)));
+	CHECK(out.AddMessage(reinterpret_cast<char*>(&b), sizeof(b)));
+
+	CPSock in;
+	in.Init = 1;
+	std::memcpy(in.pRecvBuffer, out.pSendBuffer, out.nSendPosition);
+	in.nRecvPosition = out.nSendPosition;
+	int error = 0, errorType = 0;
+	const char* first = in.ReadMessage(&error, &errorType);
+	CHECK(first != nullptr && error == 0);
+	CHECK(first != nullptr && reinterpret_cast<const MSG_STANDARD*>(first)->Type == 0x101);
+	const char* second = in.ReadMessage(&error, &errorType);
+	CHECK(second != nullptr && error == 0);
+	CHECK(reinterpret_cast<uintptr_t>(second) % alignof(long long) == 0);
+	CHECK(second != nullptr && reinterpret_cast<const MSG_STANDARDPARM*>(second)->Type == 0x102);
+	CHECK(second != nullptr && reinterpret_cast<const MSG_STANDARDPARM*>(second)->Parm == 0x12345678);
+	CHECK(in.ReadMessage(&error, &errorType) == nullptr);
+	out.Sock = 0;
+}
+
 int main()
 {
 	TestProtocolSizes();
@@ -705,6 +745,7 @@ int main()
 	TestMetrics();
 	TestQuestItemStacking();
 	TestMessageTable();
+	TestReadMessageAligned();
 
 	if (g_failures != 0)
 	{

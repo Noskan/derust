@@ -71,6 +71,7 @@ CPSock::CPSock()
 	Init = 0;
 	pSendBuffer      = (char *)malloc(SEND_BUFFER_SIZE);
 	pRecvBuffer      = (char *)malloc(RECV_BUFFER_SIZE);
+	pMsgBuffer       = (char *)malloc(MAX_MESSAGE_SIZE);	// o malloc alinha para qualquer tipo
 
 	nSendPosition    = 0;
 	nSentPosition    = 0;
@@ -85,6 +86,9 @@ CPSock::~CPSock()
 
     if (pRecvBuffer != NULL)   
 		free(pRecvBuffer);
+
+	if (pMsgBuffer != NULL)
+		free(pMsgBuffer);
 }
 
 BOOL CPSock::CloseSocket()
@@ -408,7 +412,11 @@ char* CPSock::ReadMessage(int *ErrorCode, int *ErrorType)
 		return 0;
 
 	//	Get message
-	char *pMsg = &(pRecvBuffer[nProcPosition]);
+	// Copiada para o pMsgBuffer, alinhado: no pRecvBuffer ela começa onde a anterior terminou, e
+	// os handlers a leem como struct (o UBSan acusou o MSG_CNFCharacterLogin do DBSrv num endereço
+	// múltiplo de 4, com 30 jogadores entrando juntos).
+	char *pMsg = pMsgBuffer;
+	memcpy(pMsg, pRecvBuffer + nProcPosition, Size);
 
 	nProcPosition = nProcPosition + Size;
 

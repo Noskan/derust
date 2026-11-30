@@ -59,6 +59,10 @@ public:
 	unsigned int  Sock;
 	char   *pSendBuffer;
 	char   *pRecvBuffer;
+	/// A mensagem que o ReadMessage devolve, copiada do pRecvBuffer para um endereço alinhado: os
+	/// handlers a leem como struct (o STRUCT_MOB tem `long long`), e no pRecvBuffer ela fica onde a
+	/// anterior terminou. Vale até o próximo ReadMessage.
+	char   *pMsgBuffer;
 	int		nSendPosition;
 	int		nRecvPosition;
 	int		nProcPosition;
