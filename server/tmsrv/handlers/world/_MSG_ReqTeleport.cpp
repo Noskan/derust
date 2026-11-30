@@ -32,7 +32,9 @@ void Exec_MSG_ReqTeleport(int conn, char *pMsg)
 
 	int clan = pMob[conn].MOB.Clan;
 
-	if (g_pGuildZone[4].ChargeClan == clan)
+	// O reino dono de Noatum passa de graça. Sem dono o ChargeClan é 0, o Clan de quem não tem
+	// reino, e antes quem não tinha reino passava de graça enquanto o castelo não tinha dono.
+	if (clan != 0 && g_pGuildZone[4].ChargeClan == clan)
 		goto label_tel;
 						
 	if (reqcoin <= pMob[conn].MOB.Coin)
