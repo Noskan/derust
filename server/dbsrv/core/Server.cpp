@@ -191,7 +191,7 @@ int main() // Last Updated 19/01/2013
 	char name[256];
 	int i = 0;
 
-	struct addrinfo hints, *res, *p;
+	struct addrinfo hints, *res = NULL, *p;
 
 	memset(&hints, 0, sizeof(addrinfo));
 	
@@ -201,7 +201,8 @@ int main() // Last Updated 19/01/2013
 
 	gethostname(name, sizeof(name));
 
-	getaddrinfo(name, NULL, &hints, &res);
+	if (getaddrinfo(name, NULL, &hints, &res) != 0)
+		res = NULL;	// sem endereço: o laço não roda e o ServerIndex fica -1
 
 	for (p = res; p != NULL; p = p->ai_next)
 	{
@@ -228,10 +229,8 @@ int main() // Last Updated 19/01/2013
 			break;
 	}
 
-	/*freeaddrinfo(res);
-	freeaddrinfo(p);
-	freeaddrinfo(&hints);
-	*/
+	if (res != NULL)
+		freeaddrinfo(res);
     if(ServerIndex == -1)
     {	
 		ServerAlert("Can't get Server Group Index LocalIP:", "");

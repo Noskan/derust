@@ -443,7 +443,9 @@ int CFileDB::ProcessAccountMessage(char *Msg, int conn, bool& handled)
 				}
 
 				// Send ranking info to tm->client
-				rankingSystem.sendUpdateIndividualRank(rankId, conn, sm.ID, new STRUCT_RANKING(pAccountList[Idx].File.Char[Slot].MobName, pAccountList[Idx].File.Char[Slot].Exp, pAccountList[Idx].File.mobExtra[Slot].ClassMaster, pAccountList[Idx].File.Char[Slot].CurrentScore.Level, pAccountList[Idx].File.Char[Slot].Class));
+				// Na pilha: o `new STRUCT_RANKING` daqui nunca era apagado (52 bytes por entrada no jogo).
+				STRUCT_RANKING myRank(pAccountList[Idx].File.Char[Slot].MobName, pAccountList[Idx].File.Char[Slot].Exp, pAccountList[Idx].File.mobExtra[Slot].ClassMaster, pAccountList[Idx].File.Char[Slot].CurrentScore.Level, pAccountList[Idx].File.Char[Slot].Class);
+				rankingSystem.sendUpdateIndividualRank(rankId, conn, sm.ID, &myRank);
 #pragma endregion
 			}
 		} break;
@@ -684,7 +686,9 @@ int CFileDB::ProcessAccountMessage(char *Msg, int conn, bool& handled)
 			}
 
 			// Send ranking info to tm->client
-			rankingSystem.sendUpdateIndividualRank(rankId, conn, sm.ID, new STRUCT_RANKING(pAccountList[Idx].File.Char[Slot].MobName, pAccountList[Idx].File.Char[Slot].Exp, pAccountList[Idx].File.mobExtra[Slot].ClassMaster, pAccountList[Idx].File.Char[Slot].CurrentScore.Level, pAccountList[Idx].File.Char[Slot].Class));
+			// Na pilha: o `new STRUCT_RANKING` daqui nunca era apagado (52 bytes por entrada no jogo).
+			STRUCT_RANKING myRank(pAccountList[Idx].File.Char[Slot].MobName, pAccountList[Idx].File.Char[Slot].Exp, pAccountList[Idx].File.mobExtra[Slot].ClassMaster, pAccountList[Idx].File.Char[Slot].CurrentScore.Level, pAccountList[Idx].File.Char[Slot].Class);
+			rankingSystem.sendUpdateIndividualRank(rankId, conn, sm.ID, &myRank);
 #pragma endregion
 			return TRUE;
 		}
