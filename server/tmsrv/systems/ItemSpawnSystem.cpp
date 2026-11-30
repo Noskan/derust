@@ -847,9 +847,12 @@ void SetItemBonus(STRUCT_ITEM *Dest, int Level, int a3, int DropBonus)
             {
               int v20 = W2Rand() % 10;
               int v19 = g_pBonusType[v20];
-              int v18 = lvdif;
-              int v17 = g_pBonusValue[v20][lvdif][0];
-              int v16 = g_pBonusValue[v20][lvdif][1];
+              // O g_pBonusValue tem 2 linhas por tipo e o lvdif vai até 3: a 2 e a 3 liam a linha do
+              // tipo seguinte, e no último tipo passavam do fim da tabela (o UBSan da varredura de
+              // monstros pegou). A linha fica na última da tabela.
+              int v18 = lvdif < 1 ? lvdif : 1;
+              int v17 = g_pBonusValue[v20][v18][0];
+              int v16 = g_pBonusValue[v20][v18][1];
               int v15 = v16 + 1 - v17;
               int v14 = W2Rand() % v15 + v17;
               Dest->stEffect[0].cEffect = v19;
