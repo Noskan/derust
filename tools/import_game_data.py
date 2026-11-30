@@ -52,6 +52,8 @@ GLOBAL_FILES = [
     ("extraitem.bin", None),
     ("HeightMap.dat", None),
     ("cdata.bin", None),
+    # As receitas que o painel de composição do cliente oferece (a varredura de composição).
+    ("Mixlist.bin", None),
     ("ls_version.nfo", None),
     ("Env/AttributeMap.dat", None),
     ("Env", r"field\d{4}\.(trn|dat)"),
