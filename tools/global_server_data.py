@@ -307,6 +307,42 @@ def strip_npcgener_trailing_dots(raw_lf, npc_names):
     return b"\n".join(out_lines), fixed
 
 
+# Pontos de rota do NPCGener.txt da W2PP em parede (varredura do mapa, tests/scenario/sw_map.cpp;
+# decisão de 2026-11-30): {gerador: ((campo, valor no arquivo, valor novo), ...)}. O gerador é o
+# `#\t[N]` do bloco. O Caveira_Lanc tem o DestY cortado (378 no lugar do 3788 do resto do bloco);
+# os outros vão para a casa andável mais perto com a área do alcance inteira andável. Só troca
+# quando o arquivo tem o valor esperado.
+NPCGEN_ROUTE_FIX = {
+    4: (("DestX", "2239", "2238"),),            # Zakum_Lord: o centro do trono é parede
+    1606: (("DestX", "2239", "2238"),),         # Zakum_Imp: idem
+    1849: (("DestY", "378", "3788"),),          # Caveira_Lanc: DestY cortado
+    3320: (("Segment1Y", "1678", "1683"), ("Segment2Y", "1678", "1683")),  # Manticora
+    4020: (("DestX", "3653", "3655"),),         # Mulher_Kalintz
+}
+
+
+def fix_npcgener_routes(raw_lf):
+    """Aplica NPCGEN_ROUTE_FIX. Devolve (texto, [(gerador, campo, antes, depois)])."""
+    applied = []
+    out_lines = []
+    gen = None
+    header_rx = re.compile(rb"^#\s*\[\s*(\d+)\]")
+    field_rx = re.compile(rb"^(\s*)(\w+)(:\s*)(\S+)(.*)$")
+    for line in raw_lf.split(b"\n"):
+        h = header_rx.match(line)
+        if h:
+            gen = int(h.group(1))
+        m = field_rx.match(line)
+        if m and gen in NPCGEN_ROUTE_FIX:
+            field, value = m.group(2).decode("latin-1"), m.group(4).decode("latin-1")
+            for f, expected, new in NPCGEN_ROUTE_FIX[gen]:
+                if field == f and value == expected:
+                    line = m.group(1) + m.group(2) + m.group(3) + new.encode("latin-1") + m.group(5)
+                    applied.append((gen, f, expected, new))
+        out_lines.append(line)
+    return b"\n".join(out_lines), applied
+
+
 # Defeitos de dados no LevelItem.txt da distribuição W2PP (2026-11-29):
 #   - TK nível 120 (lvl 119): ID 1195 (peito) repetido no lugar de 1201 (Manoplas de Anã).
 #   - TK MG nível 100 (lvl 99): falta o valor 6 após EF_MAGIC (60) na Calça de Douradas.
@@ -483,6 +519,7 @@ def build(w2pp_dir, global_dir, dest_dir, ips, bin_dir=None, no_binaries=False, 
         w2pp, "TMSrv/run/NPCGener.txt", "NPCGener.txt"
     )
     npcgen_lf, fixed_dots = strip_npcgener_trailing_dots(normalize_lf_bytes(npcgen_src.read_bytes()), npc_names)
+    npcgen_lf, route_fixed = fix_npcgener_routes(npcgen_lf)
     (tm / "NPCGener.txt").write_bytes(npcgen_lf)
 
     # LevelItem.txt, InitItem.csv, Language.txt, gameconfig.txt e Settings/
@@ -555,6 +592,8 @@ def build(w2pp_dir, global_dir, dest_dir, ips, bin_dir=None, no_binaries=False, 
         print(f"NPCs com buffs (ShortSkill) preenchidos: {', '.join(shortskill_fixed)}")
     if stats_fixed:
         print(f"NPCs com atributos corrigidos: {', '.join(stats_fixed)}")
+    if route_fixed:
+        print("Rotas do NPCGener corrigidas: " + ", ".join(f"[{g}] {f} {a}->{b}" for g, f, a, b in route_fixed))
     print(
         f"Ajustes aplicados: {fixed_dots} nome(s) sem ponto em NPCGener.txt, "
         f"{len(removed_items)} ID(s) de item ausente removidos de slots, "
@@ -674,6 +713,11 @@ def selftest():
             check(f"{name}.\n".encode() not in npcgen and f"\t{name}\n".encode() in npcgen,
                   f"NPCGener: ponto final de {name}. removido")
         check(normalize_lf_bytes(b"\xef\xbb\xbf" + npcgen[:64]) == npcgen[:64], "BOM UTF-8 removido")
+        expected_fixes = sum(len(v) for v in NPCGEN_ROUTE_FIX.values())
+        check(len(fix_npcgener_routes(normalize_lf_bytes((src_w2pp / "TMSrv/run/NPCGener.new.txt").read_bytes()))[1]) == expected_fixes,
+              f"NPCGener: as {expected_fixes} rotas em parede batem com o arquivo da W2PP")
+        check(not fix_npcgener_routes(npcgen)[1], "NPCGener: fix_npcgener_routes idempotente")
+        check(b"\tDestY:\t\t3788\n" in npcgen.split(b"[1849]")[1][:600], "NPCGener: DestY do Caveira_Lanc 378 -> 3788")
         lvl = (dst / "TMSRV/Run/LevelItem.txt").read_bytes()
         check(b" 119 1195 " not in lvl and lvl.count(b" 119 1201 ") == 3, "LevelItem: Manoplas de Anã 1195 -> 1201")
         check(b"0 2 99 1183 43 3 60 6 3 20" in lvl, "LevelItem: Calça de Douradas com o valor 6 do EF_MAGIC")
