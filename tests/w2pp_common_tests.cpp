@@ -649,6 +649,35 @@ void TestQuestItemStacking()
 	CHECK(single.sIndex == 0);
 }
 
+/// @brief BASE_InitializeMessage zera a tabela antes de ler (o memset tinha os argumentos trocados
+///        e deixava a mensagem 0 com 0xD0, sem terminador) e recusa o índice MAX_STRING, que
+///        gravava uma linha além do fim (o ASan do CI pega a escrita).
+void TestMessageTable()
+{
+	std::memset(g_pMessageStringTable, 0x41, sizeof(g_pMessageStringTable));
+	char dir[] = "/tmp/w2messageXXXXXX";
+	CHECK(mkdtemp(dir) != nullptr);
+	char path[256];
+	std::snprintf(path, sizeof(path), "%s/Language.txt", dir);
+	FILE* fp = std::fopen(path, "wt");
+	CHECK(fp != nullptr);
+	if (fp == nullptr)
+		return;
+	std::fprintf(fp, "5 _NN_Cinco\tcinco\n");
+	std::fprintf(fp, "%d _NN_Ultima\tultima\n", MAX_STRING - 1);
+	std::fprintf(fp, "%d _NN_Alem\talem\n", MAX_STRING);
+	std::fclose(fp);
+
+	BASE_InitializeMessage(path);
+	CHECK(g_pMessageStringTable[0][0] == 0 && g_pMessageStringTable[0][127] == 0);
+	CHECK(g_pMessageStringTable[1][0] == 0);
+	CHECK(std::strcmp(g_pMessageStringTable[5], "cinco") == 0);
+	CHECK(std::strcmp(g_pMessageStringTable[MAX_STRING - 1], "ultima") == 0);
+	std::remove(path);
+	CHECK(rmdir(dir) == 0);
+	std::memset(g_pMessageStringTable, 0, sizeof(g_pMessageStringTable));
+}
+
 int main()
 {
 	TestProtocolSizes();
@@ -665,6 +694,7 @@ int main()
 	TestRateLimit();
 	TestMetrics();
 	TestQuestItemStacking();
+	TestMessageTable();
 
 	if (g_failures != 0)
 	{

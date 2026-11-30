@@ -253,7 +253,9 @@ int BASE_ReadItemList()
 
 void BASE_InitializeMessage(char *file)
 {
-	memset(g_pMessageStringTable, MAX_STRING, 128);
+	// Antes memset(tabela, MAX_STRING, 128): os argumentos trocados enchiam a mensagem 0 com 0xD0,
+	// sem terminador (o Language.txt começa no 1), em vez de zerar a tabela.
+	memset(g_pMessageStringTable, 0, sizeof(g_pMessageStringTable));
 
 	FILE *fp = fopen(file, "rt");
 
@@ -277,7 +279,8 @@ void BASE_InitializeMessage(char *file)
 		str[510] = 0; 
 		str[511] = 0; 
 
-		if(Index <= 0 || Index > MAX_STRING) 
+		// O índice MAX_STRING passava e gravava uma linha além do fim da tabela.
+		if(Index <= 0 || Index >= MAX_STRING) 
 			continue;
 
 		int TabPos = 0;
@@ -548,7 +551,7 @@ void BASE_WriteMessageBin()
 
 int BASE_ReadMessageBin()
 {
-	memset(g_pMessageStringTable, MAX_STRING, 128);
+	memset(g_pMessageStringTable, 0, sizeof(g_pMessageStringTable));	// os argumentos estavam trocados
 
 	int size = sizeof(char) * MAX_STRING * 128;
 	char *temp = (char *)g_pMessageStringTable;
