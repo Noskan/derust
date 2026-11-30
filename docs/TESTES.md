@@ -139,7 +139,9 @@ A primeira rodada vai achar muita coisa. As falhas aceitas ficam em
 Falha nova quebra o CI, e a lista só cresce com decisão.
 
 No push roda a checagem estática, mais a varredura dos dados que mudaram. A varredura completa
-roda uma vez por dia (workflow agendado) e em toda mudança de `data/` ou dos geradores.
+roda uma vez por dia (workflow agendado) e em toda mudança de `data/` ou dos geradores. Na B3 a
+varredura completa saiu em cerca de 2 min com ASan, então ela roda inteira em todo push, em vez da
+parte dos dados que mudaram (`.github/workflows/sweep.yml`).
 
 Saída: a varredura completa no CI, com as falhas conhecidas listadas com motivo e nenhuma falha
 nova.
@@ -242,6 +244,52 @@ Estado (2026-11-29, conferido localmente; falta o CI):
 ### B3 `test/data-sweep`
 
 T3 e T4: a varredura, a lista de falhas conhecidas, o workflow diário e a métrica de recusas.
+
+Estado (2026-11-30, conferido localmente; falta o CI):
+- **Varredura:** `scenario_tests <árvore> --sweep [--known ARQ] [--failures ARQ]` roda os
+  `SWEEP(...)` de `tests/scenario/sw_*.cpp`, cada um num processo filho, como os cenários.
+  - Cada caso que falha sai como `@@caso` e é comparado com `tests/scenario/known_failures.txt`.
+  - O CI reprova com caso novo, com queda e com caso conhecido que deixou de falhar.
+  - São 9 varreduras e cerca de 27 mil casos: 44 s no build nativo e 2 min com ASan e UBSan.
+
+  | Varredura | Casos | Conhecidas | O que confere |
+  |---|---|---|---|
+  | `shops` | 349 | 0 | cada loja lista e vende cada item com gold suficiente |
+  | `quests` | 64 | 12 | cada NPC de quest responde, e NPCs diferentes não rodam a mesma quest |
+  | `monsters` | 231 | 18 | dano, EXP e drop de cada monstro do `NPCGener`, contra a curva dos vizinhos de nível |
+  | `levels` | 5187 | 0 | EXP, pontos e `LevelItem` do 1 ao máximo, por classe |
+  | `skills` | 179 | 0 | cada skill aprendida do mestre e usada |
+  | `items` | 4377 | 15 | cada item criado e, quando der, equipado (mortal ou arch), usado e vendido; o cliente vê a vaga certa depois do uso |
+  | `refine` | 30 | 0 | as taxas do `SancRate` (PO, PL, Âmago) em 10 mil tentativas, dentro de 4,5 desvios |
+  | `combine` | 48 | 19 | cada receita do painel do cliente (`Mixlist.bin` do Global, agora em `data/global`) contra o handler do NPC |
+  | `map` | 16889 | 8 | cada portal (origem e destino, pelo `_MSG_ReqTeleport`), ponto de gerador e ponto de cidade em casa andável |
+- **Recusas (T4):** `w2_tmsrv_rejects_total{handler,motivo}` (`server/tmsrv/core/Rejects.h`,
+  [`OPS.md`](OPS.md)).
+  - O `ProcessClientMessage` abre cada pedido com o nome do handler.
+  - As mensagens de recusa da tabela de textos contam com o nome `_NN_` como motivo, e os pontos
+    sem mensagem da tabela chamam `TmReject`.
+  - Um tipo de pacote sem handler conta como `sem_handler`.
+  - O painel novo no Grafana mostra as 10 maiores, e o alerta `PicoDeRecusas` dispara com mais de
+    20 recusas iguais em 10 min (teste no `derust_test.yml`).
+  - Cenários `rejects_*`.
+- **Defeitos achados e corrigidos** ([`BUGS_LATENTES.md`](BUGS_LATENTES.md)):
+  - o uso de item recusado sem reenviar a vaga (o cliente já tinha tirado o item);
+  - as recusas caladas do Lindy;
+  - o `GetEmptyMobGrid` que conferia a altura do alvo, e não a da casa candidata;
+  - a leitura além do fim do `g_pBonusValue` no bônus dos drops (achada pelo UBSan na varredura de
+    monstros).
+- **Falta decidir (está em `known_failures.txt`, com o motivo):**
+  - as 19 receitas do Global que o servidor 7662 não faz: 8 sem handler e as outras com a receita
+    do 7662. O desbloqueio do arch no Lindy (355 e 370) fica impossível pelo cliente;
+  - o painel de composição do cliente lê o `Mixlist.bin` com a estrutura errada
+    (`STRUCT_RESULT_ITEMLIST` de 2656 bytes × 100; o arquivo tem 200 receitas de 2664 bytes e 200
+    grades de 64). Ainda não foi corrigido;
+  - a Exp do Símio_Inf (119000, 25 vezes os outros) e os monstros da W2PP com Exp muito baixa;
+  - os NPCs do Global sem quest no 7662 (Juli, Perzen grau 10, Forseti, Sacerdote Jester, Loki e
+    Kruno) e o Sobrevivente calado sem o item 4127;
+  - os cavalos 3980 a 3989, apagados como vencidos ao equipar, e as montarias 318 e 332 com
+    `EF_CLASS 0`;
+  - os pontos de rota da W2PP em parede.
 
 ### B4 `test/load-bots`
 
