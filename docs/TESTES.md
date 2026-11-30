@@ -177,7 +177,7 @@ O cliente é DX9 descompilado e só roda no Windows, então não escala como o s
 | 2 | armas do campo de treino não compráveis | `c2d5d84` | T3, lojas |
 | 3 | quadrado preto em cima do Carbuncle Wind | aberto | playtest (desenho) |
 | 4 | queda no Mestre Grifo na saída do treino | `c2d5d84` | T6 e lint (formato do `QuestSubjects`) |
-| 5 | sem o buff do Carbuncle do Coveiro | `c2d5d84` | T2, cenário |
+| 5 | sem o buff do Carbuncle do Coveiro | `c2d5d84` | T2, cenário `world_carbuncle_wind_buffs_bug5` |
 | 6, 8 | Coveiro não responde ou não funciona | `c2d5d84` | T3, NPCs de quest |
 | 7 | ícone da carta não fecha | `7f8ed9f` | T6, se a lógica sair para função; senão, playtest |
 | 9 | recompensa por nível | `7f8ed9f` | T3, níveis |
@@ -196,7 +196,7 @@ O cliente é DX9 descompilado e só roda no Windows, então não escala como o s
 
 Saída: nenhum teste com dado de jogo sintético; o CI verde com os dados reais.
 
-Estado (2026-11-29, conferido localmente; falta o CI):
+Estado (2026-11-29, CI verde, merge em `a97a7a5`):
 - `data/`: 965 arquivos, 35 MB, Global 750; `import_game_data.py check` e `selftest` no CI.
 - Teste de partida na árvore real, no build comum e no ASan/UBSan com w2db e duplicação forçada:
   o personagem nasce com o `BaseMob` real (arma de reserva em `Carry[0]`, pilha de 5 poções em
@@ -213,6 +213,31 @@ Estado (2026-11-29, conferido localmente; falta o CI):
 ### B2 `test/scenario-harness`
 
 T1 e T2: o harness, as lacunas da etapa 2, as regressões dos relatos e o mapa de cobertura.
+
+Estado (2026-11-29, conferido localmente; falta o CI):
+- Harness: `tests/scenario` (`tmsrv_scenario` e o executor `scenario_tests`, no CTest). O
+  executor copia a árvore real para um diretório temporário, carrega o mundo uma vez e roda cada
+  cenário num processo filho (`fork`), em paralelo: 73 cenários em cerca de 1 s, e 2,5 s com ASan
+  e UBSan. A semente do `W2Rand` vem do nome do cenário. O relógio virtual (`W2Time`,
+  `W2ClockSetVirtual`, `W2ClockAdvance` em `common/Platform.h`) trocou as 29 chamadas de `time()`
+  do TMSrv e de `server/common`; só as métricas seguem na hora real. O DBSrv falso responde como o
+  `CFileDB` (contas, senha numérica, transferência, gravação) e manda o `_MSG_DBSetIndex` da
+  partida, como o DBSrv de verdade.
+- Cenários: `sc_account`, `sc_combat`, `sc_items`, `sc_combine`, `sc_trade`, `sc_social`,
+  `sc_world` e `sc_systems` (nascimento de monstro, monstro agressivo, agenda da guerra de cidades
+  e do castelo). Cada um confere a resposta que o cliente recebe, não só a ausência de queda.
+- Cobertura (`tools/coverage_map.py`, job `scenario-coverage` do CI): os 60 tipos da tabela de
+  despacho do `ProcessClientMessage` (o plano falava em 83 handlers, contando os sub-handlers)
+  alcançados, com `--min-handlers 60` como catraca; 14 das 44 respostas do DBSrv e 35 das 225
+  mensagens `_NN_*` usadas no código. Por linha: 20% dos handlers, 21% dos sistemas, 48% de `net`.
+- Defeitos achados, todos corrigidos ([`BUGS_LATENTES.md`](BUGS_LATENTES.md)): a venda fora das
+  cidades, a lista da loja pessoal com 332 bytes da pilha, o log da alma com `Carry[-1]`, o aviso
+  das safiras sem o `Parm`, o portão de Noatum de graça para quem não tem reino, a receita do Tiny
+  que nunca casava, a Ailyn que cobrava duas vezes, o portão aberto de qualquer distância, o
+  `Admin` do GM na conexão errada, o `HomeTownY` da seleção, e o `memset` e o índice além do fim do
+  leitor de mensagens.
+- Fica para depois: o `fuzz_client_message` ainda tem o harness próprio, e as respostas do DBSrv
+  que nenhum cenário pede (guilda, ranking, item do cash) ficam para a B3.
 
 ### B3 `test/data-sweep`
 
