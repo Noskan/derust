@@ -40,6 +40,8 @@ def defined_metrics():
         prefix = re.search(r'W2MetricsInit\("(w2_[a-z0-9_]+)"', text).group(1)
         # Common/Metrics.cpp acrescenta estas a cada arquivo.
         names |= {f"{prefix}_start_time_seconds", f"{prefix}_last_write_timestamp_seconds"}
+    # As famílias fora da tabela (W2MetricsSetExtra), como w2_tmsrv_rejects_total{handler,motivo}.
+    names |= set(re.findall(r"# TYPE (w2_[a-z0-9_]+) ", (ROOT / "server/tmsrv/core/Rejects.cpp").read_text()))
     rs = (ROOT / "services/w2db/src/metrics.rs").read_text()
     names |= set(re.findall(r'"(w2db_[a-z0-9_]+)', rs))
     # family(&mut o, "w2db_rpc_duration_seconds", "summary", ...): as séries _sum e _count.

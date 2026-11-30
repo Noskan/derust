@@ -580,6 +580,39 @@
         }
       ],
       "id": 14
+    },
+    {
+      "type": "timeseries",
+      "title": "Recusas dos handlers (por 10 min, as 10 maiores)",
+      "description": "w2_tmsrv_rejects_total: pedidos de cliente que um handler recusou, pelo motivo (o nome _NN_ da mensagem ou o TmReject). sem_handler é um tipo de pacote que o servidor não trata. Alerta: PicoDeRecusas.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 36,
+        "w": 24,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "topk(10, sum by (handler, motivo) (increase(w2_tmsrv_rejects_total[10m])))",
+          "legendFormat": "{{handler}} {{motivo}}"
+        }
+      ],
+      "id": 15
     }
   ]
 }

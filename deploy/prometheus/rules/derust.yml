@@ -50,6 +50,15 @@ groups:
         annotations:
           summary: "{{ $value | humanize }} senhas erradas ou contas bloqueadas em 10 min"
 
+      # Um handler recusando o mesmo pedido muitas vezes: regra quebrada (a compra de skill recusada a
+      # todos), tabela errada ou um painel do cliente que o servidor não trata (handler sem_handler).
+      # Uma recusa por pedido (server/tmsrv/core/Rejects.h).
+      - alert: PicoDeRecusas
+        expr: sum by (handler, motivo) (increase(w2_tmsrv_rejects_total[10m])) > 20
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value | humanize }} recusas de {{ $labels.handler }} ({{ $labels.motivo }}) em 10 min"
+
   - name: derust-dados
     rules:
       - alert: W2dbFora

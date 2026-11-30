@@ -35,11 +35,28 @@ caminhos da árvore.
 | `w2_tmsrv_packets_total`, `w2_tmsrv_packets_rejected_total{reason}` | pacotes de cliente lidos e recusados (`read`: leitura; `short`: menor que a estrutura) |
 | `w2_tmsrv_connections_refused_total`, `w2_tmsrv_logins_rate_limited_total` | recusas da borda de rede por IP (`net/NetGuard.cpp`) |
 | `w2_tmsrv_bug_reports_total`, `w2_tmsrv_dbsrv_connected` | `/bug` enviados; conexão com o DBSrv |
+| `w2_tmsrv_rejects_total{handler,motivo}` | pedidos de cliente que um handler recusou (abaixo) |
 | `w2_dbsrv_accounts_online`, `w2_dbsrv_tmsrv_connected` | contas conectadas; TMSrv conectados |
 | `w2_dbsrv_login_failures_total{reason}` | `password`, `no_account`, `locked` (w2db), `blocked` (data), `numeric` |
 | `w2_dbsrv_saves_total` | gravações de conta |
 | `w2_dbsrv_w2db_failures_total`, `w2_dbsrv_w2db_pending_total` | chamadas ao w2db que falharam; contas que foram para `./w2db_pending` |
 | `w2_dbsrv_dupe_suspects_total` | divergências de serial (suspeitas de duplicação) |
+
+**Recusas (`server/tmsrv/core/Rejects.h`):**
+- **O que conta:** o `ProcessClientMessage` abre cada pedido de cliente com o nome do handler
+  (`Buy`, `UseItem`, `CombineItemLindy`).
+  - Uma mensagem da tabela de textos para o próprio jogador conta como recusa, com o nome `_NN_`
+    como `motivo` (`Not_Enough_Money`, `Wrong_Combination`). Sucesso, recompensa, aviso e sorteio
+    perdido (`CombineFailed`, `Fail_To_Refine`) não contam: o pedido foi aceito.
+  - Os outros pontos chamam `TmReject("motivo")`: o uso de item sem efeito (`sem_efeito`), o drop
+    desligado, a espera do refino.
+  - Um tipo de pacote que nenhum handler trata conta como `handler="sem_handler"`,
+    `motivo="tipo_0x..."`: um painel do cliente Global que o servidor 7662 não atende.
+- **Limites:** cada pedido conta uma recusa no máximo, a primeira. As séries são limitadas (512 no
+  total, 32 motivos por handler; o resto cai em `outro`), para um cliente adulterado não encher o
+  Prometheus.
+- **Onde ver:** a série aparece na primeira recusa. O painel "Recusas dos handlers" mostra as 10
+  maiores, e o alerta `PicoDeRecusas` dispara com mais de 20 recusas iguais em 10 min.
 
 **w2db (`/metrics`, `--metrics-addr` ou `W2DB_METRICS_ADDR`):**
 - `w2db_rpc_requests_total`, `w2db_rpc_errors_total` e `w2db_rpc_duration_seconds` por método.
@@ -61,7 +78,7 @@ As regras ficam em `deploy/prometheus/rules/derust.yml`, e os testes delas em `d
 
 | Grupo | Alertas |
 |---|---|
-| Servidores | TMSrv ou DBSrv sem gravar métricas há 90 s, arquivo `.prom` ausente, unit `w2-*` em `failed`, tick acima de 250 ms, TMSrv sem DBSrv, muitas conexões recusadas, muitos logins recusados |
+| Servidores | TMSrv ou DBSrv sem gravar métricas há 90 s, arquivo `.prom` ausente, unit `w2-*` em `failed`, tick acima de 250 ms, TMSrv sem DBSrv, muitas conexões recusadas, muitos logins recusados, pico de recusas de um handler (o mesmo `handler` e `motivo` mais de 20 vezes em 10 min) |
 | Dados | w2db fora, erros do w2db, falha do DBSrv ao falar com o w2db, gravação pendente, **suspeita de duplicação**, relatos parados na fila do Discord |
 | Backup | arquivamento do WAL falhando, nenhum backup em 26 h, nenhum completo em 8 dias, nenhum registro de backup completo |
 | Máquina | disco com menos de 10% livre, memória com menos de 10% |
