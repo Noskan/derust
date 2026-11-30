@@ -244,7 +244,8 @@ bool HandleQuest_Kingdom(int conn, int npcIndex, int confirm, int npcMode, int n
 
 					sm_us.Parm = ReiClan == 7;
 
-					DBServerSocket.SendOneMessage((char*)&sm_us, sizeof(MSG_STANDARD));
+					// Ia com sizeof(MSG_STANDARD): sem o Parm, o DBSrv lia 4 bytes além da mensagem.
+					DBServerSocket.SendOneMessage((char*)&sm_us, sizeof(MSG_STANDARDPARM));
 
 					for (int i = 0; i < MAX_CARRY - 4 && Saphire > 0; i = BASE_NextCarry(pMob[conn].MOB.Carry, i))
 					{
@@ -346,7 +347,8 @@ bool HandleQuest_Kingdom(int conn, int npcIndex, int confirm, int npcMode, int n
 
 					sm_us.Parm = ReiClan == 7;
 
-					DBServerSocket.SendOneMessage((char*)&sm_us, sizeof(MSG_STANDARD));
+					// Ia com sizeof(MSG_STANDARD): sem o Parm, o DBSrv lia 4 bytes além da mensagem.
+					DBServerSocket.SendOneMessage((char*)&sm_us, sizeof(MSG_STANDARDPARM));
 
 					for (int i = 0; i < MAX_CARRY - 4 && Saphire > 0 && pMob[conn].MOB.Equip[13].sIndex != 4081; i = BASE_NextCarry(pMob[conn].MOB.Carry, i))
 					{
