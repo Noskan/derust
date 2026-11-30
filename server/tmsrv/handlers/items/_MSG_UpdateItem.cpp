@@ -48,6 +48,17 @@ void Exec_MSG_UpdateItem(int conn, char *pMsg)
 		return;
 	}
 
+	// Só abre o portão à vista: a área do GridMulticast em volta dele, onde o cliente o mostra. Antes
+	// não havia conferência, e qualquer jogador abria qualquer portão pelo índice, de qualquer lugar.
+	if (pMob[conn].TargetX < pItem[gateid].PosX - HALFGRIDX || pMob[conn].TargetX > pItem[gateid].PosX + HALFGRIDX ||
+		pMob[conn].TargetY < pItem[gateid].PosY - HALFGRIDY || pMob[conn].TargetY > pItem[gateid].PosY + HALFGRIDY)
+	{
+		sprintf(temp, "err,opengate far gateid:%d X:%d Y:%d tx:%d ty:%d", gateid, pItem[gateid].PosX, pItem[gateid].PosY,
+			pMob[conn].TargetX, pMob[conn].TargetY);
+		Log(temp, pUser[conn].AccountName, pUser[conn].IP);
+		return;
+	}
+
 	if (CCastleZakum::OpenCastleGate(conn, gateid, m) == TRUE)
 		return;
 		
