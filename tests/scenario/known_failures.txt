@@ -3,3 +3,21 @@
 # Uma por linha: `<varredura>/<caso>  motivo`. Caso novo que falha quebra o CI; caso daqui que
 # deixa de falhar também (tire a linha). A lista só cresce com decisão, e o motivo diz qual.
 # `scenario_tests <árvore> --sweep --failures ARQ` grava as falhas da rodada neste formato.
+
+# --- quests: o mesmo papel em vários NPCs (a resposta igual é a esperada) ---
+quests/BlackOracle~BlueOracle~RedOracle  os três Oráculos são o mesmo NPC de combinação de almas (Merchant 78), em lugares diferentes
+quests/Rei_Glantuar~Rei_Harabard  os dois reis (Merchant 15) dão a capa do reino, cada um do seu
+
+# --- quests: dados da W2PP ---
+quests/Dragao_Dourado~Erin~Escuridao~Fenix~Kei~Kemi~Leao~Yue  dados da W2PP: os sete NPCs têm Merchant 4, o do Dragão Dourado (os 7 cristais); não há fonte de outra quest para eles
+quests/Guarda_Helgardh~Lider_Aprendiz  dados da W2PP: o Guarda_Helgardh tem o grau 5, o do Lider_Aprendiz (formatura do aprendiz)
+
+# --- quests: NPCs sem quest no servidor 7662 (o cliente os trata como de quest e nada acontece) ---
+quests/Forseti.4620  Merchant 42 do Global; o _MSG_Quest do 7662 não tem quest para o 42
+quests/SacerdoteJester.4537  Merchant 42 do Global; o _MSG_Quest do 7662 não tem quest para o 42
+quests/Juli.3791  grau 12 no Equip[0]; o _MSG_Quest não tem quest para o grau 12
+quests/Juli_.3433  grau 11 no Equip[0]; o _MSG_Quest não tem quest para o grau 11
+quests/Perzen.3431  grau 10 no Equip[0]; o PERZEN é só 7, 8 e 9 (Normal, Arcano e Místico)
+quests/Loki.4622  Merchant 100 sem EF_GRADE0: desde c2d5d84 não roda a quest do Coveiro e não tem quest própria
+quests/Sacerdote_Kruno.4538  Merchant 100 sem EF_GRADE0: desde c2d5d84 não roda a quest do Coveiro e não tem quest própria
+quests/Sobrevivente.4528  o SOBREVIVENTE não diz nada sem o item 4127 (com ele, dá 100 entradas de Kefra); o Coveiro e o Perzen pedem o item
