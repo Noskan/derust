@@ -468,7 +468,7 @@ bool HandleQuest_Kingdom(int conn, int npcIndex, int confirm, int npcMode, int n
 					time_t rawtime;
 					tm *timeinfo;
 
-					time(&rawtime);
+					rawtime = W2Time();
 					timeinfo = localtime(&rawtime);
 
 					if(timeinfo->tm_wday == 6 || timeinfo->tm_wday == 0)
@@ -650,7 +650,7 @@ bool HandleQuest_Kingdom(int conn, int npcIndex, int confirm, int npcMode, int n
 	{
 		struct tm when;
 		time_t now;
-		time(&now);
+		now = W2Time();
 		when = *localtime(&now);
 
 		if(when.tm_min >= 0 && when.tm_min <= 15 || when.tm_min >= 20 && when.tm_min <= 35 || when.tm_min >= 40 && when.tm_min <= 55)

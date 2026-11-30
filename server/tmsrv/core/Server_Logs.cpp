@@ -51,7 +51,7 @@ void StartLog()
 
 	struct tm when;
 	time_t now;
-	time(&now);
+	now = W2Time();
 	when = *localtime(&now);
 
 	sprintf(temp, "./Log/TM_%02d_%02d_%04d_%02d_%02d_%02d.txt", when.tm_mday, when.tm_mon + 1, when.tm_year + 1900, when.tm_hour, when.tm_min, when.tm_sec);
@@ -93,7 +93,7 @@ void Log(char *str1, char *str2, unsigned int ip)
 {
 	struct tm when;
 	time_t now;
-	time(&now);
+	now = W2Time();
 	when = *localtime(&now);
 
 	char LogTemp[1024];
@@ -121,7 +121,7 @@ void StartChatLog()
 
 	struct tm when;
 	time_t now;
-	time(&now);
+	now = W2Time();
 	when = *localtime(&now);
 
 	sprintf(temp, "./chat_log/TM_%02d_%02d_%04d_%02d_%02d_%02d.txt", when.tm_mday, when.tm_mon + 1, when.tm_year + 1900, when.tm_hour, when.tm_min, when.tm_sec);
@@ -135,7 +135,7 @@ void ChatLog(char *str1, char *str2, unsigned int ip)
 {
 	struct tm when;
 	time_t now;
-	time(&now);
+	now = W2Time();
 	when = *localtime(&now);
 
 	char LogTemp[1024];
@@ -160,7 +160,7 @@ void StartItemLog()
 
 	struct tm when;
 	time_t now;
-	time(&now);
+	now = W2Time();
 	when = *localtime(&now);
 
 	sprintf(temp, "./item_log/TM_%02d_%02d_%04d_%02d_%02d_%02d.txt", when.tm_mday, when.tm_mon + 1, when.tm_year + 1900, when.tm_hour, when.tm_min, when.tm_sec);
@@ -174,7 +174,7 @@ void ItemLog(char *str1, char *str2, unsigned int ip)
 {
 	struct tm when;
 	time_t now;
-	time(&now);
+	now = W2Time();
 	when = *localtime(&now);
 
 	char LogTemp[1024];

@@ -52,7 +52,7 @@ void Exec_MSG_InviteGuild(int conn, char *pMsg)
 	time_t rawtime;
 	tm *timeinfo;
 
-	time(&rawtime);
+	rawtime = W2Time();
 	timeinfo = localtime(&rawtime);
 
 	if(timeinfo->tm_wday == 0)

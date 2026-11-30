@@ -1691,7 +1691,7 @@ int BASE_GetWeekNumber()
 {
 	time_t now;
 
-	time(&now);
+	now = W2Time();
 
 	unsigned int week = 86400;
 

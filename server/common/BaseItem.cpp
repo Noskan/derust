@@ -1876,7 +1876,7 @@ void BASE_SetItemDateAt(STRUCT_ITEM *Item, int day, const struct tm *now)
 void BASE_SetItemDate(STRUCT_ITEM *Item, int day)
 {
 	time_t now;
-	time(&now);
+	now = W2Time();
 	struct tm when = *localtime(&now);
 
 	BASE_SetItemDateAt(Item, day, &when);
@@ -1899,7 +1899,7 @@ int BASE_CheckItemDateAt(STRUCT_ITEM *Item, const struct tm *now)
 int  BASE_CheckItemDate(STRUCT_ITEM *Item)
 {
 	time_t now;
-	time(&now);
+	now = W2Time();
 	struct tm when = *localtime(&now);
 
 	return BASE_CheckItemDateAt(Item, &when);

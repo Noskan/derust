@@ -68,7 +68,7 @@ bool UseItem_QuestsAndDungeons(int conn, MSG_UseItem* m, STRUCT_ITEM* item, int 
 
 		struct tm when;
 		time_t now;
-		time(&now);
+		now = W2Time();
 		when = *localtime(&now);
 
 		int QuestExp = pMob[conn].extra.ClassMaster == MORTAL ? CReadFiles::QuestExp[thisQuest][0] : CReadFiles::QuestExp[thisQuest][1];
@@ -272,7 +272,7 @@ bool UseItem_QuestsAndDungeons(int conn, MSG_UseItem* m, STRUCT_ITEM* item, int 
 
 		struct tm when;
 		time_t now;
-		time(&now);
+		now = W2Time();
 		when = *localtime(&now);
 
 		if (when.tm_min >= 4 && when.tm_min <= 19 || when.tm_min >= 24 && when.tm_min <= 39
@@ -367,7 +367,7 @@ lbl_n_noparty:
 
 		struct tm when;
 		time_t now;
-		time(&now);
+		now = W2Time();
 		when = *localtime(&now);
 
 		if (when.tm_min >= 0 && when.tm_min <= 4 || when.tm_min >= 9 && when.tm_min <= 24
@@ -465,7 +465,7 @@ lbl_m_noparty:
 		// para calcular NigthTime (antes ficava sem valor nesse caminho).
 		struct tm when;
 		time_t now;
-		time(&now);
+		now = W2Time();
 		when = *localtime(&now);
 
 		int isParty = item->sIndex == 3326 ? 1 : 0;
@@ -990,7 +990,7 @@ lbl_a_noparty:
 	{
 		time_t mtime;
 
-		time(&mtime);
+		mtime = W2Time();
 
 		if (mtime < (pMob[conn].extra.LastNT + 72000))
 		{

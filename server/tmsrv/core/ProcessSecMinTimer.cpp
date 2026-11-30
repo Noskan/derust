@@ -635,7 +635,7 @@ void ProcessMinTimer()
 	time_t rawtime;
 	tm *timeinfo;
 
-	time(&rawtime);
+	rawtime = W2Time();
 	timeinfo = localtime(&rawtime);
 
 	if (timeinfo->tm_mday != LastLogDay)

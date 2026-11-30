@@ -331,7 +331,7 @@ void ProcessScheduledWorldEvents()
 {
 	struct tm when;
 	time_t now;
-	time(&now);
+	now = W2Time();
 	when = *localtime(&now);
 
 	if ((when.tm_wday == 2 && when.tm_hour == 12 && when.tm_min == 0) && when.tm_sec >= 0 && when.tm_sec <= 2 && KefraLive)

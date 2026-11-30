@@ -431,7 +431,7 @@ DiretoReset:
 
 		struct tm when;
 		time_t now;
-		time(&now);
+		now = W2Time();
 		when = *localtime(&now);
 
 #ifdef KIBITA_SOUL

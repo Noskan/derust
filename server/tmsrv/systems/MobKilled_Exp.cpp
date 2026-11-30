@@ -51,7 +51,7 @@ bool ProcessMobKilledExp(int target, int conn, int Leader)
 
 					struct tm when;
 					time_t now;
-					time(&now);
+					now = W2Time();
 					when = *localtime(&now);
 
 					for (int i = 0; i < MAX_PARTY + 1; ++i)

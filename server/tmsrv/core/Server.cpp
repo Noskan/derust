@@ -1207,7 +1207,7 @@ void Reboot()
 
 	struct tm when;
 	time_t now;
-	time(&now);
+	now = W2Time();
 	when = *localtime(&now);
 
 	int GDay = GuildDay - 1;

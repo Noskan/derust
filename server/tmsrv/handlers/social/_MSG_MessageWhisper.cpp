@@ -505,7 +505,7 @@ void Exec_MSG_MessageWhisper(int conn, char *pMsg)
 
 		time_t mytime;
 
-		time(&mytime);
+		mytime = W2Time();
 
 		tm *timeinfo = localtime(&mytime);
 
@@ -847,7 +847,7 @@ void Exec_MSG_MessageWhisper(int conn, char *pMsg)
 
 		time_t mytime;
 
-		time(&mytime);
+		mytime = W2Time();
 
 		tm *timeinfo = localtime(&mytime);
 
@@ -1126,7 +1126,7 @@ void Exec_MSG_MessageWhisper(int conn, char *pMsg)
 			return;
 		}
 
-		time_t thisTime = time(NULL);
+		time_t thisTime = W2Time();
 
 		if (pMob[conn].extra.DonateInfo.LastTime + 7200 >= thisTime)
 		{

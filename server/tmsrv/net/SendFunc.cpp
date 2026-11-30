@@ -1781,7 +1781,7 @@ void SendAffect(int conn)
 		{
 			time_t now;
 
-			time(&now);
+			now = W2Time();
 
 
 			if ((pMob[conn].extra.DivineEnd - now) <= 3600)

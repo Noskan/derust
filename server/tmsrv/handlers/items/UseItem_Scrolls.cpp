@@ -821,7 +821,7 @@ bool UseItem_MountsAndScrolls(int conn, MSG_UseItem* m, STRUCT_ITEM* item, int V
 			return true;
 		}
 
-		pMob[conn].extra.DivineEnd = time(NULL);
+		pMob[conn].extra.DivineEnd = W2Time();
 
 		if (Vol == 64)//7DD
 			pMob[conn].extra.DivineEnd += 60 * 60 * 24 * 8;

@@ -9,6 +9,12 @@
 namespace
 {
 unsigned int g_RandState = 1;
+
+// Relógio virtual (W2ClockSetVirtual): o tick e a hora de parede do início, mais o que já andou.
+bool g_VirtualClock = false;
+unsigned int g_VirtualTick = 0;
+time_t g_VirtualWall = 0;
+unsigned long long g_VirtualElapsedMs = 0;
 }
 
 int W2Rand()
@@ -39,8 +45,30 @@ void ServerAlert(const char* text, const char* caption)
 
 unsigned int W2TickCount()
 {
+	if (g_VirtualClock)
+		return g_VirtualTick + (unsigned int)g_VirtualElapsedMs;
 	auto since = std::chrono::steady_clock::now().time_since_epoch();
 	return (unsigned int)std::chrono::duration_cast<std::chrono::milliseconds>(since).count();
+}
+
+time_t W2Time()
+{
+	if (g_VirtualClock)
+		return g_VirtualWall + (time_t)(g_VirtualElapsedMs / 1000);
+	return time(nullptr);
+}
+
+void W2ClockSetVirtual(unsigned int tick, time_t wall)
+{
+	g_VirtualClock = true;
+	g_VirtualTick = tick;
+	g_VirtualWall = wall;
+	g_VirtualElapsedMs = 0;
+}
+
+void W2ClockAdvance(unsigned int ms)
+{
+	g_VirtualElapsedMs += ms;
 }
 
 void W2SleepMs(unsigned int ms)

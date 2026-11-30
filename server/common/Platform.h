@@ -8,6 +8,7 @@
 ///        CPSock.h.
 
 #include <stddef.h>
+#include <time.h>
 
 /// O código original usa o BOOL do Win32 (um int) com TRUE e FALSE, inclusive em funções que
 /// devolvem também -1 (CPSock::Receive): ficam como tipos do projeto.
@@ -51,6 +52,19 @@ bool W2Format(char* buf, size_t size, const char* fmt, ...) W2_PRINTF_FORMAT(3, 
 /// @brief Relógio monotônico em milissegundos (volta a zero a cada ~49 dias, como o
 ///        GetTickCount/timeGetTime do código original): só as diferenças têm sentido.
 unsigned int W2TickCount();
+
+/// @brief Relógio de parede, em segundos desde 1970 (o time() do C). As regras de data (validade
+///        de item, eventos por horário, bilhetes diários) leem por aqui, para o relógio virtual
+///        valer para elas também.
+time_t W2Time();
+
+/// @brief Relógio virtual dos testes de cenário (tests/scenario): a partir daqui, W2TickCount()
+///        devolve `tick` e W2Time() devolve `wall`, e os dois só andam por W2ClockAdvance. Os
+///        servidores nunca chamam; sem a chamada, os dois relógios são os do sistema.
+void W2ClockSetVirtual(unsigned int tick, time_t wall);
+
+/// @brief Avança o relógio virtual em `ms` milissegundos (W2TickCount e W2Time juntos).
+void W2ClockAdvance(unsigned int ms);
 
 /// @brief Suspende a thread por `ms` milissegundos.
 void W2SleepMs(unsigned int ms);

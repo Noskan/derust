@@ -1004,7 +1004,7 @@ void GuildProcess()
 	time_t rawtime;
 	tm *timeinfo;
 
-	time(&rawtime);
+	rawtime = W2Time();
 	timeinfo = localtime(&rawtime);
 
 	if (timeinfo->tm_hour == 3 && GuildNameInitialized == 0)
