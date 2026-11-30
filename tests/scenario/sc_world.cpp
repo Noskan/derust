@@ -1,0 +1,299 @@
+/// @file sc_world.cpp
+/// @brief Cenários de mundo: quests de NPC, buff do Carbuncle, portões, cidade, visão, ranking.
+#include "Scenario.h"
+#include "common/ItemEffect.h"
+#include "core/Language.h"
+
+using namespace sc;
+
+namespace
+{
+
+/// Os NPCs vivos com o Merchant pedido (o tipo do NPC no _MSG_Quest).
+std::vector<int> NpcsByMerchant(int merchant)
+{
+	std::vector<int> out;
+	for (int i = MAX_USER; i < MAX_MOB; i++)
+		if (pMob[i].Mode != MOB_EMPTY && pMob[i].MOB.Merchant == merchant)
+			out.push_back(i);
+	return out;
+}
+
+/// O NPC de quest com Merchant 100 e o grau (EF_GRADE0 do Equip[0]) pedido.
+int QuestNpc(int grade)
+{
+	for (int i : NpcsByMerchant(100))
+		for (int k = 0; k < 3; k++)
+			if (pMob[i].MOB.Equip[0].stEffect[k].cEffect == EF_GRADE0 && pMob[i].MOB.Equip[0].stEffect[k].cValue == grade)
+				return i;
+	return 0;
+}
+
+/// Ao lado do NPC (a fala dele, SendSay, vai só para a grade em volta) e clica.
+void TalkTo(Player& p, int npc)
+{
+	p.Teleport(pMob[npc].TargetX + 1, pMob[npc].TargetY + 1);
+	p.Clear();
+	p.ClickNpc(npc);
+}
+
+bool HasAffect(const Player& p, int type)
+{
+	for (const STRUCT_AFFECT& a : p.Mob().Affect)
+		if (a.Type == type && a.Time > 0)
+			return true;
+	return false;
+}
+
+}  // namespace
+
+/// /bug #5: o Carbuncle_Wind (perto do campo de treino e ao lado do Coveiro) só falava e não dava
+/// buff, porque os dados do W2PP vinham com os ShortSkill dele em 255. O global_server_data.py
+/// corrige para 41, 43, 44 e 45 (NPC_SHORTSKILL_FIX). Cada Carbuncle_Wind do mundo dá os quatro.
+SCENARIO(world_carbuncle_wind_buffs_bug5)
+{
+	const std::vector<int> carbs = NpcsByMerchant(120);
+	REQUIRE_MSG(!carbs.empty(), "nenhum Carbuncle_Wind (Merchant 120) no mundo");
+	for (int npc : carbs)
+	{
+		Player& p = Login();
+		std::vector<int> types;
+		for (int k = 0; k < 4; k++)
+		{
+			const int skill = pMob[npc].MOB.ShortSkill[k];
+			CHECK_MSG(skill != 255, "%s (%d) com ShortSkill[%d] 255: a correção dos dados não chegou", pMob[npc].MOB.MobName, npc, k);
+			if (skill != 255 && g_pSpell[skill].AffectType > 0)
+				types.push_back(g_pSpell[skill].AffectType);
+		}
+		TalkTo(p, npc);
+		for (int t : types)
+			CHECK_MSG(HasAffect(p, t), "%s em %d,%d não deu o buff de tipo %d", pMob[npc].MOB.MobName, pMob[npc].TargetX, pMob[npc].TargetY, t);
+		CHECK(p.Got(_MSG_UpdateScore));
+		CHECK(p.SawMessage(_SN_CARBUNCLEMSG));
+		Note("%s em %d,%d: %zu buffs", pMob[npc].MOB.MobName, pMob[npc].TargetX, pMob[npc].TargetY, types.size());
+	}
+
+	// Do nível 100 em diante, só a recusa.
+	Char c;
+	c.level = 101;
+	Player& high = Login(c);
+	TalkTo(high, carbs[0]);
+	CHECK(high.SawMessage(_NN_Level_Limit2));
+	for (const STRUCT_AFFECT& a : high.Mob().Affect)
+		CHECK_EQ(a.Type, 0);
+}
+
+/// O Coveiro: nível 40 a 115 com o item 4038 leva à área da quest (e gasta o item); sem o item,
+/// pede; fora da faixa, recusa.
+SCENARIO(world_quest_coveiro)
+{
+	const int npc = QuestNpc(0);
+	REQUIRE_MSG(npc, "sem o Coveiro (Merchant 100, grau 0)");
+
+	Player& low = Login();
+	TalkTo(low, npc);
+	CHECK(low.SawMessage(_NN_Level_limit));
+
+	Char c;
+	c.level = 50;
+	Player& p = Login(c);
+	TalkTo(p, npc);
+	CHECK(p.SawMessage(_SN_BRINGITEM));
+	CHECK_EQ(p.Mob().QuestFlag, 0);
+
+	const int slot = p.FreeCarry();
+	p.MOB().Carry[slot] = Item(4038);
+	TalkTo(p, npc);
+	CHECK_EQ(p.Mob().QuestFlag, 1);
+	CHECK_EQ(p.MOB().Carry[slot].sIndex, 0);
+	CHECK(p.Got(_MSG_SendItem));
+	CHECK_MSG(std::abs(p.X() - 2398) <= 3 && std::abs(p.Y() - 2105) <= 3, "o Coveiro levou para %d,%d", p.X(), p.Y());
+}
+
+/// O Jardineiro: o mesmo com o nível 116 a 190 e o item 4039.
+SCENARIO(world_quest_jardineiro)
+{
+	const int npc = QuestNpc(1);
+	REQUIRE_MSG(npc, "sem o Jardineiro (Merchant 100, grau 1)");
+	Char c;
+	c.level = 150;
+	Player& p = Login(c);
+	const int slot = p.FreeCarry();
+	p.MOB().Carry[slot] = Item(4039);
+	TalkTo(p, npc);
+	CHECK_EQ(p.Mob().QuestFlag, 2);
+	CHECK_EQ(p.MOB().Carry[slot].sIndex, 0);
+	CHECK_MSG(std::abs(p.X() - 2234) <= 3 && std::abs(p.Y() - 1714) <= 3, "o Jardineiro levou para %d,%d", p.X(), p.Y());
+}
+
+/// A primeira quest do Treinador (Merchant 36): com o item 451 (que fica), dá o 682 e o buff 44,
+/// uma vez só.
+SCENARIO(world_quest_treinador1)
+{
+	const std::vector<int> npcs = NpcsByMerchant(36);
+	REQUIRE_MSG(!npcs.empty(), "sem o Treinador 1 (Merchant 36)");
+	const int npc = npcs[0];
+
+	Player& p = Login();
+	p.MOB().Carry[p.FreeCarry()] = Item(451);
+	TalkTo(p, npc);
+	CHECK_EQ(p.Mob().extra.QuestInfo.Mortal.Newbie, 1);
+	CHECK_MSG(p.FindCarry(682) >= 0, "não deu o item 682");
+	CHECK(p.FindCarry(451) >= 0);
+	CHECK(HasAffect(p, 44) || p.Got(_MSG_SendAffect));
+	CHECK(p.Got(_MSG_UpdateCarry));
+
+	TalkTo(p, npc);
+	CHECK(p.SawMessage(_NN_NewbieQuest_Already1));
+}
+
+/// Os portões (_MSG_ReqTeleport na casa do portão): o do campo de Armia é de graça; o de Noatum
+/// cobra 700, recusa sem dinheiro e não faz nada fora de um portão. O reino dono de Noatum
+/// (g_pGuildZone[4].ChargeClan) passa de graça; a capa 543 dá o Clan 7 (BASE_GetCurrentScore).
+/// Sem dono, o ChargeClan é 0: quem não tem reino paga como os outros (antes passava de graça).
+SCENARIO(world_teleport_gates)
+{
+	Char c;
+	c.coin = 0;
+	c.equip.push_back({ 15, Item(543) });
+	Player& p = Login(c);
+	REQUIRE_MSG(p.MOB().Clan == 7, "a capa 543 não deu o reino (Clan %d)", p.MOB().Clan);
+	REQUIRE(g_pGuildZone[4].ChargeClan != 7);
+	p.Clear();
+	p.SendParm(_MSG_ReqTeleport, 0);	// no campo de treino: nenhum portão
+	CHECK(!p.Got(_MSG_Action));
+
+	p.Teleport(2141, 2069);
+	p.Clear();
+	p.SendParm(_MSG_ReqTeleport, 0);
+	CHECK_MSG(std::abs(p.X() - 2588) <= 4 && std::abs(p.Y() - 2096) <= 4, "o portão do campo levou para %d,%d", p.X(), p.Y());
+	CHECK(p.Got(_MSG_Action, [](const Packet& a) { return a.As<MSG_Action>().Effect == 1; }));
+
+	p.Teleport(2117, 2101);
+	p.Clear();
+	p.SendParm(_MSG_ReqTeleport, 0);
+	CHECK(p.SawMessage(_NN_Not_Enough_Money));
+	CHECK(std::abs(p.X() - 2117) <= 1 && std::abs(p.Y() - 2101) <= 1);
+
+	p.MOB().Coin = 1000;
+	p.SendParm(_MSG_ReqTeleport, 0);
+	CHECK_EQ(p.MOB().Coin, 300);
+	CHECK_MSG(BASE_GetVillage(p.X(), p.Y()) == 4, "o portão de Noatum levou para %d,%d", p.X(), p.Y());
+
+	// Sem reino, com o castelo sem dono: paga.
+	g_pGuildZone[4].ChargeClan = 0;
+	Char nc;
+	nc.coin = 1000;
+	Player& none = Login(nc);
+	REQUIRE(none.MOB().Clan == 0);
+	none.Teleport(2117, 2101);
+	none.SendParm(_MSG_ReqTeleport, 0);
+	CHECK_EQ(none.MOB().Coin, 300);
+	CHECK(BASE_GetVillage(none.X(), none.Y()) == 4);
+
+	// O reino dono passa de graça.
+	g_pGuildZone[4].ChargeClan = 7;
+	Char owner = c;
+	owner.coin = 1000;
+	Player& o = Login(owner);
+	o.Teleport(2117, 2101);
+	o.SendParm(_MSG_ReqTeleport, 0);
+	CHECK_EQ(o.MOB().Coin, 1000);
+	CHECK(BASE_GetVillage(o.X(), o.Y()) == 4);
+}
+
+/// A cidade do personagem (bits altos do Merchant) muda para a vila onde ele está; fora de vila,
+/// nada muda.
+SCENARIO(world_change_city)
+{
+	Player& p = Login();
+	const unsigned char before = p.MOB().Merchant;
+	p.SendParm(_MSG_ChangeCity, 0);	// campo de treino: fora das vilas
+	CHECK_EQ(p.MOB().Merchant, before);
+
+	p.Teleport(2460, 1990);	// Erion
+	CHECK_EQ(BASE_GetVillage(p.X(), p.Y()), 2);
+	p.SendParm(_MSG_ChangeCity, 0);
+	CHECK_EQ(p.MOB().Merchant >> 6, 2);
+	CHECK_EQ(p.MOB().Merchant & 0x3F, before & 0x3F);
+}
+
+/// O cliente pede um mob que não vê: à vista, o servidor manda o mob; longe, manda tirar.
+SCENARIO(world_no_view_mob)
+{
+	Player& p = Login();
+	const int near = FindMob("Porco", p.X(), p.Y(), 15);
+	REQUIRE_MSG(near, "nenhum Porco à vista do campo de treino");
+	p.Clear();
+	p.SendParm(_MSG_NoViewMob, near);
+	CHECK(p.Got(_MSG_CreateMob, [&](const Packet& m) { return m.As<MSG_CreateMob>().MobID == near; }));
+
+	const std::vector<int> all = FindMobs("Porco", p.X(), p.Y());
+	int far = 0;
+	for (int i : all)
+		if (std::abs(pMob[i].TargetX - p.X()) > VIEWGRIDX || std::abs(pMob[i].TargetY - p.Y()) > VIEWGRIDY)
+			far = i;
+	REQUIRE_MSG(far, "nenhum Porco fora da vista");
+	p.Clear();
+	p.SendParm(_MSG_NoViewMob, far);
+	CHECK(p.Got(_MSG_RemoveMob));
+}
+
+/// O pedido de duelo de ranking chega ao outro; quem recusa sussurros recusa também o pedido.
+SCENARIO(world_ranking_request)
+{
+	Player& a = Login();
+	Player& b = Login();
+	b.Clear();
+	a.SendParm2(_MSG_ReqRanking, b.id, 0);
+	const Packet* req = b.Last(_MSG_ReqRanking);
+	REQUIRE_MSG(req, "o pedido de ranking não chegou");
+	CHECK_EQ(req->As<MSG_STANDARDPARM2>().Parm1, a.id);
+	CHECK_EQ(a.User().RankingTarget, b.id);
+
+	Player& c = Login();
+	c.User().Whisper = 1;
+	a.Clear();
+	a.SendParm2(_MSG_ReqRanking, c.id, 0);
+	CHECK(a.SawMessage(_NN_Deny_Whisper));
+	CHECK(!c.Got(_MSG_ReqRanking));
+}
+
+/// O Rei do reino (Merchant 14 e 15): do nível 219 (sem capa, 255) em diante, com as safiras da
+/// taxa (Sapphire, 8 na partida), dá a capa do reino dele e gasta as safiras. O pedido ao DBSrv
+/// (_MSG_DBUpdateSapphire) leva no Parm se o reino é o 7: antes ia sem o Parm (12 bytes), e o
+/// DBSrv lia 4 bytes além da mensagem para decidir se dobrava ou cortava a taxa.
+SCENARIO(world_king_mantle_sapphire)
+{
+	int king = 0;
+	for (int i = MAX_USER; i < MAX_MOB && !king; i++)
+		if (pMob[i].Mode != MOB_EMPTY && (pMob[i].MOB.Merchant == 14 || pMob[i].MOB.Merchant == 15) && pMob[i].MOB.Clan != 0)
+			king = i;
+	REQUIRE_MSG(king, "sem o Rei (Merchant 14 ou 15, com reino)");
+	const int clan = pMob[king].MOB.Clan;
+	REQUIRE_MSG(Sapphire == 8, "a taxa de safiras não é a da partida (%d)", Sapphire);
+
+	Char c;
+	c.level = 260;
+	for (int i = 0; i < 8; i++)
+		c.carry.push_back({ 10 + i, Item(697) });
+	Player& p = Login(c);
+	REQUIRE(p.MOB().Equip[15].sIndex == 0);
+	TalkTo(p, king);	// confirm 0: só diz quantas safiras
+	CHECK(p.SawMessage(_DN_Need_D_Sapphire));
+	CHECK_EQ(p.FindCarry(697), 10);
+
+	const size_t before = DBRequests().size();
+	p.Clear();
+	p.ClickNpc(king, 1);
+	CHECK_EQ(p.FindCarry(697), -1);
+	CHECK_EQ(p.MOB().Equip[15].sIndex, clan == 7 ? 545 : 546);
+	const Packet* update = nullptr;
+	for (size_t i = before; i < DBRequests().size(); i++)
+		if (DBRequests()[i].Type() == _MSG_DBUpdateSapphire)
+			update = &DBRequests()[i];
+	REQUIRE_MSG(update, "o Rei não avisou o DBSrv da taxa de safiras");
+	CHECK_EQ(update->Size(), static_cast<int>(sizeof(MSG_STANDARDPARM)));
+	CHECK_EQ(update->As<MSG_STANDARDPARM>().Parm, clan == 7 ? 1 : 0);
+	Note("%s (reino %d) em %d,%d", pMob[king].MOB.MobName, clan, pMob[king].TargetX, pMob[king].TargetY);
+}

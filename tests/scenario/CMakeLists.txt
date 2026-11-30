@@ -13,6 +13,12 @@ add_executable(scenario_tests
   Runner.cpp
   sc_combat.cpp
   sc_items.cpp
+  sc_account.cpp
+  sc_world.cpp
+  sc_trade.cpp
+  sc_social.cpp
+  sc_combine.cpp
+  sc_systems.cpp
 )
 target_link_libraries(scenario_tests PRIVATE tmsrv_scenario tmsrv_core)
 add_dependencies(scenario_tests game_tree)
