@@ -53,6 +53,9 @@ if(DERUST_BUILD_SERVER)
 
   add_test(NAME w2pp_characterization_tests COMMAND w2pp_characterization_tests "${DERUST_GAME_TREE}")
 
+  # Cenários do TMSrv inteiro no mundo real (tests/scenario).
+  add_subdirectory(scenario)
+
   # Layout do arquivo de conta, referência do codec do w2db (services/w2db/src/legacy.rs).
   add_executable(account_layout_dump
     account_layout_dump.cpp
