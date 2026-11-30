@@ -180,8 +180,8 @@ void RefineAmago(Player& p)
 // Composição: o Mixlist.bin do Global
 // ---------------------------------------------------------------------------------------------
 
-// O arquivo: 200 receitas de 2664 bytes e 200 vagas de 64. A struct do cliente derust
-// (STRUCT_RESULT_ITEMLIST, 100 de 2656) não é a do arquivo; aqui vão os deslocamentos medidos.
+// O arquivo: 200 receitas de 2664 bytes e 200 vagas de 64, os deslocamentos medidos (a struct do
+// cliente, STRUCT_RESULT_ITEMLIST, é do cliente Win32; os static_assert dela conferem os mesmos).
 constexpr int kRecipes = 200, kRecipeSize = 2664, kGrids = 200, kGridSize = 64;
 
 struct Need

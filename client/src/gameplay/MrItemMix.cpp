@@ -27,8 +27,7 @@ CItemMix::CItemMix()
     for (int i = 0; i < 8; ++i)
         m_stCombineItem.CarryPos[i] = -1;
 
-    for (int i = 0; i < 100; ++i)
-        stNeed_itemList[i].Textnum = 0;
+    memset(&stNeed_itemList, 0, sizeof stNeed_itemList);
 
     // avoid initialization warnings
     m_dwID = 0;
@@ -104,7 +103,7 @@ void CItemMix::ResultItemListSet(unsigned int Head, int X, int Y)
 
     int count = 0;
 
-    for (int i = 0; i < 100; ++i)
+    for (int i = 0; i < MAX_MIX_RESULT && count < 24; ++i)	// 24 vagas de resultado no painel
     {
         if (stResult_itemList[i].dNPCHead == Head && stResult_itemList[i].pxy.X == X && stResult_itemList[i].pxy.Y == Y)
         {
@@ -129,11 +128,12 @@ void CItemMix::ResultItemListSet(unsigned int Head, int X, int Y)
 
             pstItem->sIndex = stResult_itemList[m_dResultIndexList[i]].stItemInfor.sIndex;
 
+            // Só o par efeito/valor: o sValue do STRUCT_ITEM é o mesmo par (union), e copiá-lo por
+            // último apagava o efeito com o sValue do STRUCT_MYITEM.
             for (int j = 0; j < 3; ++j)
             {
                 pstItem->stEffect[j].cEffect = stResult_itemList[m_dResultIndexList[i]].stItemInfor.stEffect[j].cEffect;
                 pstItem->stEffect[j].cValue = stResult_itemList[m_dResultIndexList[i]].stItemInfor.stEffect[j].cValue;
-                pstItem->stEffect[j].sValue = stResult_itemList[m_dResultIndexList[i]].stItemInfor.stEffect[j].sValue;
             }
 
             m_pGridResultItem[count]->m_eGridType = TMEGRIDTYPE::GRID_ITEMMIXRESULT;
@@ -154,7 +154,7 @@ void CItemMix::Set_NeedItemList(int Index)
     if (Index < 0 || Index > 13000)
         return;
 
-    for (int i = 0; i < 100; ++i)
+    for (int i = 0; i < MAX_MIX_RESULT; ++i)
     {
         if (stResult_itemList[i].dNPCHead == m_NPCHead &&
             stResult_itemList[i].pxy.X == m_dNPCX &&
@@ -184,13 +184,13 @@ void CItemMix::Set_NeedItemList(int Index)
                             pFScene->SetVisibleMixPanel(pFScene->m_ItemMixClass.m_pMixPanel->m_bVisible == 0);
                         }
                     }
-                    else if (stNeed_itemList[index].stGridItem.sIndex > 0)
+                    else if (NeedAt(index).stGridItem.sIndex > 0)
                     {
                         m_dNeedRefer[j].bItemListrefer = 0;
 
                         auto pstItem = new STRUCT_ITEM();
 
-                        memcpy(pstItem, &stNeed_itemList[index].stGridItem, sizeof(*pstItem)); // era sizeof(pstItem): 4 de 8 bytes
+                        *pstItem = NeedAt(index).stGridItem;
 
                         m_pGridNeedItem[j]->AddItem(new SGridControlItem(0, pstItem, 0.0f, 0.0f), 0, 0);
                         m_pGridNeedItem[j]->m_eGridType = TMEGRIDTYPE::GRID_ITEMMIXNEED;
@@ -371,13 +371,13 @@ void CItemMix::CheckInv(SGridControl** GridInvList)
                                 }
                             }
                         }
-                        else if (IsSameItem(&stNeed_itemList[index].stGridItem, pItem->m_pItem, 4))
+                        else if (IsSameItem(&NeedAt(index).stGridItem, pItem->m_pItem, 4))
                         {
                             if ((pItem->m_pItem->sIndex == 413 || pItem->m_pItem->sIndex == 412)
-                                && stNeed_itemList[index].stGridItem.stEffect[0].cEffect == 61
+                                && NeedAt(index).stGridItem.stEffect[0].cEffect == 61
                                 && pItem->m_pItem->stEffect[0].cEffect == 61
-                                && stNeed_itemList[index].stGridItem.stEffect[0].cValue == pItem->m_pItem->stEffect[0].cValue
-                                && m_dNeedRefer[i].dHavevolume < stNeed_itemList[index].dVolume)
+                                && NeedAt(index).stGridItem.stEffect[0].cValue == pItem->m_pItem->stEffect[0].cValue
+                                && m_dNeedRefer[i].dHavevolume < NeedAt(index).dVolume)
                             {
                                 pItem->m_GCObj.dwColor = 0xFFFF0000;
 
@@ -393,7 +393,7 @@ void CItemMix::CheckInv(SGridControl** GridInvList)
                                     }
                                 }
                             }
-                            if (m_dNeedRefer[i].dHavevolume < stNeed_itemList[index].dVolume && (pItem->m_pItem->stEffect[0].cEffect != 61 || pItem->m_pItem->stEffect[0].cValue == 1))
+                            if (m_dNeedRefer[i].dHavevolume < NeedAt(index).dVolume && (pItem->m_pItem->stEffect[0].cEffect != 61 || pItem->m_pItem->stEffect[0].cValue == 1))
                             {
                                 pItem->m_GCObj.dwColor = 0xFFFF0000;
 
@@ -464,7 +464,7 @@ void CItemMix::SetTextList()
             if (m_dNeedRefer[i].bItemListrefer)
                 s_pName->SetText(g_pItemList[index].Name, 0);
             else
-                s_pName->SetText(g_pMessageStringTable[stNeed_itemList[index].Textnum], 0);
+                s_pName->SetText(g_pMessageStringTable[NeedAt(index).Textnum], 0);
         }
 
         char temp[64]{};
@@ -475,13 +475,13 @@ void CItemMix::SetTextList()
         _itoa(m_dNeedRefer[i].dHavevolume, temp, 10);
         strcpy(Have, temp);
 
-        if (!m_dNeedRefer[i].bItemListrefer && stNeed_itemList[index].dVolume == 1 || m_dNeedRefer[i].bItemListrefer == 1)
+        if (!m_dNeedRefer[i].bItemListrefer && NeedAt(index).dVolume == 1 || m_dNeedRefer[i].bItemListrefer == 1)
         {
             char buffer[64]{};
             char Need[64]{};
 
             if (!m_dNeedRefer[i].bItemListrefer)
-                _itoa(stNeed_itemList[index].dVolume, buffer, 10);
+                _itoa(NeedAt(index).dVolume, buffer, 10);
 
             strcpy(Need, buffer);
             strcat(result, Have);
@@ -502,8 +502,8 @@ void CItemMix::SetTextList()
             }
             else if (!m_dNeedRefer[i].bItemListrefer
                 && m_dNeedRefer[i].dHavevolume
-                && stNeed_itemList[index].dVolume
-                && m_dNeedRefer[i].dHavevolume == stNeed_itemList[index].dVolume)
+                && NeedAt(index).dVolume
+                && m_dNeedRefer[i].dHavevolume == NeedAt(index).dVolume)
             {
                 if (s_pName != nullptr)
                     s_pName->SetTextColor(0xFFFFFFFF);
@@ -516,18 +516,18 @@ void CItemMix::SetTextList()
                 s_pVolume->SetText(result, 0);
         }
 
-        if (!m_dNeedRefer[i].bItemListrefer && stNeed_itemList[index].dVolume > 1)
+        if (!m_dNeedRefer[i].bItemListrefer && NeedAt(index).dVolume > 1)
         {
             char buffer[64]{};
             char Need[64]{};
 
-            _itoa(stNeed_itemList[index].dVolume, buffer, 10);
+            _itoa(NeedAt(index).dVolume, buffer, 10);
             strcpy(Need, buffer);
             strcat(result, Have);
             strcat(result, " / ");
             strcat(result, Need);
 
-            if (m_dNeedRefer[i].dHavevolume == stNeed_itemList[index].dVolume)
+            if (m_dNeedRefer[i].dHavevolume == NeedAt(index).dVolume)
             {
                 if (s_pName != nullptr)
                     s_pName->SetTextColor(0xFFFFFFFF);
@@ -566,8 +566,8 @@ void CItemMix::ClickInvItem(SGridControlItem* pItem, SGridControl** GridInvList,
 
             if (m_dNeedRefer[i].bItemListrefer)
             {
-                if (index < 100 && stNeed_itemList[index].stGridItem.sIndex > 0 &&
-                    IsSameItem(&stNeed_itemList[index].stGridItem, pItem->m_pItem, 1) &&
+                if (NeedAt(index).stGridItem.sIndex > 0 &&
+                    IsSameItem(&NeedAt(index).stGridItem, pItem->m_pItem, 1) &&
                     !m_pGridNeedItem[i]->m_pItemList[0])
                 {
                     auto newItem = new STRUCT_ITEM(); // v52
@@ -619,11 +619,11 @@ void CItemMix::ClickInvItem(SGridControlItem* pItem, SGridControl** GridInvList,
                     }
                 }
             }
-            else if (stNeed_itemList[index].stGridItem.sIndex)
+            else if (NeedAt(index).stGridItem.sIndex)
             {
-                if (stNeed_itemList[index].stGridItem.sIndex > 0 &&
-                    stNeed_itemList[index].stGridItem.sIndex == pItem->m_pItem->sIndex &&
-                    IsSameItem(&stNeed_itemList[index].stGridItem, pItem->m_pItem, 4) &&
+                if (NeedAt(index).stGridItem.sIndex > 0 &&
+                    NeedAt(index).stGridItem.sIndex == pItem->m_pItem->sIndex &&
+                    IsSameItem(&NeedAt(index).stGridItem, pItem->m_pItem, 4) &&
                     !m_pGridNeedItem[i]->m_pItemList[0])
                 {
                     auto newItem = new STRUCT_ITEM(); // v52
@@ -675,16 +675,16 @@ void CItemMix::ClickInvItem(SGridControlItem* pItem, SGridControl** GridInvList,
                     }
                 }
             }
-            else if (stNeed_itemList[index].dListIndexArry[0])
+            else if (NeedAt(index).dListIndexArry[0])
             {
-                if ((unsigned int)pItem->m_pItem->sIndex >= stNeed_itemList[index].dListIndexArry[0]
-                    && (unsigned int)pItem->m_pItem->sIndex <= stNeed_itemList[index].dListIndexArry[1]
-                    || (unsigned int)pItem->m_pItem->sIndex >= stNeed_itemList[index].dListIndexArry[2]
-                    && (unsigned int)pItem->m_pItem->sIndex <= stNeed_itemList[index].dListIndexArry[3]
-                    || (unsigned int)pItem->m_pItem->sIndex >= stNeed_itemList[index].dListIndexArry[4]
-                    && (unsigned int)pItem->m_pItem->sIndex <= stNeed_itemList[index].dListIndexArry[5])
+                if ((unsigned int)pItem->m_pItem->sIndex >= NeedAt(index).dListIndexArry[0]
+                    && (unsigned int)pItem->m_pItem->sIndex <= NeedAt(index).dListIndexArry[1]
+                    || (unsigned int)pItem->m_pItem->sIndex >= NeedAt(index).dListIndexArry[2]
+                    && (unsigned int)pItem->m_pItem->sIndex <= NeedAt(index).dListIndexArry[3]
+                    || (unsigned int)pItem->m_pItem->sIndex >= NeedAt(index).dListIndexArry[4]
+                    && (unsigned int)pItem->m_pItem->sIndex <= NeedAt(index).dListIndexArry[5])
                 {
-                    if (IsSameItem(&stNeed_itemList[index].stGridItem, pItem->m_pItem, 1) &&
+                    if (IsSameItem(&NeedAt(index).stGridItem, pItem->m_pItem, 1) &&
                         IsItemOption_Satisfaction(index, pItem->m_pItem))
                     {
                         if (index == 27 && pItem->m_pItem->sIndex == 413 &&
@@ -747,9 +747,9 @@ void CItemMix::ClickInvItem(SGridControlItem* pItem, SGridControl** GridInvList,
                         }
                     }
                 }
-                else if (stNeed_itemList[index].dListIndexArry[0]
-                    && !stNeed_itemList[index].dListIndexArry[1]
-                    && stNeed_itemList[index].dListIndexArry[0] == pItem->m_pItem->sIndex
+                else if (NeedAt(index).dListIndexArry[0]
+                    && !NeedAt(index).dListIndexArry[1]
+                    && NeedAt(index).dListIndexArry[0] == pItem->m_pItem->sIndex
                     && !m_pGridNeedItem[i]->m_pItemList[0]
                     && IsItemOption_Satisfaction(index, pItem->m_pItem))
                 {
@@ -803,7 +803,7 @@ void CItemMix::ClickInvItem(SGridControlItem* pItem, SGridControl** GridInvList,
                 }
             }
             else if (
-                IsSameItem(&stNeed_itemList[index].stGridItem, pItem->m_pItem, 1) &&
+                IsSameItem(&NeedAt(index).stGridItem, pItem->m_pItem, 1) &&
                 IsItemOption_Satisfaction(index, pItem->m_pItem) &&
                 !m_pGridNeedItem[i]->m_pItemList[0]
             )
@@ -873,7 +873,7 @@ void CItemMix::DoCombine(SMessagePanel* MessagePanel, SGridControl** GridInvList
 
     if (count)
     {
-        if (count != 1 || m_dNeedRefer[0].dHavevolume >= stNeed_itemList[m_dNeedRefer[0].dindex].dVolume)
+        if (count != 1 || m_dNeedRefer[0].dHavevolume >= NeedAt(m_dNeedRefer[0].dindex).dVolume)
         {
             for (int i = 0; i < count; ++i)
             {
@@ -1047,10 +1047,10 @@ int CItemMix::IsItemOption_Satisfaction(int index, STRUCT_ITEM* item)
         if (!Return)
             return 0;
     }
-    if (stNeed_itemList[index].stOption.dClass[0])
+    if (NeedAt(index).stOption.dClass[0])
     {
-        if (stNeed_itemList[index].stOption.dClass[0] > (unsigned int)BASE_GetItemAbility(item, 112)
-            || stNeed_itemList[index].stOption.dClass[1] < (unsigned int)BASE_GetItemAbility(item, 112))
+        if (NeedAt(index).stOption.dClass[0] > (unsigned int)BASE_GetItemAbility(item, 112)
+            || NeedAt(index).stOption.dClass[1] < (unsigned int)BASE_GetItemAbility(item, 112))
         {
             return 0;
         }
@@ -1069,9 +1069,9 @@ int CItemMix::IsItemOption_Satisfaction(int index, STRUCT_ITEM* item)
         if (target2look != 1 && target2grade <= 5 && target2grade)
             return 0;
     }
-    if (stNeed_itemList[index].stOption.dPOS[0])
+    if (NeedAt(index).stOption.dPOS[0])
     {
-        if (stNeed_itemList[index].stOption.dPOS[0] > (unsigned int)g_pItemList[item->sIndex].nPos || stNeed_itemList[index].stOption.dPOS[1] < (unsigned int)g_pItemList[item->sIndex].nPos)
+        if (NeedAt(index).stOption.dPOS[0] > (unsigned int)g_pItemList[item->sIndex].nPos || NeedAt(index).stOption.dPOS[1] < (unsigned int)g_pItemList[item->sIndex].nPos)
             return 0;
 
         Return = 1;
@@ -1080,7 +1080,7 @@ int CItemMix::IsItemOption_Satisfaction(int index, STRUCT_ITEM* item)
     auto test = 0;
     for (int i = 0; i < 2; ++i)
     {
-        if (!stNeed_itemList[index].stOption.dPOS[i] && !stNeed_itemList[index].stOption.dClass[i])
+        if (!NeedAt(index).stOption.dPOS[i] && !NeedAt(index).stOption.dClass[i])
             ++test;
     }
 
@@ -1097,19 +1097,21 @@ void CItemMix::Read_MixListFile()
 
 void CItemMix::BASE_ReadMixList()
 {
-	FILE* fp{ nullptr };
+	if (!::BASE_ReadMixList(".\\Mixlist.bin", stResult_itemList, stNeed_itemList))
+		MessageBoxA(0, "Can't read Mixlist.bin (WYD Global format expected)", "ERROR", 0);
+}
 
-	fopen_s(&fp, ".\\Mixlist.bin", "rb");
-
-	if (fp == nullptr)
+/// @brief A grade de ingrediente `index`. O dINDEX de Access 0 é índice de item (até 13000), e
+///        vários pontos liam stNeed_itemList[dINDEX] assim mesmo: fora da tabela, uma grade vazia.
+STRUCT_NEED_ITEMLIST& CItemMix::NeedAt(int index)
+{
+	static STRUCT_NEED_ITEMLIST s_empty;
+	if (index < 0 || index >= MAX_MIX_NEED)
 	{
-		MessageBoxA(0, "Can't read Mixlist.bin", "ERROR", 0);
-		return;
+		s_empty = {};
+		return s_empty;
 	}
-
-	fread(stResult_itemList, sizeof(stResult_itemList), 1, fp);
-	fread(stNeed_itemList, sizeof(stNeed_itemList), 1, fp);
-	fclose(fp);
+	return stNeed_itemList[index];
 }
 
 void CItemMix::BASE_WriteMixItemList()

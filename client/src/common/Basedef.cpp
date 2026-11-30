@@ -91,6 +91,32 @@ void BASE_InitializeHitRate()
     g_pHitRate[0] = 512;
 }
 
+/// @brief Lê o Mixlist.bin do Global em `result` (MAX_MIX_RESULT) e `need` (MAX_MIX_NEED).
+/// @return 1; 0 se o arquivo falta ou tem outro tamanho (outro formato), com as tabelas zeradas.
+int BASE_ReadMixList(const char* path, STRUCT_RESULT_ITEMLIST* result, STRUCT_NEED_ITEMLIST* need)
+{
+    memset(result, 0, sizeof(STRUCT_RESULT_ITEMLIST) * MAX_MIX_RESULT);
+    memset(need, 0, sizeof(STRUCT_NEED_ITEMLIST) * MAX_MIX_NEED);
+
+    FILE* fp = nullptr;
+    fopen_s(&fp, path, "rb");
+    if (!fp)
+        return 0;
+
+    const size_t nResult = fread(result, sizeof(STRUCT_RESULT_ITEMLIST), MAX_MIX_RESULT, fp);
+    const size_t nNeed = fread(need, sizeof(STRUCT_NEED_ITEMLIST), MAX_MIX_NEED, fp);
+    const bool bExtra = fgetc(fp) != EOF;
+    fclose(fp);
+
+    if (nResult != MAX_MIX_RESULT || nNeed != MAX_MIX_NEED || bExtra)
+    {
+        memset(result, 0, sizeof(STRUCT_RESULT_ITEMLIST) * MAX_MIX_RESULT);
+        memset(need, 0, sizeof(STRUCT_NEED_ITEMLIST) * MAX_MIX_NEED);
+        return 0;
+    }
+    return 1;
+}
+
 int BASE_ReadItemList()
 {
     FILE* fp = nullptr;

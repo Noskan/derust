@@ -37,6 +37,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -775,6 +776,76 @@ const struct
 
 } // namespace
 
+/// @brief O BASE_ReadMixList lê o Mixlist.bin com os deslocamentos medidos no arquivo do Global (os
+///        de tests/scenario/sw_combine.cpp), receita a receita e grade a grade, e recusa um arquivo
+///        de outro tamanho (o formato de 100 receitas que a estrutura reconstruída esperava).
+int CheckMixList(const std::filesystem::path& file)
+{
+	int failures = 0;
+	auto fail = [&](const char* what, int i)
+	{
+		std::printf("FALHA mixlist: %s (registro %d)\n", what, i);
+		++failures;
+	};
+	std::ifstream in(file, std::ios::binary);
+	const std::string b((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+	auto i32 = [&](size_t o) { int32_t v; std::memcpy(&v, b.data() + o, 4); return (int)v; };
+	auto u16 = [&](size_t o) { uint16_t v; std::memcpy(&v, b.data() + o, 2); return v; };
+	static STRUCT_RESULT_ITEMLIST res[MAX_MIX_RESULT];
+	static STRUCT_NEED_ITEMLIST need[MAX_MIX_NEED];
+	if (b.size() != sizeof res + sizeof need || !BASE_ReadMixList(file.string().c_str(), res, need))
+	{
+		fail("o arquivo não tem o tamanho do formato do Global ou o BASE_ReadMixList o recusou", -1);
+		return failures;
+	}
+	int recipes = 0, grids = 0;
+	for (int i = 0; i < MAX_MIX_RESULT; ++i)
+	{
+		const size_t o = (size_t)i * 2664;
+		const STRUCT_RESULT_ITEMLIST& r = res[i];
+		recipes += r.dNPCHead != 0;
+		if (r.dIndex != i32(o) || (int)r.dNPCHead != i32(o + 4) || r.pxy.X != i32(o + 8) || r.pxy.Y != i32(o + 12))
+			fail("posição, cabeça ou coordenadas da receita", i);
+		if ((uint16_t)r.stItemInfor.sIndex != u16(o + 16))
+			fail("resultado", i);
+		if (r.sMSG != u16(o + 34))
+			fail("tipo de mensagem", i);
+		for (int k = 0; k < 8; ++k)
+			if (r.dNeedItemList[k].Access != i32(o + 36 + 8 * k) || r.dNeedItemList[k].dINDEX != i32(o + 40 + 8 * k))
+				fail("ingrediente", i);
+		if ((int)r.dCost != i32(o + 100))
+			fail("custo", i);
+	}
+	for (int i = 0; i < MAX_MIX_NEED; ++i)
+	{
+		const size_t o = sizeof res + (size_t)i * 64;
+		const STRUCT_NEED_ITEMLIST& g = need[i];
+		grids += g.stGridItem.sIndex != 0 || g.dListIndexArry[0] != 0;
+		if (g.Textnum != i32(o + 4) || (int)g.dVolume != i32(o + 8))
+			fail("texto ou quantidade da grade", i);
+		if (std::memcmp(&g.stGridItem, b.data() + o + 12, sizeof(STRUCT_ITEM)) != 0)
+			fail("item da grade", i);
+		for (int k = 0; k < 6; ++k)
+			if ((int)g.dListIndexArry[k] != i32(o + 24 + 4 * k))
+				fail("faixas de índice da grade", i);
+		if ((int)g.stOption.dClass[0] != i32(o + 48) || (int)g.stOption.dPOS[1] != i32(o + 60))
+			fail("condições da grade", i);
+	}
+	if (!recipes || !grids)
+		fail("nenhuma receita ou nenhuma grade", -1);
+
+	const std::filesystem::path shortFile = std::filesystem::temp_directory_path() / "derust_mixlist_100.bin";
+	{
+		std::ofstream out(shortFile, std::ios::binary);
+		out.write(b.data(), 100 * 2656 + 100 * 64);
+	}
+	if (BASE_ReadMixList(shortFile.string().c_str(), res, need) || res[1].dNPCHead || need[1].dVolume)
+		fail("o arquivo de 100 receitas não foi recusado com as tabelas zeradas", -1);
+	std::filesystem::remove(shortFile);
+	std::printf("mixlist: %d receitas e %d grades conferidas\n", recipes, grids);
+	return failures;
+}
+
 int main(int argc, char** argv)
 {
 	const bool print = argc > 4 && std::strcmp(argv[4], "--print") == 0;
@@ -787,7 +858,8 @@ int main(int argc, char** argv)
 		return 1;
 	std::printf("tmproject_characterization_tests: %d itens, %d mobs\n", (int)g_data.items.size(), (int)g_data.mobs.size());
 	ResetTables();
-	int failures = print ? 0 : CheckOutOfDomainInputs() + CheckUserCountPage() + CheckItemHelpAndIcon() + CheckChatWrap() + CheckQuestStackParity();
+	int failures = print ? 0 : CheckOutOfDomainInputs() + CheckUserCountPage() + CheckItemHelpAndIcon() + CheckChatWrap() + CheckQuestStackParity()
+		+ CheckMixList(std::filesystem::path(argv[2]) / "Mixlist.bin");
 	for (size_t i = 0; i < sizeof(kCases) / sizeof(kCases[0]); ++i)
 	{
 		ResetTables();

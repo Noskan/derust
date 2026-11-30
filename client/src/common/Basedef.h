@@ -84,13 +84,24 @@ struct STRUCT_NEEDITEM
 	int dINDEX;
 };
 
+/// O Mixlist.bin do WYD Global (BASE_ReadMixList): MAX_MIX_RESULT receitas de 2664 bytes e depois
+/// MAX_MIX_NEED grades de ingrediente de 64. Os deslocamentos estão nos static_assert de
+/// ProtocolLayoutCheck.cpp. A estrutura reconstruída era a de outro formato (100 receitas de 2656
+/// e grades com o item de 14 bytes) e lia o arquivo do Global deslocado.
+constexpr int MAX_MIX_RESULT = 200;
+constexpr int MAX_MIX_NEED = 200;
+
+/// Receita do painel de composição: o NPC (cabeça e posição), o resultado, o tipo de mensagem que o
+/// painel manda e até 8 ingredientes.
 struct STRUCT_RESULT_ITEMLIST
 {
+	int dIndex;							// a posição da receita no arquivo
 	unsigned int dNPCHead;
 	STRUCT_POSITION pxy;
 	STRUCT_MYITEM stItemInfor;
+	unsigned short sGlobal[2];			// só as receitas 1 e 4 do Global têm valor aqui (10 e 100); o cliente não usa
 	unsigned short sMSG;
-	STRUCT_NEEDITEM dNeedItemList[8];
+	STRUCT_NEEDITEM dNeedItemList[8];	// Access 0: dINDEX é o item; 1: a grade dINDEX; 2: as receitas da cabeça dINDEX
 	unsigned int dCost;
 	char stSameList[20][128];
 };
@@ -101,11 +112,15 @@ struct STRUCT_OPTION
 	unsigned int dPOS[2];
 };
 
+/// Grade de ingrediente: o texto, a quantidade, o item (índice e refino ou quantidade nos efeitos),
+/// as faixas de índice aceitas e as condições de classe e posição.
 struct STRUCT_NEED_ITEMLIST
 {
+	int dIndex;							// zero no Global
 	int Textnum;
 	unsigned int dVolume;
-	STRUCT_MYITEM stGridItem;
+	STRUCT_ITEM stGridItem;
+	int dReserved;
 	unsigned int dListIndexArry[6];
 	STRUCT_OPTION stOption;
 };
@@ -2590,6 +2605,7 @@ int BASE_InitializeAttribute();
 void BASE_ApplyAttribute(char* pHeight, int size);
 int BASE_ReadItemList();
 int BASE_ReadSkillBin();
+int BASE_ReadMixList(const char* path, STRUCT_RESULT_ITEMLIST* result, STRUCT_NEED_ITEMLIST* need);
 int BASE_ReadInitItem();
 void BASE_InitialItemRePrice();
 int	BASE_ReadMessageBin();

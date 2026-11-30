@@ -35,11 +35,12 @@ public:
 	void BASE_ReadMixList();
 	void BASE_WriteMixItemList();
 	int MYGetItemSanc(STRUCT_MYITEM* item);
+	STRUCT_NEED_ITEMLIST& NeedAt(int index);
 	int HardCode(SMessagePanel* MessagePanel, SGridControl** GridInvList);
 
 public:
-	STRUCT_RESULT_ITEMLIST stResult_itemList[100];
-	STRUCT_NEED_ITEMLIST stNeed_itemList[100];
+	STRUCT_RESULT_ITEMLIST stResult_itemList[MAX_MIX_RESULT];
+	STRUCT_NEED_ITEMLIST stNeed_itemList[MAX_MIX_NEED];
 	unsigned int m_NPCHead;
 	unsigned int m_dNPCX;
 	unsigned int m_dNPCY;
