@@ -308,6 +308,23 @@ Estado (2026-11-30, conferido localmente; falta o CI):
 
 ### B4 `test/load-bots`
 
-T5, antes da próxima leva de testadores.
+T5, antes da próxima leva de testadores. Decidida em 2026-11-30:
+
+| Tema | Decisão |
+|---|---|
+| Onde | A rodada longa roda na máquina de desenvolvimento, numa pasta e em portas próprias. A VPS fica de fora: as 2 vCPU de lá são dos testadores |
+| Pilha | Inteira, como na VPS: TMSrv, DBSrv, w2db e Postgres. As suspeitas de duplicação, o `item_events` e as gravações pendentes estão no w2db |
+| Bot | C++, com a cifra e as estruturas de pacote do `tests/scenario/Harness.cpp`, que usam os headers do servidor |
+| CI | Uma rodada curta (uns 30 bots por 10 minutos) no cron noturno da varredura e quando a branch mexer nos bots |
+| Ações | Andar, lutar, comprar, trocar, entrar e sair; soltar e pegar item; grupo e chat; morrer, renascer e teleporte; composição e refino |
+| Corridas | Parte dos bots força corridas: dois pegando o mesmo item, confirmar e cancelar a troca juntos, cair no meio de uma troca ou de uma compra, compor duas vezes |
+| Mundo | Contas inventadas, criadas pelo `ImportUser` com níveis variados. Cada bot caça na área do seu nível e volta à cidade para comprar e trocar |
+| Banco | Do zero a cada rodada |
+| Aprovação | 100 bots por 4 horas, com ASan e UBSan. Reprova a rodada qualquer alerta das regras da produção (`deploy/prometheus/rules/derust.yml`, num Prometheus local), erro do ASan ou do UBSan, queda, memória crescendo 5% ou mais na última hora, recusa que os bots não provocaram de propósito ou a conferência de itens |
+| Itens | No fim, o `item_events` do w2db contra os inventários e cargas gravados: cada item vivo tem origem (drop, compra, composição) e nenhum item destruído continua existindo |
+| Teto | Depois da aprovação, no build Release: bots de 100 em 100 até o tick passar de 250 ms (`TickLento`), a memória acabar ou os bots começarem a cair |
+| Bugs | Como na B3: os claros são corrigidos na branch, um commit cada, com cenário que os reproduz. O que for regra de jogo vira lista para decidir, e o resto fica nas falhas conhecidas |
+| Registro | O runner imprime o relatório. Cada rodada de aprovação entra numa tabela aqui, com data, commit, bots, duração e resultado |
+| Ordem | Antes da branch do launcher (64 bits, URL no `.exe`, escolha da pasta, downloads em paralelo, manifest com gzip e ETag) |
 
 A T6 entra junto das correções de cliente que aparecerem, em qualquer branch.
