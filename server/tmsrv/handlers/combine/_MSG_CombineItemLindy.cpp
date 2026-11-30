@@ -17,6 +17,14 @@
 */
 #include "net/ProcessClientMessage.h"
 
+/// A recusa do Lindy, como a dos outros NPCs de composição: o aviso e o _MSG_CombineComplete 0, que
+/// fecha o painel do cliente (antes as recusas eram caladas e o painel ficava esperando).
+static void RefuseLindy(int conn)
+{
+	SendClientMessage(conn, g_pMessageStringTable[_NN_Wrong_Combination]);
+	SendClientSignalParm(conn, ESCENE_FIELD, _MSG_CombineComplete, 0);
+}
+
 void Exec_MSG_CombineItemLindy(int conn, char *pMsg)
 {
 	MSG_CombineItem *m = (MSG_CombineItem*)pMsg;
@@ -43,19 +51,34 @@ void Exec_MSG_CombineItemLindy(int conn, char *pMsg)
 	}
 
 	if(pMob[conn].extra.ClassMaster != ARCH)
+	{
+		RefuseLindy(conn);
 		return;
+	}
 
 	if(pMob[conn].MOB.CurrentScore.Level != 369 && pMob[conn].MOB.CurrentScore.Level != 354)
+	{
+		RefuseLindy(conn);
 		return;
+	}
 
 	if(pMob[conn].extra.QuestInfo.Arch.Level355 == 1 && pMob[conn].MOB.CurrentScore.Level == 354)
+	{
+		RefuseLindy(conn);
 		return;
+	}
 
 	if(pMob[conn].extra.QuestInfo.Arch.Level370 == 0 && pMob[conn].MOB.CurrentScore.Level == 369 && pMob[conn].extra.Fame <= 0)
+	{
+		RefuseLindy(conn);
 		return;
+	}
 
 	if(pMob[conn].extra.QuestInfo.Arch.Level370 == 1 && pMob[conn].MOB.CurrentScore.Level == 369)
+	{
+		RefuseLindy(conn);
 		return;
+	}
 
 	ItemLog("*** Item combine lindy. ***", pUser[conn].AccountName, pUser[conn].IP);
 
@@ -123,4 +146,5 @@ void Exec_MSG_CombineItemLindy(int conn, char *pMsg)
 		SendClientMessage(conn, g_pMessageStringTable[_NN_Processing_Complete]);
 		return;
 	}
+	RefuseLindy(conn);
 }

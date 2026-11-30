@@ -188,7 +188,8 @@ SCENARIO(combine_npc_refusals)
 	m = Combine(_MSG_CombineItemLindy, lindy, Slots(7));
 	lindy.Clear();
 	lindy.Send(m);
-	CHECK_EQ(Complete(lindy), -1);	// a Lindy recusa calada
+	CHECK_EQ(Complete(lindy), 0);	// era calada: o painel do cliente ficava esperando (sw_combine.cpp)
+	CHECK(lindy.SawMessage(_NN_Wrong_Combination));
 	CHECK_EQ(lindy.MOB().Carry[0].sIndex, 413);
 }
 
