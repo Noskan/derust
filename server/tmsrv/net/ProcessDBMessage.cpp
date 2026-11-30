@@ -995,8 +995,9 @@ void ProcessDBMessage(char *Msg)
 										 SendPKInfo(conn, conn);
 										 SendGridMob(conn);
 
-										 if (pMob[n].MOB.CurrentScore.Level >= 999)
-											 pUser[n].Admin = 1;
+										 // Antes usava o n do laço das zonas de guilda acima no lugar do conn.
+										 if (pMob[conn].MOB.CurrentScore.Level >= 999)
+											 pUser[conn].Admin = 1;
 
 										 MountProcess(conn, 0);
 										 SendWarInfo(conn, g_pGuildZone[4].ChargeClan);
