@@ -51,6 +51,9 @@ jobs:
           python3 tools/global_client_data.py build data/global "$RUNNER_TEMP/client-layer" --status-url http://127.0.0.1/serv00.htm --ip 127.0.0.1
           python3 tools/data_lint.py "$RUNNER_TEMP/game-tree" --layer "$RUNNER_TEMP/client-layer"
 
+      - name: Self-test the scenario coverage map (dispatch table, DB replies, _NN_ messages)
+        run: python3 tools/coverage_map.py selftest
+
   mingw-check:
     name: MinGW i686 Cross Check (Linux + wine)
     runs-on: ubuntu-24.04
@@ -268,6 +271,46 @@ jobs:
           path: |
             ${{ runner.temp }}/fuzz-work/crash/
             ${{ runner.temp }}/fuzz-work/log/
+          if-no-files-found: ignore
+
+  # Cobertura dos cenários do TMSrv (tests/scenario, docs/TESTES.md T2): build do clang com o
+  # profile do LLVM, cada cenário grava o seu .profraw, e o tools/coverage_map.py publica no resumo
+  # do job os handlers alcançados por grupo. O --min-handlers é a catraca: nenhum handler do
+  # cliente pode voltar a ficar sem cenário.
+  scenario-coverage:
+    name: Scenario coverage of the TMSrv (clang, llvm-cov)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install the LLVM 18 tools
+        run: |
+          if ! command -v llvm-cov-18 >/dev/null || ! command -v llvm-profdata-18 >/dev/null; then
+            sudo apt-get update && sudo apt-get install -y llvm-18
+          fi
+
+      - name: Build the scenarios with coverage
+        run: |
+          cmake -S . -B "$RUNNER_TEMP/cov" -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DCMAKE_C_FLAGS="-fprofile-instr-generate -fcoverage-mapping" \
+            -DCMAKE_CXX_FLAGS="-fprofile-instr-generate -fcoverage-mapping" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fprofile-instr-generate"
+          cmake --build "$RUNNER_TEMP/cov" --parallel 4 --target scenario_tests
+
+      - name: Run the scenarios and publish the coverage map
+        run: |
+          python3 tools/coverage_map.py "$RUNNER_TEMP/cov" --llvm-version 18 --work "$RUNNER_TEMP/cov-work" \
+            --summary "$GITHUB_STEP_SUMMARY" --json "$RUNNER_TEMP/cov-work/coverage.json" --min-handlers 60
+
+      - name: Upload the coverage map
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scenario-coverage
+          path: ${{ runner.temp }}/cov-work/coverage.json
           if-no-files-found: ignore
 
   # Serviço de persistência (services/w2db, docs/W2DB.md): formato, clippy, consultas do sqlx
