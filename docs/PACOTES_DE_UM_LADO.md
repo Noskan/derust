@@ -38,9 +38,9 @@ relatório, este arquivo é escrito à mão: ao mudar um destes pacotes, atualiz
     de grupo por índice): cada um é desenho de jogo no servidor. Por decisão de 27/11/2026, ficam fora
     por ora, assim como a troca de servidor (0x52A).
   - Os 8 combinadores marcados D (Lindy, Shany, Odin, Odin2, Ehre, Alquimia, Ailyn, Agatha) recebem do
-    cliente o opcode que vem do `Mixlist.bin`, que não está no repositório. No `Mixlist.bin` do WYD
-    Global (patch 749) os 8 opcodes aparecem nas receitas, mas o registro de lá tem 2664 bytes contra
-    os 2656 do `STRUCT_RESULT_ITEMLIST` do cliente: é outra versão, e o arquivo da nossa continua faltando.
+    cliente o opcode que vem do `Mixlist.bin`. Desde 30/11/2026 o cliente lê o formato do Global
+    (registro de 2664 bytes), e a camada leva o `Mixlist.bin` com as receitas do servidor
+    (`tools/global_client_data.py`); a varredura `combine` confere cada uma contra o handler.
 
 ## Só do cliente
 

@@ -255,14 +255,14 @@ Estado (2026-11-30, conferido localmente; falta o CI):
   | Varredura | Casos | Conhecidas | O que confere |
   |---|---|---|---|
   | `shops` | 349 | 0 | cada loja lista e vende cada item com gold suficiente |
-  | `quests` | 64 | 12 | cada NPC de quest responde, e NPCs diferentes não rodam a mesma quest |
-  | `monsters` | 231 | 18 | dano, EXP e drop de cada monstro do `NPCGener`, contra a curva dos vizinhos de nível |
+  | `quests` | 64 | 10 | cada NPC de quest responde, tem quest no servidor, e NPCs diferentes não rodam a mesma quest |
+  | `monsters` | 231 | 8 | dano, EXP e drop de cada monstro do `NPCGener`, contra a curva dos vizinhos de nível |
   | `levels` | 5187 | 0 | EXP, pontos e `LevelItem` do 1 ao máximo, por classe |
   | `skills` | 179 | 0 | cada skill aprendida do mestre e usada |
-  | `items` | 4377 | 15 | cada item criado e, quando der, equipado (mortal ou arch), usado e vendido; o cliente vê a vaga certa depois do uso |
+  | `items` | 4377 | 5 | cada item criado e, quando der, equipado (mortal ou arch), usado e vendido; o cliente vê a vaga certa depois do uso |
   | `refine` | 30 | 0 | as taxas do `SancRate` (PO, PL, Âmago) em 10 mil tentativas, dentro de 4,5 desvios |
-  | `combine` | 48 | 19 | cada receita do painel do cliente (`Mixlist.bin` do Global, agora em `data/global`) contra o handler do NPC |
-  | `map` | 16889 | 8 | cada portal (origem e destino, pelo `_MSG_ReqTeleport`), ponto de gerador e ponto de cidade em casa andável |
+  | `combine` | 44 | 0 | cada receita do painel do cliente (o `Mixlist.bin` da camada, com as dos NPCs e as da skill de alquimia), montada como o painel a junta, contra o handler |
+  | `map` | 16889 | 2 | cada portal (origem e destino, pelo `_MSG_ReqTeleport`), ponto de gerador e ponto de cidade em casa andável |
 - **Recusas (T4):** `w2_tmsrv_rejects_total{handler,motivo}` (`server/tmsrv/core/Rejects.h`,
   [`OPS.md`](OPS.md)).
   - O `ProcessClientMessage` abre cada pedido com o nome do handler.
@@ -278,18 +278,33 @@ Estado (2026-11-30, conferido localmente; falta o CI):
   - o `GetEmptyMobGrid` que conferia a altura do alvo, e não a da casa candidata;
   - a leitura além do fim do `g_pBonusValue` no bônus dos drops (achada pelo UBSan na varredura de
     monstros).
-- **Falta decidir (está em `known_failures.txt`, com o motivo):**
-  - as 19 receitas do Global que o servidor 7662 não faz: 8 sem handler e as outras com a receita
-    do 7662. O desbloqueio do arch no Lindy (355 e 370) fica impossível pelo cliente;
-  - o painel de composição do cliente lê o `Mixlist.bin` com a estrutura errada
-    (`STRUCT_RESULT_ITEMLIST` de 2656 bytes × 100; o arquivo tem 200 receitas de 2664 bytes e 200
-    grades de 64). Ainda não foi corrigido;
-  - a Exp do Símio_Inf (119000, 25 vezes os outros) e os monstros da W2PP com Exp muito baixa;
-  - os NPCs do Global sem quest no 7662 (Juli, Perzen grau 10, Forseti, Sacerdote Jester, Loki e
-    Kruno) e o Sobrevivente calado sem o item 4127;
-  - os cavalos 3980 a 3989, apagados como vencidos ao equipar, e as montarias 318 e 332 com
-    `EF_CLASS 0`;
-  - os pontos de rota da W2PP em parede.
+- **Decididas em 2026-11-30** (branch `fix/sweep-decisions`; os conhecidos caíram de 72 para 25):
+  1. **Receitas:** o servidor manda e o painel segue.
+     - A camada do cliente leva o próprio `Mixlist.bin`, gerado pelo `mixlist_for_client` em
+       `tools/global_client_data.py`.
+     - Ele tira as 16 receitas que o 7662 não faz e passa a Ailyn, as duas da Lindy e a Joia da
+       Recuperação da alquimia às receitas do 7662.
+     - Leva a Capa do Odin ao painel dele e acrescenta o Pacote de Oriharucon do Ehre.
+     - As grades de 10 PL e de 10 Fragmentos de Alma viram pilhas, e toda receita ganha um ícone.
+     - O desbloqueio do arch na Lindy (355 e 370) volta a sair pelo cliente.
+     - O launcher deixa de guardar o `Mixlist.bin` do jogador.
+  2. **Painel:** o cliente lê o `Mixlist.bin` no formato do Global (200 receitas de 2664 bytes e
+     200 grades de 64, com `static_assert`) e escolhe a receita pela vaga clicada. Defeitos em
+     [`BUGS_LATENTES.md`](BUGS_LATENTES.md).
+  3. **Exp:** o Símio_Inf, os monstros da W2PP com Exp baixa e o dano do EntAmald vão para a curva
+     dos vizinhos de nível (`NPC_STATS_FIX`). Guardas, chefes, a torre do castelo e as Viragos da
+     guerra ficam como estão (os 8 conhecidos).
+  4. **NPCs de quest:**
+     - Os que o 7662 não atende (Juli, Juli_, Forseti, Sacerdote Jester, Loki e Kruno) respondem
+       `_NN_NoHave_Quest`, que a métrica de recusas conta.
+     - O Sobrevivente pede o Selo Trancado.
+     - O Perzen grau 10 troca o 4110 pelo cavalo 3989 de 30 dias.
+     - As quests do Global entram uma a uma, depois. Os 6 que não têm quest continuam conhecidos,
+       com a quest do Global no motivo quando ela existe.
+  5. **Cavalos:** a varredura de itens cria os cavalos 3980 a 3989 com a data, como a quest do
+     Perzen. As montarias 318 e 332 são modelos de monstro e ficam conhecidas.
+  6. **Rotas:** o `NPCGEN_ROUTE_FIX` do `tools/global_server_data.py` tira os 6 pontos de rota da
+     W2PP das paredes. Um deles era erro de digitação: o `DestY 378` da Caveira, no lugar de 3788.
 
 ### B4 `test/load-bots`
 

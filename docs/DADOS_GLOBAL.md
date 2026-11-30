@@ -58,6 +58,7 @@ raiz. A instalação original não é alterada; a ferramenta recusa uma saída d
 | `Env/AttributeMap.dat` | o do Global com a soma `BASE_GetSum` no fim, que o cliente confere |
 | `UI/strdef.bin` | o `Lang/PT/strdef.bin` (texto puro) com XOR 0x5A e soma. O `UI/strdef.bin` do Global é coreano |
 | `Itemname.bin`, `itemhelp.dat`, `minimap.dat` | os equivalentes de `Lang/PT/` (na raiz do Global, `Itemname.bin` e `minimap.dat` são coreanos e `itemhelp.dat` tem 4.829 linhas desalinhadas com aspas CSV) |
+| `Mixlist.bin` | o do Global com as receitas do TMSrv 7662 (`mixlist_for_client`): tira as que o servidor não faz, passa as outras à receita dele, acrescenta as que faltam e dá um ícone a cada uma (decisão de 30/11/2026, [`TESTES.md`](TESTES.md)) |
 | `UI/*.txt`, `Mixhelp.dat` | os textos de `Lang/PT/` (arquivos UTF-16, como `etc.txt`, são convertidos para CP1252; nomes fora do ASCII ficam de fora) |
 | `cdata.bin` | as somas de `TMGround::m_nCheckSum` recalculadas dos `Field*.trn` e `Field*.dat`. O `cdata.bin` do Global confere 99 dos 120 `.dat` e nenhum dos 124 `.trn` com as regras deste cliente; sem a correção o campo para com "CheckSum Error" |
 | `sn.bin`, `serverlist.bin` | um grupo com um canal no IP dado e o grupo virtual "recomendado", ambos com a URL da página de status do DBSrv |
