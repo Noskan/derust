@@ -23,6 +23,7 @@ add_executable(scenario_tests
   sw_quests.cpp
   sw_monsters.cpp
   sw_levels.cpp
+  sw_skills.cpp
 )
 target_link_libraries(scenario_tests PRIVATE tmsrv_scenario tmsrv_core)
 add_dependencies(scenario_tests game_tree)
