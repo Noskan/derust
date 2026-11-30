@@ -38,6 +38,7 @@
 #include "core/CReadFiles.h"
 
 #include "systems/CCastleZakum.h"
+#include "core/Rejects.h"
 
 STRUCT_CASTLEQUEST CastleQuest[MAX_CASTLE_QUEST];
 
@@ -374,23 +375,26 @@ void CCastleZakum::ProcessMinTimer()
 	}
 }
 
-void CCastleZakum::CheckMove(int conn, int targetx, int targety)
+BOOL CCastleZakum::InCastleRoom(int x, int y)
 {
-	int i = MAX_PARTY + 1;
-
-	for (i = 0; i < MAX_PARTY + 1; i++)
-	{
-		if (CastleQuestParty[i] == conn)
-			break;
-	}
 	for (int k = 0; k < MAX_CASTLE_POS; k++)
-	{
-		if (i == MAX_PARTY + 1 && targetx >= CastleQuestPosition[k][0] && targety >= CastleQuestPosition[k][1] && targetx <= CastleQuestPosition[k][2] && targety <= CastleQuestPosition[k][3])
-		{
-			DoTeleport(conn, pMob[conn].TargetX, pMob[conn].TargetY);
-			return;
-		}
-	}
+		if (x >= CastleQuestPosition[k][0] && y >= CastleQuestPosition[k][1] && x <= CastleQuestPosition[k][2] && y <= CastleQuestPosition[k][3])
+			return TRUE;
+	return FALSE;
+}
+
+// O original devolvia o jogador à posição atual, mas o _MSG_Action seguia e aplicava o movimento:
+// quem não era do grupo entrava na sala assim mesmo, e o cliente ficava uma casa atrás do servidor.
+BOOL CCastleZakum::CheckMove(int conn, int targetx, int targety)
+{
+	for (int i = 0; i < MAX_PARTY + 1; i++)
+		if (CastleQuestParty[i] == conn)
+			return FALSE;
+	if (!InCastleRoom(targetx, targety))
+		return FALSE;
+	TmReject("castelo_zakum");
+	DoTeleport(conn, pMob[conn].TargetX, pMob[conn].TargetY);
+	return TRUE;
 }
 
 void CCastleZakum::ReadCastleQuest()

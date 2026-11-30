@@ -35,7 +35,12 @@ public:
 	static void ProcessSecTimer();
 	static void ProcessMinTimer();
 
-	static void CheckMove(int conn, int targetx, int targety);
+	/// @brief Recusa o movimento para dentro das salas do castelo de quem não está no grupo da
+	///        quest: devolve o jogador à posição atual (DoTeleport) e TRUE. O chamador não aplica o
+	///        movimento.
+	static BOOL CheckMove(int conn, int targetx, int targety);
+	/// @brief O destino fica numa sala do castelo (CastleQuestPosition).
+	static BOOL InCastleRoom(int x, int y);
 
 	static void ReadCastleQuest();
 	static int  ParseCastleString(int Num, char *str);

@@ -235,7 +235,8 @@ void Exec_MSG_Action(int conn, char *pMsg)
 			}
 		}
 		
-		CCastleZakum::CheckMove(conn, m->TargetX, m->TargetY);
+		if (CCastleZakum::CheckMove(conn, m->TargetX, m->TargetY))
+			return;
 
 		pUser[conn].LastMove = m->Type;
 

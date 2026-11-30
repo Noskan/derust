@@ -4,6 +4,8 @@
 #include "common/ItemEffect.h"
 #include "core/Language.h"
 #include "net/GetFunc.h"
+#include "systems/CCastleZakum.h"
+#include "core/Rejects.h"
 
 using namespace sc;
 
@@ -243,6 +245,29 @@ SCENARIO(world_teleport_gates)
 	o.SendParm(_MSG_ReqTeleport, 0);
 	CHECK_EQ(o.MOB().Coin, 1000);
 	CHECK(BASE_GetVillage(o.X(), o.Y()) == 4);
+}
+
+/// As salas do castelo do Zakum só deixam entrar o grupo da quest. Quem não é do grupo volta à
+/// posição em que estava, e o movimento não vale (o original devolvia o jogador e aplicava o
+/// movimento assim mesmo: ele entrava, e o cliente ficava uma casa atrás do servidor).
+SCENARIO(world_castle_zakum_room_blocks_move)
+{
+	TmRejectsReset();
+	Player& p = Login();
+	p.Teleport(2280, 1236);	// logo abaixo da sala { 2273, 1210, 2291, 1232 }
+	const int x = p.X(), y = p.Y();
+	REQUIRE(!CCastleZakum::InCastleRoom(x, y));
+	p.Clear();
+	CHECK(!p.Walk(x, 1229));
+	CHECK_MSG(p.X() == x && p.Y() == y, "o jogador foi para %d,%d (estava em %d,%d)", p.X(), p.Y(), x, y);
+	CHECK(p.Got(_MSG_Action, [&](const Packet& a) {
+		const MSG_Action& m = a.As<MSG_Action>();
+		return m.Effect == 1 && m.TargetX == x && m.TargetY == y;
+	}));
+	CHECK_EQ(TmRejectCount("Action", "castelo_zakum"), 1.0);
+
+	// Fora das salas, o mesmo jogador anda.
+	CHECK(p.Walk(x + 4, y + 2));
 }
 
 /// A cidade do personagem (bits altos do Merchant) muda para a vila onde ele está; fora de vila,
