@@ -1,0 +1,72 @@
+name: Sweep (game data against the TMSrv)
+
+# docs/TESTES.md, T3: cada loja, quest, monstro, nível, skill, item, receita, refino e ponto do mapa
+# de data/ contra o TMSrv de verdade (tests/scenario/sw_*.cpp), com ASan/UBSan.
+#   - reprova com caso novo que falhou, com queda e com caso de tests/scenario/known_failures.txt
+#     que passou a funcionar (a lista encolhe junto com as correções);
+#   - roda inteira em cada push (são uns 3 min, então não vale escolher pelo que mudou) e todo dia:
+#     algumas regras dependem da data (itens com prazo, quests de sábado e de domingo, a noite).
+# A checagem estática dos dados (data_lint) fica no build.yml.
+on:
+  push:
+    branches:
+      - main
+      - "refactor/**"
+      - "fix/**"
+      - "test/**"
+      - "port/**"
+      - "tools/**"
+      - "feat/**"
+  pull_request:
+    branches:
+      - main
+  schedule:
+    - cron: "17 6 * * *"  # 03:17 em Brasília
+  workflow_dispatch:
+
+jobs:
+  sweep:
+    name: Game data sweep (ASan/UBSan)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build the scenario runner with ASan/UBSan
+        run: |
+          cmake -S . -B "$RUNNER_TEMP/sweep" -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+          cmake --build "$RUNNER_TEMP/sweep" --parallel 4 --target scenario_tests
+
+      - name: Sweep the game data
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: |
+          set -o pipefail
+          "$RUNNER_TEMP/sweep/tests/scenario/scenario_tests" "$RUNNER_TEMP/sweep/game-tree" --sweep -j 4 \
+            --known tests/scenario/known_failures.txt --failures "$RUNNER_TEMP/sweep-failures.txt" \
+            | tee "$RUNNER_TEMP/sweep.log"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '### Varredura dos dados'
+            echo
+            echo '```'
+            grep -E '^(ok|FALHA) |nova:|resolvida:|falhou:|varredura\(s\)' "$RUNNER_TEMP/sweep.log" || echo 'sem saída da varredura'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the sweep log and the failures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sweep
+          path: |
+            ${{ runner.temp }}/sweep.log
+            ${{ runner.temp }}/sweep-failures.txt
+          if-no-files-found: ignore
