@@ -7,6 +7,7 @@
 #include "common/Metrics.h"
 #include "common/Basedef.h"
 #include "core/Server.h"
+#include "core/Rejects.h"
 
 namespace
 {
@@ -34,6 +35,7 @@ void TmMetricAdd(int id, double n)
 
 void TmMetricsInit()
 {
+	W2MetricsSetExtra(TmRejectsRender);	// w2_tmsrv_rejects_total{handler,motivo}, depois da tabela
 	if (W2MetricsInit("w2_tmsrv", g_metrics, TM_METRIC_COUNT, 15))
 		Log("sys,metrics enabled (W2_METRICS_DIR)", "-system", 0);
 }

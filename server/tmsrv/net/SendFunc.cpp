@@ -23,11 +23,14 @@
 #include "net/GetFunc.h"
 #include "core/Server.h"
 #include "core/Language.h"
+#include "core/Rejects.h"
 
 void SendClientMessage(int conn, char *Message)
 {
 	if (conn <= 0 || conn >= MAX_USER)
 		return;
+
+	TmRejectMessage(conn, Message);
 
 	MSG_MessagePanel sm_mp;
 	memset(&sm_mp, 0, sizeof(MSG_MessagePanel));

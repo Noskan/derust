@@ -149,6 +149,9 @@ void  ProcessClientMessage(int conn, char *pMsg, BOOL isServer)
 	if (isServer == FALSE && std->ClientTick == SKIPCHECKTICK)
 		return;
 
+	// As recusas deste pedido vão para w2_tmsrv_rejects_total{handler=...} (core/Rejects.h).
+	TmRejectScope rejects(conn, std->Type, isServer == FALSE);
+
 	switch(std->Type)
 	{
 	case _MSG_AccountLogin:
@@ -201,6 +204,7 @@ void  ProcessClientMessage(int conn, char *pMsg, BOOL isServer)
 	{
 		Log("cra client send update score", pUser[conn].AccountName, pUser[conn].IP);
 		AddCrackError(conn, 2, 91);
+		TmReject("pacote_do_servidor");
 	} break;
 
 	case _MSG_NoViewMob:
@@ -402,6 +406,14 @@ void  ProcessClientMessage(int conn, char *pMsg, BOOL isServer)
 		Exec_MSG_PutoutSeal(conn, pMsg);
 		break;
 
+	default:
+	{
+		// Nenhum handler: o cliente fica esperando a resposta (os tipos só do Global, como as
+		// combinações 0x2e6, 0x2e9, 0x2ed, 0x2ef e 0x2f0).
+		char motivo[24];
+		snprintf(motivo, sizeof(motivo), "tipo_0x%x", (unsigned short)std->Type);
+		TmReject(motivo);
+	} break;
 	}
 	return;
 }

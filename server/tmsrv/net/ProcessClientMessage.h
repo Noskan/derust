@@ -30,6 +30,7 @@
 #include "common/CPSock.h"
 #include "common/ItemEffect.h"
 #include "core/Language.h"
+#include "core/Rejects.h"
 
 #include "entities/CItem.h"
 #include "core/Server.h"

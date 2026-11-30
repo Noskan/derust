@@ -160,6 +160,9 @@ def message_sites(roots=(TMSRV, ROOT / "server" / "common")):
     sites = defaultdict(list)
     for root in roots:
         for path in sorted(root.rglob("*.cpp")):
+            # core/Rejects.cpp lista as mensagens (nomes e as que não são recusa) como dado, sem usar.
+            if path.name == "Rejects.cpp":
+                continue
             text = strip_comments(path.read_text(encoding="utf-8", errors="replace"))
             for no, line in enumerate(text.splitlines(), 1):
                 for name in re.findall(r"\b(_NN_\w+)\b", line):

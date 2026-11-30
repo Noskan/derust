@@ -29,6 +29,7 @@ unsigned int g_lastWrite = 0;
 long long g_start = 0;
 char g_path[512];
 char g_tmp[600];
+int (*g_extra)(char* out, int size) = nullptr;
 
 /// Tamanho do nome sem os rótulos.
 size_t BaseLength(const char* name)
@@ -124,6 +125,14 @@ int W2MetricsRender(char* out, int size, long long now)
 		FormatValue(value, sizeof(value), m.Value);
 		o.Add("%s %s\n", m.Name, value);
 	}
+	if (g_extra != nullptr && o.ok)
+	{
+		int n = g_extra(out + o.len, size - o.len);
+		if (n < 0 || n >= size - o.len)
+			o.ok = false;
+		else
+			o.len += n;
+	}
 	o.Add("# HELP %s_start_time_seconds Início do processo (Unix).\n", g_prefix);
 	o.Add("# TYPE %s_start_time_seconds gauge\n", g_prefix);
 	o.Add("%s_start_time_seconds %lld\n", g_prefix, g_start);
@@ -133,13 +142,18 @@ int W2MetricsRender(char* out, int size, long long now)
 	return o.ok ? o.len : -1;
 }
 
+void W2MetricsSetExtra(int (*render)(char* out, int size))
+{
+	g_extra = render;
+}
+
 bool W2MetricsWrite()
 {
 	g_lastWrite = W2TickCount();
 	if (g_path[0] == 0)
 		return true;
 
-	static char text[32768];
+	static char text[262144];	// a tabela e as métricas extras (as recusas do TMSrv)
 	int len = W2MetricsRender(text, sizeof(text), (long long)time(nullptr));
 	if (len < 0)
 		return false;

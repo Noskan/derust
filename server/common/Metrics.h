@@ -27,6 +27,11 @@ struct W2Metric
 /// @return true se vai gravar.
 bool W2MetricsInit(const char* prefix, W2Metric* table, int count, int intervalSec);
 
+/// @brief Métricas que não cabem na tabela fixa (rótulos que aparecem durante a execução, como
+///        as recusas do TMSrv): o texto delas, já no formato do Prometheus, vai depois da tabela.
+///        `render` escreve em `out` e devolve o tamanho, ou -1 se não coube. nullptr desliga.
+void W2MetricsSetExtra(int (*render)(char* out, int size));
+
 /// @brief Passou o intervalo desde a última gravação: o servidor atualiza os valores do momento
 ///        (jogadores, conexões) e chama W2MetricsWrite. Chamado no timer de segundo.
 bool W2MetricsDue();

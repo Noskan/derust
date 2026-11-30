@@ -19,6 +19,7 @@ add_executable(scenario_tests
   sc_social.cpp
   sc_combine.cpp
   sc_systems.cpp
+  sc_rejects.cpp
   sw_shops.cpp
   sw_quests.cpp
   sw_monsters.cpp

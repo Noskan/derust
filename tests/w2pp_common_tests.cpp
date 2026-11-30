@@ -525,6 +525,16 @@ void TestMetrics()
 	CHECK(std::strstr(out, "\nw2_test_last_write_timestamp_seconds 1700000000\n") != nullptr);
 	CHECK(std::strstr(out, "# TYPE w2_test_start_time_seconds gauge\n") != nullptr);
 	CHECK(W2MetricsRender(out, 64, 0) == -1);	// não coube: não devolve um texto cortado
+
+	// As métricas extras (as recusas do TMSrv) vão depois da tabela, antes das do processo.
+	W2MetricsSetExtra([](char* o, int size) { return std::snprintf(o, (size_t)size, "w2_test_extra{a=\"b\"} 1\n"); });
+	n = W2MetricsRender(out, sizeof(out), 1700000000);
+	CHECK(n > 0 && std::strstr(out, "w2_test_tick_seconds 0.0125\nw2_test_extra{a=\"b\"} 1\n# HELP w2_test_start_time_seconds") != nullptr);
+	CHECK(W2MetricsRender(out, (int)std::strlen(head) + 8, 0) == -1);	// a extra não coube
+	W2MetricsSetExtra([](char*, int) { return -1; });
+	CHECK(W2MetricsRender(out, sizeof(out), 0) == -1);
+	W2MetricsSetExtra(nullptr);
+	CHECK(W2MetricsRender(out, sizeof(out), 0) > 0);
 	CHECK(!W2MetricsDue());
 
 	// Com o diretório: grava <dir>/w2_test.prom inteiro, sem deixar o temporário.

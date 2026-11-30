@@ -50,6 +50,7 @@ void Exec_MSG_DropItem(int conn, char *pMsg)
 
 	if (isDropItem == 0)
 	{
+		TmReject("drop_desligado");
 		SendClientMessage(conn, "N\xe3o \xe9 poss\xedvel dropar itens no ch\xe3o.");
 		return;
 	}
@@ -116,6 +117,7 @@ void Exec_MSG_DropItem(int conn, char *pMsg)
 
 		if (drop <= 0 || drop >= MAX_ITEM)
 		{
+			TmReject("sem_objeto_livre");
 			SendClientMessage(conn, "Can't create object(item)");
 			return;
 		}

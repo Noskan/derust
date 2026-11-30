@@ -141,6 +141,7 @@ bool UseItem_PotionsAndRefine(int conn, MSG_UseItem* m, STRUCT_ITEM* item, int V
 				if(isTime < 1000)
 				{
 					SendItem(conn, m->SourType, m->SourPos, item);
+					TmReject("espera_1s");
 					SendClientMessage(conn, "Você deve esperar 1 segundo.");
 					return;
 				}

@@ -96,5 +96,8 @@ void Exec_MSG_UseItem(int conn, char *pMsg)
 	const STRUCT_ITEM before = *item;
 	UseItem_Dispatch(conn, m, item, Vol, amount);
 	if (pUser[conn].Mode == USER_PLAY && memcmp(item, &before, sizeof(STRUCT_ITEM)) == 0)
+	{
+		TmReject("sem_efeito");	// só conta se a recusa não veio com uma mensagem da tabela
 		SendItem(conn, m->SourType, m->SourPos, item);
+	}
 }
