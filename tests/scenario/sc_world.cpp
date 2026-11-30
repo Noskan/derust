@@ -3,6 +3,7 @@
 #include "Scenario.h"
 #include "common/ItemEffect.h"
 #include "core/Language.h"
+#include "net/GetFunc.h"
 
 using namespace sc;
 
@@ -296,4 +297,43 @@ SCENARIO(world_king_mantle_sapphire)
 	CHECK_EQ(update->Size(), static_cast<int>(sizeof(MSG_STANDARDPARM)));
 	CHECK_EQ(update->As<MSG_STANDARDPARM>().Parm, clan == 7 ? 1 : 0);
 	Note("%s (reino %d) em %d,%d", pMob[king].MOB.MobName, clan, pMob[king].TargetX, pMob[king].TargetY);
+}
+
+/// O GetEmptyMobGrid confere a altura da casa candidata (achado da varredura do mapa, sw_map.cpp):
+/// alvo em parede com vizinha andável acha a vizinha, e alvo ocupado não manda para a parede.
+SCENARIO(world_empty_grid_checks_candidate)
+{
+	Player& p = Login();
+	auto walkable = [](int x, int y) { return pHeightGrid[y][x] != 127; };
+	// Uma parede com a casa de cima à esquerda (a primeira do anel) livre e andável.
+	int wx = 0, wy = 0;
+	for (int y = 2; y < MAX_GRIDY - 2 && !wx; y++)
+		for (int x = 2; x < MAX_GRIDX - 2 && !wx; x++)
+			if (!walkable(x, y) && walkable(x - 1, y - 1) && pMobGrid[y - 1][x - 1] == 0)
+			{
+				wx = x;
+				wy = y;
+			}
+	REQUIRE_MSG(wx, "nenhuma parede com vizinha andável no mapa");
+	int tx = wx, ty = wy;
+	CHECK(GetEmptyMobGrid(p.id, &tx, &ty));
+	CHECK(walkable(tx, ty));
+
+	// Uma casa andável ocupada com a primeira do anel em parede: o resultado é andável.
+	int ox = 0, oy = 0;
+	for (int y = 2; y < MAX_GRIDY - 2 && !ox; y++)
+		for (int x = 2; x < MAX_GRIDX - 2 && !ox; x++)
+			if (walkable(x, y) && pMobGrid[y][x] == 0 && !walkable(x - 1, y - 1) && pMobGrid[y - 1][x - 1] == 0)
+			{
+				ox = x;
+				oy = y;
+			}
+	REQUIRE_MSG(ox, "nenhuma casa andável com parede em cima à esquerda");
+	pMobGrid[oy][ox] = static_cast<unsigned short>(MAX_MOB - 1);
+	tx = ox;
+	ty = oy;
+	const bool found = GetEmptyMobGrid(p.id, &tx, &ty);
+	pMobGrid[oy][ox] = 0;
+	CHECK(found);
+	CHECK(walkable(tx, ty));
 }

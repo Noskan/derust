@@ -1913,6 +1913,10 @@ BOOL GetEmptyItemGrid(int *gridx, int *gridy)
 	return FALSE;
 }
 
+/// A casa livre e andável mais perto de (tx, ty), em anéis até 4 casas. Os anéis conferem a altura
+/// da casa candidata; antes conferiam a do alvo, e o resultado era o contrário: alvo em parede
+/// nunca achava a vizinha andável (o portal que leva a uma casa 127 do sorteio não teleportava) e
+/// alvo andável ocupado aceitava vizinha em parede.
 BOOL GetEmptyMobGrid(int mob, int *tx, int *ty)
 {
 	if (*tx < 0 || *ty < 0 || *tx >= MAX_GRIDX || *ty >= MAX_GRIDY)
@@ -1941,7 +1945,7 @@ BOOL GetEmptyMobGrid(int mob, int *tx, int *ty)
 			if (pMobGrid[y][x] != 0)
 				continue;
 
-			if (pHeightGrid[*ty][*tx] == 127)
+			if (pHeightGrid[y][x] == 127)
 				continue;
 
 			*ty = y;
@@ -1961,7 +1965,7 @@ BOOL GetEmptyMobGrid(int mob, int *tx, int *ty)
 			if (pMobGrid[y][x] != 0)
 				continue;
 
-			if (pHeightGrid[*ty][*tx] == 127)
+			if (pHeightGrid[y][x] == 127)
 				continue;
 
 			*ty = y;
@@ -1973,7 +1977,7 @@ BOOL GetEmptyMobGrid(int mob, int *tx, int *ty)
 
 	for (y = (*ty) - 3; y <= (*ty) + 3; y++)
 	{
-		for (int x = (*tx) - 3; x <= (*tx) + 3; x++)
+		for (x = (*tx) - 3; x <= (*tx) + 3; x++)
 		{
 			if (x < 0 || y < 0 || x >= MAX_GRIDX || y >= MAX_GRIDY)
 				continue;
@@ -1981,7 +1985,7 @@ BOOL GetEmptyMobGrid(int mob, int *tx, int *ty)
 			if (pMobGrid[y][x] != 0)
 				continue;
 
-			if (pHeightGrid[*ty][*tx] == 127)
+			if (pHeightGrid[y][x] == 127)
 				continue;
 
 			*ty = y;
@@ -1993,7 +1997,7 @@ BOOL GetEmptyMobGrid(int mob, int *tx, int *ty)
 
 	for (y = (*ty) - 4; y <= (*ty) + 4; y++)
 	{
-		for (int x = (*tx) - 4; x <= (*tx) + 4; x++)
+		for (x = (*tx) - 4; x <= (*tx) + 4; x++)
 		{
 			if (x < 0 || y < 0 || x >= MAX_GRIDX || y >= MAX_GRIDY)
 				continue;
@@ -2001,7 +2005,7 @@ BOOL GetEmptyMobGrid(int mob, int *tx, int *ty)
 			if (pMobGrid[y][x] != 0)
 				continue;
 
-			if (pHeightGrid[*ty][*tx] == 127)
+			if (pHeightGrid[y][x] == 127)
 				continue;
 
 			*ty = y;
@@ -2045,7 +2049,7 @@ BOOL GetEmptyMobGridGreat(int mob, int *tx, int *ty)
 				if (pMobGrid[y][x] != 0)
 					continue;
 
-				if (pHeightGrid[*ty][*tx] == 127)
+				if (pHeightGrid[y][x] == 127)
 					continue;
 
 				*ty = y;
