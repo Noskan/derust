@@ -1,0 +1,5 @@
+# Falhas aceitas das varreduras (scenario_tests --sweep, docs/TESTES.md T3).
+#
+# Uma por linha: `<varredura>/<caso>  motivo`. Caso novo que falha quebra o CI; caso daqui que
+# deixa de falhar também (tire a linha). A lista só cresce com decisão, e o motivo diz qual.
+# `scenario_tests <árvore> --sweep --failures ARQ` grava as falhas da rodada neste formato.

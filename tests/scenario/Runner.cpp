@@ -2,6 +2,7 @@
 /// @brief Executor dos cenários: carrega o mundo uma vez e roda cada cenário num processo filho.
 ///
 /// Uso: scenario_tests <árvore> [filtro...] [-j N] [-v] [--list] [--keep]
+///                      [--sweep [--known ARQ] [--failures ARQ]]
 ///   <árvore>   a árvore do servidor montada de data/ (tests/CMakeLists.txt, game_tree). Ela é
 ///              copiada para um diretório temporário, porque o servidor grava nela (logs e os NPCs
 ///              de imposto). O servidor muda para o diretório do próprio executável
@@ -12,6 +13,13 @@
 ///   -v         mostra a saída de todos os cenários, não só dos que falharam
 ///   --list     só lista os cenários
 ///   --keep     não apaga a cópia da árvore (o caminho sai no fim)
+///   --sweep    roda as varreduras (SWEEP) em vez dos cenários
+///   --known    as falhas conhecidas das varreduras (tests/scenario/known_failures.txt)
+///   --failures grava todas as falhas de caso desta rodada no formato do --known (para a triagem)
+///
+/// Varredura: cada caso que falha sai como `@@caso <id>\t<mensagem>` na saída do filho, e o
+/// executor compara com o --known. A varredura falha com caso novo que falhou, com caso conhecido
+/// que não falha mais (a lista tem de encolher junto) e com CHECK, REQUIRE ou queda.
 ///
 /// Cada cenário roda num fork do processo com o mundo carregado: o que um cenário muda no mundo
 /// não chega aos outros, e uma queda (ASan, UBSan, SIGSEGV) vira a falha daquele cenário.
@@ -50,6 +58,7 @@ struct Entry
 	const char* name;
 	const char* file;
 	sc::ScenarioFn fn;
+	bool sweep;
 };
 
 std::vector<Entry>& Registry()
@@ -59,7 +68,76 @@ std::vector<Entry>& Registry()
 }
 
 int g_failures = 0;
+long long g_cases = 0;
 constexpr int kTimeoutSec = 300;
+constexpr int kSweepTimeoutSec = 3600;
+
+/// As falhas conhecidas: `<varredura>/<caso>  motivo`, uma por linha (# comenta).
+bool ReadKnown(const char* path, std::map<std::string, std::string>& known)
+{
+	FILE* fp = std::fopen(path, "r");
+	if (!fp)
+	{
+		std::fprintf(stderr, "não abri %s\n", path);
+		return false;
+	}
+	char line[2048];
+	int no = 0;
+	bool ok = true;
+	while (std::fgets(line, sizeof(line), fp))
+	{
+		no++;
+		std::string l = line;
+		while (!l.empty() && (l.back() == '\n' || l.back() == '\r' || l.back() == ' ' || l.back() == '\t'))
+			l.pop_back();
+		if (l.empty() || l[0] == '#')
+			continue;
+		const size_t sp = l.find_first_of(" \t");
+		const size_t why = sp == std::string::npos ? std::string::npos : l.find_first_not_of(" \t", sp);
+		if (why == std::string::npos || l.find('/') == std::string::npos || l.find('/') > sp)
+		{
+			std::fprintf(stderr, "%s:%d: falta o motivo, ou o caso não é <varredura>/<id>: %s\n", path, no, l.c_str());
+			ok = false;
+			continue;
+		}
+		known[l.substr(0, sp)] = l.substr(why);
+	}
+	std::fclose(fp);
+	return ok;
+}
+
+/// O que a varredura relatou: as falhas por caso e quantos casos rodaram.
+struct SweepResult
+{
+	std::map<std::string, std::string> failures;
+	long long cases = 0;
+	std::string rest;	// a saída sem as linhas @@
+};
+
+SweepResult ParseSweep(const char* sweep, FILE* out)
+{
+	SweepResult r;
+	std::rewind(out);
+	char line[4096];
+	while (std::fgets(line, sizeof(line), out))
+	{
+		if (std::strncmp(line, "@@caso ", 7) == 0)
+		{
+			std::string l = line + 7;
+			while (!l.empty() && l.back() == '\n')
+				l.pop_back();
+			const size_t tab = l.find('\t');
+			const std::string id = std::string(sweep) + "/" + l.substr(0, tab);
+			if (!r.failures.count(id))
+				r.failures[id] = tab == std::string::npos ? "" : l.substr(tab + 1);
+		}
+		else if (std::strncmp(line, "@@casos ", 8) == 0)
+			r.cases = std::atoll(line + 8);
+		else
+			r.rest += line;
+	}
+	return r;
+}
 
 /// No filho, antes do cenário: o perfil passa a ser só o dele (ver o cabeçalho).
 void BeginProfile(const char* scenario)
@@ -85,9 +163,27 @@ struct Running
 namespace sc
 {
 
-Registrar::Registrar(const char* name, const char* file, ScenarioFn fn)
+Registrar::Registrar(const char* name, const char* file, ScenarioFn fn, bool sweep)
 {
-	Registry().push_back({ name, file, fn });
+	Registry().push_back({ name, file, fn, sweep });
+}
+
+void CaseFail(const std::string& id, const char* fmt, ...)
+{
+	char msg[1024];
+	va_list ap;
+	va_start(ap, fmt);
+	std::vsnprintf(msg, sizeof(msg), fmt, ap);
+	va_end(ap);
+	for (char* c = msg; *c; c++)
+		if (*c == '\n' || *c == '\t')
+			*c = ' ';
+	std::printf("@@caso %s\t%s\n", id.c_str(), msg);
+}
+
+void CaseRan()
+{
+	++g_cases;
 }
 
 void Fail(const char* file, int line, const char* fmt, ...)
@@ -131,7 +227,9 @@ int main(int argc, char** argv)
 	const char* tree = nullptr;
 	const char* inTree = nullptr;	// --in-tree <cópia>: já rodando de dentro da cópia
 	int jobs = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
-	bool verbose = false, list = false, keep = false;
+	bool verbose = false, list = false, keep = false, sweep = false;
+	const char* knownPath = nullptr;
+	const char* failuresPath = nullptr;
 	for (int i = 1; i < argc; i++)
 	{
 		const std::string a = argv[i];
@@ -143,6 +241,12 @@ int main(int argc, char** argv)
 			list = true;
 		else if (a == "--keep")
 			keep = true;
+		else if (a == "--sweep")
+			sweep = true;
+		else if (a == "--known" && i + 1 < argc)
+			knownPath = argv[++i];
+		else if (a == "--failures" && i + 1 < argc)
+			failuresPath = argv[++i];
 		else if (a == "--in-tree" && i + 1 < argc)
 			inTree = argv[++i];
 		else if (!tree)
@@ -154,6 +258,8 @@ int main(int argc, char** argv)
 	std::vector<const Entry*> selected;
 	for (const Entry& e : Registry())
 	{
+		if (e.sweep != sweep)
+			continue;
 		bool ok = filters.empty();
 		for (const std::string& f : filters)
 			ok = ok || std::string(e.name).find(f) != std::string::npos;
@@ -169,9 +275,13 @@ int main(int argc, char** argv)
 	}
 	if (!tree)
 	{
-		std::fprintf(stderr, "uso: %s <árvore> [filtro...] [-j N] [-v] [--list] [--keep]\n", argv[0]);
+		std::fprintf(stderr, "uso: %s <árvore> [filtro...] [-j N] [-v] [--list] [--keep] [--sweep [--known ARQ] [--failures ARQ]]\n",
+			argv[0]);
 		return 2;
 	}
+	std::map<std::string, std::string> known;
+	if (knownPath && !ReadKnown(knownPath, known))
+		return 2;
 	if (selected.empty())
 	{
 		std::fprintf(stderr, "nenhum cenário casa com o filtro\n");
@@ -209,7 +319,12 @@ int main(int argc, char** argv)
 		}
 		std::vector<std::string> args = { exe.string(), work.string() };
 		for (int i = 2; i < argc; i++)
+		{
 			args.push_back(argv[i]);
+			// Os caminhos dos arquivos são do diretório de onde o executor foi chamado.
+			if ((std::strcmp(argv[i], "--known") == 0 || std::strcmp(argv[i], "--failures") == 0) && i + 1 < argc)
+				args.push_back(fs::absolute(argv[++i]).string());
+		}
 		args.push_back("--in-tree");
 		args.push_back(work.string());
 		std::vector<char*> cargs;
@@ -228,12 +343,14 @@ int main(int argc, char** argv)
 	const auto t0 = std::chrono::steady_clock::now();
 	sc::InitWorld();
 	const double initSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-	std::printf("mundo carregado em %.1f s; %zu cenário(s), %d em paralelo\n", initSec, selected.size(), jobs);
+	std::printf("mundo carregado em %.1f s; %zu %s, %d em paralelo\n", initSec, selected.size(), sweep ? "varredura(s)" : "cenário(s)",
+		jobs);
 	std::fflush(stdout);
 
 	std::map<pid_t, Running> running;
 	size_t next = 0, passed = 0;
 	std::vector<std::string> failed;
+	std::map<std::string, std::string> allCaseFailures;
 	while (next < selected.size() || !running.empty())
 	{
 		while (next < selected.size() && static_cast<int>(running.size()) < jobs)
@@ -252,10 +369,12 @@ int main(int argc, char** argv)
 				dup2(fileno(out), 1);
 				dup2(fileno(out), 2);
 				setvbuf(stdout, nullptr, _IOLBF, 0);
-				alarm(kTimeoutSec);
+				alarm(e->sweep ? kSweepTimeoutSec : kTimeoutSec);
 				BeginProfile(e->name);
 				sc::BeginScenario(e->name);
 				e->fn();
+				if (e->sweep)
+					std::printf("@@casos %lld\n", g_cases);
 				std::fflush(nullptr);
 				std::exit(g_failures ? 1 : 0);
 			}
@@ -271,10 +390,44 @@ int main(int argc, char** argv)
 		const Running r = it->second;
 		running.erase(it);
 		const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - r.start).count();
-		const bool ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+		bool ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
 		std::string why;
 		if (WIFSIGNALED(status))
 			why = WTERMSIG(status) == SIGALRM ? " (tempo esgotado)" : std::string(" (sinal ") + strsignal(WTERMSIG(status)) + ")";
+		if (r.entry->sweep)
+		{
+			const SweepResult res = ParseSweep(r.entry->name, r.out);
+			const std::string prefix = std::string(r.entry->name) + "/";
+			std::vector<std::string> fresh, stale;
+			int kept = 0;
+			for (const auto& f : res.failures)
+			{
+				allCaseFailures[f.first] = f.second;
+				if (known.count(f.first))
+					kept++;
+				else
+					fresh.push_back(f.first + "  " + f.second);
+			}
+			for (const auto& k : known)
+				if (k.first.compare(0, prefix.size(), prefix) == 0 && !res.failures.count(k.first))
+					stale.push_back(k.first);
+			ok = ok && fresh.empty() && stale.empty();
+			std::printf("%s %s%s  %.2f s  (%lld casos, %zu falha(s), %d conhecida(s))\n", ok ? "ok   " : "FALHA", r.entry->name, why.c_str(),
+				sec, res.cases, res.failures.size(), kept);
+			for (const std::string& f : fresh)
+				std::printf("  nova: %s\n", f.c_str());
+			for (const std::string& f : stale)
+				std::printf("  resolvida: %s (tire do known_failures.txt)\n", f.c_str());
+			if (!ok || verbose)
+				std::fwrite(res.rest.data(), 1, res.rest.size(), stdout);
+			std::fclose(r.out);
+			std::fflush(stdout);
+			if (ok)
+				passed++;
+			else
+				failed.push_back(r.entry->name);
+			continue;
+		}
 		std::printf("%s %s%s  %.2f s\n", ok ? "ok   " : "FALHA", r.entry->name, why.c_str(), sec);
 		if (!ok || verbose)
 		{
@@ -292,8 +445,20 @@ int main(int argc, char** argv)
 			failed.push_back(r.entry->name);
 	}
 
+	if (failuresPath)
+	{
+		if (FILE* fp = std::fopen(failuresPath, "w"))
+		{
+			std::fprintf(fp, "# falhas de caso desta rodada (scenario_tests --failures)\n");
+			for (const auto& f : allCaseFailures)
+				std::fprintf(fp, "%s  %s\n", f.first.c_str(), f.second.c_str());
+			std::fclose(fp);
+		}
+		else
+			std::fprintf(stderr, "não gravei %s\n", failuresPath);
+	}
 	const double total = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-	std::printf("\n%zu de %zu cenário(s) ok em %.1f s\n", passed, selected.size(), total);
+	std::printf("\n%zu de %zu %s ok em %.1f s\n", passed, selected.size(), sweep ? "varredura(s)" : "cenário(s)", total);
 	for (const std::string& f : failed)
 		std::printf("  falhou: %s\n", f.c_str());
 	fs::current_path(fs::temp_directory_path());

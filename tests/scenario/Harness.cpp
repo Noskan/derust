@@ -665,9 +665,10 @@ bool Player::Walk(int x, int y)
 	return X() == x && Y() == y;
 }
 
-void Player::Attack(int target, int skill)
+void Player::Attack(int target, int skill, bool wait)
 {
-	Step(1050);	// o _MSG_Attack recusa ataques a menos de 800 ms um do outro
+	if (wait)
+		Step(1050);	// o _MSG_Attack recusa ataques a menos de 800 ms um do outro
 	MSG_AttackOne m{};
 	m.Type = _MSG_AttackOne;
 	m.PosX = static_cast<unsigned short>(X());
@@ -792,10 +793,10 @@ void Player::Sell(int npc, int carryPos)
 	Send(m);
 }
 
-void Player::Teleport(int x, int y)
+bool Player::TryTeleport(int x, int y)
 {
 	// O DoTeleport não faz nada quando o GetEmptyMobGrid não acha casa livre (parede, prédio):
-	// tenta as casas em volta, em anéis, e interrompe o cenário se nenhuma servir.
+	// tenta as casas em volta, em anéis.
 	for (int r = 0; r <= 8; r++)
 		for (int dy = -r; dy <= r; dy++)
 			for (int dx = -r; dx <= r; dx++)
@@ -805,9 +806,15 @@ void Player::Teleport(int x, int y)
 				DoTeleport(id, x + dx, y + dy);
 				Pump();
 				if (Distance(X(), Y(), x, y) <= r + 2)
-					return;
+					return true;
 			}
-	Abort(__FILE__, __LINE__, "%s: teleporte para %d,%d falhou (ficou em %d,%d)", account.c_str(), x, y, X(), Y());
+	return false;
+}
+
+void Player::Teleport(int x, int y)
+{
+	if (!TryTeleport(x, y))
+		Abort(__FILE__, __LINE__, "%s: teleporte para %d,%d falhou (ficou em %d,%d)", account.c_str(), x, y, X(), Y());
 }
 
 int Player::FreeCarry() const
@@ -994,6 +1001,66 @@ int FindMob(const char* name, int x, int y, int radius)
 {
 	const std::vector<int> all = FindMobs(name, x, y, radius);
 	return all.empty() ? 0 : all.front();
+}
+
+namespace
+{
+/// O tipo que o cliente vê e a cabeça (m_sHeadIndex), como o CreateMob manda.
+void VisibleNpc(int npc, int& type, int& head)
+{
+	MSG_CreateMob sm{};
+	GetCreateMob(npc, &sm);
+	type = sm.Score.Merchant & 0xF;
+	head = pMob[npc].MOB.Equip[0].sIndex;
+}
+
+}  // namespace
+
+/// O que o TMFieldScene::MouseClick_NPC faz com o NPC (a parte que depende só do NPC e da região
+/// do mapa em que ele está, que é a do jogador ao lado dele).
+Click ClientClick(int npc)
+{
+	int type = 0, head = 0;
+	VisibleNpc(npc, type, head);
+	const int rx = pMob[npc].TargetX >> 7, ry = pMob[npc].TargetY >> 7;
+	if (type == 1)
+		return Click::Shop;
+	if (type == 2 && head != 51)
+		return Click::Cargo;
+	if (type == 3)
+		return Click::SkillMaster;
+	const int tx = pMob[npc].TargetX, ty = pMob[npc].TargetY;
+	if (tx >= 2148 && tx <= 2156 && ty >= 2067 && ty <= 2076 && head == 51 && rx == 16 && ry == 16)
+		return Click::Panel;	// caixa 437, que leva a outro pacote
+	if (head == 67 && rx == 16 && ry == 16)
+		return Click::Panel;	// missões
+	// MouseClick_MixNPC: as janelas de composição.
+	if ((head == 67 && ((rx == 13 && ry == 13) || (rx == 28 && ry == 24) || (type == 8 && rx == 25 && ry == 13))) ||
+		(head == 54 && ry == 13 && (rx == 19 || rx == 25)) || head == 55 || head == 56 || (head == 66 && rx == 25 && ry == 13) || head == 68)
+		return Click::Panel;
+	if (head == 57)
+		return Click::Panel;	// premium (vazio no cliente)
+	if (head == 63 && type == 7 && rx == 16 && ry == 16)
+		return Click::Panel;	// voo
+	if (type == 4 || (type >= 8 && type <= 15))
+	{
+		// MouseClick_QuestNPC: o 9 com a cabeça 51 abre o pedido de gold (outro pacote).
+		if (type == 9 && head == 51)
+			return Click::Panel;
+		return Click::Quest;
+	}
+	if (type >= 6 && type <= 8)
+		return Click::Challenge;
+	return Click::None;
+}
+
+std::string MobKey(int mob)
+{
+	std::string key = pMob[mob].MOB.MobName;
+	for (char& c : key)
+		if (c == ' ' || c == '\t' || c == '/')
+			c = '_';
+	return key + "." + std::to_string(pMob[mob].GenerateIndex);
 }
 
 int FindNpc(const char* name)

@@ -127,8 +127,9 @@ public:
 	/// @brief Anda até (x, y) em passos de até 4 casas, cada um 1 s depois do anterior (o TMSrv
 	///        recusa movimento a menos de 900 ms). Devolve false se o servidor corrigiu a posição.
 	bool Walk(int x, int y);
-	/// @brief Um ataque corpo a corpo (0x39D) no mob `target`; o relógio anda 1050 ms antes.
-	void Attack(int target, int skill = -1);
+	/// @brief Um ataque corpo a corpo (0x39D) no mob `target`; o relógio anda 1050 ms antes (com
+	///        `wait` false, não anda: quem chama já esperou).
+	void Attack(int target, int skill = -1, bool wait = true);
 	/// @brief Ataca `target` até ele morrer (até `maxRounds` voltas), chegando perto antes.
 	///        Devolve se o _MSG_CNFMobKill do abate chegou (e o copia em `kill`).
 	bool Kill(int target, Packet* kill = nullptr, int maxRounds = 90);
@@ -151,6 +152,8 @@ public:
 	/// @brief Teleporta pelo DoTeleport do servidor (o que um portal ou /tele fazem) para (x, y) ou,
 	///        se lá não houver casa livre, para a mais perto até 8 casas; senão interrompe o cenário.
 	void Teleport(int x, int y);
+	/// @brief O mesmo, sem interromper: devolve se chegou.
+	bool TryTeleport(int x, int y);
 
 	/// @brief Primeira vaga livre do inventário (-1 se cheio), contando as bolsas.
 	int FreeCarry() const;
@@ -201,6 +204,25 @@ std::vector<int> FindMobs(const char* name, int x = 0, int y = 0, int radius = -
 int FindMob(const char* name, int x = 0, int y = 0, int radius = -1);
 /// @brief NPC (Merchant != 0) com o nome, ou 0.
 int FindNpc(const char* name);
+/// @brief O que o cliente faz ao clicar no NPC (TMFieldScene::MouseClick_NPC).
+enum class Click
+{
+	None,		// o cliente não manda nada ao servidor (ou só abre uma janela dele)
+	Shop,
+	Cargo,
+	SkillMaster,
+	Quest,
+	Challenge,
+	Panel,		// janela do próprio cliente (composição, missão, voo)
+};
+
+/// @brief O clique do cliente no NPC, pelo tipo que ele vê (`Score.Merchant & 0xF` do CreateMob), pela
+///        cabeça e pela região do mapa (a do jogador ao lado do NPC).
+Click ClientClick(int npc);
+
+/// @brief Chave estável de um mob para os casos das varreduras: o nome (espaços viram _) e o
+///        índice do gerador do NPCGener (`Hefesto.1203`). O índice do pMob muda entre rodadas.
+std::string MobKey(int mob);
 
 /// @brief Os pedidos que o TMSrv mandou ao DBSrv, na ordem.
 const std::vector<Packet>& DBRequests();
@@ -219,7 +241,7 @@ using ScenarioFn = void (*)();
 
 struct Registrar
 {
-	Registrar(const char* name, const char* file, ScenarioFn fn);
+	Registrar(const char* name, const char* file, ScenarioFn fn, bool sweep = false);
 };
 
 /// @brief Falha do cenário (continua até o fim, como o CHECK dos outros testes).
@@ -228,6 +250,13 @@ void Fail(const char* file, int line, const char* fmt, ...) W2_PRINTF_FORMAT(3, 
 [[noreturn]] void Abort(const char* file, int line, const char* fmt, ...) W2_PRINTF_FORMAT(3, 4);
 /// @brief Linha de registro do cenário (sai no relatório só se o cenário falhar, ou com -v).
 void Note(const char* fmt, ...) W2_PRINTF_FORMAT(1, 2);
+
+/// @brief Falha de um caso da varredura (SWEEP). O `id` é estável entre rodadas (o índice do item,
+///        o nome e a posição do NPC...), sem espaços: `<varredura>/<id>` é o que o
+///        tests/scenario/known_failures.txt lista. A varredura continua.
+void CaseFail(const std::string& id, const char* fmt, ...) W2_PRINTF_FORMAT(2, 3);
+/// @brief Conta um caso conferido (o relatório mostra quantos).
+void CaseRan();
 
 /// @brief Usado pelo harness (Harness.cpp): carrega o mundo uma vez, no processo do runner.
 void InitWorld();
@@ -244,6 +273,16 @@ void BeginScenario(const char* name);
 	static void SC_CAT(scenario_, name)();                                       \
 	static ::sc::Registrar SC_CAT(registrar_, name)(#name, __FILE__, &SC_CAT(scenario_, name)); \
 	static void SC_CAT(scenario_, name)()
+
+/// Uma varredura (docs/TESTES.md, T3): `SWEEP(nome) { ... }`, um caso por entrada dos dados, com
+/// CASE_CHECK. Roda só com --sweep, e as falhas dos casos são comparadas com as conhecidas.
+#define SWEEP(name)                                                            \
+	static void SC_CAT(sweep_, name)();                                          \
+	static ::sc::Registrar SC_CAT(registrar_, name)(#name, __FILE__, &SC_CAT(sweep_, name), true); \
+	static void SC_CAT(sweep_, name)()
+
+#define CASE_CHECK(id, cond, ...) \
+	do { if (!(cond)) ::sc::CaseFail(id, __VA_ARGS__); } while (0)
 
 #define CHECK(cond) \
 	do { if (!(cond)) ::sc::Fail(__FILE__, __LINE__, "%s", #cond); } while (0)
