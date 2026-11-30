@@ -164,6 +164,23 @@ NPC_STATS_FIX = {
         {"dmg": 1},
         {"dmg": 600},
     ),
+    # Fora da curva dos vizinhos de nível na varredura de monstros (tests/scenario/sw_monsters.cpp;
+    # decisão de 2026-11-30): o valor novo é a mediana dos 12 tipos de nível mais perto, sem os
+    # guardas, os chefes, a torre e as Viragos da guerra, que ficam como estão. O Simio_Inf não é de
+    # área com EXP alta de propósito (é um só, a cada 8 min, em 2250,3887, com o HP de um Símio).
+    "Simio_Inf": ({"exp": 119000}, {"exp": 4510}),
+    "Serpent_Gigante": ({"exp": 0}, {"exp": 125}),
+    "Aranha_Venenosa": ({"exp": 478}, {"exp": 3100}),
+    "NainTroll": ({"exp": 192}, {"exp": 1910}),
+    "NainTrollChief": ({"exp": 225}, {"exp": 1910}),
+    "PerBerserker": ({"exp": 393}, {"exp": 5000}),
+    "PerBerserker_": ({"exp": 393}, {"exp": 5000}),
+    "PerValkyrie": ({"exp": 393}, {"exp": 5000}),
+    "PerValkyrie_": ({"exp": 393}, {"exp": 5000}),
+    "PreKalintz_H_": ({"exp": 393}, {"exp": 5000}),
+    "PreKalintz_M": ({"exp": 393}, {"exp": 5000}),
+    "PreKalintz_W": ({"exp": 393}, {"exp": 5000}),
+    "EntAmald": ({"dmg": 200}, {"dmg": 1280}),
 }
 NPC_EXP_OFF = 32
 NPC_SCORE_OFFS = (44, 92)  # BaseScore, CurrentScore
