@@ -212,6 +212,28 @@ SCENARIO(items_delete_item)
 }
 
 /// Jogar no chão está desligado (gameconfig, isDropItem 0): o aviso, e o item fica.
+/// O uso que o servidor recusa sem mexer no item devolve a vaga ao cliente, que já tinha tirado uma
+/// unidade por conta própria (achado da varredura de itens, sw_items.cpp).
+SCENARIO(items_use_refused_resends_slot)
+{
+	const int shovel = ItemByName("Shovel");
+	REQUIRE_MSG(shovel > 0, "sem a Shovel no ItemList");
+	Char c;
+	c.emptyCarry = true;
+	c.carry.push_back({ 0, Item(shovel) });
+	Player& p = Login(c);
+	REQUIRE(p.MOB().Carry[0].sIndex == shovel);
+	p.Clear();
+	p.UseItem(0, ITEM_PLACE_CARRY, 0);
+	CHECK_EQ(p.MOB().Carry[0].sIndex, shovel);
+	const Packet* up = p.Last(_MSG_SendItem, [](const Packet& e) {
+		const MSG_SendItem s = e.As<MSG_SendItem>();
+		return s.DestType == ITEM_PLACE_CARRY && s.DestPos == 0;
+	});
+	REQUIRE_MSG(up, "o uso recusado não reenviou a vaga");
+	CHECK_EQ(up->As<MSG_SendItem>().Item.sIndex, shovel);
+}
+
 SCENARIO(items_drop_disabled)
 {
 	REQUIRE_MSG(isDropItem == 0, "o gameconfig liga o drop no chão (isDropItem %d)", isDropItem);

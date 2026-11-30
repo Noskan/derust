@@ -17,6 +17,21 @@
 */
 #include "handlers/items/UseItemInternal.h"
 
+/// Avalia sequencialmente os grupos de voláteis, na ordem histórica de prioridade, até o primeiro que
+/// trata o item.
+static void UseItem_Dispatch(int conn, MSG_UseItem *m, STRUCT_ITEM *item, int Vol, int amount)
+{
+	if (UseItem_PotionsAndRefine(conn, m, item, Vol, amount))
+		return;
+	if (UseItem_MountsAndScrolls(conn, m, item, Vol, amount))
+		return;
+	if (UseItem_QuestsAndDungeons(conn, m, item, Vol, amount))
+		return;
+	if (UseItem_GemsAndMithril(conn, m, item, Vol, amount))
+		return;
+	UseItem_ExtractionsAndSpecials(conn, m, item, Vol, amount);
+}
+
 /// @brief Processa o pacote _MSG_UseItem aplicando validações de estado/segurança
 ///        e despachando o uso do item para os sub-handlers por categoria de EF_VOLATILE.
 void Exec_MSG_UseItem(int conn, char *pMsg)
@@ -75,16 +90,11 @@ void Exec_MSG_UseItem(int conn, char *pMsg)
 	int Vol = BASE_GetItemAbility(item, EF_VOLATILE);
 	int amount = BASE_GetItemAmount(item);
 
-
-	// Avalia sequencialmente os grupos de voláteis preservando a ordem histórica de prioridade.
-	if (UseItem_PotionsAndRefine(conn, m, item, Vol, amount))
-		return;
-	if (UseItem_MountsAndScrolls(conn, m, item, Vol, amount))
-		return;
-	if (UseItem_QuestsAndDungeons(conn, m, item, Vol, amount))
-		return;
-	if (UseItem_GemsAndMithril(conn, m, item, Vol, amount))
-		return;
-	if (UseItem_ExtractionsAndSpecials(conn, m, item, Vol, amount))
-		return;
+	// O cliente gasta uma unidade sozinho quando manda o uso (TMFieldScene_Items.cpp, SGrid_Input.cpp).
+	// Quando o uso não mexe no item (recusa calada, item sem uso no servidor), a vaga volta para o
+	// cliente; senão ele deixa de mostrar um item que continua no inventário até o próximo login.
+	const STRUCT_ITEM before = *item;
+	UseItem_Dispatch(conn, m, item, Vol, amount);
+	if (pUser[conn].Mode == USER_PLAY && memcmp(item, &before, sizeof(STRUCT_ITEM)) == 0)
+		SendItem(conn, m->SourType, m->SourPos, item);
 }
