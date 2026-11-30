@@ -512,14 +512,17 @@ struct Expected
 /// Global 750), em ponto flutuante SSE2 (padrão do MSVC Win32; o mingw usa `-msse2 -mfpmath=sse`).
 /// `World` e `Strings` não leem tabela e continuam com os valores da tag `pre-modularization`;
 /// os outros foram regravados quando as entradas sintéticas deram lugar aos dados reais.
+/// `MobScores`, `CurrentScore` e `CombatFormulas` foram regravados em 2026-11-30, com a Exp e o dano
+/// dos monstros fora da curva corrigidos no NPC_STATS_FIX (tools/global_server_data.py); com a
+/// árvore de antes da correção, os valores anteriores conferem.
 const Expected kExpected[] = {
 	{ "ItemAbility", 0x7b2ad29d5b56944cull },
 	{ "ItemSancAndAmount", 0xbef6c597d5df770aull },
 	{ "VisualCodes", 0x351d11e91b684a43ull },
 	{ "CanEquipCarry", 0xc0f02aa3102dfcd2ull },
-	{ "MobScores", 0x501ca119eb6828a2ull },
-	{ "CurrentScore", 0x104795a173a1cf8dull },
-	{ "CombatFormulas", 0x4158b562f8f10171ull },
+	{ "MobScores", 0x06dbb0dda15e8607ull },
+	{ "CurrentScore", 0xd9fb1825ddd45059ull },
+	{ "CombatFormulas", 0xc3f04ebbee892ba9ull },
 	{ "World", 0x561789797a213c5eull },
 	{ "Strings", 0x3beba7e089bbf0b7ull },
 };
