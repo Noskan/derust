@@ -43,21 +43,11 @@ monsters/Virago.L302  dados da W2PP: Exp 100 no arquivo (Clan 8, guerra de reino
 monsters/EntAmald.L300  dado: Damage 200 no nível 300 (os vizinhos batem perto de 1600); só aparece quando ele ataca nas rodadas medidas
 
 # --- items: ninguém equipa ---
-items/318  Dragon_Puppy: montaria com EF_CLASS 0 nos dados; o BASE_CanEquip (regra do cliente) não deixa classe nenhuma
-items/332  Dragon: montaria com EF_CLASS 0 nos dados; o BASE_CanEquip (regra do cliente) não deixa classe nenhuma
+items/318  Dragon_Puppy: modelo de monstro (EF_CLASS 0), não é item de jogador; nada no jogo o cria
+items/332  Dragon: modelo de monstro (o Equip[0] do Dragao_Selvagem e do Dragao_de_Cobre), não é item de jogador
 items/3510  circlet de sub-deus: o servidor a põe (SetCircletSubGod); o BASE_CanEquip não a deixa equipar à mão
 items/3511  circlet de sub-deus: o servidor a põe (SetCircletSubGod); o BASE_CanEquip não a deixa equipar à mão
 items/3512  circlet de sub-deus: o servidor a põe (SetCircletSubGod); o BASE_CanEquip não a deixa equipar à mão
-items/3980  cavalo com prazo sem data no item: o _MSG_TradingItem o apaga como vencido (só a faixa 4150-4188 ganha a data de 30 dias); falta decidir
-items/3981  cavalo com prazo sem data no item: o _MSG_TradingItem o apaga como vencido (só a faixa 4150-4188 ganha a data de 30 dias); falta decidir
-items/3982  cavalo com prazo sem data no item: o _MSG_TradingItem o apaga como vencido (só a faixa 4150-4188 ganha a data de 30 dias); falta decidir
-items/3983  cavalo com prazo sem data no item: o _MSG_TradingItem o apaga como vencido (só a faixa 4150-4188 ganha a data de 30 dias); falta decidir
-items/3984  cavalo com prazo sem data no item: o _MSG_TradingItem o apaga como vencido (só a faixa 4150-4188 ganha a data de 30 dias); falta decidir
-items/3985  cavalo com prazo sem data no item: o _MSG_TradingItem o apaga como vencido (só a faixa 4150-4188 ganha a data de 30 dias); falta decidir
-items/3986  cavalo com prazo sem data no item: o _MSG_TradingItem o apaga como vencido (só a faixa 4150-4188 ganha a data de 30 dias); falta decidir
-items/3987  cavalo com prazo sem data no item: o _MSG_TradingItem o apaga como vencido (só a faixa 4150-4188 ganha a data de 30 dias); falta decidir
-items/3988  cavalo com prazo sem data no item: o _MSG_TradingItem o apaga como vencido (só a faixa 4150-4188 ganha a data de 30 dias); falta decidir
-items/3989  cavalo com prazo sem data no item: o _MSG_TradingItem o apaga como vencido (só a faixa 4150-4188 ganha a data de 30 dias); falta decidir
 
 # --- combine: receitas do painel do cliente (Mixlist.bin do Global) que o TMSrv 7662 não faz ---
 # Tipos de mensagem do Global sem handler no servidor (NPCs de cabeça 66 e 67 em 25,13): falta decidir

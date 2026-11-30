@@ -149,6 +149,10 @@ SWEEP(items)
 		ClearCarry(*p);
 		STRUCT_ITEM it{};
 		it.sIndex = static_cast<short>(item);
+		// Os cavalos com prazo saem com a data (a quest do Perzen grava 30 dias); sem ela, o
+		// _MSG_TradingItem os apaga como vencidos.
+		if (item >= 3980 && item <= 3989)
+			BASE_SetItemDate(&it, 30);
 		p->Clear();
 		PutItem(p->id, &it);
 		Pump();
