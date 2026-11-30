@@ -175,7 +175,10 @@ LABEL_S1:
 
 
 	int sVillage = BASE_GetVillage(pMob[sTargetID].TargetX, pMob[sTargetID].TargetY);
-	if (sVillage < 0 || sVillage > 5)
+	// Fora das cidades BASE_GetVillage devolve MAX_GUILDZONE: vende sem imposto, como o _MSG_Buy.
+	// O teste era `> 5` e deixava passar o 5, que lia g_pGuildZone além do fim; o lixo como imposto
+	// cancelava a venda calado (o Hefesto, ao lado do campo de treino, fica fora de Armia).
+	if (sVillage < 0 || sVillage >= MAX_GUILDZONE)
 		goto LABEL_S2;
 
 
