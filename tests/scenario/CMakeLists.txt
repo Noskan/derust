@@ -26,6 +26,7 @@ add_executable(scenario_tests
   sw_skills.cpp
   sw_items.cpp
   sw_combine.cpp
+  sw_map.cpp
 )
 target_link_libraries(scenario_tests PRIVATE tmsrv_scenario tmsrv_core)
 # data/ do repositório: as varreduras que leem dados do cliente (o Mixlist.bin) que a árvore do

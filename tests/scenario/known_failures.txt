@@ -81,3 +81,13 @@ combine/r38  Lindy (desbloqueio do arch em 370): o painel pede o Selo Trancado e
 combine/r62  Shany: pedaços de Lac brilhante não é receita da Shany 7662 (a 7662 pede 540/541 +9 e 4 PL)
 combine/r66  Tiny: +13, +15 e o Emblema da Valquíria +9 não é receita do Tiny 7662 (arma arch Ancient + doadora + equipamento +9)
 combine/r67  Tiny: +13, +15 e o Emblema da Valquíria +9 não é receita do Tiny 7662 (arma arch Ancient + doadora + equipamento +9)
+
+# --- map ---
+map/tp.188,188  a arena da guerra de guilda devolve o personagem à cidade fora da guerra; o portal de saída só serve durante ela
+map/cidade.Noatum.guerra  Noatum não tem guerra de cidade: as entradas são 4005,4005 de propósito (Basedef.cpp)
+map/Caveira_Lanc.1849.s4  dado W2PP: ponto da rota em parede (nem a área simétrica tem casa andável); o mob para antes
+map/Manticora.3320.s1  dado W2PP: ponto da rota em parede na área sorteada (ponto - alcance); o mob para antes
+map/Manticora.3320.s2  dado W2PP: ponto da rota em parede na área sorteada (ponto - alcance); o mob para antes
+map/Mulher_Kalintz.4020.s4  dado W2PP: ponto da rota em parede na área sorteada (ponto - alcance); o mob para antes
+map/Zakum_Imp.1606.s4  dado W2PP: ponto da rota em parede (alcance 0); o mob para antes
+map/Zakum_Lord.4.s4  dado W2PP: ponto da rota em parede (alcance 0); o mob para antes
