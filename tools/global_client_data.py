@@ -24,6 +24,9 @@ instalação original não é alterada.
   UI/*.txt, Mixhelp.dat        os textos de Lang/PT/, nos caminhos em que o cliente os abre
                                (arquivos UTF-16, como etc.txt, são convertidos para CP1252; os
                                QuestSubjects*.txt passam das colunas com TAB para as da 7662).
+  Mixlist.bin                  as receitas do painel de composição do Global com as do TMSrv 7662
+                               (tira as que ele não faz, passa as outras à receita dele, acrescenta
+                               as que faltam e dá um ícone a cada uma; mixlist_for_client).
   cdata.bin                    TMGround::m_nCheckSum[64][32] recalculado dos Field*.trn e Field*.dat do
                                Env (o do Global confere 99 de 120 .dat e nenhum .trn). Entradas sem
                                arquivo ficam como no cdata.bin do Global.
@@ -41,6 +44,7 @@ Uso:
   python3 tools/global_client_data.py package <instalação do Global> <camada> <TMProject.exe> <saída>
                                               --site <url do cadastro> [--folder Derust]
                                               [--launcher <Launcher.exe> --update-url <url>]
+  python3 tools/global_client_data.py mixlist <Mixlist.bin do Global> <saída>
   python3 tools/global_client_data.py selftest
 """
 
@@ -263,6 +267,190 @@ def quest_subjects_for_client(data):
     return b"\r\n".join(out) + (b"\r\n" if data.endswith((b"\n", b"\r")) else b"")
 
 
+# Mixlist.bin: o painel de composição segue o TMSrv 7662 (decisão de 2026-11-30, docs/TESTES.md).
+# O formato do Global (client/src/common/Basedef.h, BASE_ReadMixList): 200 receitas de 2664 bytes
+# (+0 posição, +4 cabeça do NPC, +8 X e +12 Y do bloco do mapa em que o NPC fica, +16 resultado,
+# +34 tipo da mensagem, +36 oito ingredientes {Access, dINDEX}, +100 custo) e 200 grades de 64 (+4
+# texto, +8 quantidade, +12 item de 8 bytes, +24 seis índices em pares de/até, +48 classe e
+# posição). Access 0: dINDEX é o item; 1: a grade; 2: as receitas da cabeça dINDEX (um submenu).
+MIX_RECIPES, MIX_RECIPE, MIX_GRIDS, MIX_GRID = 200, 2664, 200, 64
+MIX_SIZE = MIX_RECIPES * MIX_RECIPE + MIX_GRIDS * MIX_GRID
+EF_AMOUNT = 61
+MSG_ODIN, MSG_EHRE, MSG_AILYN, MSG_LINDY = 0x2D2, 0x2D3, 0x3B5, 0x2C3
+# Os tipos que o TMSrv 7662 trata (os Exec_MSG_CombineItem*).
+MIX_HANDLED = {0x3A6: "CombineItem", 0x3B5: "Ailyn", 0x3BA: "Agatha", 0x3C0: "Tiny", 0x2C3: "Lindy", 0x2C4: "Shany",
+               0x2D2: "Odin", 0x2D3: "Ehre", 0x2D4: "Extracao", 0x2E1: "Alquimia", 0x2E2: "Odin2"}
+
+# As receitas do Global que o 7662 não faz: sem handler, sem tipo, ou num NPC do 7662 sem receita
+# equivalente. Cada uma com a cabeça e o tipo esperados: as correções só valem no arquivo conhecido.
+# A cabeça 0 é o painel da skill de alquimia (TMFieldScene::MouseClick_SkillMasterNPC, skill 84).
+MIX_DROP = {
+    4: (68, 0x2D3, "Ehre: Selo Mágico + 20 PL dá o Estabilizador de Crescimento, que o Ehre 7662 não faz"),
+    13: (66, 0x2E6, "Pedra de Amunrá: tipo 0x2e6, sem handler no 7662"),
+    43: (66, 0x2E9, "Proteção Divina: tipo 0x2e9, sem handler no 7662"),
+    47: (66, 0x2E9, "pedaços de Lac brilhante: tipo 0x2e9, sem handler no 7662"),
+    48: (67, 0x2ED, "equipamento +15 de Bahamut: tipo 0x2ed, sem handler no 7662"),
+    49: (67, 0x2EF, "equipamento com a Alma do Dragão: tipo 0x2ef, sem handler no 7662"),
+    50: (67, 0x2F0, "equipamento +15 de Bahamut: tipo 0x2f0, sem handler no 7662"),
+    54: (68, 0x2D3, "Ehre: 2 Estabilizadores + Refinação Abençoada, que o Ehre 7662 não faz"),
+    59: (68, 0x2D3, "Ehre: 100 Essências + 100 Estabilizadores, que o Ehre 7662 não faz"),
+    62: (67, 0x2C4, "Shany: pedaços de Lac brilhante, que a Shany 7662 não faz"),
+    63: (67, 0x000, "sem tipo de mensagem: o painel mandaria o tipo 0"),
+    66: (68, 0x3C0, "Tiny: +13, +15 e o Emblema da Valquíria, que o Tiny 7662 não faz"),
+    67: (68, 0x3C0, "Tiny: +13, +15 e o Emblema da Valquíria, que o Tiny 7662 não faz"),
+    70: (0, 0x3FB, "receita da skill de alquimia com o tipo 0x3fb, sem handler no 7662 (e o resultado 10008, fora do ItemList)"),
+    71: (67, 0x2F0, "equipamento +15 de Bahamut: tipo 0x2f0, sem handler no 7662"),
+    72: (67, 0x2EF, "armadura de Bahamut: tipo 0x2ef, sem handler no 7662"),
+}
+
+# As receitas do Global num NPC do 7662 com os ingredientes de outra receita: passam aos do handler
+# do 7662, na ordem das vagas que ele confere. (cabeça, tipo, ingredientes do Global, os do 7662,
+# custo novo ou None, motivo).
+MIX_REWRITE = {
+    17: (0, 0x2E1, ((1, 19), (0, 413)), ((1, 19), (0, 697)), None,
+         "Alquimia (Joia da Recuperação): 2 Selos Trancados e uma Safira, não PL (GetMatchCombineAlquimia, receita 3)"),
+    11: (55, MSG_AILYN, ((1, 2), (1, 2), (1, 79), (1, 74)), ((1, 2), (1, 2), (0, 1774), (1, 74)), 50000000,
+         "Ailyn: dois itens iguais, o 1774 e as 4 joias da classe (GetMatchCombineAilyn), por 50 milhões"),
+    37: (67, MSG_LINDY, ((1, 38),), ((1, 4), (1, 4), (0, 4127), (1, 14)), None,
+         "Lindy (arch 355): 2 pilhas de 10 PL, o Selo Trancado e 4 PL (Exec_MSG_CombineItemLindy)"),
+    38: (67, MSG_LINDY, ((0, 4127), (1, 37)), ((1, 4), (1, 4), (0, 4127), (1, 14)), None,
+         "Lindy (arch 370): 2 pilhas de 10 PL, o Selo Trancado e 4 PL (Exec_MSG_CombineItemLindy)"),
+}
+
+# Receitas do 7662 num bloco que o cliente não abre (TMFieldScene::MouseClick_MixNPC): vão para o
+# painel do NPC que as faz. (cabeça, tipo, bloco do Global, bloco novo, motivo).
+MIX_MOVE = {
+    26: (67, MSG_ODIN, (2, 2), (25, 13), "a Capa do Odin (receita 11 do GetMatchCombineOdin) ficava no bloco 2,2"),
+}
+
+# Receitas do 7662 que o painel do Global não tem, em posições vazias. (cabeça, bloco, tipo,
+# resultado, ingredientes, custo, motivo).
+MIX_ADD = {
+    44: (68, (19, 15), MSG_EHRE, 412, ((1, 1), (1, 23)), 0,
+         "Ehre: o Pacote de Oriharucon (2 Safiras e um equipamento +9, receita 1 do GetMatchCombineEhre)"),
+}
+
+
+def _mix_grid_bytes(text, volume, item, effects=()):
+    g = bytearray(MIX_GRID)
+    struct.pack_into("<iIh", g, 4, text, volume, item)
+    for k, (e, v) in enumerate(effects):
+        g[14 + 2 * k], g[15 + 2 * k] = e, v
+    return bytes(g)
+
+
+# Grades do Global que o painel do cliente lê de outro jeito: (grade antes, grade depois, motivo).
+MIX_GRID_FIX = {
+    4: (_mix_grid_bytes(456, 10, 413), _mix_grid_bytes(456, 1, 413, ((EF_AMOUNT, 10),)),
+        "10 PL numa pilha (Ehre, Odin e Lindy conferem a quantidade de uma pilha): o painel só aceita a "
+        "pilha com EF_AMOUNT na grade; com a quantidade 10 pede 10 PL soltas, que não cabem nas 8 vagas"),
+    80: (_mix_grid_bytes(0, 10, 5902), _mix_grid_bytes(0, 1, 5902, ((EF_AMOUNT, 10),)),
+         "10 Fragmentos de Alma numa pilha (a receita do Odin com o Emblema da Valquíria): soltos, com os 4 "
+         "outros itens, seriam 16 itens para 8 vagas"),
+}
+
+
+def _mix_head(data, i):
+    return struct.unpack_from("<I", data, i * MIX_RECIPE + 4)[0]
+
+
+def _mix_msg(data, i):
+    return struct.unpack_from("<H", data, i * MIX_RECIPE + 34)[0]
+
+
+def _mix_used(data, i):
+    """Registro com receita: o +0 (a posição) vem preenchido também nos vazios."""
+    return any(data[i * MIX_RECIPE + 4:(i + 1) * MIX_RECIPE])
+
+
+def _mix_needs(data, i):
+    return tuple(struct.unpack_from("<ii", data, i * MIX_RECIPE + 36 + 8 * k) for k in range(8))
+
+
+def _mix_set_needs(data, i, needs):
+    for k in range(8):
+        a, d = needs[k] if k < len(needs) else (0, 0)
+        struct.pack_into("<ii", data, i * MIX_RECIPE + 36 + 8 * k, a, d)
+
+
+def _mix_icon(data, i, depth=0):
+    """O ícone da receita sem resultado: o primeiro item concreto dos ingredientes (o item, o item
+    da grade ou o começo da primeira faixa dela); num submenu, o da primeira receita dele."""
+    for a, d in _mix_needs(data, i):
+        if a == 0 and d > 0:
+            return d
+        if a == 1 and 0 < d < MIX_GRIDS:
+            o = MIX_RECIPES * MIX_RECIPE + d * MIX_GRID
+            item = struct.unpack_from("<h", data, o + 12)[0]
+            low = struct.unpack_from("<I", data, o + 24)[0]
+            if item > 0 or low > 0:
+                return item if item > 0 else low
+        if a == 2 and depth == 0:
+            for j in range(MIX_RECIPES):
+                if _mix_head(data, j) == d and struct.unpack_from("<ii", data, j * MIX_RECIPE + 8) == (0, 0):
+                    icon = _mix_icon(data, j, 1)
+                    if icon:
+                        return icon
+    return 0
+
+
+def mixlist_for_client(data):
+    """O Mixlist.bin do Global com as receitas do TMSrv 7662: tira as que o servidor não faz, passa
+    as que ele faz de outro jeito à receita dele, leva ao painel do NPC as que ficavam num bloco
+    que o cliente não abre e acrescenta as que faltam. Toda receita ganha um resultado: o painel
+    mostra o ícone dele e não abre a receita com o resultado 0. Devolve (bytes, quantas de cada)."""
+    if len(data) != MIX_SIZE:
+        raise ValueError(f"Mixlist.bin com {len(data)} bytes, esperava {MIX_SIZE} (o formato do Global)")
+    out = bytearray(data)
+    R = MIX_RECIPE
+
+    def expect(i, head, msg):
+        h, m = _mix_head(out, i), _mix_msg(out, i)
+        if (h, m) != (head, msg):
+            raise ValueError(f"Mixlist.bin: a receita {i} tem a cabeça {h} e o tipo 0x{m:x}, esperava {head} e 0x{msg:x}")
+
+    for g, (old, new, _why) in MIX_GRID_FIX.items():
+        o = MIX_RECIPES * R + g * MIX_GRID
+        if bytes(out[o:o + MIX_GRID]) != old:
+            raise ValueError(f"Mixlist.bin: a grade {g} não é a do Global")
+        out[o:o + MIX_GRID] = new
+    for i, (head, msg, _why) in MIX_DROP.items():
+        expect(i, head, msg)
+        out[i * R + 4:(i + 1) * R] = bytes(R - 4)
+    for i, (head, msg, old, new, cost, _why) in MIX_REWRITE.items():
+        expect(i, head, msg)
+        if _mix_needs(out, i) != tuple(old) + ((0, 0),) * (8 - len(old)):
+            raise ValueError(f"Mixlist.bin: a receita {i} não tem os ingredientes do Global")
+        _mix_set_needs(out, i, new)
+        if cost is not None:
+            struct.pack_into("<I", out, i * R + 100, cost)
+    for i, (head, msg, old, new, _why) in MIX_MOVE.items():
+        expect(i, head, msg)
+        if struct.unpack_from("<ii", out, i * R + 8) != old:
+            raise ValueError(f"Mixlist.bin: a receita {i} não fica no bloco {old}")
+        struct.pack_into("<ii", out, i * R + 8, *new)
+    for i, (head, xy, msg, result, needs, cost, _why) in MIX_ADD.items():
+        if _mix_used(out, i):
+            raise ValueError(f"Mixlist.bin: a receita {i} não está vazia")
+        struct.pack_into("<iIiih", out, i * R, i, head, xy[0], xy[1], result)
+        struct.pack_into("<H", out, i * R + 34, msg)
+        _mix_set_needs(out, i, needs)
+        struct.pack_into("<I", out, i * R + 100, cost)
+    icons = 0
+    for i in range(1, MIX_RECIPES):
+        if _mix_used(out, i) and struct.unpack_from("<h", out, i * R + 16)[0] == 0:
+            icon = _mix_icon(out, i)
+            if not icon:
+                raise ValueError(f"Mixlist.bin: a receita {i} não tem ingrediente para o ícone")
+            struct.pack_into("<h", out, i * R + 16, icon)
+            icons += 1
+    for i in range(1, MIX_RECIPES):
+        if _mix_used(out, i) and _mix_msg(out, i) not in MIX_HANDLED:
+            raise ValueError(f"Mixlist.bin: a receita {i} manda o tipo 0x{_mix_msg(out, i):x}, que o TMSrv não trata")
+    return bytes(out), {"tiradas": len(MIX_DROP), "reescritas": len(MIX_REWRITE), "movidas": len(MIX_MOVE),
+                        "acrescentadas": len(MIX_ADD), "ícones": icons}
+
+
 def convert_tables(src, dst):
     items, trailer = W.read_table(src / "ItemList.bin", W.G_ITEM_FMT, W.G_MAX_ITEMLIST, "ItemList.bin")
     extra = find_ci(src, "extraitem.bin")
@@ -331,6 +519,12 @@ def build(src, dst, status_url, ip, name, recommended):
     mixhelp = find_ci(pt, "Mixhelp.dat")
     if mixhelp:
         shutil.copyfile(mixhelp, dst / "Mixhelp.dat")
+    mixlist = find_ci(src, "Mixlist.bin")
+    if mixlist is None:
+        raise ValueError(f"{src}: Mixlist.bin não encontrado")
+    mix, counts = mixlist_for_client(mixlist.read_bytes())
+    (dst / "Mixlist.bin").write_bytes(mix)
+    print("Mixlist.bin: receitas do TMSrv 7662 (" + ", ".join(f"{n} {k}" for k, n in counts.items()) + ")")
     print(f"UI/strdef.bin, Itemname.bin, itemhelp.dat{', minimap.dat' if minimap else ''} e {len(texts)} textos de Lang/PT")
 
     base = find_ci(src, "cdata.bin")
@@ -605,6 +799,32 @@ def selftest():
         except ValueError:
             pass
 
+    # Mixlist.bin: as receitas do TMSrv 7662 no arquivo real do Global.
+    mix_src = (glob / "Mixlist.bin").read_bytes()
+    mix, counts = mixlist_for_client(mix_src)
+    R, base = MIX_RECIPE, MIX_RECIPES * MIX_RECIPE
+    check(len(mix) == MIX_SIZE, "mixlist tamanho")
+    check(all(not _mix_used(mix, i) for i in MIX_DROP), "mixlist receitas tiradas vazias")
+    check(_mix_needs(mix, 37)[:4] == ((1, 4), (1, 4), (0, 4127), (1, 14)), "mixlist Lindy com a receita do 7662")
+    check(struct.unpack_from("<I", mix, 11 * R + 100)[0] == 50000000, "mixlist Ailyn por 50 milhões")
+    check(_mix_needs(mix, 17)[:2] == ((1, 19), (0, 697)), "mixlist Joia da Recuperação com a Safira")
+    check(struct.unpack_from("<ii", mix, 26 * R + 8) == (25, 13), "mixlist Capa do Odin no bloco do Odin")
+    check(struct.unpack_from("<iIiih", mix, 44 * R) == (44, 68, 19, 15, 412) and _mix_msg(mix, 44) == MSG_EHRE,
+          "mixlist Pacote de Oriharucon no Ehre")
+    check(mix[base + 4 * MIX_GRID:base + 5 * MIX_GRID] == MIX_GRID_FIX[4][1], "mixlist grade das 10 PL em pilha")
+    heads = [i for i in range(1, MIX_RECIPES) if _mix_used(mix, i)]
+    check(len(heads) == 59 - len(MIX_DROP) + len(MIX_ADD), f"mixlist {len(heads)} receitas")
+    check(_mix_msg(mix, 14) == 0x2E1 and _mix_head(mix, 14) == 0, "mixlist receitas da skill de alquimia ficam")
+    check(all(struct.unpack_from("<h", mix, i * R + 16)[0] > 0 for i in heads), "mixlist toda receita com resultado")
+    check(all(_mix_msg(mix, i) in MIX_HANDLED for i in heads), "mixlist só tipos com handler")
+    check(struct.unpack_from("<h", mix, 8 * R + 16)[0] == 2441, "mixlist ícone do submenu das almas")
+    for bad in (mix_src[:-1], mix):
+        try:
+            mixlist_for_client(bad)
+            check(False, "mixlist aceitou um arquivo que não é o do Global")
+        except ValueError:
+            pass
+
     for f in failures:
         print(f"FALHA {f}")
     if failures:
@@ -632,11 +852,20 @@ def main():
     k.add_argument("--folder", default="Derust", help="nome da pasta do jogo (e do .zip)")
     k.add_argument("--launcher", help="o Launcher.exe (services/launcher), com --update-url")
     k.add_argument("--update-url", help="URL da pasta do manifest, gravada no launcher.cfg")
+    m = sub.add_parser("mixlist", help="grava só o Mixlist.bin com as receitas do TMSrv (a varredura de composição)")
+    m.add_argument("src", help="o Mixlist.bin do Global")
+    m.add_argument("dst", help="o arquivo de saída")
     sub.add_parser("selftest", help="confere as conversões com os dados de data/global")
     args = ap.parse_args()
     try:
         if args.cmd == "selftest":
             return selftest()
+        if args.cmd == "mixlist":
+            out, counts = mixlist_for_client(Path(args.src).read_bytes())
+            Path(args.dst).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.dst).write_bytes(out)
+            print(f"{args.dst}: " + ", ".join(f"{n} {k}" for k, n in counts.items()))
+            return 0
         if args.cmd == "package":
             return package(args.src, args.layer, args.exe, args.dst, args.site, args.folder,
                            args.launcher, args.update_url)

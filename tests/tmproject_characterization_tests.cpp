@@ -776,9 +776,10 @@ const struct
 
 } // namespace
 
-/// @brief O BASE_ReadMixList lê o Mixlist.bin com os deslocamentos medidos no arquivo do Global (os
-///        de tests/scenario/sw_combine.cpp), receita a receita e grade a grade, e recusa um arquivo
-///        de outro tamanho (o formato de 100 receitas que a estrutura reconstruída esperava).
+/// @brief O BASE_ReadMixList lê o Mixlist.bin da camada (o do Global com as receitas do TMSrv) com
+///        os deslocamentos medidos no arquivo do Global (os de tests/scenario/sw_combine.cpp),
+///        receita a receita e grade a grade, e recusa um arquivo de outro tamanho (o formato de 100
+///        receitas que a estrutura reconstruída esperava).
 int CheckMixList(const std::filesystem::path& file)
 {
 	int failures = 0;
@@ -803,7 +804,7 @@ int CheckMixList(const std::filesystem::path& file)
 	{
 		const size_t o = (size_t)i * 2664;
 		const STRUCT_RESULT_ITEMLIST& r = res[i];
-		recipes += r.dNPCHead != 0;
+		recipes += r.sMSG != 0;
 		if (r.dIndex != i32(o) || (int)r.dNPCHead != i32(o + 4) || r.pxy.X != i32(o + 8) || r.pxy.Y != i32(o + 12))
 			fail("posição, cabeça ou coordenadas da receita", i);
 		if ((uint16_t)r.stItemInfor.sIndex != u16(o + 16))
@@ -859,7 +860,7 @@ int main(int argc, char** argv)
 	std::printf("tmproject_characterization_tests: %d itens, %d mobs\n", (int)g_data.items.size(), (int)g_data.mobs.size());
 	ResetTables();
 	int failures = print ? 0 : CheckOutOfDomainInputs() + CheckUserCountPage() + CheckItemHelpAndIcon() + CheckChatWrap() + CheckQuestStackParity()
-		+ CheckMixList(std::filesystem::path(argv[2]) / "Mixlist.bin");
+		+ CheckMixList(std::filesystem::path(argv[1]) / "Mixlist.bin");
 	for (size_t i = 0; i < sizeof(kCases) / sizeof(kCases[0]); ++i)
 	{
 		ResetTables();

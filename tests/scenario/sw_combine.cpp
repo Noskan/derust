@@ -7,13 +7,18 @@
 ///   (`% 101` no Âmago), então a chance é a da tabela mais um ponto, como no original. A taxa que a
 ///   tabela não lista é a do Basedef.cpp (kDefault). Uma taxa 0 pede que a pedra não seja gasta.
 ///
-/// combine: cada receita que o painel de composição do cliente oferece (o Mixlist.bin do Global, em
-///   data/global) sai no servidor: o _MSG_CombineComplete vem com 1 (saiu) ou 2 (falhou no sorteio),
-///   não com 0 (recusa) nem em silêncio. Caso `r<receita>`. Os itens são os do painel: o item da
-///   lista de cada vaga, ou cada uma das alternativas, com a refinação que a receita pede; a quantidade
-///   vai num item só (pilha) ou em itens separados (as duas formas são tentadas). A vaga "qualquer
+/// combine: cada receita que o painel de composição do cliente oferece (o Mixlist.bin que o
+///   tools/global_client_data.py grava na camada do cliente, das receitas do Global com as do TMSrv)
+///   sai no servidor: o _MSG_CombineComplete vem com 1 (saiu) ou 2 (falhou no sorteio), não com 0
+///   (recusa) nem em silêncio. Caso `r<receita>`, com as dos NPCs e as da skill de alquimia (cabeça
+///   0). Os itens são os que o painel junta (CItemMix::CheckInv): o item da lista de cada vaga, ou
+///   cada uma das alternativas, com a refinação que a receita pede; a grade com EF_AMOUNT pede a pilha
+///   e a quantidade sem ele pede itens soltos, cada um na vaga seguinte. A vaga "qualquer
 ///   equipamento" tenta um representante de cada tipo do ItemList, todos na mesma posição quando a
-///   receita tem mais de uma. Tenta com mortal, arch, celestial e sub, no nível máximo, com gold e EXP.
+///   receita tem mais de uma. Tenta com mortal, arch, celestial e sub no nível máximo e com o arch
+///   nos níveis da Lindy, com gold e EXP. A receita precisa de resultado (o painel mostra o ícone dele
+///   e escolhe a receita pela vaga) e de caber nas 8 vagas; o submenu (Access 2) precisa das receitas
+///   da cabeça que ele abre.
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -182,6 +187,7 @@ void RefineAmago(Player& p)
 
 // O arquivo: 200 receitas de 2664 bytes e 200 vagas de 64, os deslocamentos medidos (a struct do
 // cliente, STRUCT_RESULT_ITEMLIST, é do cliente Win32; os static_assert dela conferem os mesmos).
+// O +0 de cada receita é a posição dela, também nas vazias.
 constexpr int kRecipes = 200, kRecipeSize = 2664, kGrids = 200, kGridSize = 64;
 
 struct Need
@@ -219,7 +225,7 @@ template <class T> T At(const std::string& b, size_t off)
 
 bool ReadMixlist(std::string& why)
 {
-	const std::string path = std::string(DERUST_DATA_DIR) + "/global/Mixlist.bin";
+	const std::string path = DERUST_CLIENT_MIXLIST;
 	std::ifstream in(path, std::ios::binary);
 	const std::string b((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 	if (b.size() != static_cast<size_t>(kRecipes * kRecipeSize + kGrids * kGridSize))
@@ -244,8 +250,8 @@ bool ReadMixlist(std::string& why)
 		Recipe r;
 		r.idx = At<int>(b, o);
 		r.head = At<unsigned>(b, o + 4);
-		if (!r.head)
-			continue;
+		if (b.find_first_not_of('\0', o + 4) >= o + kRecipeSize)
+			continue;	// vazia
 		r.x = At<int>(b, o + 8);
 		r.y = At<int>(b, o + 12);
 		r.result = At<short>(b, o + 16);
@@ -290,15 +296,25 @@ struct Slot
 	int dim = 0;			// a vaga da receita: as cópias de uma quantidade separada levam o mesmo item
 };
 
-/// As vagas da receita na forma pilha (`split` falso: a quantidade num item) ou separada.
-std::vector<Slot> Shape(const Recipe& r, bool split, std::string& desc)
+/// O submenu da receita (Access 2: a cabeça das receitas que ele abre), ou 0.
+unsigned Submenu(const Recipe& r)
+{
+	for (const Need& n : r.needs)
+		if (n.access == 2)
+			return static_cast<unsigned>(n.index);
+	return 0;
+}
+
+/// As vagas da receita como o painel as junta: a quantidade de uma grade sem EF_AMOUNT em itens
+/// soltos, um por vaga; a grade com EF_AMOUNT pede a pilha (o item dela já traz a quantidade).
+std::vector<Slot> Shape(const Recipe& r, std::string& desc)
 {
 	std::vector<Slot> slots;
 	for (int k = 0; k < 8; k++)
 	{
 		const Need& n = r.needs[k];
-		if (!n.access && !n.index)
-			continue;
+		if ((!n.access && !n.index) || n.access == 2)
+			continue;	// vazia, ou o submenu (Submenu)
 		Slot s;
 		s.dim = k;
 		int volume = 1;
@@ -335,16 +351,8 @@ std::vector<Slot> Shape(const Recipe& r, bool split, std::string& desc)
 				s.generic = g.item;
 			}
 		}
-		if (volume > 1 && split)
-			for (int v = 0; v < volume; v++)
-				slots.push_back(s);
-		else
-		{
-			if (volume > 1)
-				for (STRUCT_ITEM& it : s.options)
-					BASE_SetItemAmount(&it, volume);
+		for (int v = 0; v < volume; v++)
 			slots.push_back(s);
-		}
 	}
 	return slots;
 }
@@ -372,8 +380,13 @@ struct Profile
 {
 	const char* name;
 	int classMaster;
+	int level;	// o mostrado no jogo; 0 é o máximo
+	int cls;	// a classe (0 TK ... 3 HT)
 };
-const Profile kProfiles[] = { { "celestial", CELESTIAL }, { "mortal", MORTAL }, { "arch", ARCH }, { "sub", SCELESTIAL } };
+// O arch em 355 e 370: o desbloqueio da Lindy só sai no nível 354 ou 369 do servidor. A caçadora:
+// a alquimia (a skill do painel de cabeça 0) só sai com a classe 3.
+const Profile kProfiles[] = { { "celestial", CELESTIAL, 0, 0 }, { "mortal", MORTAL, 0, 0 }, { "arch", ARCH, 0, 0 }, { "sub", SCELESTIAL, 0, 0 },
+	{ "arch 355", ARCH, 355, 0 }, { "arch 370", ARCH, 370, 0 }, { "caçadora", CELESTIAL, 0, 3 } };
 
 constexpr long kMaxTries = 50000;	// por receita, forma e personagem
 
@@ -469,12 +482,13 @@ int Search(Player& p, const Recipe& r, const std::vector<Slot>& slots, const STR
 Player& LoginProfile(const Profile& prof)
 {
 	Char c;
-	c.cls = 0;
-	c.level = MAX_LEVEL + 1;
+	c.cls = prof.cls;
+	c.level = prof.level ? prof.level : MAX_LEVEL + 1;
 	c.coin = 2000000000;
 	c.emptyCarry = true;
 	c.edit = [cm = prof.classMaster](STRUCT_MOB& mob, STRUCT_MOBEXTRA& extra) {
 		extra.ClassMaster = static_cast<short>(cm);
+		extra.Fame = 10;	// a Lindy em 370 gasta 1
 		mob.Exp = g_pNextLevel[MAX_LEVEL];
 		mob.BaseScore.Str = mob.BaseScore.Int = mob.BaseScore.Dex = mob.BaseScore.Con = 2000;
 	};
@@ -511,11 +525,30 @@ SWEEP(combine)
 		const std::string key = "r" + std::to_string(r.idx);
 		CaseRan();
 		std::string desc;
-		Shape(r, false, desc);
+		const std::vector<Slot> slots = Shape(r, desc);
 		const std::string result = r.result > 0 && r.result < MAX_ITEMLIST ? g_pItemList[r.result].Name : "?";
 		if (!r.msg)
 		{
 			CaseFail(key, "NPC %u (%d,%d): a receita (%s) não tem tipo de mensagem; o painel manda o tipo 0", r.head, r.x, r.y, desc.c_str());
+			continue;
+		}
+		if (r.result <= 0 || r.result >= MAX_ITEMLIST)
+		{
+			CaseFail(key, "NPC %u (%d,%d), %s: sem resultado (%d), o painel não mostra a receita", r.head, r.x, r.y, desc.c_str(), r.result);
+			continue;
+		}
+		if (const unsigned sub = Submenu(r))
+		{
+			const bool has = std::any_of(g_recipes.begin(), g_recipes.end(), [&](const Recipe& o) { return o.head == sub && !o.x && !o.y; });
+			CASE_CHECK(key, has, "NPC %u (%d,%d): o submenu abre as receitas da cabeça %u, e não há nenhuma", r.head, r.x, r.y, sub);
+			if (has)
+				ok++;
+			continue;
+		}
+		if (slots.empty() || slots.size() > MAX_COMBINE)
+		{
+			CaseFail(key, "NPC %u (%d,%d), %s (%s): o painel junta %zu itens, e são %d vagas", r.head, r.x, r.y, result.c_str(), desc.c_str(),
+				slots.size(), MAX_COMBINE);
 			continue;
 		}
 		int got = -1;
@@ -526,18 +559,7 @@ SWEEP(combine)
 			Player& p = LoginProfile(prof);
 			const STRUCT_MOB snap = p.MOB();
 			const STRUCT_MOBEXTRA extra = p.Mob().extra;
-			for (const bool split : { false, true })
-			{
-				std::string d;
-				const std::vector<Slot> slots = Shape(r, split, d);
-				if (slots.size() > MAX_COMBINE || slots.empty())
-					continue;
-				if (split && slots.size() == Shape(r, false, d).size())
-					continue;	// sem quantidade: a forma separada é a mesma
-				got = Search(p, r, slots, snap, extra, tries, text);
-				if (got == 1 || got == 2 || got == -1)
-					break;
-			}
+			got = Search(p, r, slots, snap, extra, tries, text);
 			if (p.Online())
 				Logout(p);
 			who = prof.name;

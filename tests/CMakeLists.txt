@@ -31,6 +31,19 @@ if(DERUST_BUILD_SERVER OR DERUST_BUILD_CLIENT)
     VERBATIM
   )
   add_custom_target(game_tree ALL DEPENDS "${DERUST_GAME_TREE}.stamp")
+
+  # O Mixlist.bin do painel de composição como a camada do cliente o grava (tools/global_client_data.py
+  # mixlist): a varredura de composição confere essas receitas contra o servidor.
+  set(DERUST_CLIENT_MIXLIST "${CMAKE_BINARY_DIR}/client-mixlist/Mixlist.bin")
+  add_custom_command(
+    OUTPUT "${DERUST_CLIENT_MIXLIST}"
+    COMMAND ${CMAKE_COMMAND} -E env PYTHONUTF8=1 $<TARGET_FILE:Python3::Interpreter> tools/global_client_data.py mixlist data/global/Mixlist.bin "${DERUST_CLIENT_MIXLIST}"
+    DEPENDS ${_gen_deps} ${CMAKE_SOURCE_DIR}/data/global/Mixlist.bin
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    COMMENT "Gravando o Mixlist.bin da camada do cliente (tools/global_client_data.py mixlist)"
+    VERBATIM
+  )
+  add_custom_target(client_mixlist ALL DEPENDS "${DERUST_CLIENT_MIXLIST}")
 endif()
 
 # Testes das regras do servidor (w2pp_common).

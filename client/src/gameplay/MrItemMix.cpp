@@ -36,6 +36,7 @@ CItemMix::CItemMix()
     m_pGridInvList = nullptr;
     m_pMixPanel = nullptr;
     memset(&m_pGridResultItem, 0, sizeof m_pGridResultItem);
+    memset(&m_dResultSlotRecipe, 0, sizeof m_dResultSlotRecipe);
     m_dResultIndex = 0;
 }
 
@@ -99,7 +100,10 @@ void CItemMix::ResultItemListSet(unsigned int Head, int X, int Y)
     ClearGridList();
 
     for (int i = 0; i < 24; ++i)
+    {
         m_dResultIndexList[i] = 0;
+        m_dResultSlotRecipe[i] = 0;
+    }
 
     int count = 0;
 
@@ -137,6 +141,7 @@ void CItemMix::ResultItemListSet(unsigned int Head, int X, int Y)
             }
 
             m_pGridResultItem[count]->m_eGridType = TMEGRIDTYPE::GRID_ITEMMIXRESULT;
+            m_dResultSlotRecipe[count] = m_dResultIndexList[i];
             m_pGridResultItem[count++]->AddItem(new SGridControlItem(0, pstItem, 0.0f, 0.0f), 0, 0);
         }
     }
@@ -147,19 +152,51 @@ void CItemMix::ResultItemListSet(unsigned int Head, int X, int Y)
         m_stCombineItem.CarryPos[i] = -1;
 }
 
+/// @brief A receita da vaga de resultado clicada. No Mixlist do Global várias receitas do mesmo NPC
+///        têm o mesmo resultado (muitas, o 0), e a busca pelo item abria sempre a primeira: a escolha
+///        vai pela vaga. Uma grade que não é vaga de resultado cai na busca pelo item.
+void CItemMix::SelectResult(SGridControl* pGrid, int ItemIndex)
+{
+    for (int k = 0; k < 24; ++k)
+    {
+        if (m_pGridResultItem[k] == pGrid && m_dResultSlotRecipe[k])
+        {
+            Set_NeedItemRecipe(m_dResultSlotRecipe[k]);
+            return;
+        }
+    }
+
+    Set_NeedItemList(ItemIndex);
+}
+
 void CItemMix::Set_NeedItemList(int Index)
+{
+    if (Index >= 0 && Index <= 13000)
+    {
+        for (int i = 0; i < MAX_MIX_RESULT; ++i)
+        {
+            if (stResult_itemList[i].dNPCHead == m_NPCHead &&
+                stResult_itemList[i].pxy.X == m_dNPCX &&
+                stResult_itemList[i].pxy.Y == m_dNPCY &&
+                stResult_itemList[i].stItemInfor.sIndex == Index)
+            {
+                Set_NeedItemRecipe(i);
+                return;
+            }
+        }
+    }
+
+    ClearNeedGridList();
+}
+
+void CItemMix::Set_NeedItemRecipe(int i)
 {
     ClearNeedGridList();
 
-    if (Index < 0 || Index > 13000)
+    if (i <= 0 || i >= MAX_MIX_RESULT)
         return;
 
-    for (int i = 0; i < MAX_MIX_RESULT; ++i)
     {
-        if (stResult_itemList[i].dNPCHead == m_NPCHead &&
-            stResult_itemList[i].pxy.X == m_dNPCX &&
-            stResult_itemList[i].pxy.Y == m_dNPCY &&
-            stResult_itemList[i].stItemInfor.sIndex == Index)
         {
             m_dResultIndex = i;
 

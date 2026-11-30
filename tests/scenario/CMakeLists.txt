@@ -30,9 +30,9 @@ add_executable(scenario_tests
   sw_map.cpp
 )
 target_link_libraries(scenario_tests PRIVATE tmsrv_scenario tmsrv_core)
-# data/ do repositório: as varreduras que leem dados do cliente (o Mixlist.bin) que a árvore do
-# servidor não leva.
-target_compile_definitions(scenario_tests PRIVATE DERUST_DATA_DIR="${CMAKE_SOURCE_DIR}/data")
-add_dependencies(scenario_tests game_tree)
+# O Mixlist.bin da camada do cliente (tests/CMakeLists.txt), que a árvore do servidor não leva: a
+# varredura de composição.
+target_compile_definitions(scenario_tests PRIVATE DERUST_CLIENT_MIXLIST="${DERUST_CLIENT_MIXLIST}")
+add_dependencies(scenario_tests game_tree client_mixlist)
 
 add_test(NAME scenario_tests COMMAND scenario_tests "${DERUST_GAME_TREE}")

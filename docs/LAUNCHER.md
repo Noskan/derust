@@ -19,7 +19,7 @@ O código fica em `services/launcher` (Rust, no mesmo workspace do `w2db`):
 Na VPS, `/srv/derust/update` (servido pelo Caddy em `https://<domínio>/update/`):
 
 - `manifest.txt`: uma linha por arquivo. `F <sha256> <tamanho> <caminho>` é arquivo do jogo,
-  `K` é arquivo do jogador (só baixado quando falta: `Config.bin` e `Mixlist.bin`), `D <caminho>`
+  `K` é arquivo do jogador (só baixado quando falta: o `Config.bin`), `D <caminho>`
   é arquivo que saiu do jogo e deve ser apagado, e `L <sha256> <tamanho>` é o próprio
   `Launcher.exe`. O cabeçalho do `src/manifest.rs` tem o formato completo.
 - `objects/<sha256>.gz`: o conteúdo de cada arquivo, compactado. O nome é o hash do arquivo

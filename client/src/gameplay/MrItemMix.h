@@ -19,7 +19,9 @@ public:
 	int Read_NMixListFile(const char* filename);
 	void TakeItResource(SControlContainer* ControlContainer, unsigned short CharID);
 	void ResultItemListSet(unsigned int Head, int X, int Y);
+	void SelectResult(SGridControl* pGrid, int ItemIndex);
 	void Set_NeedItemList(int Index);
+	void Set_NeedItemRecipe(int Recipe);
 	void ClearGridList();
 	void ClearResultGridList();
 	void ClearNeedGridList();
@@ -45,6 +47,7 @@ public:
 	unsigned int m_dNPCX;
 	unsigned int m_dNPCY;
 	unsigned int m_dResultIndexList[24];
+	unsigned int m_dResultSlotRecipe[24];	// a receita de cada vaga de resultado (SelectResult)
 	STRUCT_REFER m_dNeedRefer[8];
 	SControlContainer* m_pControlContainer;
 	SGridControl** m_pGridInvList;

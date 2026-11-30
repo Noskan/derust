@@ -37,28 +37,8 @@ items/3510  circlet de sub-deus: o servidor a põe (SetCircletSubGod); o BASE_Ca
 items/3511  circlet de sub-deus: o servidor a põe (SetCircletSubGod); o BASE_CanEquip não a deixa equipar à mão
 items/3512  circlet de sub-deus: o servidor a põe (SetCircletSubGod); o BASE_CanEquip não a deixa equipar à mão
 
-# --- combine: receitas do painel do cliente (Mixlist.bin do Global) que o TMSrv 7662 não faz ---
 # Tipos de mensagem do Global sem handler no servidor (NPCs de cabeça 66 e 67 em 25,13): falta decidir
-combine/r13  Pedra de Amunrá (tipo 0x2e6): o TMSrv 7662 não tem o handler; receita do Global, falta decidir
-combine/r43  Proteção Divina (tipo 0x2e9): o TMSrv 7662 não tem o handler; receita do Global, falta decidir
-combine/r47  pedaços de Lac brilhante (tipo 0x2e9): o TMSrv 7662 não tem o handler; receita do Global, falta decidir
-combine/r48  equipamento +15 de Bahamut (tipo 0x2ed): o TMSrv 7662 não tem o handler; receita do Global, falta decidir
-combine/r49  equipamento com a Alma do Dragão (tipo 0x2ef): o TMSrv 7662 não tem o handler; receita do Global, falta decidir
-combine/r50  equipamento +15 de Bahamut (tipo 0x2f0): o TMSrv 7662 não tem o handler; receita do Global, falta decidir
-combine/r71  equipamento +15 de Bahamut (tipo 0x2f0): o TMSrv 7662 não tem o handler; receita do Global, falta decidir
-combine/r72  armadura de Bahamut (tipo 0x2ef): o TMSrv 7662 não tem o handler; receita do Global, falta decidir
-combine/r63  receita sem tipo de mensagem no Mixlist.bin (o painel mandaria o tipo 0); dado do Global
 # Handlers que existem, com a receita do 7662 e não a do Global: falta decidir qual vale
-combine/r4  Ehre: Selo Mágico + 20 PL (Estabilizador de Crescimento) não é receita do Ehre 7662
-combine/r8  Ehre: o painel pede só as 2 Safiras; o Pacote de Oriharucon do 7662 pede também um equipamento +9
-combine/r54  Ehre: 2 Estabilizadores + Refinação Abençoada não é receita do Ehre 7662
-combine/r59  Ehre: 100 Essências + 100 Estabilizadores não é receita do Ehre 7662
-combine/r11  Ailyn: o painel pede 2 armas +9, 30 PL e 4 joias; a Ailyn 7662 pede 2 itens iguais e o 1774
-combine/r37  Lindy (desbloqueio do arch em 355): o painel pede o Selo Trancado; a Lindy 7662 pede 2x10 PL, o Selo e 4 PL. SUSPEITO: o desbloqueio fica impossível pelo cliente
-combine/r38  Lindy (desbloqueio do arch em 370): o painel pede o Selo Trancado e a PO; a Lindy 7662 pede 2x10 PL, o Selo e 4 PL. SUSPEITO: o desbloqueio fica impossível pelo cliente
-combine/r62  Shany: pedaços de Lac brilhante não é receita da Shany 7662 (a 7662 pede 540/541 +9 e 4 PL)
-combine/r66  Tiny: +13, +15 e o Emblema da Valquíria +9 não é receita do Tiny 7662 (arma arch Ancient + doadora + equipamento +9)
-combine/r67  Tiny: +13, +15 e o Emblema da Valquíria +9 não é receita do Tiny 7662 (arma arch Ancient + doadora + equipamento +9)
 
 # --- map ---
 map/tp.188,188  a arena da guerra de guilda devolve o personagem à cidade fora da guerra; o portal de saída só serve durante ela

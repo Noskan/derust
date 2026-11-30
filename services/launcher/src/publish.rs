@@ -15,8 +15,9 @@ use flate2::write::GzEncoder;
 use crate::manifest::{self, Digest, Entry, Kind, LAUNCHER_EXE, Manifest};
 use crate::update::hash_file;
 
-/// Arquivos que o jogador muda: só são baixados quando faltam.
-pub const DEFAULT_KEEP: &[&str] = &["Config.bin", "Mixlist.bin"];
+/// Arquivos que o jogador muda: só são baixados quando faltam. O Mixlist.bin não entra: o cliente
+/// nunca o grava, e as receitas do painel vêm da camada (tools/global_client_data.py).
+pub const DEFAULT_KEEP: &[&str] = &["Config.bin"];
 
 pub struct Options<'a> {
     pub version: String,

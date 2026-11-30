@@ -112,7 +112,7 @@ int SGridControl::OnMouseEvent(unsigned int dwFlags, unsigned int wParam, int nX
 					SGridControl::m_pLastMouseOverItem->m_pItem->sIndex > 0	&& 
 					SGridControl::m_pLastMouseOverItem->m_pItem->sIndex < 11500)
 				{
-					pFScene->m_ItemMixClass.Set_NeedItemList(SGridControl::m_pLastMouseOverItem->m_pItem->sIndex);
+					pFScene->m_ItemMixClass.SelectResult(this, SGridControl::m_pLastMouseOverItem->m_pItem->sIndex);
 					pFScene->m_ItemMixClass.CheckInv(pFScene->m_pGridInvList);
 				}
 
