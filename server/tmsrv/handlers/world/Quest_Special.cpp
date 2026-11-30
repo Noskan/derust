@@ -554,6 +554,13 @@ DiretoReset:
 			sprintf(temp, g_pMessageStringTable[_DN_CHANGE_COUNT], pMob[conn].extra.KefraTicket);
 			SendClientMessage(conn, temp);
 		}
+		else
+		{
+			// Antes ficava calado: pede o Selo Trancado, como o Perzen pede o item dele.
+			sprintf(temp, g_pMessageStringTable[_SN_BRINGITEM], g_pItemList[4127].Name);
+			SendSay(npcIndex, temp);
+			TmReject("sem_item");
+		}
 
 	} break;
 #pragma endregion

@@ -64,6 +64,7 @@ void Exec_MSG_Quest(int conn, char *pMsg)
 		{
 			sprintf(temp, "etc,quest npc sem EF_GRADE0: %s", pMob[npcIndex].MOB.MobName);
 			Log(temp, pUser[conn].AccountName, pUser[conn].IP);
+			SendClientMessage(conn, g_pMessageStringTable[_NN_NoHave_Quest]);
 			return;
 		}
 	}
@@ -86,7 +87,8 @@ void Exec_MSG_Quest(int conn, char *pMsg)
 	if (npcMerc == 100 && npcGrade == 5)
 		npcMode = LIDER_APRENDIZ;
 
-	if (npcMerc == 100 && npcGrade == 9 || npcMerc == 100 && npcGrade == 8 || npcMerc == 100 && npcGrade == 7)
+	// O grau 10 é o Perzen do Global que troca o 4110 pelo cavalo de 30 dias 3989.
+	if (npcMerc == 100 && npcGrade >= 7 && npcGrade <= 10)
 		npcMode = PERZEN;
 
 	if (npcMerc == 100 && npcGrade == 13)
@@ -176,8 +178,13 @@ void Exec_MSG_Quest(int conn, char *pMsg)
 	if (npcMerc == 74)
 		npcMode = KIBITA;
 
+	// NPC que o cliente trata como de quest e que o servidor 7662 não atende (Juli, Forseti, Sacerdote
+	// Jester): a recusa, em vez do silêncio. As quests do Global entram depois (docs/TESTES.md, B3).
 	if (npcMode == -1)
+	{
+		SendClientMessage(conn, g_pMessageStringTable[_NN_NoHave_Quest]);
 		return;
+	}
 
 #pragma endregion
 

@@ -12,15 +12,13 @@ quests/Rei_Glantuar~Rei_Harabard  os dois reis (Merchant 15) dão a capa do rein
 quests/Dragao_Dourado~Erin~Escuridao~Fenix~Kei~Kemi~Leao~Yue  dados da W2PP: os sete NPCs têm Merchant 4, o do Dragão Dourado (os 7 cristais); não há fonte de outra quest para eles
 quests/Guarda_Helgardh~Lider_Aprendiz  dados da W2PP: o Guarda_Helgardh tem o grau 5, o do Lider_Aprendiz (formatura do aprendiz)
 
-# --- quests: NPCs sem quest no servidor 7662 (o cliente os trata como de quest e nada acontece) ---
+# --- quests: NPCs sem quest no servidor 7662 (respondem que não há quest; as quests do Global ficam para depois, decisão de 2026-11-30) ---
 quests/Forseti.4620  Merchant 42 do Global; o _MSG_Quest do 7662 não tem quest para o 42
-quests/SacerdoteJester.4537  Merchant 42 do Global; o _MSG_Quest do 7662 não tem quest para o 42
+quests/SacerdoteJester.4537  Merchant 42 do Global; é o Zesty Priest da quest "Benção de Deus" (QuestContents), que o 7662 não tem
 quests/Juli.3791  grau 12 no Equip[0]; o _MSG_Quest não tem quest para o grau 12
 quests/Juli_.3433  grau 11 no Equip[0]; o _MSG_Quest não tem quest para o grau 11
-quests/Perzen.3431  grau 10 no Equip[0]; o PERZEN é só 7, 8 e 9 (Normal, Arcano e Místico)
 quests/Loki.4622  Merchant 100 sem EF_GRADE0: desde c2d5d84 não roda a quest do Coveiro e não tem quest própria
-quests/Sacerdote_Kruno.4538  Merchant 100 sem EF_GRADE0: desde c2d5d84 não roda a quest do Coveiro e não tem quest própria
-quests/Sobrevivente.4528  o SOBREVIVENTE não diz nada sem o item 4127 (com ele, dá 100 entradas de Kefra); o Coveiro e o Perzen pedem o item
+quests/Sacerdote_Kruno.4538  Merchant 100 sem EF_GRADE0; é o Kruno Priest da quest "Benção de Deus" (troca o Pedaço da Chance pelo Composto de Chance), que o 7662 não tem
 
 # --- monsters: fora da curva dos vizinhos de nível ---
 monsters/Gate_Keeper.L3  guarda de Armia (Clan 3, Exp 25000 no arquivo); com 500 de HP e AC 10, dá 10781 de EXP no nível 3 a quem o abater

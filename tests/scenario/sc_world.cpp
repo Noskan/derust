@@ -111,6 +111,48 @@ SCENARIO(world_quest_coveiro)
 	CHECK_MSG(std::abs(p.X() - 2398) <= 3 && std::abs(p.Y() - 2105) <= 3, "o Coveiro levou para %d,%d", p.X(), p.Y());
 }
 
+/// O Perzen grau 10 (do Global) troca o 4110 pelo cavalo de 30 dias 3989, com a data, como os
+/// Perzen de grau 7 a 9; antes não tinha quest e ficava calado.
+SCENARIO(world_quest_perzen_grade10)
+{
+	const int npc = QuestNpc(10);
+	REQUIRE_MSG(npc, "sem o Perzen grau 10 (Merchant 100, grau 10)");
+	Player& p = Login();
+	TalkTo(p, npc);
+	CHECK(p.SawMessage(_SN_BRINGITEM));
+	const int slot = p.FreeCarry();
+	p.MOB().Carry[slot] = Item(4110);
+	TalkTo(p, npc);
+	CHECK_EQ(p.MOB().Carry[slot].sIndex, 3989);
+	CHECK_EQ(BASE_CheckItemDate(&p.MOB().Carry[slot]), 0);	// com a data: não vence ao equipar
+}
+
+/// O Sobrevivente sem o Selo Trancado (4127) pede o item; com ele, dá 100 entradas de Kefra.
+SCENARIO(world_quest_sobrevivente)
+{
+	const int npc = QuestNpc(22);
+	REQUIRE_MSG(npc, "sem o Sobrevivente (Merchant 100, grau 22)");
+	Player& p = Login();
+	TalkTo(p, npc);
+	CHECK(p.SawMessage(_SN_BRINGITEM));
+	const int before = p.Mob().extra.KefraTicket;
+	const int slot = p.FreeCarry();
+	p.MOB().Carry[slot] = Item(4127);
+	TalkTo(p, npc);
+	CHECK_EQ(p.Mob().extra.KefraTicket, before + 100);
+	CHECK_EQ(p.MOB().Carry[slot].sIndex, 0);
+}
+
+/// NPC que o cliente trata como de quest e que o servidor não atende responde que não há quest.
+SCENARIO(world_quest_npc_without_quest)
+{
+	const int npc = FindNpc("Juli");
+	REQUIRE_MSG(npc, "sem a Juli (Merchant 100, grau 12)");
+	Player& p = Login();
+	TalkTo(p, npc);
+	CHECK(p.SawMessage(_NN_NoHave_Quest));
+}
+
 /// O Jardineiro: o mesmo com o nível 116 a 190 e o item 4039.
 SCENARIO(world_quest_jardineiro)
 {

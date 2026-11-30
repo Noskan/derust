@@ -11,7 +11,9 @@
 ///   - em algum nível e classe a resposta não é só a recusa por nível ou classe: senão a faixa da
 ///     quest não tem como ser alcançada;
 ///   - NPCs de nomes diferentes não dão a mesma resposta (`<NPC>~<outro>~...`, os textos, os tipos de
-///     pacote e o destino do teleporte): era o Loki e o Sacerdote_Kruno rodando a quest do Coveiro.
+///     pacote e o destino do teleporte): era o Loki e o Sacerdote_Kruno rodando a quest do Coveiro;
+///   - o NPC tem quest no servidor: o que só responde `_NN_NoHave_Quest` (a recusa do _MSG_Quest para
+///     NPC sem quest) falha com esse motivo, e essa resposta não conta para as regras acima.
 /// E o contrário: NPC que o cliente não trata como de quest (tipo fora de 4, 8 a 15, sem ser loja,
 /// mestre de técnica ou carga) e que responde ao _MSG_Quest tem uma quest que ninguém alcança
 /// (`<NPC>.<gerador>/inalcancavel`).
@@ -62,7 +64,7 @@ bool IsLimitText(const std::string& t)
 
 struct Outcome
 {
-	int clicks = 0, answered = 0, beyondLimit = 0;
+	int clicks = 0, answered = 0, beyondLimit = 0, noQuest = 0;
 	std::set<std::string> signature;	// os textos e tipos de pacote das respostas além da recusa
 };
 
@@ -83,8 +85,14 @@ void ClickQuest(int npc, int level, int cls, int confirm, Outcome& out)
 	p.SendParm2(_MSG_Quest, npc, confirm);
 	out.clicks++;
 	bool answered = false, beyond = false;
+	const std::string noQuest = g_pMessageStringTable[_NN_NoHave_Quest];
 	for (const Packet& pk : p.inbox)
 	{
+		if (pk.Type() == _MSG_MessagePanel && noQuest == pk.As<MSG_MessagePanel>().String)
+		{
+			out.noQuest++;
+			continue;
+		}
 		answered = true;
 		if (pk.Type() != _MSG_MessagePanel && pk.Type() != _MSG_MessageChat)
 		{
@@ -93,7 +101,7 @@ void ClickQuest(int npc, int level, int cls, int confirm, Outcome& out)
 		}
 	}
 	for (const std::string& t : p.Texts())
-		if (!IsLimitText(t))
+		if (!IsLimitText(t) && t != noQuest)
 		{
 			beyond = true;
 			out.signature.insert(t);
@@ -171,6 +179,12 @@ SWEEP(quests)
 			continue;
 		}
 		quests++;
+		if (out.answered == 0 && out.noQuest > 0)
+		{
+			CaseFail(key, "%s (Merchant %d, tipo %d) em %d,%d não tem quest no servidor: só responde que não há quest em progresso",
+				pMob[npc].MOB.MobName, pMob[npc].MOB.Merchant, type, pMob[npc].TargetX, pMob[npc].TargetY);
+			continue;
+		}
 		if (out.answered == 0)
 		{
 			CaseFail(key, "%s (Merchant %d, tipo %d) em %d,%d não responde ao _MSG_Quest em nenhum nível ou classe", pMob[npc].MOB.MobName,
