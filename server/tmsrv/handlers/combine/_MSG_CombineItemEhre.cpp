@@ -351,10 +351,8 @@ void Exec_MSG_CombineItemEhre(int conn, char *pMsg)
 
 			SendClientSignalParm(conn, ESCENE_FIELD, _MSG_CombineComplete, 1);
 
-			char tt[256];
-			sprintf(temp, "%s ", pUser[conn].AccountName);
-			BASE_GetItemCode(&pMob[conn].MOB.Carry[ipos], tt);
-			strcat(temp, tt);
+			// A alma não tem item de resultado (ipos fica -1): o log antes lia Carry[-1].
+			sprintf(temp, "%s soul:%d", pUser[conn].AccountName, pMob[conn].extra.Soul);
 
 			ItemLog(temp, "*** Combine ehre sucess ***", pUser[conn].IP);
 
