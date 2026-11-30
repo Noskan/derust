@@ -21,3 +21,23 @@ quests/Perzen.3431  grau 10 no Equip[0]; o PERZEN é só 7, 8 e 9 (Normal, Arcan
 quests/Loki.4622  Merchant 100 sem EF_GRADE0: desde c2d5d84 não roda a quest do Coveiro e não tem quest própria
 quests/Sacerdote_Kruno.4538  Merchant 100 sem EF_GRADE0: desde c2d5d84 não roda a quest do Coveiro e não tem quest própria
 quests/Sobrevivente.4528  o SOBREVIVENTE não diz nada sem o item 4127 (com ele, dá 100 entradas de Kefra); o Coveiro e o Perzen pedem o item
+
+# --- monsters: fora da curva dos vizinhos de nível ---
+monsters/Simio_Inf.L362  SUSPEITO: Exp 119000 no arquivo, ~25x os outros Símios (3930 a 5200), como o Tauron antes do NPC_STATS_FIX; falta decidir o valor
+monsters/Gate_Keeper.L3  guarda de Armia (Clan 3, Exp 25000 no arquivo); com 500 de HP e AC 10, dá 10781 de EXP no nível 3 a quem o abater
+monsters/Guard.L3  guarda de Armia (Clan 3): AC 500 e dano 538 no nível 3, Exp 25000, de propósito
+monsters/Vigia.L3  guarda de cidade (Clan 3): dano 5000 no nível 3, Exp 25000, de propósito
+monsters/Vigia.L3.2  guarda de cidade (Clan 3): AC 500 no nível 3, de propósito
+monsters/Verid.L399  chefe (Exp 3420000 no arquivo)
+monsters/Torre_Guardia.L500  torre do castelo (Clan 8, Exp 1 no arquivo), não é para dar EXP
+monsters/Serpent_Gigante.L15  dados da W2PP: Exp 0 no arquivo
+monsters/Aranha_Venenosa.L331  dados da W2PP: Exp 478 no arquivo, ~10x menos que as outras aranhas de nível perto
+monsters/NainTroll.L76  dados da W2PP: Exp 192 no arquivo
+monsters/NainTrollChief.L76  dados da W2PP: Exp 225 no arquivo
+monsters/PerBerserker.L399  dados da W2PP: Exp 393 no arquivo (os Per*/PreKalintz do mesmo lugar)
+monsters/PerValkyrie.L399  dados da W2PP: Exp 393 no arquivo (os Per*/PreKalintz do mesmo lugar)
+monsters/PreKalintz_H.L399  dados da W2PP: Exp 393 no arquivo (os Per*/PreKalintz do mesmo lugar)
+monsters/PreKalintz_M.L399  dados da W2PP: Exp 393 no arquivo (os Per*/PreKalintz do mesmo lugar)
+monsters/Virago.L301  dados da W2PP: Exp 100 no arquivo (Clan 7, guerra de reinos)
+monsters/Virago.L302  dados da W2PP: Exp 100 no arquivo (Clan 8, guerra de reinos)
+monsters/EntAmald.L300  dado: Damage 200 no nível 300 (os vizinhos batem perto de 1600); só aparece quando ele ataca nas rodadas medidas
