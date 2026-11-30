@@ -121,8 +121,7 @@ void Exec_MSG_CombineItemAilyn(int conn, char *pMsg)
 		memset(&pMob[conn].MOB.Carry[ipos2], 0, sizeof(STRUCT_ITEM));
 		SendItem(conn, ITEM_PLACE_CARRY, ipos2, &pMob[conn].MOB.Carry[ipos2]);
 
-		pMob[conn].MOB.Coin -= 50000000;
-		SendEtc(conn);
+		// Os 50 milhões já saíram antes do sorteio; aqui eles eram descontados de novo.
 
 		SendClientMessage(conn, g_pMessageStringTable[_NN_Processing_Complete]);
 
