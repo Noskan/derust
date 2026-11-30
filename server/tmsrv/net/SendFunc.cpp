@@ -555,7 +555,9 @@ void SendAutoTrade(int conn, int otherconn)
 	sm.Type = _MSG_SendAutoTrade;
 	sm.Size = sizeof(MSG_SendAutoTrade);
 
-	if (!pUser[conn].cSock.AddMessage((char*)&sm, sizeof(MSG_UpdateCarry)))
+	// Antes ia com sizeof(MSG_UpdateCarry) (528): o AddMessage lia 332 bytes da pilha além do
+	// struct e os mandava ao cliente, que só lê os 196 do MSG_AutoTrade.
+	if (!pUser[conn].cSock.AddMessage((char*)&sm, sizeof(MSG_SendAutoTrade)))
 		CloseUser(conn);
 }
 
