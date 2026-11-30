@@ -19,6 +19,7 @@ add_executable(scenario_tests
   sc_social.cpp
   sc_combine.cpp
   sc_systems.cpp
+  sw_shops.cpp
 )
 target_link_libraries(scenario_tests PRIVATE tmsrv_scenario tmsrv_core)
 add_dependencies(scenario_tests game_tree)
