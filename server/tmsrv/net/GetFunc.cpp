@@ -163,6 +163,10 @@ int GetMatchCombineEhre(STRUCT_ITEM *Item)
 	return rate;
 }
 
+/// Tiny: passa os adicionais de uma arma para a arma arch Ancient. A regra das vagas é a do cliente
+/// (SGrid_Trade.cpp, que confere cada vaga da janela do Tiny antes de enviar). A versão anterior
+/// nunca casava: pedia `EF_ITEMTYPE != 4 || != 5` (sempre verdadeiro) e o nGrade de 5 a 8, que as
+/// armas Unique e as arch Ancient não têm.
 int GetMatchCombineTiny(STRUCT_ITEM *Item)
 {
 	for(int i = 0; i < MAX_COMBINE; i++)
@@ -171,44 +175,44 @@ int GetMatchCombineTiny(STRUCT_ITEM *Item)
 			return 0;
 	}
 
-	if (Item[0].sIndex <= 0 || Item[0].sIndex >= MAX_ITEMLIST)
-		return 0;
+	for (int i = 0; i < 3; i++)
+	{
+		if (Item[i].sIndex <= 0 || Item[i].sIndex >= MAX_ITEMLIST)
+			return 0;
+	}
 
-	if (Item[1].sIndex <= 0 || Item[1].sIndex >= MAX_ITEMLIST)
-		return 0;
+	const STRUCT_ITEMLIST &arch = g_pItemList[Item[0].sIndex];
+	const STRUCT_ITEMLIST &donor = g_pItemList[Item[1].sIndex];
 
-	if (Item[2].sIndex <= 0 || Item[2].sIndex >= MAX_ITEMLIST)
-		return 0;
-
+	// Vaga 0: arch (EF_MOBTYPE) Ancient (EF_ITEMLEVEL 6), arma ou escudo.
 	if (BASE_GetItemAbility(&Item[0], EF_MOBTYPE) != ARCH)
 		return 0;
 
-	if (g_pItemList[Item[0].sIndex].nGrade < 5 || g_pItemList[Item[0].sIndex].nGrade > 8)
+	if (BASE_GetItemAbility(&Item[0], EF_ITEMLEVEL) != 6)
 		return 0;
 
-	if (BASE_GetItemAbility(&Item[1], EF_ITEMTYPE) != 4 || BASE_GetItemAbility(&Item[1], EF_ITEMTYPE) != 5)
+	if (arch.nPos == 0 || (arch.nPos & 0x3F))
 		return 0;
 
-	if (g_pItemList[Item[1].sIndex].nGrade < 5 || g_pItemList[Item[1].sIndex].nGrade > 8)
+	// Vaga 1: arma do mesmo tipo (o mesmo nUnique, ou a 48 para a 45) e da mesma posição, nível 6.
+	if (donor.nUnique / 10 < 4)
 		return 0;
 
-	if (BASE_GetItemAbility(&Item[2], EF_ITEMTYPE) != 4 || BASE_GetItemAbility(&Item[2], EF_ITEMTYPE) != 5)
+	if (BASE_GetItemAbility(&Item[1], EF_ITEMLEVEL) != 6)
 		return 0;
 
-	if (g_pItemList[Item[0].sIndex].nPos != g_pItemList[Item[1].sIndex].nPos)
+	if (arch.nUnique != donor.nUnique && !(arch.nUnique == 45 && donor.nUnique == 48))
 		return 0;
 
-	if(g_pItemList[Item[0].sIndex].nPos != 64 && g_pItemList[Item[0].sIndex].nPos != 192)
+	if (arch.nPos != donor.nPos)
 		return 0;
 
-	if (BASE_GetItemSanc(&Item[0]) < 9)
-		return 0;
-
-	if (BASE_GetItemSanc(&Item[1]) < 9)
-		return 0;
-
-	if (BASE_GetItemSanc(&Item[2]) < 9)
-		return 0;
+	// As três vagas: equipamento +9 (a terceira é qualquer um).
+	for (int i = 0; i < 3; i++)
+	{
+		if (BASE_GetItemSanc(&Item[i]) < 9 || g_pItemList[Item[i].sIndex].nPos == 0)
+			return 0;
+	}
 
 	return g_pTinyBase + (BASE_GetItemAbility(&Item[1], EF_ITEMLEVEL) * 5);
 }
