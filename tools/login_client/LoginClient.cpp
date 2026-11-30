@@ -470,6 +470,9 @@ bool Login(Session& s, const Account& a, bool deleteTest, InGame& out)
 			want.CurrentScore.Con);
 		EXPECT(sel.Equip[0][1].sIndex == want.Equip[1].sIndex, "0x110 Equip[0][1] %d, esperado %d", sel.Equip[0][1].sIndex,
 			want.Equip[1].sIndex);
+		// A cidade da tela de seleção vem do HomeTownX/Y (BASE_GetVillage); o DBSrv gravava o Y no X.
+		EXPECT(sel.HomeTownX[0] == want.HomeTownX && sel.HomeTownY[0] == want.HomeTownY, "0x110 HomeTown[0] %d,%d, esperado %d,%d",
+			sel.HomeTownX[0], sel.HomeTownY[0], want.HomeTownX, want.HomeTownY);
 		std::printf("3. %s, personagem \"%s\" criado na vaga 0\n", s.name_, a.charName);
 	}
 

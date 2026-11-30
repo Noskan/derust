@@ -836,7 +836,7 @@ void CFileDB::DBGetSelChar(STRUCT_SELCHAR *sel, STRUCT_ACCOUNTFILE *file)
 		sel->Guild[i] = file->Char[i].Guild;
 
 		sel->HomeTownX[i] = file->Char[i].HomeTownX;
-		sel->HomeTownX[i] = file->Char[i].HomeTownY;
+		sel->HomeTownY[i] = file->Char[i].HomeTownY;	// antes ia para o HomeTownX, e o Y ficava 0
 
 		sel->Score[i] = file->Char[i].CurrentScore;		
 
