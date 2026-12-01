@@ -16,6 +16,9 @@
 *
 *   Contact at:
 */
+#include <algorithm>
+#include <cstdlib>
+
 #include "net/ProcessClientMessage.h"
 
 void Exec_MSG_Action(int conn, char *pMsg)
@@ -238,47 +241,86 @@ void Exec_MSG_Action(int conn, char *pMsg)
 		if (CCastleZakum::CheckMove(conn, m->TargetX, m->TargetY))
 			return;
 
-		pUser[conn].LastMove = m->Type;
-
-		pMob[conn].LastSpeed = 0;
-
-		strncpy(pMob[conn].Route, m->Route, MAX_ROUTE);
+		m->Route[MAX_ROUTE - 1] = 0;
 
 		if (pMobGrid[m->TargetY][m->TargetX] && pMobGrid[m->TargetY][m->TargetX] != conn)
 		{
-			int destx = m->TargetX;
-			int desty = m->TargetY;
+			const int reqx = m->TargetX;
+			const int reqy = m->TargetY;
+			const int len = static_cast<int>(strlen(m->Route));
+			int destx = reqx;
+			int desty = reqy;
+			int found = 0;
 
-			int len = strlen(m->Route);
+			auto tryDest = [&](int tx, int ty) -> bool {
+				const int dist = std::max(std::abs(tx - posx), std::abs(ty - posy));
+				const int maxSteps = std::min(MAX_ROUTE - 1, std::max(len, dist));
+				for (int i = maxSteps; i >= 1; i--)
+				{
+					int rx = tx;
+					int ry = ty;
+					char route[MAX_ROUTE]{};
+					if (!BASE_GetRoute(posx, posy, &rx, &ry, route, i, (char*)pHeightGrid, MH))
+						break;
+					if ((pMobGrid[ry][rx] == 0 || pMobGrid[ry][rx] == conn) && pHeightGrid[ry][rx] != 127)
+					{
+						destx = rx;
+						desty = ry;
+						memcpy(m->Route, route, MAX_ROUTE);
+						return true;
+					}
+				}
+				return false;
+			};
 
-			int i = 0;
+			if (GetEmptyMobGrid(conn, &destx, &desty) && tryDest(destx, desty))
+				found = 1;
 
-			GetEmptyMobGrid(conn, &destx, &desty);
+			for (int dy = -1; dy <= 1 && !found; dy++)
+				for (int dx = -1; dx <= 1 && !found; dx++)
+				{
+					if (!dx && !dy)
+						continue;
+					const int nx = reqx + dx;
+					const int ny = reqy + dy;
+					if (nx <= 0 || ny <= 0 || nx >= MAX_GRIDX - 1 || ny >= MAX_GRIDY - 1)
+						continue;
+					if (pMobGrid[ny][nx] != 0 || pHeightGrid[ny][nx] == 127)
+						continue;
+					if (nx == destx && ny == desty)
+						continue;
+					if (tryDest(nx, ny))
+						found = 1;
+				}
 
-			for (i = len; i >= 0; i--)
+			if (!found)
 			{
-				if (pMobGrid[desty][destx] && pMobGrid[desty][destx] != conn)
-					continue;
+				MSG_Action sm_action;
+				memset(&sm_action, 0, sizeof(MSG_Action));
 
-				BASE_GetRoute(m->PosX, m->PosY, &destx, &desty, m->Route, i, (char*)pHeightGrid, MH);
-			}
+				GetAction(conn, posx, posy, &sm_action);
+				sm_action.Type = _MSG_Action3;
+				sm_action.Speed = 6;
 
-			if (i == -1)
-			{
-				m->TargetX = destx;
-				m->TargetY = desty;
-
-				m->Effect = 0;
-
-				// sizeof(MSG_Action): sizeof(m) era o tamanho do ponteiro, 4 bytes, menor que o cabeçalho.
-				pUser[conn].cSock.SendOneMessage((char*)m, sizeof(MSG_Action));
+				pUser[conn].cSock.SendOneMessage((char*)&sm_action, sizeof(MSG_Action));
+				if (m->Type == _MSG_Action3)
+					SendSetHpMp(conn);
 				return;
 			}
-			m->TargetX = destx;
-			m->TargetY = desty;
 
-			pUser[conn].cSock.AddMessage((char*)m, sizeof(MSG_Action));
+			m->ID = static_cast<short>(conn);
+			m->PosX = static_cast<short>(posx);
+			m->PosY = static_cast<short>(posy);
+			m->TargetX = static_cast<short>(destx);
+			m->TargetY = static_cast<short>(desty);
+
+			if (m->Type != _MSG_Action3)
+				pUser[conn].cSock.AddMessage((char*)m, sizeof(MSG_Action));
 		}
+
+		pUser[conn].LastMove = m->Type;
+
+		pMob[conn].LastSpeed = 0;
 
 		memcpy(pMob[conn].Route, m->Route, MAX_ROUTE);
 

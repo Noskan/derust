@@ -404,3 +404,159 @@ SCENARIO(world_empty_grid_checks_candidate)
 	CHECK(found);
 	CHECK(walkable(tx, ty));
 }
+
+/// Mover para uma casa ocupada por outro mob desvia no servidor para a casa livre e avisa o
+/// cliente (antes o laço não tinha break, saía sempre em i == -1 e voltava sem GridMulticast: o
+/// cliente ia para a casa livre enquanto o servidor mantinha o jogador parado, acumulando
+/// `cra point: 1 type: 5`). Sem nenhuma casa livre ao alcance, devolve _MSG_Action3 na posição atual.
+SCENARIO(world_action_occupied_target_redirects)
+{
+	int cx = 0, cy = 0;
+	for (int y = 2080; y <= 2140 && !cx; y++)
+	{
+		for (int x = 2080; x <= 2140 && !cx; x++)
+		{
+			const int ch = pHeightGrid[y][x];
+			if (ch == 127)
+				continue;
+			bool clear = true;
+			for (int dy = -5; dy <= 5 && clear; dy++)
+				for (int dx = -5; dx <= 5 && clear; dx++)
+				{
+					const int h = pHeightGrid[y + dy][x + dx];
+					const int diff = h > ch ? h - ch : ch - h;
+					if (h == 127 || pMobGrid[y + dy][x + dx] != 0 || diff >= MH)
+						clear = false;
+				}
+			if (clear)
+			{
+				cx = x;
+				cy = y;
+			}
+		}
+	}
+	REQUIRE_MSG(cx, "nenhum bloco aberto 11x11 perto de Armia");
+
+	Player& a = Login();
+	Player& b = Login();
+	a.Teleport(cx - 4, cy);
+	b.Teleport(cx, cy);
+	REQUIRE(a.X() == cx - 4);
+	REQUIRE(a.Y() == cy);
+	REQUIRE(b.X() == cx);
+	REQUIRE(b.Y() == cy);
+
+	// 1. Rota vazia (como os bots de carga e _MSG_Action2).
+	Step(1000);
+	a.Clear();
+	{
+		MSG_Action m{};
+		m.Type = _MSG_Action;
+		m.PosX = static_cast<short>(a.X());
+		m.PosY = static_cast<short>(a.Y());
+		m.TargetX = static_cast<short>(b.X());
+		m.TargetY = static_cast<short>(b.Y());
+		m.Speed = a.MOB().CurrentScore.AttackRun & 0xF;
+		a.Send(m);
+	}
+	CHECK(a.X() != cx - 4 || a.Y() != cy);
+	CHECK(!(a.X() == b.X() && a.Y() == b.Y()));
+	CHECK_EQ(pMobGrid[a.Y()][a.X()], a.id);
+	CHECK_EQ(pMobGrid[b.Y()][b.X()], b.id);
+	CHECK_EQ(pMobGrid[cy][cx - 4], 0);
+	CHECK(pHeightGrid[a.Y()][a.X()] != 127);
+	CHECK(a.Got(_MSG_Action, [&](const Packet& p) {
+		const MSG_Action m = p.As<MSG_Action>();
+		return m.TargetX == a.X() && m.TargetY == a.Y() && m.Effect == 0 && m.Route[0] != 0;
+	}));
+
+	// 2. Rota preenchida (como o cliente real).
+	a.Teleport(cx - 4, cy);
+	Step(1000);
+	a.Clear();
+	{
+		MSG_Action m{};
+		m.Type = _MSG_Action;
+		m.PosX = static_cast<short>(a.X());
+		m.PosY = static_cast<short>(a.Y());
+		m.TargetX = static_cast<short>(b.X());
+		m.TargetY = static_cast<short>(b.Y());
+		m.Speed = a.MOB().CurrentScore.AttackRun & 0xF;
+		int rx = b.X(), ry = b.Y();
+		BASE_GetRoute(a.X(), a.Y(), &rx, &ry, m.Route, 4, (char*)pHeightGrid, MH);
+		a.Send(m);
+	}
+	CHECK(a.X() != cx - 4 || a.Y() != cy);
+	CHECK(!(a.X() == b.X() && a.Y() == b.Y()));
+	CHECK_EQ(pMobGrid[a.Y()][a.X()], a.id);
+	CHECK_EQ(pMobGrid[b.Y()][b.X()], b.id);
+	CHECK_EQ(pMobGrid[cy][cx - 4], 0);
+	CHECK(pHeightGrid[a.Y()][a.X()] != 127);
+	CHECK(a.Got(_MSG_Action, [&](const Packet& p) {
+		const MSG_Action m = p.As<MSG_Action>();
+		return m.TargetX == a.X() && m.TargetY == a.Y() && m.Effect == 0 && m.Route[0] != 0;
+	}));
+
+	// 3. Alvo cercado sem nenhuma casa livre ao redor: mantém posição e envia _MSG_Action3.
+	a.Teleport(cx - 4, cy);
+	std::vector<std::pair<int, int>> filled;
+	for (int y = b.Y() - 4; y <= b.Y() + 4; y++)
+		for (int x = b.X() - 4; x <= b.X() + 4; x++)
+			if (pMobGrid[y][x] == 0)
+			{
+				pMobGrid[y][x] = static_cast<unsigned short>(MAX_MOB - 1);
+				filled.push_back({ x, y });
+			}
+	Step(1000);
+	a.Clear();
+	{
+		MSG_Action m{};
+		m.Type = _MSG_Action;
+		m.PosX = static_cast<short>(a.X());
+		m.PosY = static_cast<short>(a.Y());
+		m.TargetX = static_cast<short>(b.X());
+		m.TargetY = static_cast<short>(b.Y());
+		m.Speed = a.MOB().CurrentScore.AttackRun & 0xF;
+		a.Send(m);
+	}
+	for (const auto& [x, y] : filled)
+		pMobGrid[y][x] = 0;
+
+	CHECK_EQ(a.X(), cx - 4);
+	CHECK_EQ(a.Y(), cy);
+	CHECK_EQ(pMobGrid[cy][cx - 4], a.id);
+	CHECK(a.Got(_MSG_Action3, [&](const Packet& p) {
+		const MSG_Action m = p.As<MSG_Action>();
+		return m.Effect == 1 && m.TargetX == cx - 4 && m.TargetY == cy;
+	}));
+
+	// 4. Primeira casa livre do anel tem degrau de altura: tenta outras vizinhas no anel 1.
+	a.Teleport(cx - 1, cy);
+	const char savedH = pHeightGrid[cy - 1][cx - 1];
+	const int baseH = pHeightGrid[cy][cx];
+	pHeightGrid[cy - 1][cx - 1] = static_cast<char>(baseH <= 90 ? baseH + 27 : baseH - 27);
+	Step(1000);
+	a.Clear();
+	{
+		MSG_Action m{};
+		m.Type = _MSG_Action;
+		m.PosX = static_cast<short>(a.X());
+		m.PosY = static_cast<short>(a.Y());
+		m.TargetX = static_cast<short>(b.X());
+		m.TargetY = static_cast<short>(b.Y());
+		m.Speed = a.MOB().CurrentScore.AttackRun & 0xF;
+		a.Send(m);
+	}
+	pHeightGrid[cy - 1][cx - 1] = savedH;
+
+	CHECK(a.X() != cx - 1 || a.Y() != cy);
+	CHECK(!(a.X() == b.X() && a.Y() == b.Y()));
+	CHECK(!(a.X() == cx - 1 && a.Y() == cy - 1));
+	CHECK_EQ(pMobGrid[a.Y()][a.X()], a.id);
+	CHECK_EQ(pMobGrid[cy][cx - 1], 0);
+	CHECK(a.Got(_MSG_Action, [&](const Packet& p) {
+		const MSG_Action m = p.As<MSG_Action>();
+		return m.TargetX == a.X() && m.TargetY == a.Y() && m.Effect == 0;
+	}));
+	CHECK(!a.Got(_MSG_Action3));
+}
