@@ -123,6 +123,12 @@ impl GuildNameTable {
         }
     }
 
+    /// Returns true if a non-empty server guild name exists for `(group, server, guild)`.
+    #[must_use]
+    pub fn has_server_guild_name(&self, group: usize, server: usize, guild: usize) -> bool {
+        Self::srv_idx(group, server, guild).is_some_and(|pos| self.server_names[pos][0] != 0)
+    }
+
     /// Sets a guild name directly at `(group, server, guild)` (truncated cleanly to 11 bytes + NUL).
     pub fn set_server_guild_name(&mut self, group: usize, server: usize, guild: usize, name: &[u8]) {
         if let Some(pos) = Self::srv_idx(group, server, guild) {

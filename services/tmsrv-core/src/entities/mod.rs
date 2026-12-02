@@ -61,6 +61,8 @@ pub struct UserSessionView {
     pub auto_trade_tax: i16,
     pub auto_trade_index: i16,
     pub cargo: [Item; MAX_CARGO],
+    pub only_trade: i32,
+    pub num_error: i32,
 }
 
 impl Default for UserSessionView {
@@ -87,6 +89,8 @@ impl Default for UserSessionView {
             auto_trade_tax: 0,
             auto_trade_index: 0,
             cargo: [Item::empty(); MAX_CARGO],
+            only_trade: 0,
+            num_error: 0,
         }
     }
 }

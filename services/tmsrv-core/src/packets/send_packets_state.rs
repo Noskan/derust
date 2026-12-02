@@ -314,3 +314,36 @@ impl MsgUpdateItem {
         out
     }
 }
+
+/// Wire size of `MSG_GuildZoneReport` (`12B` header + `5 * i32` guild IDs).
+pub const MSG_GUILD_ZONE_REPORT_SIZE: usize = 32;
+
+/// Encodes `MSG_GuildZoneReport` (`32B`) for DB server notifications (`GuildZoneReport`).
+#[must_use]
+pub fn encode_guild_zone_report(
+    opcode: i16,
+    server_index: i16,
+    tick: u32,
+    guilds: &[i32; 5],
+) -> [u8; MSG_GUILD_ZONE_REPORT_SIZE] {
+    let mut out = [0u8; MSG_GUILD_ZONE_REPORT_SIZE];
+    write_header(&mut out, MSG_GUILD_ZONE_REPORT_SIZE as u16, opcode, server_index, tick);
+    for (idx, &guild) in guilds.iter().enumerate() {
+        wr_i32(&mut out, 12 + idx * 4, guild);
+    }
+    out
+}
+
+/// Wire size of `MSG_AcceptParty` (`12B` header + `i16 LeaderID` + `16B MobName` + `2B` tail padding).
+pub const MSG_ACCEPT_PARTY_SIZE: usize = 32;
+
+/// Encodes `MSG_AcceptParty` (`32B`) for synthetic leader reassignment (`WorldEventSystem.cpp::RemoveParty`).
+#[must_use]
+pub fn encode_accept_party(opcode: i16, tick: u32, leader_id: i16, mob_name: &[u8]) -> [u8; MSG_ACCEPT_PARTY_SIZE] {
+    let mut out = [0u8; MSG_ACCEPT_PARTY_SIZE];
+    write_header(&mut out, MSG_ACCEPT_PARTY_SIZE as u16, opcode, 0, tick);
+    wr_i16(&mut out, 12, leader_id);
+    let end = mob_name.iter().position(|&b| b == 0).unwrap_or(mob_name.len()).min(16);
+    out[14..14 + end].copy_from_slice(&mob_name[..end]);
+    out
+}

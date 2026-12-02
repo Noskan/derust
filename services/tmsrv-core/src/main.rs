@@ -18,6 +18,7 @@ fn main() -> ExitCode {
     let mut slice7 = false;
     let mut slice8 = false;
     let mut slice9 = false;
+    let mut slice10 = false;
     let mut tree: Option<PathBuf> = None;
     let mut nums: Vec<usize> = Vec::new();
     for arg in args.iter().skip(1) {
@@ -33,10 +34,11 @@ fn main() -> ExitCode {
             "--slice7" => slice7 = true,
             "--slice8" => slice8 = true,
             "--slice9" => slice9 = true,
+            "--slice10" => slice10 = true,
             other => {
                 if let Ok(n) = other.parse::<usize>() {
                     nums.push(n);
-                } else if (slice2 || slice3 || slice4 || slice5 || slice6 || slice7 || slice8 || slice9)
+                } else if (slice2 || slice3 || slice4 || slice5 || slice6 || slice7 || slice8 || slice9 || slice10)
                     && tree.is_none()
                     && !other.starts_with('-')
                 {
@@ -160,6 +162,20 @@ fn main() -> ExitCode {
         let reps = nums.get(1).copied().unwrap_or(1) as u32;
         let t0 = Instant::now();
         let (d, c) = tmsrv_core::workload_slice9::run_workload_slice9(&data, seeds, reps, soa);
+        (d, c, t0.elapsed().as_secs_f64() * 1000.0)
+    } else if slice10 {
+        let Some(tree_path) = tree else {
+            eprintln!("missing <game_tree_path> for --slice10");
+            return ExitCode::FAILURE;
+        };
+        let Ok(data) = tmsrv_core::workload_slice10::Slice10GameData::load_game_tree(&tree_path) else {
+            eprintln!("failed to load game tree: {}", tree_path.display());
+            return ExitCode::FAILURE;
+        };
+        let seeds = nums.first().copied().unwrap_or(100) as u32;
+        let reps = nums.get(1).copied().unwrap_or(1) as u32;
+        let t0 = Instant::now();
+        let (d, c) = tmsrv_core::workload_slice10::run_workload_slice10(&data, seeds, reps, soa);
         (d, c, t0.elapsed().as_secs_f64() * 1000.0)
     } else {
         let seeds = nums.first().copied().unwrap_or(100) as u32;

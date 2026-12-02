@@ -11,6 +11,7 @@ pub mod item_tables;
 pub mod mob_killed_tables;
 pub mod spawn_tables;
 pub mod spell;
+pub mod world_event_tables;
 pub mod world_tables;
 
 /// Number of skills accepted by combat handlers (`0..103`).
