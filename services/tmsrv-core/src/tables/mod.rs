@@ -4,12 +4,49 @@
 //! ported from `server/common/Basedef.cpp` and `server/common/BaseLoaders.cpp`.
 
 pub mod effects;
+pub mod ground_mask;
+pub mod item_list;
+pub mod item_tables;
 pub mod spell;
 
 /// Number of skills accepted by combat handlers (`0..103`).
 pub const MAX_SKILLINDEX: usize = 103;
 /// Total skill entries loaded from `SkillData.csv` (`0..248`).
 pub const MAX_SPELL_LIST: usize = 248;
+/// Number of skills per class (`MAX_SKILL`).
+pub const MAX_SKILL: usize = 24;
+/// Number of base classes (`MAX_CLASS`).
+pub const MAX_CLASS: usize = 4;
+/// Maximum item catalog entries (`MAX_ITEMLIST`).
+pub const MAX_ITEMLIST: usize = 6500;
+/// Number of static effect slots per item list record (`MAX_STATICEFFECT`).
+pub const MAX_STATICEFFECT: usize = 12;
+/// Fixed length of an item name (`ITEMNAME_LENGTH`).
+pub const ITEMNAME_LENGTH: usize = 64;
+/// Inventory carry grid dimensions (`9 x 7`).
+pub const CARRYGRIDX: usize = 9;
+pub const CARRYGRIDY: usize = 7;
+/// Storage cargo grid dimensions (`9 x 14`).
+pub const CARGOGRIDX: usize = 9;
+pub const CARGOGRIDY: usize = 14;
+/// Maximum trade offer slots (`MAX_TRADE`).
+pub const MAX_TRADE: usize = 15;
+/// Maximum Mortal/Arch level (`MAX_LEVEL`).
+pub const MAX_LEVEL: i32 = 399;
+/// Maximum Celestial level (`MAX_CLEVEL`).
+pub const MAX_CLEVEL: i32 = 199;
+/// Maximum gate ground masks (`MAX_GROUNDMASK`).
+pub const MAX_GROUNDMASK: usize = 10;
+/// Maximum HP/MP/Damage caps (`Basedef.h`).
+pub const MAX_HP: i32 = 2_000_000_000;
+pub const MAX_MP: i32 = 2_000_000_000;
+pub const MAX_DAMAGE: i32 = 1_000_000;
+pub const MAX_DAMAGE_MG: i32 = 254;
+pub const REF_10: i32 = 10;
+pub const MAX_EQUIP: usize = dbsrv_core::protocol::MAX_EQUIP;
+pub const MAX_CARRY: usize = dbsrv_core::protocol::MAX_CARRY;
+pub const MAX_CARGO: usize = dbsrv_core::protocol::MAX_CARGO;
+pub const MAX_AFFECT: usize = dbsrv_core::protocol::MAX_AFFECT;
 /// Maximum step bytes in a movement route buffer (`MAX_ROUTE`).
 pub const MAX_ROUTE: usize = 24;
 /// Number of guild tax/city zones (`Armia`, `Azran`, `Erion`, `Nippleheim`, `Noatum`).

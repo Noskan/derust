@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -9,15 +10,20 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let mut parity = false;
     let mut soa = false;
+    let mut slice2 = false;
+    let mut tree: Option<PathBuf> = None;
     let mut nums: Vec<usize> = Vec::new();
     for arg in args.iter().skip(1) {
         match arg.as_str() {
             "--parity" => parity = true,
             "--bench" => parity = false,
             "--soa" => soa = true,
+            "--slice2" => slice2 = true,
             other => {
                 if let Ok(n) = other.parse::<usize>() {
                     nums.push(n);
+                } else if slice2 && tree.is_none() && !other.starts_with('-') {
+                    tree = Some(PathBuf::from(other));
                 } else {
                     eprintln!("unknown argument: {other}");
                     return ExitCode::FAILURE;
@@ -25,16 +31,32 @@ fn main() -> ExitCode {
             }
         }
     }
-    let seeds = nums.first().copied().unwrap_or(100) as u32;
-    let ops = nums.get(1).copied().unwrap_or(1400);
 
-    let t0 = Instant::now();
-    let (digests, combined) = if soa {
-        tmsrv_core::workload::run_workload_soa(seeds, ops)
+    let (digests, combined, ms) = if slice2 {
+        let Some(tree_path) = tree else {
+            eprintln!("missing <game_tree_path> for --slice2");
+            return ExitCode::FAILURE;
+        };
+        let Ok(data) = tmsrv_core::workload_slice2::Slice2GameData::load_game_tree(&tree_path) else {
+            eprintln!("failed to load game tree: {}", tree_path.display());
+            return ExitCode::FAILURE;
+        };
+        let seeds = nums.first().copied().unwrap_or(100) as u32;
+        let ops = nums.get(1).copied().unwrap_or(320);
+        let t0 = Instant::now();
+        let (d, c) = tmsrv_core::workload_slice2::run_workload_slice2(seeds, ops, &data, soa);
+        (d, c, t0.elapsed().as_secs_f64() * 1000.0)
     } else {
-        tmsrv_core::workload::run_workload(seeds, ops)
+        let seeds = nums.first().copied().unwrap_or(100) as u32;
+        let ops = nums.get(1).copied().unwrap_or(1400);
+        let t0 = Instant::now();
+        let (d, c) = if soa {
+            tmsrv_core::workload::run_workload_soa(seeds, ops)
+        } else {
+            tmsrv_core::workload::run_workload(seeds, ops)
+        };
+        (d, c, t0.elapsed().as_secs_f64() * 1000.0)
     };
-    let ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     if parity {
         for (seed, d) in digests.iter().enumerate() {

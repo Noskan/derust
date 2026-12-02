@@ -1,12 +1,20 @@
 //! Property-based invariants for core `tmsrv-core` formulas, tables, rate limits, and rejects.
 
 use dbsrv_core::prng::W2Rng;
-use dbsrv_core::protocol::types::Score;
+use dbsrv_core::protocol::account_types::Mob;
+use dbsrv_core::protocol::types::{Affect, Item, ItemEffect, Score};
 use proptest::prelude::*;
 use tmsrv_core::combat::{get_damage, get_hit_rate, get_skill_damage_raw};
+use tmsrv_core::items::ability::{get_item_ability, get_item_ability_soa};
+use tmsrv_core::items::inventory::{can_cargo, can_carry};
+use tmsrv_core::items::sanc::{get_item_sanc, set_item_sanc};
 use tmsrv_core::metrics::rejects::{TmRejects, W2_REJECT_SLOTS};
 use tmsrv_core::netguard::RateLimit;
+use tmsrv_core::scores::current_score::{get_current_score, get_current_score_soa};
 use tmsrv_core::strings::EnglishTable;
+use tmsrv_core::tables::effects::{EF_AC, EF_DAMAGE, EF_HP, EF_SANC, EffectTable};
+use tmsrv_core::tables::item_list::ItemList;
+use tmsrv_core::tables::{MAX_AFFECT, MAX_CARGO, MAX_CARRY};
 use tmsrv_core::world::get_distance;
 
 proptest! {
@@ -89,5 +97,67 @@ proptest! {
         rej.render_into(&mut prom);
         let series = prom.lines().filter(|l| l.starts_with("w2_tmsrv_rejects_total{")).count();
         prop_assert!(series <= W2_REJECT_SLOTS);
+    }
+
+    #[test]
+    fn prop_item_sanc_roundtrip_and_ability_soa_parity(
+        idx in 41i16..100,
+        eff in prop_oneof![Just(EF_DAMAGE), Just(EF_AC), Just(EF_HP)],
+        val in any::<u8>(),
+        sanc in 0i32..=15,
+        succ in 0i32..=20,
+    ) {
+        let mut list = ItemList::new();
+        let efx = EffectTable::parse_header("#define EF_DAMAGE 2\n#define EF_AC 3\n#define EF_HP 4\n");
+        list.apply_csv("50,TestItem,1.0,0.0.0.0.0,0,10,64,0,0,EF_DAMAGE,20,EF_AC,15,EF_HP,10\n", &efx);
+
+        let mut it = Item::new(idx, [
+            ItemEffect { effect: eff, value: val },
+            ItemEffect { effect: EF_SANC, value: 0 },
+            ItemEffect::default(),
+        ]);
+        prop_assert!(set_item_sanc(&mut it, sanc, succ));
+        if idx < 2330 && (sanc < 10 || succ < 4) {
+            let expected_sanc = if idx == 786 || idx == 1936 || idx == 1937 {
+                i32::from(it.effects[1].value)
+            } else {
+                sanc
+            };
+            prop_assert_eq!(get_item_sanc(&it), expected_sanc);
+        }
+        prop_assert_eq!(
+            get_item_ability(&it, eff, &list),
+            get_item_ability_soa(&it, eff, &list)
+        );
+    }
+
+    #[test]
+    fn prop_carry_cargo_and_current_score_soa_never_panic(
+        dx in -4i32..16,
+        dy in -4i32..18,
+        cls in 0u8..4,
+        soul in 0i8..18,
+        lvl in 1i16..400,
+    ) {
+        let list = ItemList::new();
+        let carry = [Item::empty(); MAX_CARRY];
+        let cargo = [Item::empty(); MAX_CARGO];
+        let it = Item::new(50, Default::default());
+        let _ = can_carry(&it, &carry, dx, dy, &list);
+        let _ = can_cargo(&it, &cargo, dx, dy, &list);
+
+        let mut m1 = Mob { class: cls, ..Mob::default() };
+        m1.base_score.level = lvl;
+        m1.base_score.damage = 300;
+        m1.base_score.max_hp = 1000;
+        m1.base_score.max_mp = 500;
+        let mut m2 = m1.clone();
+        let mut extra = dbsrv_core::protocol::account_types::MobExtra { soul, ..Default::default() };
+        extra.class_master = 3;
+        let aff = [Affect::default(); MAX_AFFECT];
+        let o1 = get_current_score(&mut m1, &aff, &extra, false, &list);
+        let o2 = get_current_score_soa(&mut m2, &aff, &extra, false, &list);
+        prop_assert_eq!(m1, m2);
+        prop_assert_eq!(o1, o2);
     }
 }
