@@ -242,6 +242,42 @@ pub fn encode_guild_info(
 /// Wire size of `MSG_UpdateItem` (`20B`, `ProtocolLayoutCheck.cpp`).
 pub const MSG_UPDATE_ITEM_SIZE: usize = 20;
 
+/// Wire size of `MSG_UpdateExpRanking` (`64B`, `12B` header + `52B` packed `STRUCT_RANKING`).
+pub const MSG_UPDATE_EXP_RANKING_SIZE: usize = 64;
+
+/// Exp ranking payload fields (`Basedef.h::STRUCT_RANKING`).
+pub struct RankingWire<'a> {
+    pub name: &'a [u8],
+    pub value: i64,
+    pub class_master: i32,
+    pub level: i32,
+    pub class: i32,
+}
+
+/// Encodes `MSG_UpdateExpRanking` (`64B`), zero-padding trailing `Name[32]` bytes.
+#[must_use]
+pub fn encode_update_exp_ranking(
+    opcode: i16,
+    id: i16,
+    tick: u32,
+    rank: &RankingWire<'_>,
+) -> [u8; MSG_UPDATE_EXP_RANKING_SIZE] {
+    let mut out = [0u8; MSG_UPDATE_EXP_RANKING_SIZE];
+    write_header(&mut out, MSG_UPDATE_EXP_RANKING_SIZE as u16, opcode, id, tick);
+    let end = rank
+        .name
+        .iter()
+        .position(|&b| b == 0)
+        .unwrap_or(rank.name.len())
+        .min(32);
+    out[12..12 + end].copy_from_slice(&rank.name[..end]);
+    out[44..52].copy_from_slice(&rank.value.to_le_bytes());
+    wr_i32(&mut out, 52, rank.class_master);
+    wr_i32(&mut out, 56, rank.level);
+    wr_i32(&mut out, 60, rank.class);
+    out
+}
+
 /// Interactive world gate/item state message (`Basedef.h::MSG_UpdateItem`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct MsgUpdateItem {

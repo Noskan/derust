@@ -863,4 +863,257 @@ proptest! {
         let allowed = tmsrv_core::systems::war_tower::war_tower_tower_attack(&ctx, 1, MAX_USER);
         prop_assert_eq!(allowed, att_guild != 0 && att_guild != twr_guild);
     }
+
+    #[test]
+    fn prop_mob_killed_never_panics(
+        target in 0usize..tmsrv_core::tables::MAX_MOB + 50,
+        conn in 0usize..tmsrv_core::tables::MAX_MOB + 50,
+        pos_x in -100i32..5000,
+        pos_y in -100i32..5000,
+    ) {
+        let mut mobs = vec![ServerMob::default(); MAX_USER + 20];
+        let mut users = vec![tmsrv_core::entities::UserSessionView::default(); MAX_USER];
+        let mut ground = vec![];
+        let mut mg = MobGrid::new(0, 0, 8, 8);
+        let mut ig = ItemGrid::new(0, 0, 8, 8);
+        let hm = HeightMap::new(0, 0, 8, 8);
+        let ilist = ItemList::new();
+        let lang = LanguageTable::new();
+        let gnames = GuildNameTable::new();
+        let mut rejects = TmRejects::new();
+        let gz = [(0, 0, 0); MAX_GUILDZONE];
+        let cg = [[0; MAX_GUILDZONE]; MAX_SERVER];
+        let mut world = DispatchWorld {
+            mobs: &mut mobs, users: &mut users, ground_items: &mut ground,
+            mob_grid: &mut mg, item_grid: &mut ig, heights: &hm, soa: None,
+            item_list: &ilist, lang: &lang, guild_names: &gnames, rejects: &mut rejects,
+            guild_zones_tax_charge: &gz, charged_guild_list: &cg,
+            guild_war: &[], guild_ally: &[], pista4_leaders: [0; 3],
+            summon_max_hp: &[], npc_gen_resists: &[], current_time: 100, now_secs: 1000,
+            server_index: 0, server_group: 0, br_state: 0, rvr_state: 0,
+            castle_state: 0, g_torre_state: 0, current_weather: 0, newbie_event_server: 0,
+        };
+        let spells = tmsrv_core::tables::spell::SpellTable::default();
+        let attr = tmsrv_core::world::terrain::AttributeMap::new();
+        let mut npc_gen = vec![];
+        let mut guild_info = vec![];
+        let mut imposto = [0; MAX_GUILDZONE];
+        let mut cursor = MAX_USER;
+        let mut wt = tmsrv_core::systems::spawn_soa::WarTowerState::default();
+        let mut cz = tmsrv_core::systems::spawn_soa::CastleZakumState::default();
+        let mut rng = W2Rng::new(1);
+        let mut spawn = tmsrv_core::systems::spawn_soa::SpawnContext {
+            world: &mut world, attr: &attr, spells: &spells, summon_table: &[],
+            npc_gen: &mut npc_gen, mob_merc: &[], guild_info: &mut guild_info,
+            guild_imposto_id: &mut imposto, empty_mob_cursor: &mut cursor,
+            war_tower: &mut wt, castle_zakum: &mut cz, sec_counter: 0, br_state: 0, rvr_state: 0,
+            mob_pos_soa: None, sim_soa: None, spawn_soa: None, rng: &mut rng,
+        };
+        let mut st = tmsrv_core::systems::mob_killed_state::MobKilledWorldState::default();
+        let mut mk = tmsrv_core::systems::mob_killed_state::MobKilledContext {
+            spawn: &mut spawn,
+            state: &mut st,
+        };
+        struct NullSink;
+        impl tmsrv_core::dispatch::DispatchSink for NullSink {
+            fn send_message(&mut self, _: usize, _: &[u8], _: bool) -> bool { true }
+            fn on_close_user(&mut self, _: usize) {}
+            fn on_do_teleport(&mut self, _: usize, _: i32, _: i32) {}
+            fn on_set_req_hp(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: &[ServerMob], _: usize) {}
+            fn on_set_req_mp(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: &[ServerMob], _: usize) {}
+            fn on_set_circlet_sub_god(&mut self, _: usize) {}
+            fn on_do_item_level(&mut self, _: usize) {}
+            fn on_delete_mob(&mut self, _: usize, _: i32) {}
+            fn on_generate_summon(&mut self, _: usize, _: i32, _: &Item, _: i32) {}
+        }
+        impl tmsrv_core::systems::spawn_soa::SpawnSink for NullSink {
+            fn on_remove_party(&mut self, _: usize) {}
+            fn on_clear_area(&mut self, _: i32, _: i32, _: i32, _: i32) {}
+            fn on_put_item(&mut self, _: usize, _: &Item, _: bool) -> bool { true }
+            fn on_update_item(&mut self, _: usize, _: i32, _: &mut i32) -> i32 { 1 }
+            fn on_mob_killed(&mut self, _: usize, _: usize, _: i32, _: i32) {}
+            fn on_tm_reject(&mut self, _: &str) {}
+            fn on_db_send_guild_info(&mut self, _: &[u8]) {}
+            fn on_log(&mut self, _: &str) {}
+            fn on_read_mob_template(&mut self, _: &[u8], _: &[u8]) -> Option<dbsrv_core::protocol::account_types::Mob> { None }
+        }
+        impl tmsrv_core::systems::mob_killed_state::MobKilledSink for NullSink {
+            fn on_set_item_bonus(&mut self, _: &mut Item, _: i32, _: i32, _: i32) {}
+            fn on_create_item(&mut self, _: i32, _: i32, _: &Item, _: i32, _: i32) -> i32 { 1 }
+            fn on_do_recall(&mut self, _: usize) {}
+            fn on_clear_area_teleport(&mut self, _: i32, _: i32, _: i32, _: i32, _: i32, _: i32) {}
+            fn on_write_game_config(&mut self) {}
+            fn on_db_send_packet(&mut self, _: &[u8]) {}
+            fn on_user_log(&mut self, _: &str, _: &str, _: u32) {}
+        }
+        let mut sink = NullSink;
+        tmsrv_core::systems::mob_killed::mob_killed(&mut mk, &mut sink, target, conn, pos_x, pos_y);
+    }
+
+    #[test]
+    fn prop_decrement_fairy_sanc_roundtrip(
+        idx in 1i16..2000,
+        slot in 0usize..3,
+        sanc in 0u8..10,
+    ) {
+        let mut effs = [dbsrv_core::protocol::types::ItemEffect::default(); 3];
+        effs[slot] = dbsrv_core::protocol::types::ItemEffect { effect: 43, value: sanc };
+        let mut it = Item::new(idx, effs);
+        let cur = tmsrv_core::items::sanc::get_item_sanc(&it);
+        tmsrv_core::systems::mob_killed_state::decrement_fairy_sanc(&mut it);
+        if cur > 0 {
+            prop_assert_eq!(it.index, idx);
+            prop_assert_eq!(i32::from(it.effects[slot].value), cur - 1);
+        } else {
+            prop_assert_eq!(it, Item::empty());
+        }
+    }
+
+    #[test]
+    fn prop_encode_update_exp_ranking_layout(
+        id in any::<i16>(),
+        tick in any::<u32>(),
+        name in proptest::collection::vec(1u8..127, 0..40),
+        value in any::<i64>(),
+        cm in any::<i32>(),
+        lvl in any::<i32>(),
+        cls in any::<i32>(),
+    ) {
+        let rank = tmsrv_core::packets::send_packets::RankingWire {
+            name: &name,
+            value,
+            class_master: cm,
+            level: lvl,
+            class: cls,
+        };
+        let pkt = tmsrv_core::packets::send_packets::encode_update_exp_ranking(
+            tmsrv_core::tables::mob_killed_tables::MSG_UPDATE_EXP_RANKING_OPCODE,
+            id,
+            tick,
+            &rank,
+        );
+        prop_assert_eq!(pkt.len(), tmsrv_core::packets::send_packets::MSG_UPDATE_EXP_RANKING_SIZE);
+        let nlen = name.len().min(32);
+        prop_assert_eq!(&pkt[12..12 + nlen], &name[..nlen]);
+        prop_assert!(pkt[12 + nlen..44].iter().all(|&b| b == 0));
+        prop_assert_eq!(i64::from_le_bytes(pkt[44..52].try_into().unwrap()), value);
+        prop_assert_eq!(i32::from_le_bytes(pkt[52..56].try_into().unwrap()), cm);
+        prop_assert_eq!(i32::from_le_bytes(pkt[56..60].try_into().unwrap()), lvl);
+        prop_assert_eq!(i32::from_le_bytes(pkt[60..64].try_into().unwrap()), cls);
+    }
+
+    #[test]
+    fn prop_common_drop_scalar_matches_soa_bitmask(
+        carry_mask in any::<u64>(),
+        seed in any::<u32>(),
+        target_level in 1i16..380,
+        drop_bonus in 0i32..200,
+    ) {
+        let run_one = |use_soa: bool| -> (u32, i32) {
+            let mut mobs = vec![ServerMob::default(); MAX_USER + 4];
+            mobs[1].mode = tmsrv_core::tables::MOB_USER;
+            mobs[1].drop_bonus = drop_bonus;
+            mobs[MAX_USER].mode = tmsrv_core::tables::MOB_COMBAT;
+            mobs[MAX_USER].mob.current_score.level = target_level;
+            mobs[MAX_USER].target_x = 2200;
+            mobs[MAX_USER].target_y = 1800;
+            for i in 0..tmsrv_core::tables::MAX_CARRY {
+                if (carry_mask & (1u64 << i)) != 0 {
+                    mobs[MAX_USER].mob.carry[i] = Item::new(412, [dbsrv_core::protocol::types::ItemEffect::default(); 3]);
+                }
+            }
+            let mut users = vec![tmsrv_core::entities::UserSessionView::default(); MAX_USER];
+            users[1].mode = tmsrv_core::tables::USER_PLAY;
+            users[1].sock_active = true;
+            let mut ground = vec![];
+            let mut mg = MobGrid::new(0, 0, 4096, 4096);
+            let mut ig = ItemGrid::new(0, 0, 4096, 4096);
+            let mut hm = HeightMap::new(0, 0, 4096, 4096);
+            hm.cells_mut().fill(2);
+            let effs = tmsrv_core::tables::effects::EffectTable::parse_header("#define EF_POS 17\n");
+            let mut ilist = ItemList::new();
+            ilist.apply_csv("412,Ori,1.0,0.0.0.0.0,0,0,0,0,0\n", &effs);
+            let lang = LanguageTable::new();
+            let gnames = GuildNameTable::new();
+            let mut rejects = TmRejects::new();
+            let gz = [(0, 0, 0); MAX_GUILDZONE];
+            let cg = [[0; MAX_GUILDZONE]; MAX_SERVER];
+            let mut world = DispatchWorld {
+                mobs: &mut mobs, users: &mut users, ground_items: &mut ground,
+                mob_grid: &mut mg, item_grid: &mut ig, heights: &hm, soa: None,
+                item_list: &ilist, lang: &lang, guild_names: &gnames, rejects: &mut rejects,
+                guild_zones_tax_charge: &gz, charged_guild_list: &cg,
+                guild_war: &[], guild_ally: &[], pista4_leaders: [0; 3],
+                summon_max_hp: &[], npc_gen_resists: &[], current_time: 100, now_secs: 1000,
+                server_index: 0, server_group: 0, br_state: 0, rvr_state: 0,
+                castle_state: 0, g_torre_state: 0, current_weather: 0, newbie_event_server: 0,
+            };
+            let spells = tmsrv_core::tables::spell::SpellTable::default();
+            let attr = tmsrv_core::world::terrain::AttributeMap::new();
+            let mut npc_gen = vec![];
+            let mut guild_info = vec![];
+            let mut imposto = [0; MAX_GUILDZONE];
+            let mut cursor = MAX_USER + 1;
+            let mut wt = tmsrv_core::systems::spawn_soa::WarTowerState::default();
+            let mut cz = tmsrv_core::systems::spawn_soa::CastleZakumState::default();
+            let mut sp = use_soa.then(|| {
+                let mut s = tmsrv_core::systems::spawn_soa::SpawnSoA::with_capacity(MAX_USER + 4);
+                s.sync_from_world(world.mobs);
+                s
+            });
+            let mut rng = W2Rng::new(seed);
+            let mut spawn = tmsrv_core::systems::spawn_soa::SpawnContext {
+                world: &mut world, attr: &attr, spells: &spells, summon_table: &[],
+                npc_gen: &mut npc_gen, mob_merc: &[], guild_info: &mut guild_info,
+                guild_imposto_id: &mut imposto, empty_mob_cursor: &mut cursor,
+                war_tower: &mut wt, castle_zakum: &mut cz, sec_counter: 0, br_state: 0, rvr_state: 0,
+                mob_pos_soa: None, sim_soa: None, spawn_soa: sp.as_mut(), rng: &mut rng,
+            };
+            let mut st = tmsrv_core::systems::mob_killed_state::MobKilledWorldState::default();
+            st.drop_rate.fill(2);
+            let mut mk = tmsrv_core::systems::mob_killed_state::MobKilledContext {
+                spawn: &mut spawn,
+                state: &mut st,
+            };
+            struct DropCounter(u32);
+            impl tmsrv_core::dispatch::DispatchSink for DropCounter {
+                fn send_message(&mut self, _: usize, _: &[u8], _: bool) -> bool { true }
+                fn on_close_user(&mut self, _: usize) {}
+                fn on_do_teleport(&mut self, _: usize, _: i32, _: i32) {}
+                fn on_set_req_hp(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: &[ServerMob], _: usize) {}
+                fn on_set_req_mp(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: &[ServerMob], _: usize) {}
+                fn on_set_circlet_sub_god(&mut self, _: usize) {}
+                fn on_do_item_level(&mut self, _: usize) {}
+                fn on_delete_mob(&mut self, _: usize, _: i32) {}
+                fn on_generate_summon(&mut self, _: usize, _: i32, _: &Item, _: i32) {}
+            }
+            impl tmsrv_core::systems::spawn_soa::SpawnSink for DropCounter {
+                fn on_remove_party(&mut self, _: usize) {}
+                fn on_clear_area(&mut self, _: i32, _: i32, _: i32, _: i32) {}
+                fn on_put_item(&mut self, _: usize, _: &Item, _: bool) -> bool { self.0 += 1; true }
+                fn on_update_item(&mut self, _: usize, _: i32, _: &mut i32) -> i32 { 1 }
+                fn on_mob_killed(&mut self, _: usize, _: usize, _: i32, _: i32) {}
+                fn on_tm_reject(&mut self, _: &str) {}
+                fn on_db_send_guild_info(&mut self, _: &[u8]) {}
+                fn on_log(&mut self, _: &str) {}
+                fn on_read_mob_template(&mut self, _: &[u8], _: &[u8]) -> Option<dbsrv_core::protocol::account_types::Mob> { None }
+            }
+            impl tmsrv_core::systems::mob_killed_state::MobKilledSink for DropCounter {
+                fn on_set_item_bonus(&mut self, item: &mut Item, lv: i32, _: i32, db: i32) {
+                    item.effects[0].effect = 1;
+                    item.effects[0].value = ((lv + db) & 0x7F) as u8;
+                }
+                fn on_create_item(&mut self, _: i32, _: i32, _: &Item, _: i32, _: i32) -> i32 { 1 }
+                fn on_do_recall(&mut self, _: usize) {}
+                fn on_clear_area_teleport(&mut self, _: i32, _: i32, _: i32, _: i32, _: i32, _: i32) {}
+                fn on_write_game_config(&mut self) {}
+                fn on_db_send_packet(&mut self, _: &[u8]) {}
+                fn on_user_log(&mut self, _: &str, _: &str, _: u32) {}
+            }
+            let mut sink = DropCounter(0);
+            tmsrv_core::systems::mob_killed_drops::process_mob_killed_drops(&mut mk, &mut sink, MAX_USER, 1, 2200, 1800, 0);
+            (sink.0, i32::from(rng.next_u16()))
+        };
+        prop_assert_eq!(run_one(false), run_one(true));
+    }
 }

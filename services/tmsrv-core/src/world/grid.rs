@@ -63,6 +63,25 @@ impl MobGrid {
         self.cells.fill(0);
     }
 
+    /// Clears a bounded world rectangle `[x0..x1, y0..y1]` to zero.
+    #[inline]
+    pub fn clear_rect(&mut self, x0: i32, y0: i32, x1: i32, y1: i32) {
+        let sx = x0.max(self.pos_x);
+        let ex = x1.min(self.pos_x + self.width);
+        let sy = y0.max(self.pos_y);
+        let ey = y1.min(self.pos_y + self.height);
+        if sx >= ex || sy >= ey {
+            return;
+        }
+        let lx0 = (sx - self.pos_x) as usize;
+        let lx1 = (ex - self.pos_x) as usize;
+        let w = self.width as usize;
+        for y in sy..ey {
+            let row = ((y - self.pos_y) as usize) * w;
+            self.cells[row + lx0..row + lx1].fill(0);
+        }
+    }
+
     /// Returns a contiguous horizontal slice `[x0..x1]` at world row `y` if completely in bounds.
     #[must_use]
     #[inline]
