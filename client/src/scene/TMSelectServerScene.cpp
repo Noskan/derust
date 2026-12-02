@@ -601,7 +601,9 @@ int TMSelectServerScene::OnControlEvent(unsigned int idwControlID, unsigned int 
 		g_pObjectManager->m_nServerIndex = nServerIndex;
 
 		sprintf_s(g_pApp->m_szServerIP, "%s", g_pServerList[nServerGroupIndex][nServerIndex]);
+#ifdef _DEBUG
 		printf("Servidor que conectara: \"%s\"\n", g_pApp->m_szServerIP);
+#endif
 
 		m_pNServerSelect->SetVisible(0);
 		for (int i = 0; i < 3; ++i)
