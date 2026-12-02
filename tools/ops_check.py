@@ -2,9 +2,9 @@
 """Confere a configuração de operação em deploy/ (docs/OPS.md).
 
 1. Toda métrica do derust que as regras de alerta e o painel do Grafana usam existe: as do
-   TMSrv e do DBSrv (as tabelas W2Metric de server/*/core/ServerMetrics.cpp), as do w2db
-   (services/w2db/src/metrics.rs) e a do backup (deploy/bin/w2-backup-metric). Um nome errado
-   num alerta é um alerta que nunca dispara.
+   TMSrv (server/tmsrv/core/ServerMetrics.cpp), as do DBSrv Rust
+   (services/dbsrv-core/src/guild/metrics.rs), as do w2db (services/w2db/src/metrics.rs) e a do
+   backup (deploy/bin/w2-backup-metric). Um nome errado num alerta é um alerta que nunca dispara.
 2. Com o promtool: a configuração do Prometheus, as regras e os testes delas
    (deploy/prometheus/rules/derust_test.yml).
 3. Com o amtool: a configuração do Alertmanager.
@@ -34,12 +34,16 @@ OURS = re.compile(r"\b(w2db_[a-z0-9_]+|w2_[a-z0-9_]+)\b")
 
 def defined_metrics():
     names = set()
-    for src in ("server/tmsrv/core/ServerMetrics.cpp", "server/dbsrv/core/ServerMetrics.cpp"):
-        text = (ROOT / src).read_text()
-        names |= set(re.findall(r'\{\s*"(w2_[a-z0-9_]+)', text))
-        prefix = re.search(r'W2MetricsInit\("(w2_[a-z0-9_]+)"', text).group(1)
-        # Common/Metrics.cpp acrescenta estas a cada arquivo.
-        names |= {f"{prefix}_start_time_seconds", f"{prefix}_last_write_timestamp_seconds"}
+    tm_text = (ROOT / "server/tmsrv/core/ServerMetrics.cpp").read_text()
+    names |= set(re.findall(r'\{\s*"(w2_[a-z0-9_]+)', tm_text))
+    tm_prefix = re.search(r'W2MetricsInit\("(w2_[a-z0-9_]+)"', tm_text).group(1)
+    # Common/Metrics.cpp acrescenta estas a cada arquivo.
+    names |= {f"{tm_prefix}_start_time_seconds", f"{tm_prefix}_last_write_timestamp_seconds"}
+    # O DBSrv de produção vem do crate Rust (services/dbsrv-core/src/guild/metrics.rs).
+    db_text = (ROOT / "services/dbsrv-core/src/guild/metrics.rs").read_text()
+    names |= set(re.findall(r'MetricEntry::row\(\s*"(w2_dbsrv_[a-z0-9_]+)', db_text))
+    db_prefix = re.search(r'Self::new\(\s*"(w2_dbsrv)"', db_text).group(1)
+    names |= {f"{db_prefix}_start_time_seconds", f"{db_prefix}_last_write_timestamp_seconds"}
     # As famílias fora da tabela (W2MetricsSetExtra), como w2_tmsrv_rejects_total{handler,motivo}.
     names |= set(re.findall(r"# TYPE (w2_[a-z0-9_]+) ", (ROOT / "server/tmsrv/core/Rejects.cpp").read_text()))
     rs = (ROOT / "services/w2db/src/metrics.rs").read_text()

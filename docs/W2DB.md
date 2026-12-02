@@ -104,11 +104,11 @@ Se a estrutura mudar, os dois testes falham.
 
 ## No DBSrv
 
-O DBSrv usa o w2db quando há um socket configurado: a variável `W2DB_SOCKET` ou a primeira linha de `w2db.txt` no diretório do DBSrv. Com o w2db configurado e fora do ar (`Health`), o DBSrv não sobe, para não cair nos arquivos sem querer. Sem o gRPC de C++ no build (`DERUST_W2DB=OFF`, ou `libgrpc++-dev` ausente), o DBSrv é montado só com os arquivos e também não sobe se houver um w2db configurado.
+O `DBSrv` de produção é o crate Rust [`services/dbsrv`](../services/dbsrv/Cargo.toml) (apoiado em `dbsrv-core`), que se conecta ao `w2db` por gRPC (`tonic`) num Unix socket. O cliente C++ legado permanece como referência e alvo do CTest em `server/dbsrv/persistence/W2DbClient.cpp` e `W2DbConvert.cpp` (conferido contra `tests/data/golden` no teste `w2db_convert`).
 
-O cliente fica em `server/dbsrv/persistence/W2DbClient.cpp`. A conversão `STRUCT_ACCOUNTFILE` ↔ `w2db.v1.Account` fica em `W2DbConvert.cpp` e produz exatamente o proto do codec do importador: o `ctest` `w2db_convert` confere as contas de teste contra os `.pb` que o Rust gera delas (`tests/data/golden`, teste `golden_protos`).
+O DBSrv usa o w2db quando há um socket configurado: a variável `W2DB_SOCKET` ou a primeira linha de `w2db.txt` no diretório do DBSrv. Com o w2db configurado e fora do ar (`Health`), o DBSrv não sobe, para não cair nos arquivos sem querer. No build legado em C++ sem `libgrpc++-dev` (`DERUST_W2DB=OFF`), o binário C++ sobe apenas com arquivos e também recusa subir se houver um w2db configurado.
 
-As primitivas do `CFileDB` mudam de lugar, e os pacotes do TMSrv continuam os mesmos:
+As primitivas do `CFileDB` / `StorageBackend` mantêm os pacotes do TMSrv inalterados:
 - `DBReadAccount` e `DBWriteAccount` viram `LoadAccount` e `SaveAccount`. A conta vem sem senha.
 - O login confere a senha no w2db (`AccountLogin`), com o bloqueio dele. A senha digitada fica em `AccountPass`, na memória, porque apagar personagem compara com ela.
 - A senha numérica é conferida no w2db (`CheckNumericPassword`). Quando o TMSrv grava uma senha numérica nova, o DBSrv a manda para `SetNumericPassword`.

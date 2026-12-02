@@ -26,6 +26,14 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    if let Ok(cwd) = std::env::current_dir() {
+        let exe = std::env::current_exe().ok();
+        let target = dbsrv::runtime::config::resolve_daemon_run_dir(&cwd, exe.as_deref());
+        if target != cwd {
+            let _ = std::env::set_current_dir(&target);
+        }
+    }
+
     let rt = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {

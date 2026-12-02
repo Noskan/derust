@@ -1,10 +1,10 @@
 //! Runtime configuration, imports, control FIFO, status/metrics output, and TCP probe isolation tests.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use dbsrv::runtime::config::{
     check_skill_data, find_tmsrv_slot, init_state_from_dir, load_base_mobs, load_server_list, read_admin_list,
-    read_config, read_guild_info, resolve_server_group, write_config, write_guild_info,
+    read_config, read_guild_info, resolve_daemon_run_dir, resolve_server_group, write_config, write_guild_info,
 };
 use dbsrv::runtime::control::{ControlCmd, handle_control_line, normalize_cmd, open_control_fifo};
 use dbsrv::runtime::imports::{
@@ -85,6 +85,10 @@ fn config_loaders_and_guild_persistence() {
     let st = init_state_from_dir(&run_dir).expect("init state");
     assert_eq!(st.config.sapphire, 11);
 
+    // Local ./serverlist.txt overrides ../../Common/serverlist.txt.
+    std::fs::write(run_dir.join("serverlist.txt"), "0 0 127.0.0.1\n0 1 127.0.0.1\n").unwrap();
+    assert_eq!(load_server_list(&run_dir).unwrap()[0][0], "127.0.0.1");
+
     // Negative & fallback cases in config.rs
     let empty_dir = root.join("empty");
     std::fs::create_dir_all(&empty_dir).expect("mkdir empty");
@@ -92,9 +96,25 @@ fn config_loaders_and_guild_persistence() {
     assert!(load_server_list(&empty_dir).is_err());
     assert!(load_base_mobs(&empty_dir).is_err());
     assert!(read_config(&empty_dir).is_err());
+    assert!(read_admin_list(&empty_dir).is_empty());
+    write_guild_info(&root.join("missing/a/b"), &guilds);
     assert!(resolve_server_group(&sl, &["192.0.2.5".into()]).is_err());
     assert_eq!(find_tmsrv_slot(&sl, idx, ip, "127.0.0.99".parse().unwrap()), Some(0));
     assert_eq!(find_tmsrv_slot(&sl, idx, ip, "10.0.0.5".parse().unwrap()), None);
+
+    // Extra error/fallback branches: unknown Config.txt key, truncated BaseMob, bad/oob serverlist lines.
+    std::fs::write(run_dir.join("Config.txt"), "UnknownKey 1\nSapphire 12\n").unwrap();
+    assert_eq!(read_config(&run_dir).unwrap().sapphire, 12);
+    let trunc_dir = root.join("trunc_mob");
+    std::fs::create_dir_all(trunc_dir.join("BaseMob")).unwrap();
+    std::fs::write(trunc_dir.join("BaseMob/TK"), vec![0u8; 8]).unwrap();
+    assert!(load_base_mobs(&trunc_dir).is_err());
+    let oob_dir = root.join("oob_sl");
+    std::fs::create_dir_all(&oob_dir).unwrap();
+    std::fs::write(oob_dir.join("serverlist.txt"), "99 0 127.0.0.1\n").unwrap();
+    assert!(load_server_list(&oob_dir).unwrap()[0][0].is_empty());
+    std::fs::write(oob_dir.join("serverlist.txt"), "bad line here\n").unwrap();
+    assert!(load_server_list(&oob_dir).unwrap()[0][0].is_empty());
 
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -323,6 +343,42 @@ async fn daemon_control_fifo_graceful_exit() {
         .output()
         .expect("run bin err");
     assert!(!out_err.status.success());
+    let local_err = root.join("local_err");
+    std::fs::create_dir_all(&local_err).unwrap();
+    std::fs::write(local_err.join("serverlist.txt"), "0 0 127.0.0.1\n").unwrap();
+    let out_local = std::process::Command::new(bin)
+        .current_dir(&local_err)
+        .output()
+        .expect("run bin local err");
+    assert!(!out_local.status.success());
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn resolve_daemon_run_dir_respects_cwd_and_exe_fallback() {
+    let root = std::env::temp_dir().join(format!("dbsrv_rt_resolve_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let cwd_local = root.join("local_run");
+    std::fs::create_dir_all(&cwd_local).unwrap();
+    std::fs::write(cwd_local.join("serverlist.txt"), "0 0 127.0.0.1\n").unwrap();
+    let exe_other = root.join("srv/DBSRV/Run/DBSrv");
+    assert_eq!(resolve_daemon_run_dir(&cwd_local, Some(&exe_other)), cwd_local);
+
+    let cwd_common = root.join("tree/DBSRV/Run");
+    std::fs::create_dir_all(root.join("tree/Common")).unwrap();
+    std::fs::create_dir_all(&cwd_common).unwrap();
+    std::fs::write(root.join("tree/Common/serverlist.txt"), "0 0 127.0.0.1\n").unwrap();
+    assert_eq!(resolve_daemon_run_dir(&cwd_common, Some(&exe_other)), cwd_common);
+
+    let bare = root.join("bare");
+    std::fs::create_dir_all(&bare).unwrap();
+    assert_eq!(
+        resolve_daemon_run_dir(&bare, Some(&exe_other)),
+        root.join("srv/DBSRV/Run")
+    );
+    assert_eq!(resolve_daemon_run_dir(&bare, Some(Path::new("DBSrv"))), bare);
+    assert_eq!(resolve_daemon_run_dir(&bare, None), bare);
 
     let _ = std::fs::remove_dir_all(&root);
 }

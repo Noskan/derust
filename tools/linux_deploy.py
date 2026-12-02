@@ -11,8 +11,9 @@ O que faz:
   1. Cria os diretórios em que os servidores gravam e que não criam sozinhos: Log, DayLog,
      chat_log, item_log, account/A..Z+etc, char/A..Z+etc, capsule, npc e, em Common, Import*
      e Error.
-  2. Copia DBSrv e TMSrv (do build Linux ou do artefato derust-linux-x86_64 do CI) para os
-     diretórios Run, a menos que --no-binaries.
+  2. Copia DBSrv (Rust em services/target/release[-pgo]/DBSrv por padrão, ou via --dbsrv / --bin)
+     e TMSrv (do build Linux ou do artefato derust-linux-x86_64 do CI) para os diretórios Run, a menos
+     que --no-binaries.
   3. Confere a caixa dos arquivos de dados: os nomes vêm das próprias fontes (os literais
      passados a fopen/_open e as constantes de caminho). No Linux "LocalIP.txt" não é
      "localip.txt"; uma árvore copiada do Windows costuma ter esse problema. Com --fix-case,
@@ -26,7 +27,7 @@ O que faz:
 
 Não copia dados do jogo nem cria arquivos de configuração: isso é de quem opera.
 
-Uso: python3 tools/linux_deploy.py <destino> [--bin DIR] [--no-binaries] [--fix-case]
+Uso: python3 tools/linux_deploy.py <destino> [--bin DIR] [--dbsrv BIN] [--no-binaries] [--fix-case]
        [--user USUÁRIO] [--check-only] [--w2db BIN [--w2gm BIN]] [--metrics-dir DIR] [--pg-user USUÁRIO]
 """
 
@@ -361,10 +362,46 @@ def write_units(dest, user, w2db=False, metrics=None, pg_user="postgres", w2gm=F
     return paths
 
 
+def resolve_server_binary(exe, sub, bin_dir=None, explicit=None):
+    """Encontra o binário de servidor pedido (explicit > bin_dir > padrão do repositório)."""
+    hint = "--bin, --dbsrv ou --no-binaries" if exe == "DBSrv" else "--bin ou --no-binaries"
+    if explicit:
+        p = Path(explicit).resolve()
+        if not p.is_file():
+            raise FileNotFoundError(f"não achei {exe} em {p} (--{exe.lower()})")
+        return p
+    if bin_dir:
+        bins = Path(bin_dir).resolve()
+        src = next((p for p in (bins / exe, bins / sub / exe) if p.is_file()), None)
+        if not src:
+            raise FileNotFoundError(f"não achei {exe} em {bins} (use {hint})")
+        return src
+    if exe == "DBSrv":
+        candidates = (
+            ROOT / "services/target/release-pgo/DBSrv",
+            ROOT / "services/target/release/DBSrv",
+            ROOT / "build/linux/DBSrv",
+            ROOT / "build/linux/server/dbsrv/DBSrv",
+        )
+    else:
+        candidates = (
+            ROOT / "build/linux/TMSrv",
+            ROOT / "build/linux/server/tmsrv/TMSrv",
+        )
+    src = next((p for p in candidates if p.is_file()), None)
+    if not src:
+        joined = ", ".join(str(c) for c in candidates)
+        raise FileNotFoundError(f"não achei {exe} ({joined}; use {hint})")
+    return src
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("dest", help="raiz da árvore (Common, DBSRV/Run, TMSRV/Run)")
-    ap.add_argument("--bin", help="diretório com DBSrv e TMSrv (padrão: build/linux do repositório)")
+    ap.add_argument("--bin", help="diretório com DBSrv e TMSrv (padrão: Rust em services/target/release[-pgo] "
+                    "para DBSrv e build/linux para TMSrv)")
+    ap.add_argument("--dbsrv", metavar="BIN",
+                    help="binário do DBSrv (sobrepõe --bin e o padrão do repositório)")
     ap.add_argument("--no-binaries", action="store_true", help="não copia os binários")
     ap.add_argument("--fix-case", action="store_true", help="renomeia os arquivos de dados para a caixa que o código abre")
     ap.add_argument("--user", default=getpass.getuser(), help="usuário das unidades do systemd (padrão: o atual)")
@@ -410,11 +447,13 @@ def main():
             print(f"w2gm: {args.w2gm} -> {dest / 'W2GM/w2gm'}")
 
         if not args.no_binaries:
-            bins = Path(args.bin).resolve() if args.bin else ROOT / "build/linux"
             for exe, sub, run in (("DBSrv", "server/dbsrv", "DBSRV/Run"), ("TMSrv", "server/tmsrv", "TMSRV/Run")):
-                src = next((p for p in (bins / exe, bins / sub / exe) if p.is_file()), None)
-                if not src:
-                    sys.exit(f"não achei {exe} em {bins} (use --bin ou --no-binaries)")
+                try:
+                    src = resolve_server_binary(
+                        exe, sub, bin_dir=args.bin, explicit=(args.dbsrv if exe == "DBSrv" else None)
+                    )
+                except FileNotFoundError as e:
+                    sys.exit(str(e))
                 shutil.copy2(src, dest / run / exe)
                 os.chmod(dest / run / exe, 0o755)
                 print(f"{exe}: {src} -> {dest / run / exe}")

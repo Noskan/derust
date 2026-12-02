@@ -245,6 +245,21 @@ pub fn init_state_from_dir(run_dir: &Path) -> Result<DbServerState, String> {
     state.server_list = list;
     read_guild_info(run_dir, &mut state.guild_info);
     state.admin_credentials = read_admin_list(run_dir);
-    let _ = PathBuf::new();
     Ok(state)
+}
+
+/// Picks daemon working directory: keeps `cwd` if it already looks like a `DBSRV/Run` tree
+/// (has `./serverlist.txt` or `../../Common/serverlist.txt`), otherwise falls back to `exe.parent()`
+/// matching C++ `BASE_InitModuleDir` (`docs/LINUX.md`).
+#[must_use]
+pub fn resolve_daemon_run_dir(cwd: &Path, exe: Option<&Path>) -> PathBuf {
+    if cwd.join("serverlist.txt").is_file() || cwd.join("../../Common/serverlist.txt").is_file() {
+        return cwd.to_path_buf();
+    }
+    if let Some(parent) = exe.and_then(Path::parent)
+        && !parent.as_os_str().is_empty()
+    {
+        return parent.to_path_buf();
+    }
+    cwd.to_path_buf()
 }

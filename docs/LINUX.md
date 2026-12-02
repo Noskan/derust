@@ -4,13 +4,22 @@ O DBSrv e o TMSrv compilam e rodam só no Linux x86_64. O cliente (TMProject, Di
 
 ## Build
 
-O DBSrv fala com o serviço de persistência (`docs/W2DB.md`) por gRPC. No Debian ou no Ubuntu:
+O `DBSrv` de produção é compilado em Rust (`services/dbsrv`, com cliente gRPC `tonic` embutido e sem dependência de `libgrpc++` em runtime):
+
+```bash
+cd services
+cargo build --release -p dbsrv
+```
+
+O binário fica em `services/target/release/DBSrv`.
+
+O `TMSrv` e o fallback legado em C++ (`server/dbsrv/`) são compilados com CMake. Para os testes C++ de conversão do w2db (`w2db_convert`, caso queira compilar também o cliente C++ legado em Debian/Ubuntu):
 
 ```bash
 sudo apt install libgrpc++-dev libprotobuf-dev protobuf-compiler protobuf-compiler-grpc
 ```
 
-Sem esses pacotes, o CMake avisa e monta o DBSrv só com os arquivos (`DERUST_W2DB=OFF`).
+Sem esses pacotes (ou com `-DDERUST_W2DB=OFF`), o CMake compila o `TMSrv` e os demais alvos normalmente.
 
 ```bash
 cmake -S . -B build/linux -DCMAKE_BUILD_TYPE=Release
@@ -18,7 +27,7 @@ cmake --build build/linux --parallel
 ctest --test-dir build/linux --output-on-failure
 ```
 
-Os binários ficam em `build/linux/server/dbsrv/DBSrv` e `build/linux/server/tmsrv/TMSrv`. Fora do Windows o cliente é desligado (`DERUST_BUILD_CLIENT` vale `OFF`), e no Windows os servidores (`DERUST_BUILD_SERVER` vale `OFF` e ligar dá erro).
+Os binários do CMake ficam em `build/linux/server/tmsrv/TMSrv` e no fallback `build/linux/server/dbsrv/DBSrv`. Fora do Windows o cliente é desligado (`DERUST_BUILD_CLIENT` vale `OFF`), e no Windows os servidores (`DERUST_BUILD_SERVER` vale `OFF` e ligar dá erro).
 
 Com AddressSanitizer e UBSan, como no CI:
 
@@ -51,8 +60,10 @@ python3 tools/linux_warning_check.py --build-dir build/linux --update-warning-ba
 `tools/linux_deploy.py` monta a árvore da produção e gera as unidades do systemd:
 
 ```bash
-python3 tools/linux_deploy.py /srv/derust --bin build/linux --user derust   # ou --bin com o artefato derust-linux-x86_64 do CI
+python3 tools/linux_deploy.py /srv/derust --bin build/linux --dbsrv services/target/release/DBSrv --user derust   # ou --bin com o artefato derust-linux-x86_64 do CI
 ```
+
+Sem `--bin` e `--dbsrv`, o script procura o `DBSrv` em `services/target/release-pgo/DBSrv` ou `services/target/release/DBSrv` antes de cair no `build/linux`; `--dbsrv <bin>` sobrepõe explicitamente o caminho do `DBSrv`.
 
 O script:
 - cria `Common/`, `DBSRV/Run/` e `TMSRV/Run/`;

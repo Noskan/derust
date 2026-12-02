@@ -1,7 +1,7 @@
 name: Load bots (short run)
 
 # docs/TESTES.md, B4: a rodada curta dos bots de carga (tests/loadbot, tools/load_bots.py). A pilha
-# inteira (Postgres, w2db, DBSrv e TMSrv com ASan/UBSan), 30 bots por 10 minutos e as conferências
+# inteira (Postgres, w2db, DBSrv Rust e TMSrv C++ com ASan/UBSan), 30 bots por 10 minutos e as conferências
 # da aprovação: alertas da produção num Prometheus local, erros do ASan/UBSan, recusas fora das
 # corridas, o histórico dos itens contra os inventários e o que cada bot viu contra o banco.
 #   - todo dia, depois da varredura, e quando a branch mexe nos bots;
@@ -38,22 +38,20 @@ env:
 
 jobs:
   loadbots:
-    name: 30 bots × 10 min (ASan/UBSan, w2db)
+    name: 30 bots × 10 min (DBSrv Rust, TMSrv ASan/UBSan, w2db)
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # O DBSrv fala com o w2db por gRPC. O Postgres é o da imagem do runner (initdb num diretório
-      # da rodada, só Unix socket).
-      - name: Install the C++ gRPC and protobuf
+      # O Postgres é o da imagem do runner (initdb num diretório da rodada, só Unix socket).
+      - name: Install Python dependencies
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
           sudo apt-get -q update
-          sudo apt-get -q install -y --no-install-recommends libgrpc++-dev libprotobuf-dev protobuf-compiler \
-            protobuf-compiler-grpc python3-yaml
+          sudo apt-get -q install -y --no-install-recommends python3-yaml
 
       - name: Install Rust (stable)
         uses: dtolnay/rust-toolchain@stable
@@ -64,11 +62,16 @@ jobs:
           workspaces: services
           key: loadbots
 
-      - name: Build the w2db service
+      - name: Build w2db and Rust DBSrv (Release)
         working-directory: services
         env:
           SQLX_OFFLINE: "true"
-        run: cargo build --locked --release -p w2db
+        run: cargo build --locked --release -p w2db -p dbsrv
+
+      - name: Check the Rust DBSrv binary
+        run: |
+          ! ldd services/target/release/DBSrv | grep -q 'libgrpc++'
+          services/target/release/DBSrv --bench 1 1
 
       - name: Download Prometheus
         run: |
@@ -78,13 +81,12 @@ jobs:
           echo "$PROMETHEUS_SHA256  $RUNNER_TEMP/$f" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP"
 
-      - name: Build the servers and the bots with ASan/UBSan
+      - name: Build TMSrv and loadbot with ASan/UBSan
         run: |
-          cmake -S . -B "$RUNNER_TEMP/loadbots" -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+          cmake -S . -B "$RUNNER_TEMP/loadbots" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDERUST_W2DB=OFF \
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer" \
             -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
-          cmake --build "$RUNNER_TEMP/loadbots" --parallel 4 --target DBSrv TMSrv loadbot
-          ldd "$RUNNER_TEMP/loadbots/server/dbsrv/DBSrv" | grep -q 'libgrpc++'
+          cmake --build "$RUNNER_TEMP/loadbots" --parallel 4 --target TMSrv loadbot
 
       - name: Bot self-test (world, plans and accounts)
         run: |
@@ -93,6 +95,7 @@ jobs:
       - name: Run 30 bots for 10 minutes
         run: |
           python3 tools/load_bots.py --build "$RUNNER_TEMP/loadbots" --bots 30 --minutes 10 \
+            --dbsrv services/target/release/DBSrv \
             --w2db services/target/release/w2db \
             --prometheus "$RUNNER_TEMP/prometheus-$PROMETHEUS_VERSION.linux-amd64/prometheus" \
             --work "$RUNNER_TEMP/loadbots-run"

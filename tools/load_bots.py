@@ -349,6 +349,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--build", default=str(ROOT / "build" / "linux-asan"),
                     help="build CMake com DBSrv, TMSrv, loadbot e a game-tree (padrão: build/linux-asan)")
+    ap.add_argument("--dbsrv", help="binário do DBSrv (padrão: services/target/release/DBSrv, ou o do --build se ausente)")
     ap.add_argument("--loadbot", help="o binário do loadbot (padrão: o do --build)")
     ap.add_argument("--bots", type=int, default=30)
     ap.add_argument("--minutes", type=float, default=10)
@@ -367,7 +368,12 @@ def main():
         raise SystemExit("falta o PyYAML (python3-yaml)")
 
     build = Path(args.build).resolve()
-    dbsrv, tmsrv = build / "server" / "dbsrv" / "DBSrv", build / "server" / "tmsrv" / "TMSrv"
+    if args.dbsrv:
+        dbsrv = Path(args.dbsrv).resolve()
+    else:
+        rust_dbsrv = ROOT / "services" / "target" / "release" / "DBSrv"
+        dbsrv = rust_dbsrv if rust_dbsrv.is_file() else build / "server" / "dbsrv" / "DBSrv"
+    tmsrv = build / "server" / "tmsrv" / "TMSrv"
     loadbot = Path(args.loadbot).resolve() if args.loadbot else build / "tests" / "loadbot" / "loadbot"
     game_tree = build / "game-tree"
     w2db_exe, prom_exe = Path(args.w2db).resolve(), Path(args.prometheus).expanduser()
@@ -413,7 +419,7 @@ def main():
     db = prom = bots_proc = None
     servers = []
     problems, info = [], {"bots": args.bots, "minutos": args.minutes, "semente": args.seed, "build": str(build),
-                          "asan": asan, "rampa": args.ramp}
+                          "dbsrv": str(dbsrv), "asan": asan, "rampa": args.ramp}
     t_start = time.time()
     try:
         db = smoke.W2Db(work / "w2db", w2db_exe, smoke.find_pg_bin(args.pg_bin))
@@ -584,7 +590,7 @@ def finish(work, problems, info):
     info["problemas"] = problems
     (work / "relatorio.json").write_text(json.dumps(info, indent=2, ensure_ascii=False))
     lines = [f"# Rodada de carga ({time.strftime('%Y-%m-%d %H:%M')})", ""]
-    for k in ("bots", "minutos", "duracao_s", "semente", "build", "asan", "rampa", "teto_online", "online_max",
+    for k in ("bots", "minutos", "duracao_s", "semente", "build", "dbsrv", "asan", "rampa", "teto_online", "online_max",
               "tick_max_ms", "alertas", "memoria_TMSrv", "memoria_DBSrv", "memoria_w2db", "bots_com_inventario_final"):
         if k in info:
             lines.append(f"- **{k}:** {info[k]}")

@@ -111,24 +111,24 @@ jobs:
           workspaces: services
           key: smoke
 
-      - name: Build the w2db service
+      - name: Build the w2db and Rust DBSrv services
         working-directory: services
         env:
           SQLX_OFFLINE: "true"
-        run: cargo build --locked -p w2db
+        run: cargo build --locked -p w2db -p dbsrv
 
-      # Servidores Linux com AddressSanitizer e UBSan, que abortam no
+      # Servidores Linux com DBSrv em Rust e TMSrv C++ com AddressSanitizer/UBSan, que abortam no
       # primeiro erro: os testes e o mesmo teste de jogo, com o LoginClient.exe acima (um cliente
-      # Windows no wine) contra DBSrv e TMSrv nativos. Os ganchos de teste (DERUST_TEST_HOOKS) são
-      # para a duplicação forçada do teste com o w2db; o build da hospedagem (linux-native) não os tem.
-      - name: Build native Linux servers with ASan/UBSan
+      # Windows no wine). Os ganchos de teste (DERUST_TEST_HOOKS) são para a duplicação forçada do
+      # teste com o w2db; o build da hospedagem (linux-native) não os tem.
+      - name: Build native Linux C++ servers/tests (ASan/UBSan) and stage Rust DBSrv
         run: |
           cmake -S . -B "$RUNNER_TEMP/linux-asan" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDERUST_TEST_HOOKS=ON \
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer" \
             -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
           cmake --build "$RUNNER_TEMP/linux-asan" --parallel 4
           mkdir -p "$RUNNER_TEMP/linux-bin"
-          cp "$RUNNER_TEMP/linux-asan/server/dbsrv/DBSrv" "$RUNNER_TEMP/linux-asan/server/tmsrv/TMSrv" "$RUNNER_TEMP/mingw/LoginClient.exe" "$RUNNER_TEMP/linux-bin/"
+          cp services/target/debug/DBSrv "$RUNNER_TEMP/linux-asan/server/tmsrv/TMSrv" "$RUNNER_TEMP/mingw/LoginClient.exe" "$RUNNER_TEMP/linux-bin/"
 
       - name: Run the tests with ASan/UBSan
         env:
@@ -136,7 +136,7 @@ jobs:
           UBSAN_OPTIONS: print_stacktrace=1
         run: ctest --test-dir "$RUNNER_TEMP/linux-asan" --output-on-failure
 
-      - name: Boot native DBSrv + TMSrv with ASan/UBSan and log in with the Windows client
+      - name: Boot Rust DBSrv + ASan/UBSan TMSrv and log in with the Windows client
         timeout-minutes: 10
         env:
           ASAN_OPTIONS: detect_leaks=0
@@ -187,17 +187,32 @@ jobs:
           sudo apt-get -q update
           sudo apt-get -q install -y --no-install-recommends libgrpc++-dev libprotobuf-dev protobuf-compiler protobuf-compiler-grpc
 
-      # O build que vai para a hospedagem: DBSrv e TMSrv nativos, sem o cliente (DirectX 9). Os
-      # avisos acompanhados (os mesmos da checagem mingw) são comparados com a linha de base.
+      # O build que vai para a hospedagem: TMSrv nativo em C++ (sem DirectX 9) e DBSrv em Rust. Os
+      # avisos acompanhados do C++ (os mesmos da checagem mingw) são comparados com a linha de base.
       - name: Build (Release) and compare gcc warnings with the baseline
         run: python3 tools/linux_warning_check.py --build-dir build/linux --jobs 4
 
-      # Sem o gRPC o CMake só avisa e monta o DBSrv sem o w2db: o binário da hospedagem tem de tê-lo.
-      - name: Check that the DBSrv has the w2db client
-        run: ldd build/linux/server/dbsrv/DBSrv | grep -q 'libgrpc++'
-
       - name: Run unit tests
         run: ctest --test-dir build/linux --output-on-failure
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: services
+          key: linux-native-dbsrv
+
+      - name: Build Rust DBSrv (Release)
+        working-directory: services
+        run: cargo build --locked --release -p dbsrv --bin DBSrv
+
+      # O DBSrv Rust embute o cliente tonic do w2db, sem depender de libgrpc++ em runtime.
+      - name: Check the Rust DBSrv binary (no libgrpc++, deterministic self-check)
+        run: |
+          ! ldd services/target/release/DBSrv | grep -q 'libgrpc++'
+          services/target/release/DBSrv --bench 1 1
 
       # Monta a árvore de produção com os binários e confere as unidades do systemd geradas (as
       # do w2db e do backup são conferidas no job ops, que tem o w2db e o pgBackRest). O nível de
@@ -207,7 +222,8 @@ jobs:
           D="$RUNNER_TEMP/deploy"
           # O binário do w2db não importa aqui (é testado no job w2db): só a unit.
           install -m 0755 /dev/null "$RUNNER_TEMP/w2db-dummy"
-          python3 tools/linux_deploy.py "$D" --bin build/linux --w2db "$RUNNER_TEMP/w2db-dummy"
+          python3 tools/linux_deploy.py "$D" --bin build/linux --dbsrv services/target/release/DBSrv --w2db "$RUNNER_TEMP/w2db-dummy"
+          cmp -s "$D/DBSRV/Run/DBSrv" services/target/release/DBSrv
           systemd-analyze verify "$D/systemd/w2-dbsrv.service" "$D/systemd/w2-tmsrv.service" "$D/systemd/w2-notify@.service"
           # Sem pipe: o código de saída do --threshold é o que reprova.
           for u in w2-dbsrv w2-tmsrv w2-w2db; do
@@ -221,7 +237,7 @@ jobs:
         timeout-minutes: 5
         run: |
           mkdir -p "$RUNNER_TEMP/release-bin"
-          cp build/linux/server/dbsrv/DBSrv build/linux/server/tmsrv/TMSrv "$RUNNER_TEMP/release-bin/"
+          cp services/target/release/DBSrv build/linux/server/tmsrv/TMSrv "$RUNNER_TEMP/release-bin/"
           python3 tools/server_boot_smoke.py "$RUNNER_TEMP/release-bin" --keep "$RUNNER_TEMP/server_boot_release" --sandbox system
 
       # As regras do nftables da VPS com conexões de verdade, num namespace de rede próprio.
@@ -235,8 +251,8 @@ jobs:
         with:
           name: derust-linux-x86_64
           path: |
-            build/linux/server/dbsrv/DBSrv
-            build/linux/server/tmsrv/TMSrv
+            ${{ runner.temp }}/release-bin/DBSrv
+            ${{ runner.temp }}/release-bin/TMSrv
 
   # Fuzzing da borda de rede (tests/fuzz, libFuzzer com ASan/UBSan): reexecuta as entradas de
   # regressão versionadas e roda 60s por alvo a partir das sementes. Rodadas longas são manuais

@@ -200,7 +200,7 @@ def base_mob_carry(db, cls):
     return struct.unpack_from("<" + "h6x" * 64, raw, 268)
 
 
-def build_tree(work, exe_dir):
+def build_tree(work, exe_dir, dbsrv_bin=None):
     """Monta a árvore da produção, <work>/{Common,DBSRV/Run,TMSRV/Run} (os servidores abrem
     ../../Common e ../../<outro>/Run), com tools/global_server_data.py a partir de data/.
     Sem exe_dir, não copia os servidores (tools/fuzz_tmsrv.py usa só os dados)."""
@@ -215,8 +215,11 @@ def build_tree(work, exe_dir):
     db = work / "DBSRV" / "Run"
     tm = work / "TMSRV" / "Run"
     if exe_dir is not None:
-        shutil.copy(exe_dir / "DBSrv", db)
-        shutil.copy(exe_dir / "TMSrv", tm)
+        db_src = Path(dbsrv_bin) if dbsrv_bin is not None else exe_dir / "DBSrv"
+        shutil.copy(db_src, db / "DBSrv")
+        os.chmod(db / "DBSrv", 0o755)
+        shutil.copy(exe_dir / "TMSrv", tm / "TMSrv")
+        os.chmod(tm / "TMSrv", 0o755)
 
     # O teste de jogo solta e pega item no chão: a produção deixa o DropItem em 0.
     config = (tm / "gameconfig.txt").read_bytes()
@@ -783,15 +786,15 @@ def banned_login(host, work, game_host, client, db, timeout):
     return []
 
 
-def prepare(work, exe_dir):
-    db_dir, tm_dir, game_host = build_tree(work, exe_dir)
+def prepare(work, exe_dir, dbsrv_bin=None):
+    db_dir, tm_dir, game_host = build_tree(work, exe_dir, dbsrv_bin=dbsrv_bin)
     return db_dir, tm_dir, game_host
 
 
-def self_test(host, work, exe_dir, timeout):
+def self_test(host, work, exe_dir, timeout, dbsrv_bin=None):
     """Confere o próprio detector: sem o SkillData.csv o DBSrv abre uma MessageBox antes de
     escutar em qualquer porta. Se o detector não a vir, o OK do teste principal não vale nada."""
-    db_dir, _, _ = prepare(work, exe_dir)
+    db_dir, _, _ = prepare(work, exe_dir, dbsrv_bin=dbsrv_bin)
     (work / "Common" / "SkillData.csv").unlink()
     server = host.start("DBSrv", db_dir)
     try:
@@ -912,7 +915,7 @@ def check_status_page(common, db_started, timeout=45):
 
 
 def boot(host, work, exe_dir, args):
-    db_dir, tm_dir, game_host = prepare(work, exe_dir)
+    db_dir, tm_dir, game_host = prepare(work, exe_dir, dbsrv_bin=args.dbsrv)
     import_files = import_accounts(work / "Common") if args.login_client else None
     servers = []
     graceful = False  # só encerra com WM_QUIT se os dois chegaram ao fim do tempo no ar
@@ -1005,6 +1008,7 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser()
     ap.add_argument("exe_dir", help="diretório com DBSrv e TMSrv (build CMake no Linux)")
+    ap.add_argument("--dbsrv", help="binário do DBSrv (padrão: <exe_dir>/DBSrv)")
     ap.add_argument("--keep", help="diretório de trabalho a manter (padrão: temporário)")
     ap.add_argument("--settle", type=float, default=15, help="segundos com os dois no ar (padrão 15)")
     ap.add_argument("--timeout", type=float, default=90, help="espera máxima por cada porta (padrão 90)")
@@ -1024,9 +1028,14 @@ def main():
         args.w2db = Path(args.w2db).resolve()
         if not args.w2db.is_file():
             raise SystemExit(f"falta {args.w2db}")
+    if args.dbsrv:
+        args.dbsrv = Path(args.dbsrv).resolve()
+        if not args.dbsrv.is_file():
+            raise SystemExit(f"falta {args.dbsrv}")
 
     exe_dir = Path(args.exe_dir).resolve()
-    for exe in ("DBSrv", "TMSrv"):
+    required = ("TMSrv",) if args.dbsrv else ("DBSrv", "TMSrv")
+    for exe in required:
         if not (exe_dir / exe).is_file():
             raise SystemExit(f"falta {exe_dir / exe}")
     client = Path(args.login_client).resolve() if args.login_client else exe_dir / "LoginClient.exe"
@@ -1057,7 +1066,8 @@ def main():
     print("plataforma: Linux nativo" + (" (LoginClient no wine + Xvfb)" if need_wine else "")
           + (f" (servidores isolados pelo systemd, gerenciador {args.sandbox})" if args.sandbox else ""))
     try:
-        problems = [] if args.no_self_test else self_test(host, work / "selftest", exe_dir, args.timeout)
+        problems = ([] if args.no_self_test
+                    else self_test(host, work / "selftest", exe_dir, args.timeout, dbsrv_bin=args.dbsrv))
         if not problems:
             problems = boot(host, work / "boot", exe_dir, args)
     finally:
