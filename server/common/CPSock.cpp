@@ -331,15 +331,29 @@ int CPSock::ConnectBillServer(char *HostAddr, int Port, int ip, int channel)
 
 BOOL CPSock::Receive()
 {
+	if (nProcPosition > 0)
+		RefreshRecvBuffer();
+
 	int Rest = RECV_BUFFER_SIZE - nRecvPosition;
+	if (Rest <= 0)
+	{
+		errno = ENOBUFS;
+		return FALSE;
+	}
+
 	int tReceiveSize = recv(Sock, (char*)(pRecvBuffer + nRecvPosition), Rest, 0);
 
-	if(tReceiveSize == -1 || tReceiveSize == Rest)
+	if (tReceiveSize == 0)
+	{
+		errno = 0;
+		return FALSE;
+	}
+	if (tReceiveSize < 0)
 		return FALSE;
 
 	nRecvPosition = nRecvPosition + tReceiveSize;
 
-	return TRUE;				  
+	return TRUE;
 }
 
 /*
@@ -596,27 +610,37 @@ BOOL CPSock::AddMessage(char *pMsg, int Size)
 }
 
 void CPSock::RefreshRecvBuffer()
-{	
+{
 	int left = nRecvPosition - nProcPosition;
-	if(left <= 0) 
+	if (left <= 0)
+	{
+		nProcPosition = 0;
+		nRecvPosition = 0;
 		return;
+	}
 
-	memcpy(pRecvBuffer, pRecvBuffer + nProcPosition, left);
+	if (nProcPosition > 0)
+		memmove(pRecvBuffer, pRecvBuffer + nProcPosition, left);
 
 	nProcPosition = 0;
-	nRecvPosition -= left;
+	nRecvPosition = left;
 }
 
 void CPSock::RefreshSendBuffer()
-{	
+{
 	int left = nSendPosition - nSentPosition;
-	if	(left <= 0) 
+	if (left <= 0)
+	{
+		nSentPosition = 0;
+		nSendPosition = 0;
 		return;
+	}
 
-	memcpy(pSendBuffer, pSendBuffer + nSentPosition, left);
+	if (nSentPosition > 0)
+		memmove(pSendBuffer, pSendBuffer + nSentPosition, left);
 
 	nSentPosition = 0;
-	nSendPosition -= left;
+	nSendPosition = left;
 }
 
 BOOL CPSock::SendMessage()

@@ -25,12 +25,16 @@
 #include "common/Metrics.h"
 #include "common/CPSock.h"
 
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <fcntl.h>
+#include <sys/socket.h>
 #include <unistd.h>
+#include <vector>
 
 // O CPSock usa o relógio e o log que cada servidor define (core/Server.cpp).
 unsigned int CurrentTime = 0;
@@ -728,6 +732,147 @@ void TestReadMessageAligned()
 	out.Sock = 0;
 }
 
+/// @brief Valida RefreshRecvBuffer/RefreshSendBuffer (inclusive com sobreposição) e Receive()
+/// enchendo os 128 KiB sem descartar o lote nem corromper mensagens na fronteira do buffer.
+void TestSockBufferCompactionAndFullReceive()
+{
+	// Compactação de recepção e envio: sobreposta (left > offset), disjunta e vazia.
+	{
+		CPSock s;
+		for (int i = 0; i < 120; i++)
+		{
+			s.pRecvBuffer[i] = static_cast<char>(i);
+			s.pSendBuffer[i] = static_cast<char>(i ^ 0x55);
+		}
+		s.nProcPosition = 10;
+		s.nRecvPosition = 100;
+		s.RefreshRecvBuffer();
+		CHECK(s.nProcPosition == 0);
+		CHECK(s.nRecvPosition == 90);
+		for (int i = 0; i < 90; i++)
+			CHECK(s.pRecvBuffer[i] == static_cast<char>(i + 10));
+
+		s.nProcPosition = 80;
+		s.nRecvPosition = 90;
+		s.RefreshRecvBuffer();
+		CHECK(s.nProcPosition == 0);
+		CHECK(s.nRecvPosition == 10);
+		for (int i = 0; i < 10; i++)
+			CHECK(s.pRecvBuffer[i] == static_cast<char>(i + 90));
+
+		s.nProcPosition = 10;
+		s.nRecvPosition = 10;
+		s.RefreshRecvBuffer();
+		CHECK(s.nProcPosition == 0);
+		CHECK(s.nRecvPosition == 0);
+
+		s.nSentPosition = 10;
+		s.nSendPosition = 100;
+		s.RefreshSendBuffer();
+		CHECK(s.nSentPosition == 0);
+		CHECK(s.nSendPosition == 90);
+		for (int i = 0; i < 90; i++)
+			CHECK(s.pSendBuffer[i] == static_cast<char>((i + 10) ^ 0x55));
+
+		s.nSentPosition = 80;
+		s.nSendPosition = 90;
+		s.RefreshSendBuffer();
+		CHECK(s.nSentPosition == 0);
+		CHECK(s.nSendPosition == 10);
+		for (int i = 0; i < 10; i++)
+			CHECK(s.pSendBuffer[i] == static_cast<char>((i + 90) ^ 0x55));
+
+		s.nSentPosition = 10;
+		s.nSendPosition = 10;
+		s.RefreshSendBuffer();
+		CHECK(s.nSentPosition == 0);
+		CHECK(s.nSendPosition == 0);
+	}
+
+	// Leitura cheia de 128 KiB em non-blocking socketpair (48 * 3352 = 160.896 B > RECV_BUFFER_SIZE).
+	int sv[2] = { -1, -1 };
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+	if (sv[0] < 0 || sv[1] < 0)
+		return;
+
+	int buf = 256 * 1024;
+	setsockopt(sv[0], SOL_SOCKET, SO_SNDBUF, &buf, sizeof(buf));
+	setsockopt(sv[1], SOL_SOCKET, SO_RCVBUF, &buf, sizeof(buf));
+	fcntl(sv[0], F_SETFL, O_NONBLOCK);
+	fcntl(sv[1], F_SETFL, O_NONBLOCK);
+
+	struct alignas(8) BigPacket
+	{
+		HEADER hdr;
+		int seq;
+		char pad[3352 - sizeof(HEADER) - sizeof(int)];
+	};
+	static_assert(sizeof(BigPacket) == 3352);
+
+	CPSock out;
+	out.Sock = 1;
+	std::vector<char> wire;
+	const int kCount = 48;
+	wire.reserve(static_cast<size_t>(kCount) * sizeof(BigPacket));
+	for (int i = 0; i < kCount; i++)
+	{
+		BigPacket pkt{};
+		pkt.hdr.Type = 0x806;
+		pkt.hdr.ID = static_cast<short>(i + 1);
+		pkt.seq = i;
+		out.nSendPosition = 0;
+		out.nSentPosition = 0;
+		CHECK(out.AddMessage(reinterpret_cast<char*>(&pkt), sizeof(pkt)));
+		wire.insert(wire.end(), out.pSendBuffer, out.pSendBuffer + out.nSendPosition);
+	}
+	out.Sock = 0;
+
+	CPSock in;
+	in.Sock = static_cast<unsigned int>(sv[1]);
+	in.Init = 1;
+
+	size_t written = 0;
+	int decoded = 0;
+	bool sawFullRecv = false;
+	for (int guard = 0; guard < 1000 && (written < wire.size() || decoded < kCount); guard++)
+	{
+		while (written < wire.size())
+		{
+			ssize_t n = send(sv[0], wire.data() + written, wire.size() - written, 0);
+			if (n > 0)
+				written += static_cast<size_t>(n);
+			else
+				break;
+		}
+		if (in.Receive() == FALSE)
+		{
+			CHECK(errno == EAGAIN || errno == EWOULDBLOCK);
+			break;
+		}
+		if (in.nRecvPosition == RECV_BUFFER_SIZE)
+			sawFullRecv = true;
+
+		int error = 0, errorType = 0;
+		while (char* msg = in.ReadMessage(&error, &errorType))
+		{
+			CHECK(error == 0);
+			const auto* pkt = reinterpret_cast<const BigPacket*>(msg);
+			CHECK(pkt->hdr.Size == sizeof(BigPacket));
+			CHECK(pkt->hdr.Type == 0x806);
+			CHECK(pkt->seq == decoded);
+			decoded++;
+		}
+		CHECK(error == 0);
+	}
+	CHECK(written == wire.size());
+	CHECK(sawFullRecv);
+	CHECK(decoded == kCount);
+
+	in.Sock = 0;
+	close(sv[0]);
+	close(sv[1]);
+}
+
 int main()
 {
 	TestProtocolSizes();
@@ -746,6 +891,7 @@ int main()
 	TestQuestItemStacking();
 	TestMessageTable();
 	TestReadMessageAligned();
+	TestSockBufferCompactionAndFullReceive();
 
 	if (g_failures != 0)
 	{
