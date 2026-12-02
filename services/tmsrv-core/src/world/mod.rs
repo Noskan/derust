@@ -2,6 +2,8 @@
 
 pub mod attribute_io;
 pub mod grid;
+pub mod item_grid;
+pub mod teleport;
 pub mod terrain;
 
 use crate::tables::{DISTANCE_TABLE, GUILD_ZONES, MAX_GUILDZONE, MAX_ROUTE};

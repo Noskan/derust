@@ -20,14 +20,19 @@
 #![forbid(unsafe_code)]
 
 pub mod combat;
+pub mod combine;
+pub mod entities;
 pub mod items;
 pub mod loaders;
 pub mod metrics;
 pub mod netguard;
+pub mod packets;
 pub mod scores;
 pub mod strings;
 pub mod tables;
 pub mod workload;
 pub mod workload_slice2;
 pub mod workload_slice3;
+pub mod workload_slice4;
+mod workload_slice4_setup;
 pub mod world;

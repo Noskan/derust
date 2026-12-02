@@ -8,6 +8,7 @@ pub mod ground_mask;
 pub mod item_list;
 pub mod item_tables;
 pub mod spell;
+pub mod world_tables;
 
 /// Number of skills accepted by combat handlers (`0..103`).
 pub const MAX_SKILLINDEX: usize = 103;
@@ -43,6 +44,11 @@ pub const MAX_MP: i32 = 2_000_000_000;
 pub const MAX_DAMAGE: i32 = 1_000_000;
 pub const MAX_DAMAGE_MG: i32 = 254;
 pub const REF_10: i32 = 10;
+pub const REF_11: i32 = 11;
+pub const REF_12: i32 = 12;
+pub const REF_13: i32 = 13;
+pub const REF_14: i32 = 14;
+pub const REF_15: i32 = 15;
 pub const MAX_EQUIP: usize = dbsrv_core::protocol::MAX_EQUIP;
 pub const MAX_CARRY: usize = dbsrv_core::protocol::MAX_CARRY;
 pub const MAX_CARGO: usize = dbsrv_core::protocol::MAX_CARGO;
@@ -85,6 +91,61 @@ pub const MAX_MOB_MERC: usize = 128;
 pub const MAX_NPCGENERATOR: usize = 8192;
 /// Maximum summon template slots (`MAX_SUMMONLIST`).
 pub const MAX_SUMMONLIST: usize = 50;
+/// Maximum active player slots (`MAX_USER`).
+pub const MAX_USER: usize = 1000;
+/// Total active entity slots (`MAX_MOB`).
+pub const MAX_MOB: usize = 25_000;
+/// Maximum ground item slots (`MAX_ITEM`).
+pub const MAX_ITEM: usize = 5000;
+/// Maximum combine window slots (`MAX_COMBINE`).
+pub const MAX_COMBINE: usize = 8;
+/// Maximum targets per AoE attack (`MAX_TARGET`).
+pub const MAX_TARGET: usize = 13;
+/// Maximum party slots (`MAX_PARTY`).
+pub const MAX_PARTY: usize = 12;
+/// Maximum AI enemy tracking slots (`MAX_ENEMY`).
+pub const MAX_ENEMY: usize = 13;
+/// Maximum patrol route segments (`MAX_SEGMENT`).
+pub const MAX_SEGMENT: usize = 5;
+/// Maximum shop banner length (`MAX_AUTOTRADETITLE`).
+pub const MAX_AUTOTRADETITLE: usize = 24;
+/// View window dimensions (`VIEWGRIDX` / `VIEWGRIDY` / `HALFGRIDX` / `HALFGRIDY`).
+pub const VIEWGRIDX: i32 = 33;
+pub const VIEWGRIDY: i32 = 33;
+pub const HALFGRIDX: i32 = 16;
+pub const HALFGRIDY: i32 = 16;
+/// Carry slot index for kill-mark & PK counters (`KILL_MARK`).
+pub const KILL_MARK: usize = 63;
+/// Boss generator ID for Kefra (`KEFRA_BOSS`).
+pub const KEFRA_BOSS: i32 = 396;
+/// Battle step scale (`SECBATTLE`) and maximum step climb (`MH`).
+pub const SECBATTLE: i32 = 8;
+pub const MH: i32 = 8;
+/// World packet source identifier (`ESCENE_FIELD`).
+pub const ESCENE_FIELD: i16 = 30_000;
+/// Ground item states (`STATE_OPEN`, `STATE_CLOSED`).
+pub const STATE_OPEN: i32 = 1;
+pub const STATE_CLOSED: i32 = 2;
+/// `CUser` active in-game state (`USER_PLAY`).
+pub const USER_PLAY: i32 = 22;
+/// `CMob` AI mode constants (`CMob.h`).
+pub const MOB_EMPTY: i32 = 0;
+pub const MOB_USERDOCK: i32 = 1;
+pub const MOB_USER: i32 = 2;
+pub const MOB_IDLE: i32 = 3;
+pub const MOB_PEACE: i32 = 4;
+pub const MOB_COMBAT: i32 = 5;
+pub const MOB_RETURN: i32 = 6;
+pub const MOB_FLEE: i32 = 7;
+pub const MOB_ROAM: i32 = 8;
+pub const MOB_WAITDB: i32 = 9;
+/// Client/server world wire opcodes (`Basedef.h`).
+pub const MSG_CREATE_MOB_TRADE_OPCODE: i16 = 99 | 0x0300;
+pub const MSG_CREATE_MOB_OPCODE: i16 = 100 | 0x0300;
+pub const MSG_ACTION_OPCODE: i16 = 108 | 0x0300;
+pub const MSG_CREATE_ITEM_OPCODE: i16 = 110 | 0x0200;
+pub const MSG_ATTACK_OPCODE: i16 = 103 | 0x0300;
+pub const MSG_ATTACK_ONE_OPCODE: i16 = 157 | 0x0300;
 
 /// Rectangular city and guild war coordinates for one of the 5 kingdoms/towns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

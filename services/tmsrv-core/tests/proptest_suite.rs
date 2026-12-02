@@ -5,10 +5,17 @@ use dbsrv_core::protocol::account_types::Mob;
 use dbsrv_core::protocol::types::{Affect, Item, ItemEffect, Score};
 use proptest::prelude::*;
 use tmsrv_core::combat::{get_damage, get_hit_rate, get_skill_damage_raw};
+use tmsrv_core::combine::{
+    match_combine, match_combine_agatha, match_combine_ailyn, match_combine_alquimia, match_combine_ehre,
+    match_combine_odin, match_combine_shany, match_combine_tiny,
+};
+use tmsrv_core::entities::ai::{get_enemy_from_view_scalar, get_enemy_from_view_soa, set_segment};
+use tmsrv_core::entities::{MobPosSoA, ServerMob};
 use tmsrv_core::items::ability::{get_item_ability, get_item_ability_soa};
 use tmsrv_core::items::inventory::{can_cargo, can_carry};
 use tmsrv_core::items::sanc::{get_item_sanc, set_item_sanc};
 use tmsrv_core::loaders::guild_names::get_first_key;
+use tmsrv_core::loaders::settings::CompRateConfig;
 use tmsrv_core::loaders::world_tables::ServerListTable;
 use tmsrv_core::loaders::{get_sum_simd, get_sum2_simd, xor_bytes_scalar, xor_bytes_simd};
 use tmsrv_core::metrics::rejects::{TmRejects, W2_REJECT_SLOTS};
@@ -17,9 +24,10 @@ use tmsrv_core::scores::current_score::{get_current_score, get_current_score_soa
 use tmsrv_core::strings::{EnglishTable, get_sum, get_sum2};
 use tmsrv_core::tables::effects::{EF_AC, EF_DAMAGE, EF_HP, EF_SANC, EffectTable};
 use tmsrv_core::tables::item_list::ItemList;
-use tmsrv_core::tables::{MAX_AFFECT, MAX_CARGO, MAX_CARRY};
+use tmsrv_core::tables::{MAX_AFFECT, MAX_CARGO, MAX_CARRY, MAX_COMBINE, MOB_PEACE};
 use tmsrv_core::world::attribute_io::{apply_attribute_scalar, apply_attribute_soa, attribute_map_from_bytes};
 use tmsrv_core::world::get_distance;
+use tmsrv_core::world::grid::MobGrid;
 use tmsrv_core::world::terrain::HeightMap;
 
 proptest! {
@@ -228,5 +236,105 @@ proptest! {
     ) {
         let key = get_first_key(&name);
         prop_assert!(key.contains(&0));
+    }
+
+    #[test]
+    fn prop_mob_grid_find_empty_soa_matches_scalar(
+        tx in 2040i32..2076,
+        ty in 2040i32..2076,
+        mob in 1u16..10,
+        block_mask in proptest::collection::vec(0u8..3, 64),
+    ) {
+        let mut grid = MobGrid::new(2040, 2040, 36, 36);
+        let mut hm = HeightMap::new(2040, 2040, 36, 36);
+        for (i, &b) in block_mask.iter().enumerate() {
+            let x = 2044 + (i % 8) as i32;
+            let y = 2044 + (i / 8) as i32;
+            if b == 1 {
+                grid.set(x, y, 50);
+            } else if b == 2 {
+                hm.cells_mut()[((y - 2040) as usize) * 36 + (x - 2040) as usize] = 127;
+            }
+        }
+        let (mut s_x, mut s_y, mut a_x, mut a_y) = (tx, ty, tx, ty);
+        prop_assert_eq!(
+            grid.find_empty(mob, &mut s_x, &mut s_y, &hm),
+            grid.find_empty_soa(mob, &mut a_x, &mut a_y, &hm)
+        );
+        prop_assert_eq!((s_x, s_y), (a_x, a_y));
+
+        let (mut gs_x, mut gs_y, mut ga_x, mut ga_y) = (tx, ty, tx, ty);
+        prop_assert_eq!(
+            grid.find_empty_great_scalar(mob, &mut gs_x, &mut gs_y, &hm),
+            grid.find_empty_great_soa(mob, &mut ga_x, &mut ga_y, &hm)
+        );
+        prop_assert_eq!((gs_x, gs_y), (ga_x, ga_y));
+    }
+
+    #[test]
+    fn prop_enemy_from_view_soa_matches_scalar(
+        clan in 0i8..9,
+        ox in -6i32..7,
+        oy in -6i32..7,
+        other_clan in 0i8..9,
+    ) {
+        let mut mobs = vec![ServerMob::default(); 25];
+        mobs[10].mode = MOB_PEACE;
+        mobs[10].mob.clan = clan;
+        mobs[10].mob.current_score.hp = 100;
+        mobs[10].target_x = 2060;
+        mobs[10].target_y = 2060;
+
+        mobs[12].mode = MOB_PEACE;
+        mobs[12].mob.clan = other_clan;
+        mobs[12].mob.current_score.hp = 100;
+        mobs[12].target_x = 2060 + ox;
+        mobs[12].target_y = 2060 + oy;
+
+        let mut grid = MobGrid::new(2040, 2040, 40, 40);
+        grid.set(mobs[10].target_x, mobs[10].target_y, 10);
+        grid.set(mobs[12].target_x, mobs[12].target_y, 12);
+        let soa = MobPosSoA::from_mobs(&mobs);
+        prop_assert_eq!(
+            get_enemy_from_view_scalar(10, &mobs, &grid),
+            get_enemy_from_view_soa(10, &mobs, &soa, &grid)
+        );
+    }
+
+    #[test]
+    fn prop_set_segment_never_panics_or_oob(
+        route_type in -2i32..9,
+        progress in -2i32..8,
+        dir in 0i32..2,
+        wx in proptest::array::uniform5(0i32..3000),
+    ) {
+        let mut mobs = vec![ServerMob::default(); 2];
+        mobs[1].route_type = route_type;
+        mobs[1].segment_progress = progress;
+        mobs[1].segment_direction = dir;
+        mobs[1].segment_list_x = wx;
+        mobs[1].segment_list_y = [2100; 5];
+        let _ = set_segment(&mut mobs, 1);
+        if (0..=4).contains(&route_type) || route_type == 6 {
+            prop_assert!((0..5).contains(&mobs[1].segment_progress));
+        } else {
+            prop_assert_eq!(mobs[1].segment_progress, progress);
+        }
+    }
+
+    #[test]
+    fn prop_combine_blocker_747_always_zero(slot in 0usize..MAX_COMBINE, id in 0i16..5500) {
+        let mut items = [Item { index: id, effects: [ItemEffect::default(); 3] }; MAX_COMBINE];
+        items[slot].index = 747;
+        let list = ItemList::new();
+        let comp = CompRateConfig::default();
+        prop_assert_eq!(match_combine(&items, &list, &comp), 0);
+        prop_assert_eq!(match_combine_ehre(&items), 0);
+        prop_assert_eq!(match_combine_tiny(&items, &list, &comp), 0);
+        prop_assert_eq!(match_combine_shany(&items), 0);
+        prop_assert_eq!(match_combine_ailyn(&items, &list, &comp), 0);
+        prop_assert_eq!(match_combine_agatha(&items, &list, &comp), 0);
+        prop_assert_eq!(match_combine_odin(&items, &list), 0);
+        prop_assert_eq!(match_combine_alquimia(&items), 0);
     }
 }
