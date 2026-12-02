@@ -27,6 +27,10 @@ impl Slice10BenchSink {
         }
     }
 
+    pub fn set_time(&mut self, current_time: u32) {
+        self.current_time = current_time;
+    }
+
     pub fn hash_packet(&mut self, conn: i32, msg: &[u8]) {
         let len = msg.len();
         let mut buf = [0u8; 600];

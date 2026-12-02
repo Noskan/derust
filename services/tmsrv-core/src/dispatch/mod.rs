@@ -120,6 +120,17 @@ impl BroadcastSoA {
             self.clan[conn] = clan;
         }
     }
+
+    /// Removes a disconnected user slot from the live `active_play_ids` worklist in place.
+    #[inline]
+    pub fn mark_disconnected(&mut self, conn: usize) {
+        if conn < self.user_mode.len() {
+            self.user_mode[conn] = 0;
+        }
+        if let Ok(pos) = self.active_play_ids.binary_search(&(conn as u16)) {
+            self.active_play_ids.remove(pos);
+        }
+    }
 }
 
 /// Borrowed mutable/immutable world context required by `SendFunc` and `MountSystem`.

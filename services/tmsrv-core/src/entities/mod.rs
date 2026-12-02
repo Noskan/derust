@@ -63,6 +63,14 @@ pub struct UserSessionView {
     pub cargo: [Item; MAX_CARGO],
     pub only_trade: i32,
     pub num_error: i32,
+    pub last_receive_time: i32,
+    pub accept_sec: u32,
+    pub unk_2688: i32,
+    pub unk_2728: i32,
+    pub pending_send: bool,
+    pub sock_fd: i32,
+    pub send_pos: i32,
+    pub sent_pos: i32,
 }
 
 impl Default for UserSessionView {
@@ -91,6 +99,14 @@ impl Default for UserSessionView {
             cargo: [Item::empty(); MAX_CARGO],
             only_trade: 0,
             num_error: 0,
+            last_receive_time: 0,
+            accept_sec: 0,
+            unk_2688: 0,
+            unk_2728: 0,
+            pending_send: false,
+            sock_fd: 0,
+            send_pos: 0,
+            sent_pos: 0,
         }
     }
 }

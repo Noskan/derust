@@ -9,6 +9,7 @@ pub mod item_list;
 pub mod item_spawn_tables;
 pub mod item_tables;
 pub mod mob_killed_tables;
+pub mod sec_timer_tables;
 pub mod spawn_tables;
 pub mod spell;
 pub mod world_event_tables;

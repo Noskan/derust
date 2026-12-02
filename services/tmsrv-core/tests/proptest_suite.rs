@@ -1426,4 +1426,373 @@ proptest! {
         prop_assert_eq!(ap.len(), 32);
         prop_assert_eq!(u16::from_le_bytes([ap[0], ap[1]]), 32);
     }
+
+    #[test]
+    fn prop_apply_hp_mp_bounded_and_monotonic(
+        max_hp in 1i32..=200_000,
+        init_hp in 0i32..=200_000,
+        req_hp in 0i32..=300_000,
+        max_mp in 1i32..=200_000,
+        init_mp in 0i32..=200_000,
+        req_mp in 0i32..=300_000,
+    ) {
+        let mut mobs = vec![ServerMob::default(); 4];
+        let mut users = vec![tmsrv_core::entities::UserSessionView::default(); 4];
+        mobs[1].mob.current_score.max_hp = max_hp;
+        mobs[1].mob.current_score.hp = init_hp;
+        users[1].req_hp = req_hp;
+        mobs[1].mob.current_score.max_mp = max_mp;
+        mobs[1].mob.current_score.mp = init_mp;
+        users[1].req_mp = req_mp;
+
+        let mut gi = vec![];
+        let mut mg = tmsrv_core::world::grid::MobGrid::new(0, 0, 8, 8);
+        let mut ig = tmsrv_core::world::grid::ItemGrid::new(0, 0, 8, 8);
+        let hm = tmsrv_core::world::terrain::HeightMap::new(0, 0, 8, 8);
+        let il = ItemList::new();
+        let lang = tmsrv_core::loaders::language::LanguageTable::new();
+        let mut gn = tmsrv_core::loaders::guild_names::GuildNameTable::new();
+        let mut rj = tmsrv_core::metrics::rejects::TmRejects::default();
+        let mut gin = vec![];
+        let mut gw = vec![];
+        let mut ga = vec![];
+        let mut pista = [tmsrv_core::tables::mob_killed_tables::PistaRoom::default(); 7];
+        let ch = [[0i32; tmsrv_core::tables::MAX_GUILDZONE]; tmsrv_core::tables::MAX_SERVER];
+        let mut rng = W2Rng::new(1);
+        let mut ws = tmsrv_core::systems::world_event_state::WorldEventState::default();
+        let mut wctx = tmsrv_core::systems::world_event_state::WorldEventContext {
+            mobs: &mut mobs, users: &mut users, ground_items: &mut gi, mob_grid: &mut mg, item_grid: &mut ig,
+            heights: &hm, item_list: &il, lang: &lang, guild_names: &mut gn, rejects: &mut rj,
+            guild_info: &mut gin, guild_war: &mut gw, guild_ally: &mut ga, pista: &mut pista,
+            charged_guild_list: &ch, tax_charge_scratch: [(0, 0, 0); tmsrv_core::tables::MAX_GUILDZONE],
+            state: &mut ws, broadcast_soa: None, event_soa: None, rng: &mut rng, use_soa: false,
+        };
+        let mut st = tmsrv_core::systems::sec_timer_state::SecTimerState::default();
+        let mut ctx = tmsrv_core::systems::sec_timer_state::SecTimerContext { world: &mut wctx, state: &mut st, soa: None };
+
+        let changed_hp = tmsrv_core::systems::sec_timer_helpers::apply_hp(&mut ctx, 1);
+        let after_hp = ctx.world.mobs[1].mob.current_score.hp;
+        prop_assert!(after_hp >= init_hp);
+        prop_assert!(after_hp <= init_hp.max(req_hp.min(max_hp)));
+        prop_assert_eq!(changed_hp, req_hp.min(max_hp) > init_hp);
+        if changed_hp {
+            prop_assert!(after_hp - init_hp <= 2000);
+        }
+
+        let changed_mp = tmsrv_core::systems::sec_timer_helpers::apply_mp(&mut ctx, 1);
+        let after_mp = ctx.world.mobs[1].mob.current_score.mp;
+        prop_assert!(after_mp >= init_mp);
+        prop_assert!(after_mp <= init_mp.max(req_mp.min(max_mp)));
+        prop_assert_eq!(changed_mp, req_mp.min(max_mp) > init_mp);
+    }
+
+    #[test]
+    fn prop_rune_quest_portals_oob_and_missing_ticket_safe(
+        bb in 0usize..tmsrv_core::tables::MAX_USER + 16,
+        px_idx in 0usize..tmsrv_core::tables::sec_timer_tables::BALROG_PORTALS.len(),
+        has_ticket in any::<bool>(),
+    ) {
+        let mut mobs = vec![ServerMob::default(); 8];
+        let mut users = vec![tmsrv_core::entities::UserSessionView::default(); 8];
+        users[1].mode = tmsrv_core::tables::USER_PLAY;
+        mobs[1].mode = tmsrv_core::tables::MOB_USER;
+        mobs[1].mob.current_score.hp = 500;
+        let rule = tmsrv_core::tables::sec_timer_tables::BALROG_PORTALS[px_idx];
+        mobs[1].target_x = rule.px;
+        mobs[1].target_y = rule.py;
+        if has_ticket {
+            mobs[1].mob.carry[0].index = 4032;
+        }
+        let mut gi = vec![];
+        let mut mg = tmsrv_core::world::grid::MobGrid::new(0, 0, 8, 8);
+        let mut ig = tmsrv_core::world::grid::ItemGrid::new(0, 0, 8, 8);
+        let hm = tmsrv_core::world::terrain::HeightMap::new(0, 0, 8, 8);
+        let il = ItemList::new();
+        let lang = tmsrv_core::loaders::language::LanguageTable::new();
+        let mut gn = tmsrv_core::loaders::guild_names::GuildNameTable::new();
+        let mut rj = tmsrv_core::metrics::rejects::TmRejects::default();
+        let mut gin = vec![];
+        let mut gw = vec![];
+        let mut ga = vec![];
+        let mut pista = [tmsrv_core::tables::mob_killed_tables::PistaRoom::default(); 7];
+        pista[5].party[0].leader_id = 1;
+        let ch = [[0i32; tmsrv_core::tables::MAX_GUILDZONE]; tmsrv_core::tables::MAX_SERVER];
+        let mut rng = W2Rng::new(7);
+        let mut ws = tmsrv_core::systems::world_event_state::WorldEventState::default();
+        let mut wctx = tmsrv_core::systems::world_event_state::WorldEventContext {
+            mobs: &mut mobs, users: &mut users, ground_items: &mut gi, mob_grid: &mut mg, item_grid: &mut ig,
+            heights: &hm, item_list: &il, lang: &lang, guild_names: &mut gn, rejects: &mut rj,
+            guild_info: &mut gin, guild_war: &mut gw, guild_ally: &mut ga, pista: &mut pista,
+            charged_guild_list: &ch, tax_charge_scratch: [(0, 0, 0); tmsrv_core::tables::MAX_GUILDZONE],
+            state: &mut ws, broadcast_soa: None, event_soa: None, rng: &mut rng, use_soa: false,
+        };
+        let mut st = tmsrv_core::systems::sec_timer_state::SecTimerState::default();
+        let mut ctx = tmsrv_core::systems::sec_timer_state::SecTimerContext { world: &mut wctx, state: &mut st, soa: None };
+        struct NoopTimerSink { tp: usize }
+        impl tmsrv_core::dispatch::DispatchSink for NoopTimerSink {
+            fn send_message(&mut self, _: usize, _: &[u8], _: bool) -> bool { true }
+            fn on_close_user(&mut self, _: usize) {}
+            fn on_do_teleport(&mut self, _: usize, _: i32, _: i32) { self.tp += 1; }
+            fn on_set_req_hp(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: &[ServerMob], _: usize) {}
+            fn on_set_req_mp(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: &[ServerMob], _: usize) {}
+            fn on_set_circlet_sub_god(&mut self, _: usize) {}
+            fn on_do_item_level(&mut self, _: usize) {}
+            fn on_delete_mob(&mut self, _: usize, _: i32) {}
+            fn on_generate_summon(&mut self, _: usize, _: i32, _: &Item, _: i32) {}
+        }
+        impl tmsrv_core::systems::world_event_state::WorldEventSink for NoopTimerSink {
+            fn on_do_great_teleport(&mut self, _: usize, _: i32, _: i32) {}
+            fn on_generate_mob(&mut self, _: i32, _: i32, _: i32) {}
+            fn on_create_mob(&mut self, _: &[u8], _: i32, _: i32, _: &[u8], _: i32) {}
+            fn on_update_world_item(&mut self, _: &mut [tmsrv_core::entities::GroundItem], _: usize, _: i32, _: &mut i32) -> i32 { 0 }
+            fn on_create_ground_item(&mut self, _: i32, _: i32, _: &Item, _: i32, _: i32) -> i32 { 0 }
+            fn on_db_send_packet(&mut self, _: &[u8]) {}
+            fn on_user_log(&mut self, _: &str, _: &str, _: u32) {}
+            fn on_process_client_message(&mut self, _: usize, _: &[u8], _: i32) {}
+            fn on_write_challanger(&mut self) {}
+            fn on_write_guild(&mut self) {}
+            fn on_initialize_guild_names(&mut self, _: &mut tmsrv_core::loaders::guild_names::GuildNameTable) {}
+            fn on_war_tower_guild_process(&mut self, _: tmsrv_core::systems::world_event_state::WorldEventTime) {}
+        }
+        impl tmsrv_core::systems::sec_timer_state::SecTimerSink for NoopTimerSink {
+            fn on_send_billing2(&mut self, _: i32, _: i32) -> i32 { 0 }
+            fn on_connect_bill_server(&mut self, _: &str, _: i32, _: u32, _: i32) -> i32 { 0 }
+            fn on_loop_quit(&mut self, _: i32) {}
+            fn on_loop_set_timer(&mut self, _: i32, _: u32) {}
+            fn on_read_macblock(&mut self) {}
+            fn on_char_logout(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: usize) {}
+            fn on_save_user(&mut self, _: usize, _: i32) {}
+            fn on_remove_trade(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: usize) {}
+            fn on_flush_socket(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: usize) -> bool { true }
+            fn on_flush_db_socket(&mut self) {}
+            fn on_start_log(&mut self, _: &mut i32) {}
+            fn on_start_chat_log(&mut self, _: &mut i32) {}
+            fn on_start_item_log(&mut self, _: &mut i32) {}
+            fn on_put_item(&mut self, _: usize, _: &Item, _: bool) -> bool { true }
+            fn on_set_item_bonus(&mut self, _: &mut Item, _: i32, _: i32, _: i32) {}
+            fn on_process_decay_item(&mut self) {}
+            fn on_castle_zakum_sec_timer(&mut self) {}
+            fn on_castle_zakum_min_timer(&mut self) {}
+            fn on_regen_mob(&mut self, _: usize) {}
+            fn on_process_affect(&mut self, _: usize) {}
+            fn on_npc_movement_tick(&mut self, _: i32) {}
+            fn on_mob_combat_tick(&mut self, _: i32, _: i32) {}
+            fn on_save_guild_imposto(&mut self, _: &ServerMob, _: &[u8]) -> bool { true }
+            fn on_tick_count(&mut self) -> u32 { 100 }
+        }
+        let mut sink = NoopTimerSink { tp: 0 };
+        tmsrv_core::systems::scheduled_events::process_rune_quest_portals(&mut ctx, &mut sink, bb);
+        if bb == 1 && has_ticket {
+            prop_assert_eq!(sink.tp, 1);
+        } else {
+            prop_assert_eq!(sink.tp, 0);
+        }
+    }
+
+    #[test]
+    fn prop_sec_timer_soa_matches_scalar_single_tick(sec_init in 0u32..48, req_hp in 0i32..4000) {
+        let now = tmsrv_core::systems::sec_timer_state::SecTimerTime { year: 2025, month: 1, mday: 1, wday: 3, hour: 12, min: 0, sec: 0, epoch_secs: 1_735_732_800 };
+        let run_one = |use_soa: bool| {
+            let mut mobs = vec![ServerMob::default(); 8];
+            let mut users = vec![tmsrv_core::entities::UserSessionView::default(); 8];
+            users[1].mode = tmsrv_core::tables::USER_PLAY;
+            users[1].sock_active = true;
+            users[1].req_hp = req_hp;
+            mobs[1].mode = tmsrv_core::tables::MOB_USER;
+            mobs[1].mob.current_score.max_hp = 3000;
+            mobs[1].mob.current_score.hp = 500;
+            mobs[1].target_x = 2100;
+            mobs[1].target_y = 2100;
+            let mut gi = vec![];
+            let mut mg = tmsrv_core::world::grid::MobGrid::new(0, 0, 8, 8);
+            let mut ig = tmsrv_core::world::grid::ItemGrid::new(0, 0, 8, 8);
+            let hm = tmsrv_core::world::terrain::HeightMap::new(0, 0, 8, 8);
+            let il = ItemList::new();
+            let lang = tmsrv_core::loaders::language::LanguageTable::new();
+            let mut gn = tmsrv_core::loaders::guild_names::GuildNameTable::new();
+            let mut rj = tmsrv_core::metrics::rejects::TmRejects::default();
+            let mut gin = vec![];
+            let mut gw = vec![];
+            let mut ga = vec![];
+            let mut pista = [tmsrv_core::tables::mob_killed_tables::PistaRoom::default(); 7];
+            let ch = [[0i32; tmsrv_core::tables::MAX_GUILDZONE]; tmsrv_core::tables::MAX_SERVER];
+            let mut rng = W2Rng::new(11);
+            let mut ws = tmsrv_core::systems::world_event_state::WorldEventState::default();
+            let mut bsoa = tmsrv_core::dispatch::BroadcastSoA::with_capacity(8);
+            let mut esoa = tmsrv_core::systems::world_event_state::WorldEventSoA::with_capacity(8);
+            let mut tsoa = tmsrv_core::systems::sec_timer_state::SecTimerSoA::with_capacity(8, 8);
+            let mut st = tmsrv_core::systems::sec_timer_state::SecTimerState { sec_counter: sec_init, ..Default::default() };
+            if use_soa {
+                bsoa.sync_from_world(&users, &mobs);
+                esoa.sync_from_mobs(&mobs);
+                tsoa.sync_from_world(&users, &mobs, &st.mob_merc, &st.npc_gen);
+            }
+            let mut wctx = tmsrv_core::systems::world_event_state::WorldEventContext {
+                mobs: &mut mobs, users: &mut users, ground_items: &mut gi, mob_grid: &mut mg, item_grid: &mut ig,
+                heights: &hm, item_list: &il, lang: &lang, guild_names: &mut gn, rejects: &mut rj,
+                guild_info: &mut gin, guild_war: &mut gw, guild_ally: &mut ga, pista: &mut pista,
+                charged_guild_list: &ch, tax_charge_scratch: [(0, 0, 0); tmsrv_core::tables::MAX_GUILDZONE],
+                state: &mut ws,
+                broadcast_soa: use_soa.then_some(&mut bsoa),
+                event_soa: use_soa.then_some(&mut esoa),
+                rng: &mut rng,
+                use_soa,
+            };
+            let mut ctx = tmsrv_core::systems::sec_timer_state::SecTimerContext {
+                world: &mut wctx,
+                state: &mut st,
+                soa: use_soa.then_some(&mut tsoa),
+            };
+            struct S { n: usize }
+            impl tmsrv_core::dispatch::DispatchSink for S {
+                fn send_message(&mut self, _: usize, _: &[u8], _: bool) -> bool { self.n += 1; true }
+                fn on_close_user(&mut self, _: usize) {}
+                fn on_do_teleport(&mut self, _: usize, _: i32, _: i32) { self.n += 1; }
+                fn on_set_req_hp(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: &[ServerMob], _: usize) {}
+                fn on_set_req_mp(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: &[ServerMob], _: usize) {}
+                fn on_set_circlet_sub_god(&mut self, _: usize) {}
+                fn on_do_item_level(&mut self, _: usize) {}
+                fn on_delete_mob(&mut self, _: usize, _: i32) {}
+                fn on_generate_summon(&mut self, _: usize, _: i32, _: &Item, _: i32) {}
+            }
+            impl tmsrv_core::systems::world_event_state::WorldEventSink for S {
+                fn on_do_great_teleport(&mut self, _: usize, _: i32, _: i32) {}
+                fn on_generate_mob(&mut self, _: i32, _: i32, _: i32) { self.n += 1; }
+                fn on_create_mob(&mut self, _: &[u8], _: i32, _: i32, _: &[u8], _: i32) {}
+                fn on_update_world_item(&mut self, _: &mut [tmsrv_core::entities::GroundItem], _: usize, _: i32, _: &mut i32) -> i32 { 0 }
+                fn on_create_ground_item(&mut self, _: i32, _: i32, _: &Item, _: i32, _: i32) -> i32 { 0 }
+                fn on_db_send_packet(&mut self, _: &[u8]) {}
+                fn on_user_log(&mut self, _: &str, _: &str, _: u32) {}
+                fn on_process_client_message(&mut self, _: usize, _: &[u8], _: i32) {}
+                fn on_write_challanger(&mut self) {}
+                fn on_write_guild(&mut self) {}
+                fn on_initialize_guild_names(&mut self, _: &mut tmsrv_core::loaders::guild_names::GuildNameTable) {}
+                fn on_war_tower_guild_process(&mut self, _: tmsrv_core::systems::world_event_state::WorldEventTime) {}
+            }
+            impl tmsrv_core::systems::sec_timer_state::SecTimerSink for S {
+                fn on_send_billing2(&mut self, _: i32, _: i32) -> i32 { 0 }
+                fn on_connect_bill_server(&mut self, _: &str, _: i32, _: u32, _: i32) -> i32 { 0 }
+                fn on_loop_quit(&mut self, _: i32) {}
+                fn on_loop_set_timer(&mut self, _: i32, _: u32) {}
+                fn on_read_macblock(&mut self) {}
+                fn on_char_logout(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: usize) {}
+                fn on_save_user(&mut self, _: usize, _: i32) {}
+                fn on_remove_trade(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: usize) {}
+                fn on_flush_socket(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: usize) -> bool { true }
+                fn on_flush_db_socket(&mut self) {}
+                fn on_start_log(&mut self, _: &mut i32) {}
+                fn on_start_chat_log(&mut self, _: &mut i32) {}
+                fn on_start_item_log(&mut self, _: &mut i32) {}
+                fn on_put_item(&mut self, _: usize, _: &Item, _: bool) -> bool { true }
+                fn on_set_item_bonus(&mut self, _: &mut Item, _: i32, _: i32, _: i32) {}
+                fn on_process_decay_item(&mut self) {}
+                fn on_castle_zakum_sec_timer(&mut self) {}
+                fn on_castle_zakum_min_timer(&mut self) {}
+                fn on_regen_mob(&mut self, _: usize) { self.n += 1; }
+                fn on_process_affect(&mut self, _: usize) { self.n += 1; }
+                fn on_npc_movement_tick(&mut self, _: i32) {}
+                fn on_mob_combat_tick(&mut self, _: i32, _: i32) {}
+                fn on_save_guild_imposto(&mut self, _: &ServerMob, _: &[u8]) -> bool { true }
+                fn on_tick_count(&mut self) -> u32 { 100 }
+            }
+            let mut sink = S { n: 0 };
+            tmsrv_core::systems::sec_timer::process_sec_timer(&mut ctx, &mut sink, now);
+            (mobs[1].mob.current_score.hp, st.sec_counter, sink.n)
+        };
+        prop_assert_eq!(run_one(false), run_one(true));
+    }
+
+    #[test]
+    fn prop_min_timer_weather_and_gate_delay_invariants(force_w in -1i32..=2, min_c in 0u32..100, rng_seed in 1u32..500) {
+        let mut mobs = vec![ServerMob::default(); 8];
+        let mut users = vec![tmsrv_core::entities::UserSessionView::default(); 8];
+        let mut gi = vec![];
+        let mut mg = tmsrv_core::world::grid::MobGrid::new(0, 0, 8, 8);
+        let mut ig = tmsrv_core::world::grid::ItemGrid::new(0, 0, 8, 8);
+        let hm = tmsrv_core::world::terrain::HeightMap::new(0, 0, 8, 8);
+        let il = ItemList::new();
+        let lang = tmsrv_core::loaders::language::LanguageTable::new();
+        let mut gn = tmsrv_core::loaders::guild_names::GuildNameTable::new();
+        let mut rj = tmsrv_core::metrics::rejects::TmRejects::default();
+        let mut gin = vec![];
+        let mut gw = vec![];
+        let mut ga = vec![];
+        let mut pista = [tmsrv_core::tables::mob_killed_tables::PistaRoom::default(); 7];
+        let ch = [[0i32; tmsrv_core::tables::MAX_GUILDZONE]; tmsrv_core::tables::MAX_SERVER];
+        let mut rng = W2Rng::new(rng_seed);
+        let mut ws = tmsrv_core::systems::world_event_state::WorldEventState::default();
+        let mut wctx = tmsrv_core::systems::world_event_state::WorldEventContext {
+            mobs: &mut mobs, users: &mut users, ground_items: &mut gi, mob_grid: &mut mg, item_grid: &mut ig,
+            heights: &hm, item_list: &il, lang: &lang, guild_names: &mut gn, rejects: &mut rj,
+            guild_info: &mut gin, guild_war: &mut gw, guild_ally: &mut ga, pista: &mut pista,
+            charged_guild_list: &ch, tax_charge_scratch: [(0, 0, 0); tmsrv_core::tables::MAX_GUILDZONE],
+            state: &mut ws, broadcast_soa: None, event_soa: None, rng: &mut rng, use_soa: false,
+        };
+        let mut st = tmsrv_core::systems::sec_timer_state::SecTimerState {
+            min_counter: min_c,
+            force_weather: force_w,
+            ..Default::default()
+        };
+        let mut ctx = tmsrv_core::systems::sec_timer_state::SecTimerContext { world: &mut wctx, state: &mut st, soa: None };
+        struct MinSink;
+        impl tmsrv_core::dispatch::DispatchSink for MinSink {
+            fn send_message(&mut self, _: usize, _: &[u8], _: bool) -> bool { true }
+            fn on_close_user(&mut self, _: usize) {}
+            fn on_do_teleport(&mut self, _: usize, _: i32, _: i32) {}
+            fn on_set_req_hp(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: &[ServerMob], _: usize) {}
+            fn on_set_req_mp(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: &[ServerMob], _: usize) {}
+            fn on_set_circlet_sub_god(&mut self, _: usize) {}
+            fn on_do_item_level(&mut self, _: usize) {}
+            fn on_delete_mob(&mut self, _: usize, _: i32) {}
+            fn on_generate_summon(&mut self, _: usize, _: i32, _: &Item, _: i32) {}
+        }
+        impl tmsrv_core::systems::world_event_state::WorldEventSink for MinSink {
+            fn on_do_great_teleport(&mut self, _: usize, _: i32, _: i32) {}
+            fn on_generate_mob(&mut self, _: i32, _: i32, _: i32) {}
+            fn on_create_mob(&mut self, _: &[u8], _: i32, _: i32, _: &[u8], _: i32) {}
+            fn on_update_world_item(&mut self, _: &mut [tmsrv_core::entities::GroundItem], _: usize, _: i32, _: &mut i32) -> i32 { 0 }
+            fn on_create_ground_item(&mut self, _: i32, _: i32, _: &Item, _: i32, _: i32) -> i32 { 0 }
+            fn on_db_send_packet(&mut self, _: &[u8]) {}
+            fn on_user_log(&mut self, _: &str, _: &str, _: u32) {}
+            fn on_process_client_message(&mut self, _: usize, _: &[u8], _: i32) {}
+            fn on_write_challanger(&mut self) {}
+            fn on_write_guild(&mut self) {}
+            fn on_initialize_guild_names(&mut self, _: &mut tmsrv_core::loaders::guild_names::GuildNameTable) {}
+            fn on_war_tower_guild_process(&mut self, _: tmsrv_core::systems::world_event_state::WorldEventTime) {}
+        }
+        impl tmsrv_core::systems::sec_timer_state::SecTimerSink for MinSink {
+            fn on_send_billing2(&mut self, _: i32, _: i32) -> i32 { 0 }
+            fn on_connect_bill_server(&mut self, _: &str, _: i32, _: u32, _: i32) -> i32 { 0 }
+            fn on_loop_quit(&mut self, _: i32) {}
+            fn on_loop_set_timer(&mut self, _: i32, _: u32) {}
+            fn on_read_macblock(&mut self) {}
+            fn on_char_logout(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: usize) {}
+            fn on_save_user(&mut self, _: usize, _: i32) {}
+            fn on_remove_trade(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: usize) {}
+            fn on_flush_socket(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: usize) -> bool { true }
+            fn on_flush_db_socket(&mut self) {}
+            fn on_start_log(&mut self, _: &mut i32) {}
+            fn on_start_chat_log(&mut self, _: &mut i32) {}
+            fn on_start_item_log(&mut self, _: &mut i32) {}
+            fn on_put_item(&mut self, _: usize, _: &Item, _: bool) -> bool { true }
+            fn on_set_item_bonus(&mut self, _: &mut Item, _: i32, _: i32, _: i32) {}
+            fn on_process_decay_item(&mut self) {}
+            fn on_castle_zakum_sec_timer(&mut self) {}
+            fn on_castle_zakum_min_timer(&mut self) {}
+            fn on_regen_mob(&mut self, _: usize) {}
+            fn on_process_affect(&mut self, _: usize) {}
+            fn on_npc_movement_tick(&mut self, _: i32) {}
+            fn on_mob_combat_tick(&mut self, _: i32, _: i32) {}
+            fn on_save_guild_imposto(&mut self, _: &ServerMob, _: &[u8]) -> bool { true }
+            fn on_tick_count(&mut self) -> u32 { 100 }
+        }
+        let mut sink = MinSink;
+        let now = tmsrv_core::systems::sec_timer_state::SecTimerTime { year: 2025, month: 1, mday: 1, wday: 3, hour: 12, min: 0, sec: 0, epoch_secs: 1_735_732_800 };
+        tmsrv_core::systems::min_timer::process_min_timer(&mut ctx, &mut sink, now);
+        prop_assert_eq!(ctx.state.min_counter, min_c.wrapping_add(1));
+        prop_assert!((0..=2).contains(&ctx.state.current_weather));
+        if force_w >= 0 {
+            prop_assert_eq!(ctx.state.current_weather, force_w);
+        }
+    }
 }
