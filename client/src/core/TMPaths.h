@@ -5,7 +5,6 @@ constexpr const char* GameWindow_Title = "WYD";
 
 /* File related defines */
 constexpr const char* LogFile_Path = "WYD.log";
-constexpr const char* ChangeUpdate_Path = "Change.exe";
 
 constexpr const char* ServerName_Path = "sn.bin";
 constexpr const char* ServerName2_Path = "sn2.bin";

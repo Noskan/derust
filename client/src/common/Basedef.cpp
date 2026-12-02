@@ -435,7 +435,7 @@ int BASE_ParseUserCount(const char* szPage, int* pnUserCount, int nMax, int* pnW
 
 int BASE_GetHttpRequest(char* httpname, char* Request, int MaxBuffer)
 {   
-    auto hSession = InternetOpen("MS", 0, 0, 0, 0);
+    auto hSession = InternetOpen("DerustClient/1.0", 0, 0, 0, 0);
     if (!hSession)
         return 0;
 
