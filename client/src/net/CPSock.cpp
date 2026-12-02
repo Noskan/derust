@@ -639,25 +639,37 @@ char* CPSock::ReadMessage2(int* ErrorCode, int* ErrorType)
 void CPSock::RefreshRecvBuffer()
 {
 	int left = nRecvPosition - nProcPosition;
-
-	if (left > 0 && left <= RECV_BUFFER_SIZE)
+	if (left <= 0)
 	{
-		memcpy(pRecvBuffer, &pRecvBuffer[nProcPosition], left);
+		nProcPosition = 0;
+		nRecvPosition = 0;
+		return;
+	}
+	if (left <= RECV_BUFFER_SIZE)
+	{
+		if (nProcPosition > 0)
+			memmove(pRecvBuffer, &pRecvBuffer[nProcPosition], left);
 
 		nProcPosition = 0;
-		nRecvPosition -= left;
+		nRecvPosition = left;
 	}
 }
 
 void CPSock::RefreshSendBuffer()
 {
 	int left = nSendPosition - nSentPosition;
-
-	if (left > 0 && left <= RECV_BUFFER_SIZE)
+	if (left <= 0)
 	{
-		memcpy(pSendBuffer, &pRecvBuffer[nSentPosition], left);
+		nSentPosition = 0;
+		nSendPosition = 0;
+		return;
+	}
+	if (left <= SEND_BUFFER_SIZE)
+	{
+		if (nSentPosition > 0)
+			memmove(pSendBuffer, &pSendBuffer[nSentPosition], left);
 
 		nSentPosition = 0;
-		nSendPosition -= left;
+		nSendPosition = left;
 	}
 }
