@@ -1,0 +1,123 @@
+name: Load bots (short run)
+
+# docs/TESTES.md, B4: a rodada curta dos bots de carga (tests/loadbot, tools/load_bots.py). A pilha
+# inteira (Postgres, w2db, DBSrv e TMSrv com ASan/UBSan), 30 bots por 10 minutos e as conferências
+# da aprovação: alertas da produção num Prometheus local, erros do ASan/UBSan, recusas fora das
+# corridas, o histórico dos itens contra os inventários e o que cada bot viu contra o banco.
+#   - todo dia, depois da varredura, e quando a branch mexe nos bots;
+#   - a aprovação (100 bots por 4 horas) e a rampa rodam na máquina de desenvolvimento.
+on:
+  push:
+    branches:
+      - main
+      - "refactor/**"
+      - "fix/**"
+      - "test/**"
+      - "port/**"
+      - "tools/**"
+      - "feat/**"
+    paths:
+      - "tests/loadbot/**"
+      - "tools/load_bots.py"
+      - ".github/workflows/loadbots.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "tests/loadbot/**"
+      - "tools/load_bots.py"
+      - ".github/workflows/loadbots.yml"
+  schedule:
+    - cron: "47 6 * * *"  # 03:47 em Brasília, depois da varredura
+  workflow_dispatch:
+
+env:
+  PROMETHEUS_VERSION: "2.53.3"
+  # O sha256sums.txt da release no GitHub (a versão da produção).
+  PROMETHEUS_SHA256: ebe549477a699c464a0cef0d8d55c0cc9972a1b301fc910b5f260cfc3e08f6a3
+
+jobs:
+  loadbots:
+    name: 30 bots × 10 min (ASan/UBSan, w2db)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # O DBSrv fala com o w2db por gRPC. O Postgres é o da imagem do runner (initdb num diretório
+      # da rodada, só Unix socket).
+      - name: Install the C++ gRPC and protobuf
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -q install -y --no-install-recommends libgrpc++-dev libprotobuf-dev protobuf-compiler \
+            protobuf-compiler-grpc python3-yaml
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: services
+          key: loadbots
+
+      - name: Build the w2db service
+        working-directory: services
+        env:
+          SQLX_OFFLINE: "true"
+        run: cargo build --locked --release -p w2db
+
+      - name: Download Prometheus
+        run: |
+          f="prometheus-$PROMETHEUS_VERSION.linux-amd64.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$f" \
+            "https://github.com/prometheus/prometheus/releases/download/v$PROMETHEUS_VERSION/$f"
+          echo "$PROMETHEUS_SHA256  $RUNNER_TEMP/$f" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP"
+
+      - name: Build the servers and the bots with ASan/UBSan
+        run: |
+          cmake -S . -B "$RUNNER_TEMP/loadbots" -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+          cmake --build "$RUNNER_TEMP/loadbots" --parallel 4 --target DBSrv TMSrv loadbot
+          ldd "$RUNNER_TEMP/loadbots/server/dbsrv/DBSrv" | grep -q 'libgrpc++'
+
+      - name: Bot self-test (world, plans and accounts)
+        run: |
+          "$RUNNER_TEMP/loadbots/tests/loadbot/loadbot" selftest --tree "$RUNNER_TEMP/loadbots/game-tree"
+
+      - name: Run 30 bots for 10 minutes
+        run: |
+          python3 tools/load_bots.py --build "$RUNNER_TEMP/loadbots" --bots 30 --minutes 10 \
+            --w2db services/target/release/w2db \
+            --prometheus "$RUNNER_TEMP/prometheus-$PROMETHEUS_VERSION.linux-amd64/prometheus" \
+            --work "$RUNNER_TEMP/loadbots-run"
+
+      - name: Summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/loadbots-run/relatorio.md" ]; then
+            cat "$RUNNER_TEMP/loadbots-run/relatorio.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'sem relatório dos bots' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload the report and the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: loadbots
+          path: |
+            ${{ runner.temp }}/loadbots-run/relatorio.md
+            ${{ runner.temp }}/loadbots-run/relatorio.json
+            ${{ runner.temp }}/loadbots-run/bots.json
+            ${{ runner.temp }}/loadbots-run/loadbot.log
+            ${{ runner.temp }}/loadbots-run/prom/prometheus.log
+            ${{ runner.temp }}/loadbots-run/tree/*/Run/stderr.log
+            ${{ runner.temp }}/loadbots-run/tree/*/Run/Log/
+            ${{ runner.temp }}/loadbots-run/w2db/*.log
+          if-no-files-found: ignore
