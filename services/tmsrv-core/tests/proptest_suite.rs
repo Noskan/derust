@@ -1116,4 +1116,166 @@ proptest! {
         };
         prop_assert_eq!(run_one(false), run_one(true));
     }
+
+    #[test]
+    fn prop_get_empty_item_soa_matches_scalar(
+        occupied in proptest::collection::vec(1usize..tmsrv_core::tables::MAX_ITEM, 0..300),
+    ) {
+        let mut ground_items = vec![tmsrv_core::entities::GroundItem::default(); tmsrv_core::tables::MAX_ITEM];
+        for idx in occupied {
+            ground_items[idx].mode = 1;
+        }
+        let mut soa = tmsrv_core::systems::item_spawn_soa::GroundItemSoA::with_capacity(
+            tmsrv_core::tables::MAX_ITEM,
+        );
+        soa.sync_from_world(&ground_items);
+        let scalar = tmsrv_core::systems::item_spawn::get_empty_item_scalar(&ground_items);
+        let soa_slot = soa.find_empty_item(ground_items.len());
+        prop_assert_eq!(soa_slot, scalar);
+    }
+
+    #[test]
+    fn prop_process_decay_item_soa_matches_scalar_all_wraps(
+        item_count in 0i32..=5005,
+        dw_init_item in 0i32..=4998,
+        active_slots in proptest::collection::vec((1usize..tmsrv_core::tables::MAX_ITEM, 0i32..=2, 1u8..=3), 0..80),
+    ) {
+        use tmsrv_core::systems::item_spawn::process_decay_item;
+        use tmsrv_core::systems::item_spawn_soa::{GroundItemSoA, ItemSpawnContext, ItemSpawnSink, ItemSpawnState};
+        use tmsrv_core::tables::{MAX_GUILDZONE, MAX_ITEM, MAX_SERVER};
+
+        struct NoopItemSink(dbsrv_core::prng::Fnv1a64);
+        impl DispatchSink for NoopItemSink {
+            fn send_message(&mut self, c: usize, m: &[u8], f: bool) -> bool {
+                self.0.write_i32(c as i32);
+                self.0.write_i32(i32::from(f));
+                self.0.write_bytes(m);
+                true
+            }
+            fn on_close_user(&mut self, _: usize) {}
+            fn on_do_teleport(&mut self, _: usize, _: i32, _: i32) {}
+            fn on_set_req_hp(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: &[ServerMob], _: usize) {}
+            fn on_set_req_mp(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: &[ServerMob], _: usize) {}
+            fn on_set_circlet_sub_god(&mut self, _: usize) {}
+            fn on_do_item_level(&mut self, _: usize) {}
+            fn on_delete_mob(&mut self, _: usize, _: i32) {}
+            fn on_generate_summon(&mut self, _: usize, _: i32, _: &Item, _: i32) {}
+        }
+        impl ItemSpawnSink for NoopItemSink {
+            fn on_save_user(&mut self, _: usize, _: i32) {}
+            fn on_db_send_packet(&mut self, _: &[u8]) {}
+            fn on_user_log(&mut self, _: &str, _: &str, _: u32) {}
+        }
+
+        let run_one = |use_soa: bool| {
+            let mut mobs = vec![ServerMob::default(); 4];
+            let mut users = vec![tmsrv_core::entities::UserSessionView::default(); 4];
+            let mut ground_items = vec![tmsrv_core::entities::GroundItem::default(); MAX_ITEM];
+            for &(slot, delay, kind) in &active_slots {
+                ground_items[slot].mode = if kind == 2 { 2 } else { 1 };
+                ground_items[slot].item.index = if kind == 3 { 1727 } else { 412 };
+                ground_items[slot].delay = delay;
+                ground_items[slot].pos_x = 10;
+                ground_items[slot].pos_y = 10;
+            }
+            let mut mob_grid = MobGrid::new(0, 0, 32, 32);
+            let mut item_grid = ItemGrid::new(0, 0, 32, 32);
+            let heights = HeightMap::new(0, 0, 32, 32);
+            let list = ItemList::new();
+            let lang = LanguageTable::new();
+            let guild_names = GuildNameTable::default();
+            let mut rejects = TmRejects::default();
+            let gz = [(0, 0, 0); MAX_GUILDZONE];
+            let cg = [[0; MAX_GUILDZONE]; MAX_SERVER];
+            let level_items = tmsrv_core::tables::item_spawn_tables::LevelItemTable::default();
+            let mut state = ItemSpawnState {
+                item_count,
+                dw_init_item,
+                ..Default::default()
+            };
+            let mut rng = W2Rng::new(1);
+            let mut soa = use_soa.then(|| {
+                let mut s = GroundItemSoA::with_capacity(MAX_ITEM);
+                s.sync_from_world(&ground_items);
+                s
+            });
+            let mut world = DispatchWorld {
+                mobs: &mut mobs,
+                users: &mut users,
+                ground_items: &mut ground_items,
+                mob_grid: &mut mob_grid,
+                item_grid: &mut item_grid,
+                heights: &heights,
+                soa: None,
+                item_list: &list,
+                lang: &lang,
+                guild_names: &guild_names,
+                rejects: &mut rejects,
+                guild_zones_tax_charge: &gz,
+                charged_guild_list: &cg,
+                guild_war: &[],
+                guild_ally: &[],
+                pista4_leaders: [0; 3],
+                summon_max_hp: &[],
+                npc_gen_resists: &[],
+                current_time: 100,
+                now_secs: 100,
+                server_index: 0,
+                server_group: 0,
+                br_state: 0,
+                rvr_state: 0,
+                castle_state: 0,
+                g_torre_state: 0,
+                current_weather: 0,
+                newbie_event_server: 0,
+            };
+            let mut ctx = ItemSpawnContext {
+                world: &mut world,
+                level_items: &level_items,
+                state: &mut state,
+                item_soa: soa.as_mut(),
+                rng: &mut rng,
+                use_soa,
+            };
+            let mut sink = NoopItemSink(dbsrv_core::prng::Fnv1a64::new());
+            process_decay_item(&mut ctx, &mut sink);
+            let mut digest = sink.0.finish();
+            for g in &ground_items {
+                digest = digest.wrapping_mul(31) ^ (g.mode as u64) ^ ((g.delay as u64) << 8);
+            }
+            (state.item_count, digest)
+        };
+        prop_assert_eq!(run_one(false), run_one(true));
+    }
+
+    #[test]
+    fn prop_parse_level_item_bytes_never_panics(raw in proptest::collection::vec(any::<u8>(), 0..512)) {
+        let tbl = tmsrv_core::tables::item_spawn_tables::parse_level_item_bytes(&raw);
+        prop_assert_eq!(tbl.slots.len(), 4);
+    }
+
+    #[test]
+    fn prop_set_item_bonus2_boots_damage_clamped(seed in any::<u32>(), base_dmg in 0u8..=80) {
+        let mut list = ItemList::new();
+        list.entries_mut()[104].pos = 32;
+        let mut it = Item::new(
+            104,
+            [
+                ItemEffect {
+                    effect: tmsrv_core::tables::effects::EF_DAMAGE,
+                    value: base_dmg,
+                },
+                ItemEffect::default(),
+                ItemEffect::default(),
+            ],
+        );
+        let mut rng = W2Rng::new(seed);
+        tmsrv_core::systems::item_bonus::set_item_bonus2(&mut it, &list, &mut rng, false);
+        for slot in 1..=2 {
+            if it.effects[slot].effect == tmsrv_core::tables::effects::EF_DAMAGE {
+                let total = tmsrv_core::items::ability::get_item_ability(&it, tmsrv_core::tables::effects::EF_DAMAGE, &list);
+                prop_assert!(total <= 30 || it.effects[slot].value == 0);
+            }
+        }
+    }
 }

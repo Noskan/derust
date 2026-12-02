@@ -15,8 +15,8 @@ use dbsrv_core::protocol::account_types::{Mob, MobExtra};
 use dbsrv_core::protocol::types::{Affect, Item};
 
 use crate::tables::{
-    ACCOUNTNAME_LENGTH, MAX_AFFECT, MAX_AUTOTRADE, MAX_AUTOTRADETITLE, MAX_ENEMY, MAX_MOB, MAX_PARTY, MAX_ROUTE,
-    MAX_SEGMENT, MOB_EMPTY,
+    ACCOUNTNAME_LENGTH, MAX_AFFECT, MAX_AUTOTRADE, MAX_AUTOTRADETITLE, MAX_CARGO, MAX_ENEMY, MAX_MOB, MAX_PARTY,
+    MAX_ROUTE, MAX_SEGMENT, MOB_EMPTY,
 };
 
 /// Active world ground item (`server/tmsrv/entities/CItem.h`).
@@ -60,6 +60,7 @@ pub struct UserSessionView {
     pub auto_trade_coin: [i32; MAX_AUTOTRADE],
     pub auto_trade_tax: i16,
     pub auto_trade_index: i16,
+    pub cargo: [Item; MAX_CARGO],
 }
 
 impl Default for UserSessionView {
@@ -85,6 +86,7 @@ impl Default for UserSessionView {
             auto_trade_coin: [0; MAX_AUTOTRADE],
             auto_trade_tax: 0,
             auto_trade_index: 0,
+            cargo: [Item::empty(); MAX_CARGO],
         }
     }
 }

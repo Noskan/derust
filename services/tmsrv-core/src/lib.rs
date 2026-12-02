@@ -48,4 +48,8 @@ pub mod workload_slice8;
 mod workload_slice8_data;
 mod workload_slice8_setup;
 mod workload_slice8_sink;
+pub mod workload_slice9;
+mod workload_slice9_data;
+mod workload_slice9_setup;
+mod workload_slice9_sink;
 pub mod world;

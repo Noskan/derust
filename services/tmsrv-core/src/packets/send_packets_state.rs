@@ -245,6 +245,19 @@ pub const MSG_UPDATE_ITEM_SIZE: usize = 20;
 /// Wire size of `MSG_UpdateExpRanking` (`64B`, `12B` header + `52B` packed `STRUCT_RANKING`).
 pub const MSG_UPDATE_EXP_RANKING_SIZE: usize = 64;
 
+/// Wire size of `MSG_MessageDBRecord` (`12B` header + `256B` NUL-terminated ASCII record).
+pub const MSG_MESSAGE_DB_RECORD_SIZE: usize = 268;
+
+/// Encodes `MSG_MessageDBRecord` (`268B`), zero-padding trailing `Record[256]` bytes.
+#[must_use]
+pub fn encode_message_db_record(opcode: i16, id: i16, tick: u32, record: &[u8]) -> [u8; MSG_MESSAGE_DB_RECORD_SIZE] {
+    let mut out = [0u8; MSG_MESSAGE_DB_RECORD_SIZE];
+    write_header(&mut out, MSG_MESSAGE_DB_RECORD_SIZE as u16, opcode, id, tick);
+    let end = record.iter().position(|&b| b == 0).unwrap_or(record.len()).min(255);
+    out[12..12 + end].copy_from_slice(&record[..end]);
+    out
+}
+
 /// Exp ranking payload fields (`Basedef.h::STRUCT_RANKING`).
 pub struct RankingWire<'a> {
     pub name: &'a [u8],
