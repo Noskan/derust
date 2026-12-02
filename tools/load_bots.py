@@ -57,9 +57,10 @@ RULES = ROOT / "deploy" / "prometheus" / "rules" / "derust.yml"
 RULE_GROUPS = ("derust-servidores", "derust-dados")
 DEFAULT_PROMETHEUS = Path.home() / ".cache" / "derust" / "prometheus-2.53.3.linux-amd64" / "prometheus"
 
-# Recusas que as corridas da B4 provocam de propósito: (handler, motivo) -> a corrida (Bot.cpp) que
-# a explica. Só estas podem aparecer em w2_tmsrv_rejects_total; o PicoDeRecusas local as ignora.
+# Recusas benignas que não indicam erro do servidor: (handler, motivo) -> explicação. Só estas
+# podem aparecer em w2_tmsrv_rejects_total; o PicoDeRecusas local as ignora.
 ALLOWED_REJECTS = {
+    ("DropItem", "Cant_Drop_Here"): "o chão 3×3 ao redor do bot está todo ocupado (parede ou itens)",
 }
 
 # Segundos de TMSrv no ar antes de os bots entrarem: duas voltas do timer de minuto (12 s).
