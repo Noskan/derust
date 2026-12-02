@@ -1,0 +1,28 @@
+//! # `tmsrv-core` — 100% Safe Rust Deterministic Domain Kernel for `derust` TMSrv
+//!
+//! Ported from `server/common/{Basedef,BaseCombat,BaseLoaders,RateLimit}` and
+//! `server/tmsrv/{core/{ServerMetrics,Rejects},net/{NetGuard,GetFunc,ProcessClientMessage}}`
+//! under `#![forbid(unsafe_code)]`, eliminating raw pointer arithmetic bugs, integer
+//! divide-by-zero crashes, out-of-bounds table reads/writes, and process-global state.
+//!
+//! ## Quick Example
+//!
+//! ```rust
+//! use dbsrv_core::prng::W2Rng;
+//! use tmsrv_core::combat::get_damage;
+//! use tmsrv_core::world::get_village;
+//!
+//! let mut rng = W2Rng::new(42);
+//! assert!(get_damage(600, 300, 12, &mut rng) > 0);
+//! assert_eq!(get_village(2100, 2100), 0);
+//! ```
+
+#![forbid(unsafe_code)]
+
+pub mod combat;
+pub mod metrics;
+pub mod netguard;
+pub mod strings;
+pub mod tables;
+pub mod workload;
+pub mod world;

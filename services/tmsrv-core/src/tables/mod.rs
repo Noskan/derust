@@ -1,0 +1,170 @@
+//! Core static game tables and runtime lookup tables for `tmsrv-core`.
+//!
+//! Includes [`GuildZone`], [`GUILD_ZONES`], [`DISTANCE_TABLE`], and [`HitRateTable`]
+//! ported from `server/common/Basedef.cpp` and `server/common/BaseLoaders.cpp`.
+
+pub mod effects;
+pub mod spell;
+
+/// Number of skills accepted by combat handlers (`0..103`).
+pub const MAX_SKILLINDEX: usize = 103;
+/// Total skill entries loaded from `SkillData.csv` (`0..248`).
+pub const MAX_SPELL_LIST: usize = 248;
+/// Maximum step bytes in a movement route buffer (`MAX_ROUTE`).
+pub const MAX_ROUTE: usize = 24;
+/// Number of guild tax/city zones (`Armia`, `Azran`, `Erion`, `Nippleheim`, `Noatum`).
+pub const MAX_GUILDZONE: usize = 5;
+/// Maximum Korean->English creature name translation entries (`MAX_ENGLISH`).
+pub const MAX_ENGLISH: usize = 600;
+/// Maximum item effect index slots (`MAX_EFFECTINDEX`).
+pub const MAX_EFFECTINDEX: usize = 128;
+/// World grid X dimension (`MAX_GRIDX`).
+pub const MAX_GRIDX: usize = 4096;
+/// World grid Y dimension (`MAX_GRIDY`).
+pub const MAX_GRIDY: usize = 4096;
+/// Attribute map dimension (`1024 x 1024`, 4×4 tile resolution).
+pub const ATTRIBUTE_MAP_DIM: usize = 1024;
+/// Fixed length of a character or mob name buffer (`NAME_LENGTH`).
+pub const NAME_LENGTH: usize = dbsrv_core::protocol::NAME_LENGTH;
+
+/// Rectangular city and guild war coordinates for one of the 5 kingdoms/towns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GuildZone {
+    /// City bounding rectangle `(vx1, vy1) ..= (vx2, vy2)`.
+    pub vx1: i32,
+    pub vy1: i32,
+    pub vx2: i32,
+    pub vy2: i32,
+    /// Arena/war bounding rectangle `(ax1, ay1) ..= (ax2, ay2)`.
+    pub ax1: i32,
+    pub ay1: i32,
+    pub ax2: i32,
+    pub ay2: i32,
+}
+
+/// Static city/arena zone rectangles (`Basedef.cpp::g_pGuildZone`).
+pub const GUILD_ZONES: [GuildZone; MAX_GUILDZONE] = [
+    GuildZone {
+        vx1: 2052,
+        vy1: 2052,
+        vx2: 2171,
+        vy2: 2163,
+        ax1: 197,
+        ay1: 213,
+        ax2: 238,
+        ay2: 230,
+    },
+    GuildZone {
+        vx1: 2432,
+        vy1: 1672,
+        vx2: 2675,
+        vy2: 1767,
+        ax1: 197,
+        ay1: 149,
+        ax2: 238,
+        ay2: 166,
+    },
+    GuildZone {
+        vx1: 2448,
+        vy1: 1966,
+        vx2: 2476,
+        vy2: 2024,
+        ax1: 141,
+        ay1: 213,
+        ax2: 182,
+        ay2: 230,
+    },
+    GuildZone {
+        vx1: 3605,
+        vy1: 3090,
+        vx2: 3690,
+        vy2: 3260,
+        ax1: 141,
+        ay1: 149,
+        ax2: 182,
+        ay2: 166,
+    },
+    GuildZone {
+        vx1: 1036,
+        vy1: 1700,
+        vx2: 1072,
+        vy2: 1760,
+        ax1: 4000,
+        ay1: 4000,
+        ax2: 4010,
+        ay2: 4010,
+    },
+];
+
+/// Precomputed near-field Chebyshev distance table (`Basedef.cpp::g_pDistanceTable`).
+pub const DISTANCE_TABLE: [[i32; 7]; 7] = [
+    [0, 1, 2, 3, 4, 5, 6],
+    [1, 1, 2, 3, 4, 5, 6],
+    [2, 2, 3, 4, 4, 5, 6],
+    [3, 3, 4, 4, 5, 5, 6],
+    [4, 4, 4, 5, 5, 5, 6],
+    [5, 5, 5, 5, 5, 6, 6],
+    [6, 6, 6, 6, 6, 6, 6],
+];
+
+/// 1024-entry deterministic hit-rate permutation table (`BASE_InitializeHitRate`).
+#[derive(Debug, Clone)]
+pub struct HitRateTable {
+    entries: [i32; 1024],
+}
+
+impl Default for HitRateTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HitRateTable {
+    /// Builds the 1024-entry permutation table matching `BaseLoaders.cpp::BASE_InitializeHitRate`.
+    ///
+    /// ```rust
+    /// use tmsrv_core::tables::HitRateTable;
+    /// let tbl = HitRateTable::new();
+    /// assert_eq!(tbl.get(0), 512);
+    /// assert_eq!(tbl.get(512), 512);
+    /// ```
+    #[must_use]
+    pub const fn new() -> Self {
+        let mut entries = [0i32; 1024];
+        let mut jump: usize = 512;
+        let mut start: i32 = 0;
+        let mut quad: usize = 0;
+        while jump > 0 {
+            let mut i = 0;
+            while i < 1024 {
+                if entries[i] == 0 {
+                    entries[i] = match quad {
+                        0 => start,
+                        1 => 512 - start,
+                        2 => start + 512,
+                        _ => 1024 - start,
+                    };
+                    if entries[i] > 999 {
+                        entries[i] = 999;
+                    }
+                    quad += 1;
+                    if quad >= 4 {
+                        quad = 0;
+                        start += 1;
+                    }
+                }
+                i += jump;
+            }
+            jump /= 2;
+        }
+        entries[0] = 512;
+        Self { entries }
+    }
+
+    /// Reads the threshold at `(progress & 1023)`.
+    #[must_use]
+    #[inline]
+    pub const fn get(&self, progress: usize) -> i32 {
+        self.entries[progress & 1023]
+    }
+}
