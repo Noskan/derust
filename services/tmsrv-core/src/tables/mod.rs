@@ -63,6 +63,28 @@ pub const MAX_GRIDY: usize = 4096;
 pub const ATTRIBUTE_MAP_DIM: usize = 1024;
 /// Fixed length of a character or mob name buffer (`NAME_LENGTH`).
 pub const NAME_LENGTH: usize = dbsrv_core::protocol::NAME_LENGTH;
+/// Maximum server groups (`MAX_SERVERGROUP`).
+pub const MAX_SERVERGROUP: usize = dbsrv_core::protocol::MAX_SERVERGROUP;
+/// Maximum servers per group including DBSrv/BISrv (`MAX_SERVERNUMBER`).
+pub const MAX_SERVERNUMBER: usize = dbsrv_core::protocol::MAX_SERVER + 1;
+/// Maximum initial world items (`MAX_INITITEM`).
+pub const MAX_INITITEM: usize = 256;
+/// Maximum localization strings (`MAX_STRING`).
+pub const MAX_STRING: usize = 2000;
+/// Maximum guilds per server group (`MAX_GUILD`).
+pub const MAX_GUILD: usize = 4096;
+/// Fixed length of a guild name (`GUILDNAME_LENGTH`).
+pub const GUILDNAME_LENGTH: usize = 12;
+/// Maximum admin IP slots (`MAX_ADMIN`).
+pub const MAX_ADMIN: usize = 10;
+/// Maximum blocked MAC entries (`MAX_MAC`).
+pub const MAX_MAC: usize = 200;
+/// Maximum mercenary configs (`MAX_MOB_MERC`).
+pub const MAX_MOB_MERC: usize = 128;
+/// Maximum NPC generator slots (`MAX_NPCGENERATOR`).
+pub const MAX_NPCGENERATOR: usize = 8192;
+/// Maximum summon template slots (`MAX_SUMMONLIST`).
+pub const MAX_SUMMONLIST: usize = 50;
 
 /// Rectangular city and guild war coordinates for one of the 5 kingdoms/towns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

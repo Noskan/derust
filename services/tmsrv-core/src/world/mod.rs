@@ -1,5 +1,6 @@
 //! World zone predicates, Chebyshev distance, and fixed `MSG_Action` destination decoding.
 
+pub mod attribute_io;
 pub mod grid;
 pub mod terrain;
 

@@ -239,6 +239,18 @@ impl EnglishTable {
         }
     }
 
+    /// Updates column `2` (`translated`) for the first entry matching `needle` on key (`0`) or mid (`1`).
+    pub fn update_mid_translation(&mut self, needle: &[u8], translated: &[u8]) -> bool {
+        let trimmed = cstr_slice(needle);
+        for slot in self.entries.iter_mut().take(self.used_len) {
+            if cstr_slice(&slot.0) == trimmed || cstr_slice(&slot.1) == trimmed {
+                slot.2 = copy_cstr_padded(translated);
+                return true;
+            }
+        }
+        false
+    }
+
     /// Translates `buf` in-place via linear slot lookup matching `BASE_GetEnglish` safely within `buf.len()`.
     ///
     /// ```rust

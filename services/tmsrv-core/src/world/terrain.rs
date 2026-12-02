@@ -49,6 +49,19 @@ impl AttributeMap {
             self.cells[(cy << 10) | cx] = val;
         }
     }
+
+    /// Read-only view of the `1024 x 1024` attribute tile buffer.
+    #[must_use]
+    #[inline]
+    pub fn as_slice(&self) -> &[u8] {
+        &self.cells
+    }
+
+    /// Mutable view of the `1024 x 1024` attribute tile buffer.
+    #[inline]
+    pub fn as_mut_slice(&mut self) -> &mut [u8] {
+        &mut self.cells
+    }
 }
 
 #[inline]

@@ -8,14 +8,19 @@ use tmsrv_core::combat::{get_damage, get_hit_rate, get_skill_damage_raw};
 use tmsrv_core::items::ability::{get_item_ability, get_item_ability_soa};
 use tmsrv_core::items::inventory::{can_cargo, can_carry};
 use tmsrv_core::items::sanc::{get_item_sanc, set_item_sanc};
+use tmsrv_core::loaders::guild_names::get_first_key;
+use tmsrv_core::loaders::world_tables::ServerListTable;
+use tmsrv_core::loaders::{get_sum_simd, get_sum2_simd, xor_bytes_scalar, xor_bytes_simd};
 use tmsrv_core::metrics::rejects::{TmRejects, W2_REJECT_SLOTS};
 use tmsrv_core::netguard::RateLimit;
 use tmsrv_core::scores::current_score::{get_current_score, get_current_score_soa};
-use tmsrv_core::strings::EnglishTable;
+use tmsrv_core::strings::{EnglishTable, get_sum, get_sum2};
 use tmsrv_core::tables::effects::{EF_AC, EF_DAMAGE, EF_HP, EF_SANC, EffectTable};
 use tmsrv_core::tables::item_list::ItemList;
 use tmsrv_core::tables::{MAX_AFFECT, MAX_CARGO, MAX_CARRY};
+use tmsrv_core::world::attribute_io::{apply_attribute_scalar, apply_attribute_soa, attribute_map_from_bytes};
 use tmsrv_core::world::get_distance;
+use tmsrv_core::world::terrain::HeightMap;
 
 proptest! {
     #[test]
@@ -159,5 +164,69 @@ proptest! {
         let o2 = get_current_score_soa(&mut m2, &aff, &extra, false, &list);
         prop_assert_eq!(m1, m2);
         prop_assert_eq!(o1, o2);
+    }
+
+    #[test]
+    fn prop_xor_bytes_simd_matches_scalar(
+        data in proptest::collection::vec(any::<u8>(), 0..512),
+        key in any::<u8>(),
+    ) {
+        let mut a = data.clone();
+        let mut b = data;
+        xor_bytes_scalar(&mut a, key);
+        xor_bytes_simd(&mut b, key);
+        prop_assert_eq!(a, b);
+    }
+
+    #[test]
+    fn prop_get_sum_and_get_sum2_simd_match_scalar(
+        data in proptest::collection::vec(any::<u8>(), 0..512),
+    ) {
+        prop_assert_eq!(get_sum_simd(&data), get_sum(&data));
+        prop_assert_eq!(get_sum2_simd(&data), get_sum2(&data));
+    }
+
+    #[test]
+    fn prop_apply_attribute_soa_matches_scalar(
+        pos_x in 0i32..4060,
+        pos_y in 0i32..4060,
+        size in 0i32..32,
+        width in 1i32..40,
+        seed_bytes in proptest::collection::vec(any::<u8>(), 128..512),
+    ) {
+        let mut raw = vec![0u8; 1024 * 1024];
+        let base_off = (((pos_y >> 2) & 0x3FF) as usize) << 10 | (((pos_x >> 2) & 0x3FF) as usize);
+        for (i, &b) in seed_bytes.iter().enumerate() {
+            raw[(base_off + i * 7) & ((1024 * 1024) - 1)] = b;
+        }
+        let attr = attribute_map_from_bytes(&raw);
+        let mut h1 = HeightMap::new(pos_x, pos_y, width, size.max(1));
+        let mut h2 = HeightMap::new(pos_x, pos_y, width, size.max(1));
+        h1.cells_mut().fill(10);
+        h2.cells_mut().fill(10);
+        apply_attribute_scalar(&attr, &mut h1, size);
+        apply_attribute_soa(&attr, &mut h2, size);
+        prop_assert_eq!(h1.cells(), h2.cells());
+    }
+
+    #[test]
+    fn prop_server_list_bin_roundtrip(
+        group in 0usize..10,
+        server in 0usize..10,
+        addr in "[0-9A-Za-z.]{1,32}",
+    ) {
+        let line = format!("{group} {server} {addr}\n");
+        let parsed = ServerListTable::from_txt_bytes(line.as_bytes());
+        let bin = parsed.encode_bin();
+        let decoded = ServerListTable::decode_bin(&bin);
+        prop_assert_eq!(decoded.get(group, server), Some(addr.as_bytes()));
+    }
+
+    #[test]
+    fn prop_get_first_key_never_panics(
+        name in proptest::collection::vec(any::<u8>(), 0..32),
+    ) {
+        let key = get_first_key(&name);
+        prop_assert!(key.contains(&0));
     }
 }
