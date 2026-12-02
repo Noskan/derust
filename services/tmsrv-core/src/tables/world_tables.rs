@@ -120,19 +120,33 @@ pub const ACCOUNTNAME_LENGTH: usize = 16;
 /// Equipment slot container identifier (`ITEM_PLACE_EQUIP`).
 pub const ITEM_PLACE_EQUIP: i32 = 0;
 
-/// Localization message IDs used by `SendFunc` (`server/tmsrv/core/Language.h`).
+/// Localization message IDs used by `SendFunc` and `AffectSystem` (`server/tmsrv/core/Language.h`).
 pub const NN_LEVEL_UP: i32 = 53;
 pub const NN_3_QUARTERS_BONUS: i32 = 54;
 pub const NN_2_QUARTERS_BONUS: i32 = 55;
 pub const NN_1_QUARTERS_BONUS: i32 = 56;
 pub const NN_NO_GUILD_MEMBERS: i32 = 162;
+pub const DD_PK_POINT_PLUS: i32 = 207;
 pub const SN_YOUR_ARE_AT_WAR: i32 = 218;
 pub const SN_WAR_TO_S: i32 = 219;
 pub const SN_WAR_FROM_S: i32 = 220;
+pub const NN_INCU_PROCEED: i32 = 262;
+pub const NN_MOUNT_DIED: i32 = 264;
+pub const SN_S_IS_CHARGING_CASTLE: i32 = 280;
+pub const SN_S_CHARGE_CASTLE: i32 = 281;
 pub const SN_ALLY_TO_S: i32 = 283;
 pub const SN_ALLY_FROM_S: i32 = 284;
 
-/// Outgoing packet opcodes emitted by `SendFunc` (`Basedef.h`).
+/// RuneQuest level-2 and level-6 mob generator IDs (`server/common/Basedef.h`).
+pub const RUNEQUEST_LV2_MOB_INITIAL: i32 = 5790;
+pub const RUNEQUEST_LV2_MOB_END: i32 = 5848;
+pub const RUNEQUEST_LV6_MOB_BOSS: i32 = 5767;
+pub const RUNEQUEST_LV6_MOB_INITIAL2: i32 = 5768;
+pub const RUNEQUEST_LV6_MOB_END2: i32 = 5774;
+pub const RUNEQUEST_LV6_MOB_INITIAL: i32 = 5775;
+pub const RUNEQUEST_LV6_MOB_END: i32 = 5785;
+
+/// Outgoing packet opcodes emitted by `SendFunc` & `AffectSystem` (`Basedef.h`).
 pub const MSG_MESSAGE_PANEL_OPCODE: i16 = 257;
 pub const MSG_MESSAGE_BOX_OK_OPCODE: i16 = 258;
 pub const MSG_REMOVE_MOB_OPCODE: i16 = 357;
@@ -142,6 +156,7 @@ pub const MSG_SHOP_LIST_OPCODE: i16 = 380;
 pub const MSG_SET_HP_MP_OPCODE: i16 = 385;
 pub const MSG_SEND_ITEM_OPCODE: i16 = 386;
 pub const MSG_UPDATE_CARRY_OPCODE: i16 = 389;
+pub const MSG_SET_HP_DAM_OPCODE: i16 = 394;
 pub const MSG_UPDATE_WEATHER_OPCODE: i16 = 395;
 pub const MSG_SET_HP_MODE_OPCODE: i16 = 658;
 pub const MSG_MESSAGE_CHAT_OPCODE: i16 = 819;
@@ -157,4 +172,5 @@ pub const MSG_SEND_REQ_PARTY_OPCODE: i16 = 895;
 pub const MSG_SEND_AUTO_TRADE_OPCODE: i16 = 919;
 pub const MSG_ENV_EFFECT_OPCODE: i16 = 930;
 pub const MSG_SEND_WAR_INFO_OPCODE: i16 = 936;
+pub const MSG_SEND_CASTLE_STATE2_OPCODE: i16 = 941;
 pub const MSG_SEND_AFFECT_OPCODE: i16 = 953;

@@ -26,12 +26,15 @@ use tmsrv_core::loaders::{get_sum_simd, get_sum2_simd, xor_bytes_scalar, xor_byt
 use tmsrv_core::metrics::rejects::{TmRejects, W2_REJECT_SLOTS};
 use tmsrv_core::netguard::RateLimit;
 use tmsrv_core::packets::send_packets::{
-    PartyMemberWire, encode_cnf_add_party, encode_message_panel, encode_send_auto_trade, encode_shop_list,
-    encode_update_carry,
+    PartyMemberWire, encode_cnf_add_party, encode_message_panel, encode_send_auto_trade, encode_set_hp_dam,
+    encode_shop_list, encode_update_carry, set_hp_dam_value,
 };
 use tmsrv_core::scores::current_score::{get_current_score, get_current_score_soa};
 use tmsrv_core::strings::{EnglishTable, get_sum, get_sum2};
+use tmsrv_core::systems::affect::{set_affect, set_req_hp, set_req_mp, set_tick};
+use tmsrv_core::systems::mob_ai::process_npc_movement_tick;
 use tmsrv_core::systems::mount::process_adult_mount;
+use tmsrv_core::systems::sim_soa::{SimContext, SimTickSink, SimTickSoA};
 use tmsrv_core::tables::effects::{EF_AC, EF_DAMAGE, EF_HP, EF_SANC, EffectTable};
 use tmsrv_core::tables::item_list::ItemList;
 use tmsrv_core::tables::{
@@ -591,6 +594,142 @@ proptest! {
         prop_assert!(i32::from(after_hp) <= 500);
         if after_hp <= 0 {
             prop_assert_eq!(mobs[1].mob.equip[14].effects[2].effect, 0);
+        }
+    }
+
+    #[test]
+    fn prop_set_hp_dam_value_saturates_i16(dam in i32::MIN..=i32::MAX, hp in -1000i32..50_000i32) {
+        let s = set_hp_dam_value(dam);
+        let expected = dam.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        prop_assert_eq!(s, expected);
+        let pkt = encode_set_hp_dam(394, 3, 99, hp, dam);
+        prop_assert_eq!(&pkt[18..20], &[0, 0]);
+        prop_assert_eq!(i16::from_le_bytes([pkt[16], pkt[17]]), expected);
+    }
+
+    #[test]
+    fn prop_set_req_hp_mp_invariants(
+        max_hp in 1i32..50_000,
+        hp in -1000i32..60_000,
+        req_hp in -1000i32..60_000,
+        max_mp in 1i32..20_000,
+        mp in -500i32..30_000,
+        req_mp in -500i32..30_000,
+    ) {
+        let mut users = vec![tmsrv_core::entities::UserSessionView::default(); MAX_USER];
+        let mut mobs = vec![ServerMob::default(); 3];
+        mobs[1].mob.current_score.max_hp = max_hp;
+        mobs[1].mob.current_score.hp = hp;
+        mobs[1].mob.current_score.max_mp = max_mp;
+        mobs[1].mob.current_score.mp = mp;
+        users[1].req_hp = req_hp;
+        users[1].req_mp = req_mp;
+        set_req_hp(&mut users, &mut mobs, 1);
+        set_req_mp(&mut users, &mut mobs, 1);
+        prop_assert!(mobs[1].mob.current_score.hp <= max_hp);
+        prop_assert!(users[1].req_hp >= 0 && users[1].req_hp >= mobs[1].mob.current_score.hp);
+        prop_assert!(mobs[1].mob.current_score.mp <= max_mp);
+        prop_assert!(users[1].req_mp >= 0 && users[1].req_mp >= mobs[1].mob.current_score.mp);
+    }
+
+    #[test]
+    fn prop_affect_set_and_tick_no_panic_and_soa_mask_sync(
+        skill in -5i32..120,
+        time in 0i32..10_000,
+        rsv_block in any::<bool>(),
+    ) {
+        struct NullSimSink;
+        impl DispatchSink for NullSimSink {
+            fn send_message(&mut self, _: usize, _: &[u8], _: bool) -> bool { true }
+            fn on_close_user(&mut self, _: usize) {}
+            fn on_do_teleport(&mut self, _: usize, _: i32, _: i32) {}
+            fn on_set_req_hp(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: &[ServerMob], _: usize) {}
+            fn on_set_req_mp(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: &[ServerMob], _: usize) {}
+            fn on_set_circlet_sub_god(&mut self, _: usize) {}
+            fn on_do_item_level(&mut self, _: usize) {}
+            fn on_delete_mob(&mut self, _: usize, _: i32) {}
+            fn on_generate_summon(&mut self, _: usize, _: i32, _: &Item, _: i32) {}
+        }
+        impl SimTickSink for NullSimSink {
+            fn on_finish_castle_war(&mut self) {}
+            fn on_clear_crown(&mut self, _: usize) {}
+            fn on_process_client_message(&mut self, _: usize, _: &[u8], _: bool) {}
+            fn on_set_battle(&mut self, _: usize, _: usize) {}
+            fn on_mob_killed(&mut self, _: usize, _: usize, _: i32, _: i32) {}
+            fn on_mob_attack(&mut self, _: usize, _: &tmsrv_core::packets::MsgAttack) {}
+            fn on_log(&mut self, _: &str) {}
+        }
+        let _ = (NullSimSink, process_npc_movement_tick);
+        let mut mobs = vec![ServerMob::default(); 4];
+        mobs[1].mob.rsv = if rsv_block { 0x80 } else { 0 };
+        let mut users = vec![tmsrv_core::entities::UserSessionView::default(); MAX_USER];
+        let mut mob_grid = MobGrid::new(0, 0, 8, 8);
+        let mut item_grid = ItemGrid::new(0, 0, 8, 8);
+        let heights = HeightMap::new(0, 0, 8, 8);
+        let ilist = ItemList::new();
+        let lang = LanguageTable::new();
+        let gnames = GuildNameTable::new();
+        let mut rejects = TmRejects::new();
+        let gz = [(0, 0, 0); MAX_GUILDZONE];
+        let cg = [[0; MAX_GUILDZONE]; MAX_SERVER];
+        let mut ground = vec![];
+        let mut world = DispatchWorld {
+            mobs: &mut mobs, users: &mut users, ground_items: &mut ground,
+            mob_grid: &mut mob_grid, item_grid: &mut item_grid, heights: &heights,
+            soa: None, item_list: &ilist, lang: &lang, guild_names: &gnames,
+            rejects: &mut rejects, guild_zones_tax_charge: &gz, charged_guild_list: &cg,
+            guild_war: &[], guild_ally: &[], pista4_leaders: [0; 3],
+            summon_max_hp: &[], npc_gen_resists: &[], current_time: 100, now_secs: 1000,
+            server_index: 0, server_group: 0, br_state: 0, rvr_state: 0,
+            castle_state: 0, g_torre_state: 0, current_weather: 0, newbie_event_server: 0,
+        };
+        let mut spells = tmsrv_core::tables::spell::SpellTable::default();
+        let sp = tmsrv_core::tables::spell::Spell {
+            affect_type: 5,
+            tick_type: 20,
+            aggressive: 1,
+            affect_time: 10,
+            ..Default::default()
+        };
+        for s in 0..90 { spells.as_mut_slice()[s] = sp; }
+        let attr = tmsrv_core::world::terrain::AttributeMap::new();
+        let (mut gz4g, mut gz4c, mut p6) = (0, 0, 0);
+        let mut sim_soa = SimTickSoA::with_capacity(4);
+        let mut rng = W2Rng::new(1);
+        let mut ctx = SimContext {
+            world: &mut world, spells: &spells, attr: &attr, npc_gen: &[],
+            valid_guild: 5, guild_zone4_charge_guild: &mut gz4g,
+            guild_zone4_charge_clan: &mut gz4c, pista6_mob_count: &mut p6,
+            mob_pos_soa: None, sim_soa: Some(&mut sim_soa), rng: &mut rng,
+        };
+        let applied = set_affect(&mut ctx, 1, skill, time, 10);
+        let ticked = set_tick(&mut ctx, 1, skill, time, 10);
+        if rsv_block {
+            prop_assert!(!applied && !ticked);
+        }
+        let expected_mask = SimTickSoA::compute_affect_mask(&ctx.world.mobs[1]);
+        prop_assert_eq!(sim_soa.affect_active_mask[1], expected_mask);
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(8))]
+
+    #[test]
+    fn prop_sim_tick_scalar_soa_parity(seed in 0u32..8u32) {
+        static DATA: std::sync::OnceLock<Option<tmsrv_core::workload_slice6::Slice6GameData>> =
+            std::sync::OnceLock::new();
+        let data = DATA.get_or_init(|| {
+            let tree = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build/linux/game-tree");
+            tree.exists()
+                .then(|| tmsrv_core::workload_slice6::Slice6GameData::load_game_tree(&tree).ok())
+                .flatten()
+        });
+        if let Some(d) = data {
+            let (ds, cs) = tmsrv_core::workload_slice6::run_workload_slice6(1 + (seed % 2), 1, d, false);
+            let (da, ca) = tmsrv_core::workload_slice6::run_workload_slice6(1 + (seed % 2), 1, d, true);
+            prop_assert_eq!(ds, da);
+            prop_assert_eq!(cs, ca);
         }
     }
 }

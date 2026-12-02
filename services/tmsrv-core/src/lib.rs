@@ -39,4 +39,6 @@ pub mod workload_slice4;
 mod workload_slice4_setup;
 pub mod workload_slice5;
 mod workload_slice5_setup;
+pub mod workload_slice6;
+mod workload_slice6_setup;
 pub mod world;

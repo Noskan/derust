@@ -188,3 +188,29 @@ pub fn encode_send_auto_trade(
     let _ = wr_u64;
     out
 }
+
+/// Wire size of `MSG_SetHpDam` (`20B`, including zeroed trailing 2-byte alignment pad).
+pub const MSG_SET_HP_DAM_SIZE: usize = 20;
+
+/// Saturates signed 32-bit damage/healing delta into wire `i16` (`Basedef.h::SetHpDamValue`).
+#[must_use]
+#[inline]
+pub const fn set_hp_dam_value(dam: i32) -> i16 {
+    if dam > 32_767 {
+        32_767
+    } else if dam < -32_768 {
+        -32_768
+    } else {
+        dam as i16
+    }
+}
+
+/// Encodes `MSG_SetHpDam` (`20B`), eliminating the C++ stack leak in padding bytes `[18..20]`.
+#[must_use]
+pub fn encode_set_hp_dam(opcode: i16, id: i16, tick: u32, hp: i32, dam: i32) -> [u8; MSG_SET_HP_DAM_SIZE] {
+    let mut out = [0u8; MSG_SET_HP_DAM_SIZE];
+    write_header(&mut out, MSG_SET_HP_DAM_SIZE as u16, opcode, id, tick);
+    wr_i32(&mut out, 12, hp);
+    wr_i16(&mut out, 16, set_hp_dam_value(dam));
+    out
+}
