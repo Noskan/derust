@@ -327,4 +327,13 @@ T5, antes da próxima leva de testadores. Decidida em 2026-11-30:
 | Registro | O runner imprime o relatório. Cada rodada de aprovação entra numa tabela aqui, com data, commit, bots, duração e resultado |
 | Ordem | Antes da branch do launcher (64 bits, URL no `.exe`, escolha da pasta, downloads em paralelo, manifest com gzip e ETag) |
 
+#### Rodadas
+
+| Data | Commit | Bots | Duração | Resultado |
+|---|---|---|---|---|
+| 2026-12-01 | `a771710` | 30 (ASan/UBSan) | 10 min | OK — 0 alertas, 0 erros ASan/UBSan, tick máx. 24 ms, 30/30 inventários = banco, 0 dupes (espelha o CI) |
+| 2026-12-01 | `d72344b` | 100 (ASan/UBSan) | 2h07m (7630 s, encurtada de 4 h) | Aprovada (1× `DropItem/Cant_Drop_Here` benigno) — 0 alertas, 0 erros ASan/UBSan, tick máx. 21 ms, memória estável (`TMSrv +0,1%`, `DBSrv +0,0%`, `w2db +0,1%`), 99/99 em jogo = banco, 0 dupes, 50.367 kills, 5 corridas exercitadas |
+| 2026-12-02 | `d72344b` | 100→989 (Release, rampa +100/5 min) | 55 min | Teto de slots (`989` online = `MAX_USER - ADMIN_RESERV`), tick máx. 19 ms (limite `TickLento` 250 ms), `TMSrv` 198 MiB / `DBSrv` 122 MiB / `w2db` 32 MiB, 0 alertas, 0 dupes; expôs perda de 707/987 gravações na saída simultânea (`CPSock` 128 KiB), corrigida em `765a340` e `1cbcdba` |
+| 2026-12-02 | `1cbcdba` | 989 (Release, rajada 50 logins/s + saída simultânea) | 2 min | OK — 989/989 inventários = banco, 0 `err,add buffer full`, 0 `clo, server receive`, 0 `protocol_error`, tick máx. 35 ms, 0 alertas, 0 dupes |
+
 A T6 entra junto das correções de cliente que aparecerem, em qualquer branch.
