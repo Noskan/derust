@@ -10,7 +10,6 @@
 #include "net/CPSock.h"
 #include "core/NewApp.h"
 #include "core/TMGlobal.h"
-#include <shellapi.h>
 #include "core/TMLog.h"
 #include "common/Basedef.h"
 #include "render/TMCamera.h"
@@ -38,7 +37,6 @@ NewApp::NewApp()
 	m_pObjectManager = 0;
 	m_pSocketManager = 0;
 	g_pApp = this;
-	ShellExecute(0, "open", ChangeUpdate_Path, 0, 0, 1);
 	BASE_InitModuleDir();
 	BASE_InitializeHitRate();
 	BASE_ReadMessageBin();
@@ -335,8 +333,6 @@ HRESULT NewApp::Initialize(HINSTANCE hInstance, int nFull)
 	memset(g_pItemHelp, 0, sizeof(g_pItemHelp));
 	char szItemHelpFile[128];
 	sprintf(szItemHelpFile, ItemHelp_Path);
-
-	remove(ChangeUpdate_Path);
 
 	MixHelp();
 
