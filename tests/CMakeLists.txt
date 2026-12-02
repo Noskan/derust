@@ -69,6 +69,9 @@ if(DERUST_BUILD_SERVER)
   # Cenários do TMSrv inteiro no mundo real (tests/scenario).
   add_subdirectory(scenario)
 
+  # Bots de carga da B4 (tests/loadbot; o runner é o tools/load_bots.py).
+  add_subdirectory(loadbot)
+
   # Layout do arquivo de conta, referência do codec do w2db (services/w2db/src/legacy.rs).
   add_executable(account_layout_dump
     account_layout_dump.cpp
