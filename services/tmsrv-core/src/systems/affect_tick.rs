@@ -2,14 +2,18 @@
 
 use dbsrv_core::protocol::types::Affect;
 
+use crate::dispatch::DispatchWorld;
 use crate::dispatch::grid_multicast::grid_multicast_pos;
+use crate::entities::progression::compute_mob_current_score;
+use crate::entities::{MobPosSoA, get_empty_affect};
 use crate::packets::send_packets::encode_set_hp_dam;
 use crate::systems::affect::{send_score_and_equip_if_face, set_req_hp, set_req_mp};
 use crate::systems::affect_aura::{process_aura_attack, try_fada_attack};
 use crate::systems::mount::link_mount_hp;
-use crate::systems::sim_soa::{SimContext, SimTickSink};
-use crate::tables::item_tables::{CLASS_MASTER_ARCH, CLASS_MASTER_MORTAL};
-use crate::tables::{MAX_AFFECT, MAX_LEVEL, MAX_MOB, MAX_USER, MSG_SET_HP_DAM_OPCODE};
+use crate::systems::sim_soa::{SimContext, SimTickSink, SimTickSoA};
+use crate::tables::item_tables::{CLASS_MASTER_ARCH, CLASS_MASTER_MORTAL, RSV_BLOCK};
+use crate::tables::spell::SpellTable;
+use crate::tables::{MAX_AFFECT, MAX_LEVEL, MAX_MOB, MAX_SPELL_LIST, MAX_USER, MSG_SET_HP_DAM_OPCODE};
 
 struct TickAcc {
     regen: bool,
@@ -185,4 +189,141 @@ pub fn process_affect(ctx: &mut SimContext<'_, '_>, sink: &mut dyn SimTickSink, 
         return true;
     }
     false
+}
+
+#[inline]
+fn sync_slot_all(world: &mut DispatchWorld<'_>, mob_pos_soa: Option<&mut MobPosSoA>, idx: usize) {
+    if let Some(m) = world.mobs.get(idx) {
+        if let Some(ps) = mob_pos_soa {
+            ps.sync_slot(idx, m);
+        }
+        if idx < MAX_USER
+            && let Some(b) = world.soa.as_deref_mut()
+        {
+            b.set_pos(idx, m.target_x, m.target_y);
+            b.set_clan(idx, m.mob.clan);
+        }
+    }
+}
+
+/// Applies or updates a buff/debuff affect slot directly on world state (`SetAffect`).
+#[allow(clippy::too_many_arguments)]
+pub fn set_affect_world(
+    world: &mut DispatchWorld<'_>,
+    spells: &SpellTable,
+    mob_pos_soa: Option<&mut MobPosSoA>,
+    sim_soa: Option<&mut SimTickSoA>,
+    conn: usize,
+    skill_num: i32,
+    time: i32,
+    level: i32,
+) -> bool {
+    if conn == 0 || conn >= MAX_MOB || conn >= world.mobs.len() || skill_num < 0 || skill_num >= MAX_SPELL_LIST as i32 {
+        return false;
+    }
+    if world.mobs[conn].mob.merchant == 1 || conn > MAX_USER {
+        return false;
+    }
+    let Some(sp) = spells.get(skill_num) else {
+        return false;
+    };
+    let s_affect_type = sp.affect_type;
+    if (world.mobs[conn].mob.rsv & RSV_BLOCK) != 0 && sp.aggressive != 0 {
+        return false;
+    }
+    let slot = get_empty_affect(&world.mobs[conn], s_affect_type as u8);
+    if s_affect_type <= 0 || slot < 0 || slot as usize >= MAX_AFFECT {
+        return false;
+    }
+    let su = slot as usize;
+    let s_type = i32::from(world.mobs[conn].affect[su].kind);
+    let mut s_time = (sp.affect_time + 1).wrapping_mul(time) / 100;
+    if s_type == 1 || s_type == 3 || s_type == 10 {
+        s_time = 4;
+    }
+    let stored_time = if time >= 2_139_062_143 {
+        2_139_062_143
+    } else {
+        s_time as u32
+    };
+
+    world.mobs[conn].affect[su].kind = s_affect_type as u8;
+    world.mobs[conn].affect[su].level = sp.affect_value as u8;
+    world.mobs[conn].affect[su].time = stored_time;
+    world.mobs[conn].affect[su].value = level as u16;
+    if let Some(sim) = sim_soa {
+        sim.set_affect_bit(conn, su);
+    }
+
+    let use_soa = world.soa.is_some();
+    compute_mob_current_score(
+        &mut world.mobs[conn],
+        conn,
+        world.users,
+        world.npc_gen_resists,
+        world.item_list,
+        use_soa,
+    );
+    sync_slot_all(world, mob_pos_soa, conn);
+    true
+}
+
+/// Applies or updates a periodic tick affect slot directly on world state (`SetTick`).
+#[allow(clippy::too_many_arguments)]
+pub fn set_tick_world(
+    world: &mut DispatchWorld<'_>,
+    spells: &SpellTable,
+    mob_pos_soa: Option<&mut MobPosSoA>,
+    sim_soa: Option<&mut SimTickSoA>,
+    mob: usize,
+    skill_num: i32,
+    delay: i32,
+    level: i32,
+) -> bool {
+    if mob == 0 || mob >= MAX_MOB || mob >= world.mobs.len() || skill_num < 0 || skill_num >= MAX_SPELL_LIST as i32 {
+        return false;
+    }
+    if world.mobs[mob].mob.merchant == 1 && mob >= MAX_USER {
+        return false;
+    }
+    let Some(sp) = spells.get(skill_num) else {
+        return false;
+    };
+    let s_tick_type = sp.tick_type;
+    if (world.mobs[mob].mob.rsv & RSV_BLOCK) != 0 && sp.aggressive != 0 {
+        return false;
+    }
+    let slot = get_empty_affect(&world.mobs[mob], s_tick_type as u8);
+    if s_tick_type <= 0 || slot < 0 || slot as usize >= MAX_AFFECT {
+        return false;
+    }
+    let su = slot as usize;
+    let mut t = (delay.wrapping_mul(sp.affect_time + 1)) / 100;
+    if delay >= 500_000_000 {
+        t = 500_000_000;
+    }
+    let mut tu = t as u32;
+    if tu >= 3 && (s_tick_type == 1 || s_tick_type == 3 || s_tick_type == 10) {
+        tu = 2;
+    }
+
+    world.mobs[mob].affect[su].kind = s_tick_type as u8;
+    world.mobs[mob].affect[su].level = sp.tick_value as u8;
+    world.mobs[mob].affect[su].time = tu;
+    world.mobs[mob].affect[su].value = level as u16;
+    if let Some(sim) = sim_soa {
+        sim.set_affect_bit(mob, su);
+    }
+
+    let use_soa = world.soa.is_some();
+    compute_mob_current_score(
+        &mut world.mobs[mob],
+        mob,
+        world.users,
+        world.npc_gen_resists,
+        world.item_list,
+        use_soa,
+    );
+    sync_slot_all(world, mob_pos_soa, mob);
+    true
 }

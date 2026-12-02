@@ -214,3 +214,54 @@ pub fn encode_set_hp_dam(opcode: i16, id: i16, tick: u32, hp: i32, dam: i32) -> 
     wr_i16(&mut out, 16, set_hp_dam_value(dam));
     out
 }
+
+/// Wire size of `MSG_GuildInfo` (`24B`, including zeroed trailing alignment pad byte `[23]`).
+pub const MSG_GUILD_INFO_SIZE: usize = 24;
+
+/// Encodes `MSG_GuildInfo` (`24B`), zeroing uninitialized C++ stack bytes (`CWarTower.cpp:83`).
+#[must_use]
+pub fn encode_guild_info(
+    opcode: i16,
+    id: i16,
+    tick: u32,
+    guild: i32,
+    info: &dbsrv_core::guild::GuildInfo,
+) -> [u8; MSG_GUILD_INFO_SIZE] {
+    let mut out = [0u8; MSG_GUILD_INFO_SIZE];
+    write_header(&mut out, MSG_GUILD_INFO_SIZE as u16, opcode, id, tick);
+    wr_i32(&mut out, 12, guild);
+    wr_i16(&mut out, 16, info.fame);
+    out[18] = info.clan as u8;
+    out[19] = info.citizen as u8;
+    out[20] = info.sub1 as u8;
+    out[21] = info.sub2 as u8;
+    out[22] = info.sub3 as u8;
+    out
+}
+
+/// Wire size of `MSG_UpdateItem` (`20B`, `ProtocolLayoutCheck.cpp`).
+pub const MSG_UPDATE_ITEM_SIZE: usize = 20;
+
+/// Interactive world gate/item state message (`Basedef.h::MSG_UpdateItem`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MsgUpdateItem {
+    pub opcode: i16,
+    pub id: i16,
+    pub tick: u32,
+    pub item_id: i32,
+    pub state: i16,
+    pub height: i8,
+}
+
+impl MsgUpdateItem {
+    /// Encodes `MSG_UpdateItem` (`20B`), zeroing the dummy alignment byte `[19]`.
+    #[must_use]
+    pub fn encode(&self) -> [u8; MSG_UPDATE_ITEM_SIZE] {
+        let mut out = [0u8; MSG_UPDATE_ITEM_SIZE];
+        write_header(&mut out, MSG_UPDATE_ITEM_SIZE as u16, self.opcode, self.id, self.tick);
+        wr_i32(&mut out, 12, self.item_id);
+        wr_i16(&mut out, 16, self.state);
+        out[18] = self.height as u8;
+        out
+    }
+}

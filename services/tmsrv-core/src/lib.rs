@@ -41,4 +41,7 @@ pub mod workload_slice5;
 mod workload_slice5_setup;
 pub mod workload_slice6;
 mod workload_slice6_setup;
+pub mod workload_slice7;
+mod workload_slice7_setup;
+mod workload_slice7_sink;
 pub mod world;

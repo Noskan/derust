@@ -6,20 +6,16 @@ use crate::dispatch::broadcast::send_notice;
 use crate::dispatch::grid_multicast::grid_multicast_pos;
 use crate::dispatch::unicast::{send_client_message, send_equip, send_item, send_score};
 use crate::entities::progression::compute_mob_current_score;
-use crate::entities::{
-    ServerMob, UserSessionView, get_empty_affect, get_guilty, get_pk_point, set_guilty, set_pk_point,
-};
+use crate::entities::{ServerMob, UserSessionView, get_guilty, get_pk_point, set_guilty, set_pk_point};
 use crate::items::ability::get_bonus_item_ability;
 use crate::loaders::language::LangArg;
 use crate::packets::builders::build_create_mob;
 use crate::packets::send_packets::encode_standard_parm;
 use crate::systems::mount::{mount_process, process_adult_mount};
 use crate::tables::effects::EF_INCUDELAY;
-use crate::tables::item_tables::RSV_BLOCK;
 use crate::tables::{
-    DD_PK_POINT_PLUS, ITEM_PLACE_EQUIP, MAX_ENEMY, MAX_MOB, MAX_SPELL_LIST, MAX_USER, MOB_COMBAT, MOB_PEACE,
-    MSG_CREATE_MOB_OPCODE, MSG_SEND_CASTLE_STATE2_OPCODE, NN_INCU_PROCEED, NN_MOUNT_DIED, SN_S_CHARGE_CASTLE,
-    SN_S_IS_CHARGING_CASTLE,
+    DD_PK_POINT_PLUS, ITEM_PLACE_EQUIP, MAX_ENEMY, MAX_MOB, MAX_USER, MOB_COMBAT, MOB_PEACE, MSG_CREATE_MOB_OPCODE,
+    MSG_SEND_CASTLE_STATE2_OPCODE, NN_INCU_PROCEED, NN_MOUNT_DIED, SN_S_CHARGE_CASTLE, SN_S_IS_CHARGING_CASTLE,
 };
 
 use super::sim_soa::{SimContext, SimTickSink};
@@ -268,110 +264,30 @@ pub fn regen_mob(ctx: &mut SimContext<'_, '_>, sink: &mut dyn SimTickSink, conn:
 
 /// Applies or updates a buff/debuff affect slot from `g_pSpell[skill_num]` (`SetAffect`).
 pub fn set_affect(ctx: &mut SimContext<'_, '_>, conn: usize, skill_num: i32, time: i32, level: i32) -> bool {
-    if conn == 0
-        || conn >= MAX_MOB
-        || conn >= ctx.world.mobs.len()
-        || skill_num < 0
-        || skill_num >= MAX_SPELL_LIST as i32
-    {
-        return false;
-    }
-    if ctx.world.mobs[conn].mob.merchant == 1 || conn > MAX_USER {
-        return false;
-    }
-    let Some(sp) = ctx.spells.get(skill_num) else {
-        return false;
-    };
-    let s_affect_type = sp.affect_type;
-    if (ctx.world.mobs[conn].mob.rsv & RSV_BLOCK) != 0 && sp.aggressive != 0 {
-        return false;
-    }
-    let slot = get_empty_affect(&ctx.world.mobs[conn], s_affect_type as u8);
-    if s_affect_type <= 0 || slot < 0 || slot as usize >= crate::tables::MAX_AFFECT {
-        return false;
-    }
-    let su = slot as usize;
-    let s_type = i32::from(ctx.world.mobs[conn].affect[su].kind);
-    let mut s_time = (sp.affect_time + 1).wrapping_mul(time) / 100;
-    if s_type == 1 || s_type == 3 || s_type == 10 {
-        s_time = 4;
-    }
-    let stored_time = if time >= 2_139_062_143 {
-        2_139_062_143
-    } else {
-        s_time as u32
-    };
-
-    ctx.world.mobs[conn].affect[su].kind = s_affect_type as u8;
-    ctx.world.mobs[conn].affect[su].level = sp.affect_value as u8;
-    ctx.world.mobs[conn].affect[su].time = stored_time;
-    ctx.world.mobs[conn].affect[su].value = level as u16;
-    if let Some(sim) = ctx.sim_soa.as_deref_mut() {
-        sim.set_affect_bit(conn, su);
-    }
-
-    let use_soa = ctx.world.soa.is_some();
-    compute_mob_current_score(
-        &mut ctx.world.mobs[conn],
+    super::affect_tick::set_affect_world(
+        ctx.world,
+        ctx.spells,
+        ctx.mob_pos_soa.as_deref_mut(),
+        ctx.sim_soa.as_deref_mut(),
         conn,
-        ctx.world.users,
-        ctx.world.npc_gen_resists,
-        ctx.world.item_list,
-        use_soa,
-    );
-    ctx.sync_mob_slot(conn);
-    true
+        skill_num,
+        time,
+        level,
+    )
 }
 
 /// Applies or updates a periodic tick affect slot from `g_pSpell[skill_num]` (`SetTick`).
 pub fn set_tick(ctx: &mut SimContext<'_, '_>, mob: usize, skill_num: i32, delay: i32, level: i32) -> bool {
-    if mob == 0 || mob >= MAX_MOB || mob >= ctx.world.mobs.len() || skill_num < 0 || skill_num >= MAX_SPELL_LIST as i32
-    {
-        return false;
-    }
-    if ctx.world.mobs[mob].mob.merchant == 1 && mob >= MAX_USER {
-        return false;
-    }
-    let Some(sp) = ctx.spells.get(skill_num) else {
-        return false;
-    };
-    let s_tick_type = sp.tick_type;
-    if (ctx.world.mobs[mob].mob.rsv & RSV_BLOCK) != 0 && sp.aggressive != 0 {
-        return false;
-    }
-    let slot = get_empty_affect(&ctx.world.mobs[mob], s_tick_type as u8);
-    if s_tick_type <= 0 || slot < 0 || slot as usize >= crate::tables::MAX_AFFECT {
-        return false;
-    }
-    let su = slot as usize;
-    let mut t = (delay.wrapping_mul(sp.affect_time + 1)) / 100;
-    if delay >= 500_000_000 {
-        t = 500_000_000;
-    }
-    let mut tu = t as u32;
-    if tu >= 3 && (s_tick_type == 1 || s_tick_type == 3 || s_tick_type == 10) {
-        tu = 2;
-    }
-
-    ctx.world.mobs[mob].affect[su].kind = s_tick_type as u8;
-    ctx.world.mobs[mob].affect[su].level = sp.tick_value as u8;
-    ctx.world.mobs[mob].affect[su].time = tu;
-    ctx.world.mobs[mob].affect[su].value = level as u16;
-    if let Some(sim) = ctx.sim_soa.as_deref_mut() {
-        sim.set_affect_bit(mob, su);
-    }
-
-    let use_soa = ctx.world.soa.is_some();
-    compute_mob_current_score(
-        &mut ctx.world.mobs[mob],
+    super::affect_tick::set_tick_world(
+        ctx.world,
+        ctx.spells,
+        ctx.mob_pos_soa.as_deref_mut(),
+        ctx.sim_soa.as_deref_mut(),
         mob,
-        ctx.world.users,
-        ctx.world.npc_gen_resists,
-        ctx.world.item_list,
-        use_soa,
-    );
-    ctx.sync_mob_slot(mob);
-    true
+        skill_num,
+        delay,
+        level,
+    )
 }
 
 pub(crate) fn send_score_and_equip_if_face(

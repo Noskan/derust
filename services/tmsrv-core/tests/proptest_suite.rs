@@ -733,3 +733,134 @@ proptest! {
         }
     }
 }
+
+proptest! {
+    #[test]
+    fn prop_get_empty_npc_mob_soa_matches_scalar_exact(
+        occupied in proptest::collection::vec(any::<bool>(), 128),
+        init_cursor in 1000usize..1200usize,
+    ) {
+        let mut mobs = vec![ServerMob::default(); MAX_USER + 128];
+        for (off, &occ) in occupied.iter().enumerate() {
+            if occ {
+                mobs[MAX_USER + off].mode = MOB_PEACE;
+            }
+        }
+        let mut soa = tmsrv_core::systems::spawn_soa::SpawnSoA::with_capacity(mobs.len());
+        soa.sync_from_world(&mobs);
+        let mut cs = init_cursor;
+        let mut ca = init_cursor;
+        let rs = tmsrv_core::systems::spawn::get_empty_npc_mob_scalar(&mobs, &mut cs);
+        let ra = soa.find_empty_npc(mobs.len(), &mut ca);
+        prop_assert_eq!(rs, ra);
+        prop_assert_eq!(cs, ca);
+    }
+
+    #[test]
+    fn prop_encode_guild_info_and_update_item_exact(
+        fame in any::<i16>(),
+        clan in any::<i8>(),
+        citizen in any::<i8>(),
+        guild in any::<i32>(),
+        item_id in any::<i32>(),
+        state in any::<i16>(),
+        height in any::<i8>(),
+        tick in any::<u32>(),
+    ) {
+        let info = dbsrv_core::guild::GuildInfo {
+            fame,
+            clan,
+            citizen,
+            sub1: 1,
+            sub2: 2,
+            sub3: 3,
+        };
+        let gp = tmsrv_core::packets::send_packets::encode_guild_info(3603, 0, tick, guild, &info);
+        prop_assert_eq!(gp.len(), tmsrv_core::packets::send_packets::MSG_GUILD_INFO_SIZE);
+        prop_assert_eq!(gp[23], 0);
+        prop_assert_eq!(i16::from_le_bytes([gp[16], gp[17]]), fame);
+
+        let up = tmsrv_core::packets::send_packets::MsgUpdateItem {
+            opcode: 884,
+            id: 1,
+            tick,
+            item_id,
+            state,
+            height,
+        };
+        let bytes = up.encode();
+        prop_assert_eq!(bytes.len(), tmsrv_core::packets::send_packets::MSG_UPDATE_ITEM_SIZE);
+        prop_assert_eq!(bytes[19], 0);
+        prop_assert_eq!(i16::from_le_bytes([bytes[16], bytes[17]]), state);
+    }
+
+    #[test]
+    fn prop_parse_castle_quest_never_panics_and_bounds_entries(
+        raw in proptest::collection::vec(any::<u8>(), 0..512),
+    ) {
+        let parsed = tmsrv_core::systems::castle_zakum::parse_castle_quest_bytes(&raw);
+        prop_assert!(parsed.len() <= tmsrv_core::tables::spawn_tables::MAX_CASTLE_QUEST);
+
+        let repeated = "#0\n".repeat(80);
+        let bounded = tmsrv_core::systems::castle_zakum::parse_castle_quest_bytes(repeated.as_bytes());
+        prop_assert_eq!(bounded.len(), tmsrv_core::tables::spawn_tables::MAX_CASTLE_QUEST);
+    }
+
+    #[test]
+    fn prop_war_tower_and_castle_room_invariants(
+        x in 2170i32..2300i32,
+        y in 1150i32..1280i32,
+        att_guild in 0u16..8u16,
+        twr_guild in 0u16..8u16,
+    ) {
+        let expected_in = tmsrv_core::tables::spawn_tables::CASTLE_QUEST_POSITION[1..]
+            .iter()
+            .any(|r| x >= r[0] && y >= r[1] && x <= r[2] && y <= r[3]);
+        prop_assert_eq!(tmsrv_core::systems::castle_zakum::castle_in_room(x, y), expected_in);
+
+        let mut mobs = vec![ServerMob::default(); MAX_USER + 4];
+        mobs[1].mob.guild = att_guild;
+        mobs[MAX_USER].generate_index = tmsrv_core::tables::spawn_tables::GTORRE as i32;
+        mobs[MAX_USER].mob.guild = twr_guild;
+        let mut users = vec![tmsrv_core::entities::UserSessionView::default(); MAX_USER];
+        let mut mg = MobGrid::new(0, 0, 8, 8);
+        let mut ig = ItemGrid::new(0, 0, 8, 8);
+        let hm = HeightMap::new(0, 0, 8, 8);
+        let ilist = ItemList::new();
+        let lang = LanguageTable::new();
+        let gnames = GuildNameTable::new();
+        let mut rejects = TmRejects::new();
+        let gz = [(0, 0, 0); MAX_GUILDZONE];
+        let cg = [[0; MAX_GUILDZONE]; MAX_SERVER];
+        let mut ground = vec![];
+        let mut world = DispatchWorld {
+            mobs: &mut mobs, users: &mut users, ground_items: &mut ground,
+            mob_grid: &mut mg, item_grid: &mut ig, heights: &hm, soa: None,
+            item_list: &ilist, lang: &lang, guild_names: &gnames, rejects: &mut rejects,
+            guild_zones_tax_charge: &gz, charged_guild_list: &cg,
+            guild_war: &[], guild_ally: &[], pista4_leaders: [0; 3],
+            summon_max_hp: &[], npc_gen_resists: &[], current_time: 100, now_secs: 1000,
+            server_index: 0, server_group: 0, br_state: 0, rvr_state: 0,
+            castle_state: 0, g_torre_state: 0, current_weather: 0, newbie_event_server: 0,
+        };
+        let spells = tmsrv_core::tables::spell::SpellTable::default();
+        let attr = tmsrv_core::world::terrain::AttributeMap::new();
+        let summons = vec![];
+        let mut npc_gen = vec![];
+        let mut guild_info = vec![];
+        let mut imposto = [0; MAX_GUILDZONE];
+        let mut cursor = MAX_USER;
+        let mut wt = tmsrv_core::systems::spawn_soa::WarTowerState::default();
+        let mut cz = tmsrv_core::systems::spawn_soa::CastleZakumState::default();
+        let mut rng = W2Rng::new(1);
+        let ctx = tmsrv_core::systems::spawn_soa::SpawnContext {
+            world: &mut world, attr: &attr, spells: &spells, summon_table: &summons,
+            npc_gen: &mut npc_gen, mob_merc: &[], guild_info: &mut guild_info,
+            guild_imposto_id: &mut imposto, empty_mob_cursor: &mut cursor,
+            war_tower: &mut wt, castle_zakum: &mut cz, sec_counter: 0, br_state: 0, rvr_state: 0,
+            mob_pos_soa: None, sim_soa: None, spawn_soa: None, rng: &mut rng,
+        };
+        let allowed = tmsrv_core::systems::war_tower::war_tower_tower_attack(&ctx, 1, MAX_USER);
+        prop_assert_eq!(allowed, att_guild != 0 && att_guild != twr_guild);
+    }
+}

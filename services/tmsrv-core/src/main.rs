@@ -15,6 +15,7 @@ fn main() -> ExitCode {
     let mut slice4 = false;
     let mut slice5 = false;
     let mut slice6 = false;
+    let mut slice7 = false;
     let mut tree: Option<PathBuf> = None;
     let mut nums: Vec<usize> = Vec::new();
     for arg in args.iter().skip(1) {
@@ -27,10 +28,13 @@ fn main() -> ExitCode {
             "--slice4" => slice4 = true,
             "--slice5" => slice5 = true,
             "--slice6" => slice6 = true,
+            "--slice7" => slice7 = true,
             other => {
                 if let Ok(n) = other.parse::<usize>() {
                     nums.push(n);
-                } else if (slice2 || slice3 || slice4 || slice5 || slice6) && tree.is_none() && !other.starts_with('-')
+                } else if (slice2 || slice3 || slice4 || slice5 || slice6 || slice7)
+                    && tree.is_none()
+                    && !other.starts_with('-')
                 {
                     tree = Some(PathBuf::from(other));
                 } else {
@@ -110,6 +114,20 @@ fn main() -> ExitCode {
         let reps = nums.get(1).copied().unwrap_or(1);
         let t0 = Instant::now();
         let (d, c) = tmsrv_core::workload_slice6::run_workload_slice6(seeds, reps, &data, soa);
+        (d, c, t0.elapsed().as_secs_f64() * 1000.0)
+    } else if slice7 {
+        let Some(tree_path) = tree else {
+            eprintln!("missing <game_tree_path> for --slice7");
+            return ExitCode::FAILURE;
+        };
+        let Ok(data) = tmsrv_core::workload_slice7::Slice7GameData::load_game_tree(&tree_path) else {
+            eprintln!("failed to load game tree: {}", tree_path.display());
+            return ExitCode::FAILURE;
+        };
+        let seeds = nums.first().copied().unwrap_or(100) as u32;
+        let reps = nums.get(1).copied().unwrap_or(1);
+        let t0 = Instant::now();
+        let (d, c) = tmsrv_core::workload_slice7::run_workload_slice7(seeds, reps, &data, soa);
         (d, c, t0.elapsed().as_secs_f64() * 1000.0)
     } else {
         let seeds = nums.first().copied().unwrap_or(100) as u32;
