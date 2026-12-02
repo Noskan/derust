@@ -49,7 +49,9 @@ NewApp::NewApp()
 	china_Playtime = -1;
 	m_binactive = 1;
 
+#ifdef _DEBUG
 	CreateConsole();
+#endif
 }
 
 NewApp::~NewApp()
@@ -1325,6 +1327,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 	return 0;
 }
 
+#ifdef _DEBUG
 void CreateConsole()
 {
 	AllocConsole();
@@ -1333,3 +1336,4 @@ void CreateConsole()
 	freopen_s((FILE**)stdout, "CONOUT$", "w", stdout);
 	freopen_s((FILE**)stdin, "CONIN$", "r", stdin);
 }
+#endif
