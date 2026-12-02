@@ -27,6 +27,58 @@ impl ItemGrid {
         }
     }
 
+    /// Grid origin X.
+    #[must_use]
+    #[inline]
+    pub const fn pos_x(&self) -> i32 {
+        self.pos_x
+    }
+
+    /// Grid origin Y.
+    #[must_use]
+    #[inline]
+    pub const fn pos_y(&self) -> i32 {
+        self.pos_y
+    }
+
+    /// Grid width in cells.
+    #[must_use]
+    #[inline]
+    pub const fn width(&self) -> i32 {
+        self.width
+    }
+
+    /// Grid height in cells.
+    #[must_use]
+    #[inline]
+    pub const fn height(&self) -> i32 {
+        self.height
+    }
+
+    /// Immutable access to contiguous occupancy cells.
+    #[must_use]
+    #[inline]
+    pub fn cells(&self) -> &[u16] {
+        &self.cells
+    }
+
+    /// Contiguous horizontal slice `[x0..x1]` at world row `y` if inside window bounds.
+    #[must_use]
+    #[inline]
+    pub fn row_slice(&self, y: i32, x0: i32, x1: i32) -> Option<&[u16]> {
+        if x1 < x0 || y < self.pos_y || y >= self.pos_y + self.height {
+            return None;
+        }
+        let lx0 = x0 - self.pos_x;
+        let lx1 = x1 - self.pos_x;
+        if lx0 < 0 || lx1 > self.width {
+            return None;
+        }
+        let ly = (y - self.pos_y) as usize;
+        let base = ly * (self.width as usize);
+        Some(&self.cells[base + (lx0 as usize)..base + (lx1 as usize)])
+    }
+
     /// Clears all cells to zero without reallocating.
     #[inline]
     pub fn clear(&mut self) {

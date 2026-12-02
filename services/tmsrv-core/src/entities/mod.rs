@@ -14,7 +14,10 @@ pub use soa::{
 use dbsrv_core::protocol::account_types::{Mob, MobExtra};
 use dbsrv_core::protocol::types::{Affect, Item};
 
-use crate::tables::{MAX_AFFECT, MAX_AUTOTRADETITLE, MAX_ENEMY, MAX_MOB, MAX_PARTY, MAX_ROUTE, MAX_SEGMENT, MOB_EMPTY};
+use crate::tables::{
+    ACCOUNTNAME_LENGTH, MAX_AFFECT, MAX_AUTOTRADE, MAX_AUTOTRADETITLE, MAX_ENEMY, MAX_MOB, MAX_PARTY, MAX_ROUTE,
+    MAX_SEGMENT, MOB_EMPTY,
+};
 
 /// Active world ground item (`server/tmsrv/entities/CItem.h`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -34,12 +37,26 @@ pub struct GroundItem {
     pub item_quest: i32,
 }
 
-/// Minimal session view corresponding to `CUser` fields read/written by `CMob` and `GetFunc`.
+/// Minimal session view corresponding to `CUser` fields read/written by `CMob`, `GetFunc`, and `SendFunc`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserSessionView {
     pub mode: i32,
     pub range: i32,
+    pub sock_active: bool,
+    pub coin: i32,
+    pub king_chat: i32,
+    pub party_chat: i32,
+    pub trade_mode: i32,
+    pub pk_mode: i32,
+    pub req_hp: i32,
+    pub req_mp: i32,
+    pub account_name: [u8; ACCOUNTNAME_LENGTH],
     pub auto_trade_title: [u8; MAX_AUTOTRADETITLE],
+    pub auto_trade_items: [Item; MAX_AUTOTRADE],
+    pub auto_trade_carry_pos: [i8; MAX_AUTOTRADE],
+    pub auto_trade_coin: [i32; MAX_AUTOTRADE],
+    pub auto_trade_tax: i16,
+    pub auto_trade_index: i16,
 }
 
 impl Default for UserSessionView {
@@ -47,7 +64,21 @@ impl Default for UserSessionView {
         Self {
             mode: 0,
             range: 0,
+            sock_active: false,
+            coin: 0,
+            king_chat: 0,
+            party_chat: 0,
+            trade_mode: 0,
+            pk_mode: 0,
+            req_hp: 0,
+            req_mp: 0,
+            account_name: [0; ACCOUNTNAME_LENGTH],
             auto_trade_title: [0; MAX_AUTOTRADETITLE],
+            auto_trade_items: [Item::empty(); MAX_AUTOTRADE],
+            auto_trade_carry_pos: [0; MAX_AUTOTRADE],
+            auto_trade_coin: [0; MAX_AUTOTRADE],
+            auto_trade_tax: 0,
+            auto_trade_index: 0,
         }
     }
 }

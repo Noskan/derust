@@ -102,3 +102,59 @@ pub const NEXT_LEVEL_CELESTIAL: [i64; 401] = [
     7700000000, 7720000000, 7740000000, 7760000000, 7780000000, 7800000000, 7820000000, 7840000000, 7860000000,
     7880000000, 7900000000, 7920000000, 7940000000, 7960000000, 7980000000, 8000000000, 8200000000,
 ];
+
+/// Server count in `ChargedGuildList` (`MAX_SERVER`).
+pub const MAX_SERVER: usize = 10;
+/// Fixed message panel / notice length (`MESSAGE_LENGTH`).
+pub const MESSAGE_LENGTH: usize = 96;
+/// Fixed chat message length (`CHAT_LENGTH`).
+pub const CHAT_LENGTH: usize = 128;
+/// AutoTrade stall slot count (`MAX_AUTOTRADE`).
+pub const MAX_AUTOTRADE: usize = 12;
+/// NPC shop item capacity (`MAX_SHOPLIST`).
+pub const MAX_SHOPLIST: usize = 27;
+/// Affect timer scale for 1 day (`AFFECT_1D`).
+pub const AFFECT_1D: i64 = 10_800;
+/// Account name fixed length (`ACCOUNTNAME_LENGTH`).
+pub const ACCOUNTNAME_LENGTH: usize = 16;
+/// Equipment slot container identifier (`ITEM_PLACE_EQUIP`).
+pub const ITEM_PLACE_EQUIP: i32 = 0;
+
+/// Localization message IDs used by `SendFunc` (`server/tmsrv/core/Language.h`).
+pub const NN_LEVEL_UP: i32 = 53;
+pub const NN_3_QUARTERS_BONUS: i32 = 54;
+pub const NN_2_QUARTERS_BONUS: i32 = 55;
+pub const NN_1_QUARTERS_BONUS: i32 = 56;
+pub const NN_NO_GUILD_MEMBERS: i32 = 162;
+pub const SN_YOUR_ARE_AT_WAR: i32 = 218;
+pub const SN_WAR_TO_S: i32 = 219;
+pub const SN_WAR_FROM_S: i32 = 220;
+pub const SN_ALLY_TO_S: i32 = 283;
+pub const SN_ALLY_FROM_S: i32 = 284;
+
+/// Outgoing packet opcodes emitted by `SendFunc` (`Basedef.h`).
+pub const MSG_MESSAGE_PANEL_OPCODE: i16 = 257;
+pub const MSG_MESSAGE_BOX_OK_OPCODE: i16 = 258;
+pub const MSG_REMOVE_MOB_OPCODE: i16 = 357;
+pub const MSG_PK_INFO_OPCODE: i16 = 358;
+pub const MSG_DECAY_ITEM_OPCODE: i16 = 367;
+pub const MSG_SHOP_LIST_OPCODE: i16 = 380;
+pub const MSG_SET_HP_MP_OPCODE: i16 = 385;
+pub const MSG_SEND_ITEM_OPCODE: i16 = 386;
+pub const MSG_UPDATE_CARRY_OPCODE: i16 = 389;
+pub const MSG_UPDATE_WEATHER_OPCODE: i16 = 395;
+pub const MSG_SET_HP_MODE_OPCODE: i16 = 658;
+pub const MSG_MESSAGE_CHAT_OPCODE: i16 = 819;
+pub const MSG_UPDATE_SCORE_OPCODE: i16 = 822;
+pub const MSG_UPDATE_ETC_OPCODE: i16 = 823;
+pub const MSG_CNF_MOB_KILL_OPCODE: i16 = 824;
+pub const MSG_UPDATE_CARGO_COIN_OPCODE: i16 = 825;
+pub const MSG_MOTION_OPCODE: i16 = 874;
+pub const MSG_UPDATE_EQUIP_OPCODE: i16 = 875;
+pub const MSG_CNF_ADD_PARTY_OPCODE: i16 = 893;
+pub const MSG_REMOVE_PARTY_OPCODE: i16 = 894;
+pub const MSG_SEND_REQ_PARTY_OPCODE: i16 = 895;
+pub const MSG_SEND_AUTO_TRADE_OPCODE: i16 = 919;
+pub const MSG_ENV_EFFECT_OPCODE: i16 = 930;
+pub const MSG_SEND_WAR_INFO_OPCODE: i16 = 936;
+pub const MSG_SEND_AFFECT_OPCODE: i16 = 953;

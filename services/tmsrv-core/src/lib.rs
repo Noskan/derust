@@ -21,6 +21,7 @@
 
 pub mod combat;
 pub mod combine;
+pub mod dispatch;
 pub mod entities;
 pub mod items;
 pub mod loaders;
@@ -29,10 +30,13 @@ pub mod netguard;
 pub mod packets;
 pub mod scores;
 pub mod strings;
+pub mod systems;
 pub mod tables;
 pub mod workload;
 pub mod workload_slice2;
 pub mod workload_slice3;
 pub mod workload_slice4;
 mod workload_slice4_setup;
+pub mod workload_slice5;
+mod workload_slice5_setup;
 pub mod world;

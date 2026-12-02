@@ -29,7 +29,19 @@ pub fn compute_mob_current_score(
     list: &ItemList,
     use_soa: bool,
 ) {
-    if idx < MAX_USER {
+    compute_mob_current_score_inner(mob, idx, users, npc_gen_resists, list, use_soa, true);
+}
+
+fn compute_mob_current_score_inner(
+    mob: &mut ServerMob,
+    idx: usize,
+    users: &mut [UserSessionView],
+    npc_gen_resists: &[[u8; 4]],
+    list: &ItemList,
+    use_soa: bool,
+    reset_self_clan: bool,
+) {
+    if reset_self_clan && idx < MAX_USER {
         mob.mob.clan = 0;
     }
     if idx < MAX_USER && i32::from(mob.mob.base_score.level) < 2000 {
@@ -181,7 +193,7 @@ pub fn compute_mob_current_score(
 /// Checks XP thresholds (`0..=4`), applies level-up HP/MP/bonus stats, and refreshes scores (`CMob::CheckGetLevel`).
 pub fn check_get_level(
     mob: &mut ServerMob,
-    idx: usize,
+    _idx: usize,
     users: &mut [UserSessionView],
     npc_gen_resists: &[[u8; 4]],
     list: &ItemList,
@@ -249,7 +261,7 @@ pub fn check_get_level(
             mob.mob.base_score.ac += 1;
         }
         mob.segment = 0;
-        compute_mob_current_score(mob, idx, users, npc_gen_resists, list, use_soa);
+        compute_mob_current_score_inner(mob, 0, users, npc_gen_resists, list, use_soa, false);
         4
     } else if exp >= seg3 && mob.segment < 3 {
         mob.segment = 3;
@@ -267,7 +279,7 @@ pub fn check_get_level(
     if (1..=3).contains(&ret) {
         mob.mob.current_score.hp = mob.mob.current_score.max_hp;
         mob.mob.current_score.mp = mob.mob.current_score.max_mp;
-        compute_mob_current_score(mob, idx, users, npc_gen_resists, list, use_soa);
+        compute_mob_current_score_inner(mob, 0, users, npc_gen_resists, list, use_soa, false);
     }
     ret
 }

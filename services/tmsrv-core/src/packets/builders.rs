@@ -21,7 +21,7 @@ pub fn encode_affects(affects: &[Affect; MAX_AFFECT]) -> [u16; MAX_AFFECT] {
     out
 }
 
-fn fill_mob_equips(src: &ServerMob, equip: &mut [u16; MAX_EQUIP], equip2: &mut [u8; 16]) -> i32 {
+pub(crate) fn fill_mob_equips(src: &ServerMob, equip: &mut [u16; MAX_EQUIP], equip2: &mut [u8; 16]) -> i32 {
     let mut self_dead = 0;
     for i in 0..MAX_EQUIP {
         let item = &src.mob.equip[i];

@@ -9,26 +9,55 @@ use tmsrv_core::combine::{
     match_combine, match_combine_agatha, match_combine_ailyn, match_combine_alquimia, match_combine_ehre,
     match_combine_odin, match_combine_shany, match_combine_tiny,
 };
+use tmsrv_core::dispatch::broadcast::send_message_area;
+use tmsrv_core::dispatch::grid_multicast::grid_multicast_move;
+use tmsrv_core::dispatch::{BroadcastSoA, DispatchSink, DispatchWorld};
 use tmsrv_core::entities::ai::{get_enemy_from_view_scalar, get_enemy_from_view_soa, set_segment};
 use tmsrv_core::entities::{MobPosSoA, ServerMob};
 use tmsrv_core::items::ability::{get_item_ability, get_item_ability_soa};
 use tmsrv_core::items::inventory::{can_cargo, can_carry};
 use tmsrv_core::items::sanc::{get_item_sanc, set_item_sanc};
+use tmsrv_core::loaders::guild_names::GuildNameTable;
 use tmsrv_core::loaders::guild_names::get_first_key;
+use tmsrv_core::loaders::language::LanguageTable;
 use tmsrv_core::loaders::settings::CompRateConfig;
 use tmsrv_core::loaders::world_tables::ServerListTable;
 use tmsrv_core::loaders::{get_sum_simd, get_sum2_simd, xor_bytes_scalar, xor_bytes_simd};
 use tmsrv_core::metrics::rejects::{TmRejects, W2_REJECT_SLOTS};
 use tmsrv_core::netguard::RateLimit;
+use tmsrv_core::packets::send_packets::{
+    PartyMemberWire, encode_cnf_add_party, encode_message_panel, encode_send_auto_trade, encode_shop_list,
+    encode_update_carry,
+};
 use tmsrv_core::scores::current_score::{get_current_score, get_current_score_soa};
 use tmsrv_core::strings::{EnglishTable, get_sum, get_sum2};
+use tmsrv_core::systems::mount::process_adult_mount;
 use tmsrv_core::tables::effects::{EF_AC, EF_DAMAGE, EF_HP, EF_SANC, EffectTable};
 use tmsrv_core::tables::item_list::ItemList;
-use tmsrv_core::tables::{MAX_AFFECT, MAX_CARGO, MAX_CARRY, MAX_COMBINE, MOB_PEACE};
+use tmsrv_core::tables::{
+    MAX_AFFECT, MAX_CARGO, MAX_CARRY, MAX_COMBINE, MAX_GUILDZONE, MAX_SERVER, MAX_USER, MOB_PEACE, USER_PLAY,
+};
 use tmsrv_core::world::attribute_io::{apply_attribute_scalar, apply_attribute_soa, attribute_map_from_bytes};
 use tmsrv_core::world::get_distance;
-use tmsrv_core::world::grid::MobGrid;
+use tmsrv_core::world::grid::{ItemGrid, MobGrid};
 use tmsrv_core::world::terrain::HeightMap;
+
+#[derive(Default)]
+struct PropSink(Vec<(usize, Vec<u8>)>);
+impl DispatchSink for PropSink {
+    fn send_message(&mut self, conn: usize, msg: &[u8], _flush: bool) -> bool {
+        self.0.push((conn, msg.to_vec()));
+        true
+    }
+    fn on_close_user(&mut self, _: usize) {}
+    fn on_do_teleport(&mut self, _: usize, _: i32, _: i32) {}
+    fn on_set_req_hp(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: &[ServerMob], _: usize) {}
+    fn on_set_req_mp(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: &[ServerMob], _: usize) {}
+    fn on_set_circlet_sub_god(&mut self, _: usize) {}
+    fn on_do_item_level(&mut self, _: usize) {}
+    fn on_delete_mob(&mut self, _: usize, _: i32) {}
+    fn on_generate_summon(&mut self, _: usize, _: i32, _: &Item, _: i32) {}
+}
 
 proptest! {
     #[test]
@@ -336,5 +365,232 @@ proptest! {
         prop_assert_eq!(match_combine_agatha(&items, &list, &comp), 0);
         prop_assert_eq!(match_combine_odin(&items, &list), 0);
         prop_assert_eq!(match_combine_alquimia(&items), 0);
+    }
+
+    #[test]
+    fn prop_send_packets_exact_sizes_and_nul_guard(
+        raw in proptest::collection::vec(1u8..=126u8, 0..120),
+        tax in -10i16..50i16,
+        coin in -1000i32..500_000i32,
+    ) {
+        let panel = encode_message_panel(257, 1, 42, &raw);
+        prop_assert_eq!(panel.len(), 140);
+        prop_assert_eq!((panel[106], panel[107]), (0, 0));
+        let shop = encode_shop_list(380, 30000, 42, 1, &[Item::empty(); 27], i32::from(tax));
+        prop_assert_eq!(shop.len(), 236);
+        let trade = encode_send_auto_trade(919, 30000, 42, &[0; 24], &[Item::empty(); 12], &[0; 12], &[coin; 12], tax, 1);
+        prop_assert_eq!(trade.len(), 196);
+        let carry = encode_update_carry(389, 1, 42, &[Item::empty(); MAX_CARRY], coin);
+        prop_assert_eq!(carry.len(), 528);
+        let pm = PartyMemberWire {
+            class: 0,
+            party_pos: 1,
+            level: 10,
+            max_hp: 100,
+            hp: 90,
+            party_id: 2,
+            mob_name: &[b'A'; 16],
+        };
+        prop_assert_eq!(encode_cnf_add_party(893, 30000, 42, &pm).len(), 40);
+    }
+
+    #[test]
+    fn prop_grid_multicast_move_scalar_equals_soa(
+        dx in -4i32..5,
+        dy in -4i32..5,
+    ) {
+        let run_mode = |use_soa: bool| {
+            let mut mobs = vec![ServerMob::default(); 6];
+            let mut users = vec![tmsrv_core::entities::UserSessionView::default(); MAX_USER];
+            for i in 1..=3usize {
+                users[i].mode = USER_PLAY;
+                users[i].sock_active = true;
+                mobs[i].mode = MOB_PEACE;
+                mobs[i].target_x = 2100 + i as i32 * 2;
+                mobs[i].target_y = 2100 + i as i32 * 2;
+            }
+            let mut mob_grid = MobGrid::new(2080, 2080, 64, 64);
+            for (i, m) in mobs.iter().enumerate().take(4).skip(1) {
+                mob_grid.set(m.target_x, m.target_y, i as u16);
+            }
+            let mut item_grid = ItemGrid::new(2080, 2080, 64, 64);
+            let heights = HeightMap::new(2080, 2080, 64, 64);
+            let mut soa = BroadcastSoA::with_capacity(MAX_USER);
+            soa.sync_from_world(&users, &mobs);
+            let ilist = ItemList::new();
+            let lang = LanguageTable::new();
+            let gnames = GuildNameTable::new();
+            let mut rejects = TmRejects::new();
+            let gz = [(0, 0, 0); MAX_GUILDZONE];
+            let cg = [[0; MAX_GUILDZONE]; MAX_SERVER];
+            let mut ground = vec![];
+            let mut sink = PropSink::default();
+            let mut world = DispatchWorld {
+                mobs: &mut mobs,
+                users: &mut users,
+                ground_items: &mut ground,
+                mob_grid: &mut mob_grid,
+                item_grid: &mut item_grid,
+                heights: &heights,
+                soa: if use_soa { Some(&mut soa) } else { None },
+                item_list: &ilist,
+                lang: &lang,
+                guild_names: &gnames,
+                rejects: &mut rejects,
+                guild_zones_tax_charge: &gz,
+                charged_guild_list: &cg,
+                guild_war: &[],
+                guild_ally: &[],
+                pista4_leaders: [0; 3],
+                summon_max_hp: &[],
+                npc_gen_resists: &[],
+                current_time: 100,
+                now_secs: 1000,
+                server_index: 0,
+                server_group: 0,
+                br_state: 0,
+                rvr_state: 0,
+                castle_state: 0,
+                g_torre_state: 0,
+                current_weather: 0,
+                newbie_event_server: 0,
+            };
+            let nx = 2102 + dx;
+            let ny = 2102 + dy;
+            grid_multicast_move(&mut world, &mut sink, 1, nx, ny, Some(&[0u8; 24]));
+            (sink.0, mobs[1].target_x, mobs[1].target_y)
+        };
+        prop_assert_eq!(run_mode(false), run_mode(true));
+    }
+
+    #[test]
+    fn prop_send_message_area_never_uses_y_against_x2(
+        px in 2090i32..2130,
+        py in 2090i32..2130,
+    ) {
+        let mut mobs = vec![ServerMob::default(); 3];
+        let mut users = vec![tmsrv_core::entities::UserSessionView::default(); MAX_USER];
+        users[1].mode = USER_PLAY;
+        users[1].sock_active = true;
+        mobs[1].target_x = px;
+        mobs[1].target_y = py;
+        let mut mob_grid = MobGrid::new(2080, 2080, 64, 64);
+        let mut item_grid = ItemGrid::new(2080, 2080, 64, 64);
+        let heights = HeightMap::new(2080, 2080, 64, 64);
+        let ilist = ItemList::new();
+        let lang = LanguageTable::new();
+        let gnames = GuildNameTable::new();
+        let mut rejects = TmRejects::new();
+        let gz = [(0, 0, 0); MAX_GUILDZONE];
+        let cg = [[0; MAX_GUILDZONE]; MAX_SERVER];
+        let mut ground = vec![];
+        let mut sink = PropSink::default();
+        let world = DispatchWorld {
+            mobs: &mut mobs,
+            users: &mut users,
+            ground_items: &mut ground,
+            mob_grid: &mut mob_grid,
+            item_grid: &mut item_grid,
+            heights: &heights,
+            soa: None,
+            item_list: &ilist,
+            lang: &lang,
+            guild_names: &gnames,
+            rejects: &mut rejects,
+            guild_zones_tax_charge: &gz,
+            charged_guild_list: &cg,
+            guild_war: &[],
+            guild_ally: &[],
+            pista4_leaders: [0; 3],
+            summon_max_hp: &[],
+            npc_gen_resists: &[],
+            current_time: 100,
+            now_secs: 1000,
+            server_index: 0,
+            server_group: 0,
+            br_state: 0,
+            rvr_state: 0,
+            castle_state: 0,
+            g_torre_state: 0,
+            current_weather: 0,
+            newbie_event_server: 0,
+        };
+        send_message_area(&world, &mut sink, 2100, 2100, 2110, 2125, &[0u8; 12], 0);
+        let expected = (2100..=2110).contains(&px) && (2100..=2125).contains(&py);
+        prop_assert_eq!(!sink.0.is_empty(), expected);
+    }
+
+    #[test]
+    fn prop_process_adult_mount_hp_clamped_and_feed_consistent(
+        init_hp in 0i16..300i16,
+        feed in 0u8..255u8,
+        hp_lost in -100i32..200i32,
+    ) {
+        let mut mobs = vec![ServerMob::default(); 3];
+        let mut users = vec![tmsrv_core::entities::UserSessionView::default(); MAX_USER];
+        users[1].mode = USER_PLAY;
+        users[1].sock_active = true;
+        mobs[1].target_x = 2100;
+        mobs[1].target_y = 2100;
+        let hp_b = init_hp.to_le_bytes();
+        mobs[1].mob.equip[14] = Item {
+            index: 2360,
+            effects: [
+                ItemEffect { effect: hp_b[0], value: hp_b[1] },
+                ItemEffect::default(),
+                ItemEffect { effect: feed, value: 0 },
+            ],
+        };
+        let mut mob_grid = MobGrid::new(2080, 2080, 64, 64);
+        let mut item_grid = ItemGrid::new(2080, 2080, 64, 64);
+        let heights = HeightMap::new(2080, 2080, 64, 64);
+        let ilist = ItemList::new();
+        let lang = LanguageTable::new();
+        let gnames = GuildNameTable::new();
+        let mut rejects = TmRejects::new();
+        let gz = [(0, 0, 0); MAX_GUILDZONE];
+        let cg = [[0; MAX_GUILDZONE]; MAX_SERVER];
+        let summon_max = vec![500; 40];
+        let mut ground = vec![];
+        let mut sink = PropSink::default();
+        let mut world = DispatchWorld {
+            mobs: &mut mobs,
+            users: &mut users,
+            ground_items: &mut ground,
+            mob_grid: &mut mob_grid,
+            item_grid: &mut item_grid,
+            heights: &heights,
+            soa: None,
+            item_list: &ilist,
+            lang: &lang,
+            guild_names: &gnames,
+            rejects: &mut rejects,
+            guild_zones_tax_charge: &gz,
+            charged_guild_list: &cg,
+            guild_war: &[],
+            guild_ally: &[],
+            pista4_leaders: [0; 3],
+            summon_max_hp: &summon_max,
+            npc_gen_resists: &[],
+            current_time: 100,
+            now_secs: 1000,
+            server_index: 0,
+            server_group: 0,
+            br_state: 0,
+            rvr_state: 0,
+            castle_state: 0,
+            g_torre_state: 0,
+            current_weather: 0,
+            newbie_event_server: 0,
+        };
+        process_adult_mount(&mut world, &mut sink, 1, hp_lost);
+        let after_hp = i16::from_le_bytes([
+            mobs[1].mob.equip[14].effects[0].effect,
+            mobs[1].mob.equip[14].effects[0].value,
+        ]);
+        prop_assert!(i32::from(after_hp) <= 500);
+        if after_hp <= 0 {
+            prop_assert_eq!(mobs[1].mob.equip[14].effects[2].effect, 0);
+        }
     }
 }
