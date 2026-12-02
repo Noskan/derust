@@ -192,6 +192,9 @@ lbl_PST1:
 		}
 	}
 
+	if (DBServerSocket.Sock != 0 && DBServerSocket.nSendPosition > DBServerSocket.nSentPosition)
+		DBServerSocket.SendMessage();
+
 	for (int bb = 1; bb < MAX_USER; bb++)
 	{
 		if (pUser[bb].Mode)

@@ -873,6 +873,115 @@ void TestSockBufferCompactionAndFullReceive()
 	close(sv[1]);
 }
 
+/// @brief Valida que o limite padrão de 128 KiB é preservado nos sockets comuns e que
+/// SetMaxSendBuffer permite absorver rajadas de 1.000 saves (~3,35 MiB) sob contrapressão sem
+/// perder pacotes até o escoamento completo.
+void TestSendBufferGrowthAndDrain()
+{
+	struct alignas(8) BigPacket
+	{
+		HEADER hdr;
+		int seq;
+		char pad[3352 - sizeof(HEADER) - sizeof(int)];
+	};
+	static_assert(sizeof(BigPacket) == 3352);
+
+	// Sem SetMaxSendBuffer: recusa assim que enche 128 KiB sob contrapressão.
+	{
+		int sv[2] = { -1, -1 };
+		CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+		if (sv[0] < 0 || sv[1] < 0)
+			return;
+		int small = 16 * 1024;
+		setsockopt(sv[0], SOL_SOCKET, SO_SNDBUF, &small, sizeof(small));
+		setsockopt(sv[1], SOL_SOCKET, SO_RCVBUF, &small, sizeof(small));
+		fcntl(sv[0], F_SETFL, O_NONBLOCK);
+		fcntl(sv[1], F_SETFL, O_NONBLOCK);
+
+		CPSock out;
+		out.Sock = static_cast<unsigned int>(sv[0]);
+		bool rejected = false;
+		for (int i = 0; i < 200; i++)
+		{
+			BigPacket pkt{};
+			pkt.hdr.Type = 0x806;
+			pkt.hdr.ID = 1;
+			pkt.seq = i;
+			if (!out.SendOneMessage(reinterpret_cast<char*>(&pkt), sizeof(pkt)))
+			{
+				rejected = true;
+				break;
+			}
+		}
+		CHECK(rejected);
+		CHECK(out.nSendBufferSize == SEND_BUFFER_SIZE);
+		out.Sock = 0;
+		close(sv[0]);
+		close(sv[1]);
+	}
+
+	// Com SetMaxSendBuffer(8 MiB): aceita 1.000 pacotes (~3,35 MiB) e escoa todos em ordem.
+	int sv[2] = { -1, -1 };
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+	if (sv[0] < 0 || sv[1] < 0)
+		return;
+	int small = 16 * 1024;
+	setsockopt(sv[0], SOL_SOCKET, SO_SNDBUF, &small, sizeof(small));
+	setsockopt(sv[1], SOL_SOCKET, SO_RCVBUF, &small, sizeof(small));
+	fcntl(sv[0], F_SETFL, O_NONBLOCK);
+	fcntl(sv[1], F_SETFL, O_NONBLOCK);
+
+	CPSock out;
+	out.Sock = static_cast<unsigned int>(sv[0]);
+	out.SetMaxSendBuffer(8 * 1024 * 1024);
+
+	const int kCount = 1000;
+	for (int i = 0; i < kCount; i++)
+	{
+		BigPacket pkt{};
+		pkt.hdr.Type = 0x806;
+		pkt.hdr.ID = static_cast<short>((i % 1000) + 1);
+		pkt.seq = i;
+		CHECK(out.SendOneMessage(reinterpret_cast<char*>(&pkt), sizeof(pkt)));
+	}
+	CHECK(out.nSendBufferSize > SEND_BUFFER_SIZE);
+	CHECK(out.nSendPosition > out.nSentPosition);
+
+	CPSock in;
+	in.Sock = static_cast<unsigned int>(sv[1]);
+	in.Init = 1;
+
+	int decoded = 0;
+	for (int guard = 0; guard < 20000 && decoded < kCount; guard++)
+	{
+		if (out.nSendPosition > out.nSentPosition)
+			CHECK(out.SendMessage());
+
+		errno = 0;
+		if (in.Receive() == FALSE)
+			CHECK(errno == EAGAIN || errno == EWOULDBLOCK);
+
+		int error = 0, errorType = 0;
+		while (char* msg = in.ReadMessage(&error, &errorType))
+		{
+			CHECK(error == 0);
+			const auto* pkt = reinterpret_cast<const BigPacket*>(msg);
+			CHECK(pkt->hdr.Size == sizeof(BigPacket));
+			CHECK(pkt->hdr.Type == 0x806);
+			CHECK(pkt->seq == decoded);
+			decoded++;
+		}
+		CHECK(error == 0);
+	}
+	CHECK(decoded == kCount);
+	CHECK(out.nSendPosition == 0 && out.nSentPosition == 0);
+
+	out.Sock = 0;
+	in.Sock = 0;
+	close(sv[0]);
+	close(sv[1]);
+}
+
 int main()
 {
 	TestProtocolSizes();
@@ -892,6 +1001,7 @@ int main()
 	TestMessageTable();
 	TestReadMessageAligned();
 	TestSockBufferCompactionAndFullReceive();
+	TestSendBufferGrowthAndDrain();
 
 	if (g_failures != 0)
 	{

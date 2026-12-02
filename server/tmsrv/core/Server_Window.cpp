@@ -151,6 +151,11 @@ void OnServerEvent(const W2Event& ev)
 
 	case NET_READBILL:
 	{
+		if (ev.net == W2_NET_WRITE)
+		{
+			BillServerSocket.SendMessage();
+			break;
+		}
 		if (ev.net != W2_NET_READ)
 		{
 			Log("err Billing Connection lost.", "-system", 0);
@@ -233,6 +238,11 @@ void OnServerEvent(const W2Event& ev)
 	case NET_READDB:
 	{
 		int t = ev.net;
+		if (ev.net == W2_NET_WRITE)
+		{
+			DBServerSocket.SendMessage();
+			break;
+		}
 		if (ev.net != W2_NET_READ)
 		{
 			Log("err wsareaddb fail", "-system", 0);
@@ -344,6 +354,12 @@ void OnServerEvent(const W2Event& ev)
 		{
 			W2CloseSocket(ev.fd);
 
+			break;
+		}
+
+		if (ev.net == W2_NET_WRITE)
+		{
+			pUser[User].cSock.SendMessage();
 			break;
 		}
 
@@ -527,6 +543,8 @@ void OnServerEvent(const W2Event& ev)
 		}
 
 		CReadFiles::WriteGuild();
+
+		DBServerSocket.DrainSend(15000);
 
 		if (fLogFile)
 			fclose(fLogFile);

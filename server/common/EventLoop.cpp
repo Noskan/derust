@@ -195,6 +195,8 @@ void PollSockets(int timeoutMs)
 		short ev = 0;
 		if (w.events & (W2_NET_READ | W2_NET_ACCEPT | W2_NET_CLOSE))
 			ev |= POLLIN;
+		if (w.events & W2_NET_WRITE)
+			ev |= POLLOUT;
 		fds.push_back({ fd, ev, 0 });
 	}
 	if (g_ControlFd != -1)
@@ -225,6 +227,12 @@ void PollSockets(int timeoutMs)
 			continue;
 		}
 
+		if ((w.events & W2_NET_WRITE) && (p.revents & POLLOUT) && !(p.revents & (POLLERR | POLLHUP | POLLNVAL)))
+			Queue().push_back(MakeSocket(w, p.fd, W2_NET_WRITE, 0));
+
+		if (!(p.revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL)))
+			continue;
+
 		// poll() só diz "legível". Espiar um byte separa os dados (W2_NET_READ) do fechamento
 		// (0 bytes, ou um erro), que só é avisado depois que os dados acabam.
 		char c;
@@ -241,7 +249,7 @@ void PollSockets(int timeoutMs)
 				Queue().push_back(MakeSocket(w, p.fd, W2_NET_CLOSE, err));
 			// Um só aviso de fechamento por socket: o tratador fecha o socket, e se não fechar o
 			// laço não deve repetir o aviso.
-			it->second.events &= ~(W2_NET_READ | W2_NET_CLOSE);
+			it->second.events &= ~(W2_NET_READ | W2_NET_WRITE | W2_NET_CLOSE);
 		}
 	}
 }
@@ -291,6 +299,17 @@ int W2LoopWatch(int fd, int channel, int events)
 		return -1;
 	Watches()[fd] = { channel, events, IsListening(fd) };
 	return 0;
+}
+
+void W2LoopWantWrite(int fd, bool want)
+{
+	auto it = Watches().find(fd);
+	if (it == Watches().end() || it->second.listening)
+		return;
+	if (want)
+		it->second.events |= W2_NET_WRITE;
+	else
+		it->second.events &= ~W2_NET_WRITE;
 }
 
 int W2CloseSocket(int fd)

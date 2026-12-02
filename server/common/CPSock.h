@@ -67,6 +67,8 @@ public:
 	int		nRecvPosition;
 	int		nProcPosition;
 	int		nSentPosition;
+	int		nSendBufferSize;
+	int		nSendBufferMax;
 	int     Init;	
 
 public:
@@ -77,6 +79,8 @@ public:
 	int		StartListen			(int ip, int Port, int channel);
 	int		ConnectServer		(char *HostAddr, int Port, int ip, int channel);
 	int     ConnectBillServer	(char *HostAddr, int Port, int ip, int channel);
+	void	SetMaxSendBuffer	(int maxSize);
+	BOOL	DrainSend			(int timeoutMs);
 
 	BOOL	Receive				();
 	char   *ReadMessage			(int *ErrorCode, int *ErrorType);

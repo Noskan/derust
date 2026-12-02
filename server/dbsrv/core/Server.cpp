@@ -19,6 +19,7 @@
 
 
 #include <arpa/inet.h>
+#include <cerrno>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -242,6 +243,9 @@ int main() // Last Updated 19/01/2013
 	CReadFiles::ImportItem();
 	ReadTrandGuildInfo();
 
+	for (int j = 0; j < MAX_SERVER; j++)
+		pUser[j].cSock.SetMaxSendBuffer(16 * 1024 * 1024);
+
 	ListenSocket.StartListen(0, DB_PORT, NET_ACCEPT);
 	AdminSocket.StartListen(0, ADMIN_PORT, NET_ACCEPTADMIN);
 
@@ -293,6 +297,11 @@ void OnServerEvent(const W2Event& ev)
 
 	case NET_READADMINCLIENT:
 		{
+			if (ev.net == W2_NET_WRITE)
+			{
+				AdminClient.SendMessage();
+				break;
+			}
 			if(ev.net != W2_NET_READ)
 			{	
 				Log("adminclient close fd read","-system",0);
@@ -344,6 +353,12 @@ void OnServerEvent(const W2Event& ev)
 
 				break;
 			} 
+
+			if (ev.net == W2_NET_WRITE)
+			{
+				pAdmin[User].cSock.SendMessage();
+				break;
+			}
 
 			if(ev.net != W2_NET_READ)
 			{	
@@ -422,6 +437,12 @@ void OnServerEvent(const W2Event& ev)
 
 				Log("err wsa_read unregistered game server socket", "-system", 0);
 
+				break;
+			}
+
+			if (ev.net == W2_NET_WRITE)
+			{
+				pUser[User].cSock.SendMessage();
 				break;
 			}
 
@@ -695,6 +716,7 @@ void OnServerEvent(const W2Event& ev)
 				pUser[User].cSock.nRecvPosition = TempUser.cSock.nRecvPosition;
 				pUser[User].cSock.nProcPosition = TempUser.cSock.nProcPosition;
 				pUser[User].cSock.nSendPosition = TempUser.cSock.nSendPosition;
+				pUser[User].cSock.nSentPosition = 0;
 
 				cFileDB.SendDBSignalParm3(User, 0, _MSG_DBSetIndex, ServerIndex, Sapphire, User);
 
@@ -816,6 +838,54 @@ void OnServerEvent(const W2Event& ev)
 			ServerAlert("Desligando servidor, não se esqueça de salvar as contas !", "Aviso !! Desligando Servidor !!");
 
 			{
+				// Escoa qualquer pacote de gravação que já esteja no socket do TMSrv antes de fechar.
+				unsigned int drainStart = W2TickCount();
+				bool more = true;
+				while (more && (int)(W2TickCount() - drainStart) < 15000)
+				{
+					more = false;
+					for (int j = 0; j < MAX_SERVER; j++)
+					{
+						if (pUser[j].Mode == USER_EMPTY || pUser[j].cSock.Sock == 0)
+							continue;
+						errno = 0;
+						if (pUser[j].cSock.Receive())
+						{
+							more = true;
+							int Error = 0, ErrorCode = 0;
+							while (char *Msg = pUser[j].cSock.ReadMessage(&Error, &ErrorCode))
+							{
+								if (Error == 1 || Error == 2)
+									break;
+								ProcessClientMessage(j, Msg);
+							}
+						}
+						else
+						{
+							int err = errno;
+							if (err == EINTR)
+								more = true;
+							int Error = 0, ErrorCode = 0;
+							while (char *Msg = pUser[j].cSock.ReadMessage(&Error, &ErrorCode))
+							{
+								if (Error == 1 || Error == 2)
+									break;
+								ProcessClientMessage(j, Msg);
+							}
+							if (err != EAGAIN && err != EWOULDBLOCK && err != EINTR)
+							{
+								pUser[j].cSock.CloseSocket();
+								pUser[j].Mode = USER_EMPTY;
+							}
+						}
+					}
+				}
+				for (int j = 0; j < MAX_SERVER; j++)
+				{
+					if (pUser[j].Mode != USER_EMPTY && pUser[j].cSock.Sock != 0)
+						pUser[j].cSock.DrainSend(2000);
+				}
+
 				WriteConfig();
 
 				if (fLogFile)
@@ -856,6 +926,13 @@ void ProcessClientMessage(int conn, char *msg)
 void ProcessSecTimer()
 {
 	DbMetricsTick();
+
+	for (int j = 0; j < MAX_SERVER; j++)
+	{
+		if (pUser[j].Mode != USER_EMPTY && pUser[j].cSock.Sock != 0 &&
+			pUser[j].cSock.nSendPosition > pUser[j].cSock.nSentPosition)
+			pUser[j].cSock.SendMessage();
+	}
 
 	CReadFiles::ImportUser();
 	CReadFiles::UpdateUser();

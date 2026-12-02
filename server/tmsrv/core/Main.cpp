@@ -140,6 +140,7 @@ int main()
 
 	int *pip = (int*)LocalIP;
 
+	DBServerSocket.SetMaxSendBuffer(16 * 1024 * 1024);
 	ret = DBServerSocket.ConnectServer(DBServerAddress, 7514, *pip, NET_READDB);
 
 	if (ret == NULL)

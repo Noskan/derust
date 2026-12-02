@@ -30,6 +30,7 @@ enum W2EventCode
 enum W2NetEvent
 {
 	W2_NET_READ = 0x01,
+	W2_NET_WRITE = 0x02,
 	W2_NET_ACCEPT = 0x08,
 	W2_NET_CLOSE = 0x20,
 };
@@ -52,6 +53,9 @@ void W2LoopInit();
 /// @brief Registra `fd` no laço: os eventos em `events` (W2_NET_*) chegam com o código `channel`.
 ///        O socket passa a ser não bloqueante. @return 0, ou -1 se não deu para mudar o socket.
 int W2LoopWatch(int fd, int channel, int events);
+
+/// @brief Liga ou desliga o aviso de escrita pronta (W2_NET_WRITE) num `fd` já observado.
+void W2LoopWantWrite(int fd, bool want);
 
 /// @brief Tira `fd` do laço e o fecha. @return o resultado de close().
 int W2CloseSocket(int fd);

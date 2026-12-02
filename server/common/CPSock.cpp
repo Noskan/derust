@@ -24,6 +24,7 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -75,8 +76,16 @@ CPSock::CPSock()
 
 	nSendPosition    = 0;
 	nSentPosition    = 0;
+	nSendBufferSize  = SEND_BUFFER_SIZE;
+	nSendBufferMax   = SEND_BUFFER_SIZE;
 	nRecvPosition    = 0;
 	nProcPosition    = 0;	
+}
+
+void CPSock::SetMaxSendBuffer(int maxSize)
+{
+	if (maxSize >= nSendBufferSize)
+		nSendBufferMax = maxSize;
 }
 
 CPSock::~CPSock()
@@ -516,7 +525,7 @@ char* CPSock::ReadBillMessage(int *ErrorCode, int *ErrorType)
 
 BOOL CPSock::SendBillMessage(char *Msg)
 { 
-	if (nSendPosition + g_cGame >= SEND_BUFFER_SIZE ) 
+	if (nSendPosition + g_cGame >= nSendBufferSize ) 
 		return FALSE;
 
 	for (int i = 0; i < g_cGame; i++)
@@ -534,7 +543,28 @@ BOOL CPSock::AddMessage(char *pMsg, int Size)
 	char temp[256];
 	HEADER *pSMsg = (HEADER *)pMsg;
 
-	if(nSendPosition + Size >= SEND_BUFFER_SIZE)	
+	if (nSendPosition + Size >= nSendBufferSize && nSentPosition > 0)
+		RefreshSendBuffer();
+
+	if (nSendPosition + Size >= nSendBufferSize && nSendBufferMax > nSendBufferSize &&
+		nSendPosition + Size < nSendBufferMax)
+	{
+		int needed = nSendPosition + Size + 1;
+		int next = nSendBufferSize;
+		while (next < needed && next < nSendBufferMax)
+			next = (next <= nSendBufferMax / 2) ? next * 2 : nSendBufferMax;
+		if (next >= needed)
+		{
+			char *grown = (char *)realloc(pSendBuffer, (size_t)next);
+			if (grown != NULL)
+			{
+				pSendBuffer = grown;
+				nSendBufferSize = next;
+			}
+		}
+	}
+
+	if(nSendPosition + Size >= nSendBufferSize)	
 	{	
 		sprintf(temp, "err,add buffer full %d %d %d %d", nSendPosition, Size, pSMsg->Type, Sock);
 		Log(temp, "-system", 0);
@@ -657,25 +687,26 @@ BOOL CPSock::SendMessage()
 		return FALSE;
 	}
 
-	if	(nSentPosition > 0) 
+	if (nSentPosition > 0)
 		RefreshSendBuffer();
 
-    if(nSendPosition > SEND_BUFFER_SIZE || nSendPosition < 0 || Sock < 0)
-    {	
-		#ifdef  _PACKET_DEBUG
+	if (nSendPosition > nSendBufferSize || nSendPosition < 0)
+	{
+		#ifdef _PACKET_DEBUG
 		sprintf(temp, "err send1 %d %d %d", nSendPosition, nSentPosition, Sock);
 		Log(temp, "-system", 0);
 		#endif
 
 		nSendPosition = 0;
 		nSentPosition = 0;
+		W2LoopWantWrite((int)Sock, false);
 
 		return FALSE;
 	}
 
-	if(nSentPosition > nSendPosition || nSentPosition >= SEND_BUFFER_SIZE || nSentPosition < 0)
-	{	
-		#ifdef  _PACKET_DEBUG
+	if (nSentPosition > nSendPosition || nSentPosition >= nSendBufferSize || nSentPosition < 0)
+	{
+		#ifdef _PACKET_DEBUG
 		sprintf(temp, "err send2 %d %d %d", nSendPosition, nSentPosition, Sock);
 		Log(temp, "-system", 0);
 		#endif
@@ -684,39 +715,78 @@ BOOL CPSock::SendMessage()
 		nSentPosition = 0;
 	}
 
-	for(int i = 0; i < 1; i++)
+	if (nSendPosition <= 0)
 	{
-		int err = 0;
-		int	Left = nSendPosition - nSentPosition;
-		int tSend = send(Sock, pSendBuffer + nSentPosition, Left, 0);
+		W2LoopWantWrite((int)Sock, false);
+		return TRUE;
+	}
 
-		if	(tSend != -1)	
-			nSentPosition = nSentPosition + tSend;	// Bytes transmitted
-		else
-			err = errno;	
+	int err = 0;
+	int Left = nSendPosition - nSentPosition;
+	int tSend = send(Sock, pSendBuffer + nSentPosition, Left, MSG_NOSIGNAL);
 
-		if(nSentPosition < nSendPosition || tSend == -1)
-			continue;
-		else
-		{	
-			nSendPosition = 0;
-			nSentPosition = 0;
-
-			return TRUE;
+	if (tSend > 0)
+		nSentPosition += tSend;
+	else if (tSend == -1)
+	{
+		err = errno;
+		if (err != EAGAIN && err != EWOULDBLOCK && err != EINTR)
+		{
+			W2LoopWantWrite((int)Sock, false);
+			return FALSE;
 		}
 	}
 
-	if(nSendPosition > SEND_BUFFER_SIZE)
-		return FALSE;
+	if (nSentPosition >= nSendPosition)
+	{
+		nSendPosition = 0;
+		nSentPosition = 0;
+		W2LoopWantWrite((int)Sock, false);
 
-	return TRUE; 
+		return TRUE;
+	}
+
+	W2LoopWantWrite((int)Sock, true);
+	return TRUE;
 }
 
 BOOL CPSock::SendOneMessage(char* Msg, int Size)
-{	
-	AddMessage(Msg, Size);
+{
+	if (!AddMessage(Msg, Size))
+	{
+		SendMessage();
+		return FALSE;
+	}
 
-	BOOL Err = SendMessage();
+	return SendMessage();
+}
 
-	return Err;
+BOOL CPSock::DrainSend(int timeoutMs)
+{
+	if (Sock == 0)
+		return FALSE;
+
+	unsigned int start = W2TickCount();
+	while (Sock != 0 && nSendPosition > nSentPosition)
+	{
+		if (!SendMessage())
+			return FALSE;
+		if (nSendPosition <= nSentPosition)
+			break;
+
+		int elapsed = (int)(W2TickCount() - start);
+		if (elapsed >= timeoutMs)
+			return FALSE;
+
+		int rem = timeoutMs - elapsed;
+		pollfd pfd{};
+		pfd.fd = (int)Sock;
+		pfd.events = POLLOUT;
+		int pr = poll(&pfd, 1, rem < 100 ? rem : 100);
+		if (pr < 0 && errno != EINTR)
+			return FALSE;
+		if (pr > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)))
+			return FALSE;
+	}
+	return TRUE;
 }
