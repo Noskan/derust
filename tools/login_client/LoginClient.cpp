@@ -562,8 +562,9 @@ bool Play(Session& sa, InGame& a, const Account& accA, Session& sb, InGame& b)
 	}
 
 	// 8. Movimento de A. Primeiro para a casa de B, ocupada: o TMSrv devolve a A o pacote com outro
-	// destino. Depois para uma casa livre, que chega a B.
+	// destino e propaga para B. Depois para uma casa livre, que chega a B.
 	{
+		const int origX = a.posX, origY = a.posY;
 		MSG_Action m{};
 		m.Header.Type = MSG_Action_Opcode;
 		m.PosX = (short)a.posX;
@@ -578,12 +579,29 @@ bool Play(Session& sa, InGame& a, const Account& accA, Session& sb, InGame& b)
 			return false;
 		EXPECT(size == (int)sizeof(MSG_Action), "0x36C (casa ocupada) com %d bytes, o cliente espera %d", size, (int)sizeof(MSG_Action));
 		EXPECT(r.TargetX != b.posX || r.TargetY != b.posY, "0x36C (casa ocupada) manteve o destino %d,%d", r.TargetX, r.TargetY);
+		static MSG_Action rb;
+		if (!sb.Wait(MSG_Action_Opcode, &rb, sizeof(rb), &size, FromId(a.clientId)))
+			return false;
+		EXPECT(rb.TargetX == r.TargetX && rb.TargetY == r.TargetY, "0x36C redirecionado chegou a B com destino %d,%d, esperado %d,%d",
+			rb.TargetX, rb.TargetY, r.TargetX, r.TargetY);
+		a.posX = r.TargetX;
+		a.posY = r.TargetY;
 		std::printf("8. movimento de A para a casa de B: voltou com destino %d,%d\n", r.TargetX, r.TargetY);
 
-		// Casa livre: 3 casas ao lado de A, do lado oposto ao de B.
-		const int dx = b.posX > a.posX ? -3 : 3;
-		m.TargetX = (unsigned short)(a.posX + dx);
-		m.TargetY = (unsigned short)a.posY;
+		// Casa livre: volta para onde A estava (livre) ou desloca 3 casas.
+		m.PosX = (short)a.posX;
+		m.PosY = (short)a.posY;
+		if (a.posX != origX || a.posY != origY)
+		{
+			m.TargetX = (unsigned short)origX;
+			m.TargetY = (unsigned short)origY;
+		}
+		else
+		{
+			const int dx = b.posX > a.posX ? -3 : 3;
+			m.TargetX = (unsigned short)(a.posX + dx);
+			m.TargetY = (unsigned short)a.posY;
+		}
 		Sleep(1000);  // o TMSrv recusa um movimento a menos de 900 ms do anterior
 		sa.Send(&m, sizeof(m));
 		if (!sb.Wait(MSG_Action_Opcode, &r, sizeof(r), &size, FromId(a.clientId)))
@@ -591,6 +609,7 @@ bool Play(Session& sa, InGame& a, const Account& accA, Session& sb, InGame& b)
 		EXPECT(r.TargetX == m.TargetX && r.TargetY == m.TargetY, "0x36C chegou a B com destino %d,%d, esperado %d,%d",
 			r.TargetX, r.TargetY, m.TargetX, m.TargetY);
 		a.posX = m.TargetX;
+		a.posY = m.TargetY;
 		std::printf("   movimento de A para %d,%d chegou a B\n", r.TargetX, r.TargetY);
 	}
 
