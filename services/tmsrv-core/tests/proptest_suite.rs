@@ -3449,4 +3449,94 @@ proptest! {
             prop_assert!(sink.last_chat.contains("??????"));
         }
     }
+
+    #[test]
+    fn whisper_wire_decode_encode_roundtrip(
+        id in any::<i16>(),
+        tick in any::<u32>(),
+        color in any::<u16>(),
+        mob_name in proptest::collection::vec(1u8..127, 0..16),
+        text in proptest::collection::vec(1u8..127, 0..128),
+    ) {
+        let mut mn = [0u8; tmsrv_core::tables::NAME_LENGTH];
+        let n1 = mob_name.len().min(tmsrv_core::tables::NAME_LENGTH - 1);
+        mn[..n1].copy_from_slice(&mob_name[..n1]);
+        let mut txt = [0u8; tmsrv_core::tables::CHAT_LENGTH];
+        let n2 = text.len().min(tmsrv_core::tables::CHAT_LENGTH - 1);
+        txt[..n2].copy_from_slice(&text[..n2]);
+        let w = tmsrv_core::packets::whisper_wire::MsgMessageWhisperWire {
+            id,
+            mob_name: mn,
+            text: txt,
+            color,
+        };
+        let encoded = w.encode(tick);
+        prop_assert_eq!(encoded.len(), tmsrv_core::packets::whisper_wire::MSG_MESSAGE_WHISPER_SIZE);
+        let decoded = tmsrv_core::packets::whisper_wire::MsgMessageWhisperWire::decode(&encoded).unwrap();
+        prop_assert_eq!(decoded, w);
+    }
+
+    #[test]
+    fn whisper_local_time_calendar_bounds(
+        wall_secs in 0i64..4_102_444_800i64,
+        tz_offset in -43_200i64..=50_400i64,
+    ) {
+        let lt = tmsrv_core::systems::whisper_state::WhisperLocalTime::from_unix_local(wall_secs, tz_offset);
+        prop_assert!((1969..=2100).contains(&lt.year));
+        prop_assert!((1..=12).contains(&lt.mon));
+        prop_assert!((1..=31).contains(&lt.day));
+        prop_assert!((0..=23).contains(&lt.hour));
+        prop_assert!((0..=59).contains(&lt.min));
+        prop_assert!((0..=59).contains(&lt.sec));
+    }
+
+    #[test]
+    fn whisper_soa_trumpet_mask_matches_next_carry(
+        mask in any::<u64>(),
+        bag0 in any::<bool>(),
+        bag1 in any::<bool>(),
+    ) {
+        let mut carry = [Item::empty(); tmsrv_core::tables::MAX_CARRY];
+        for (i, slot) in carry.iter_mut().enumerate().take(60) {
+            if (mask & (1u64 << i)) != 0 {
+                slot.index = 3330;
+            }
+        }
+        if bag0 {
+            carry[60].index = 3467;
+        }
+        if bag1 {
+            carry[61].index = 3467;
+        }
+        let mut soa = tmsrv_core::systems::whisper_soa::WhisperSoA::with_capacity(4);
+        soa.sync_carry_mask(1, &carry);
+        let fast = soa.first_trumpet_usable(1, &carry);
+        let mut p = 0usize;
+        while p < tmsrv_core::tables::MAX_CARRY - 4 {
+            if carry[p].index == 3330 {
+                break;
+            }
+            p = tmsrv_core::items::inventory::next_carry(&carry, p);
+        }
+        prop_assert_eq!(fast, p);
+    }
+
+    #[test]
+    fn whisper_soa_guild_order_stays_ascending(
+        ops in proptest::collection::vec((1usize..60, any::<bool>(), 0u16..5), 0..100),
+    ) {
+        let mut soa = tmsrv_core::systems::whisper_soa::WhisperSoA::with_capacity(64);
+        let mut oracle = [0u16; 64];
+        for (conn, is_play, guild) in ops {
+            soa.update_guild_slot(conn, is_play, guild, 0);
+            oracle[conn] = if is_play && guild != 0 { guild } else { 0 };
+            prop_assert!(soa.guild_play_ids.windows(2).all(|w| w[0] < w[1]));
+            let expected: Vec<u16> = (1..64).filter(|&i| oracle[i] != 0).map(|i| i as u16).collect();
+            prop_assert_eq!(&soa.guild_play_ids, &expected);
+            for (idx, &id) in soa.guild_play_ids.iter().enumerate() {
+                prop_assert_eq!(soa.guild_dense[usize::from(id)], idx as u16);
+                prop_assert_eq!(soa.guild_ids[idx], oracle[usize::from(id)]);
+            }
+        }
+    }
 }

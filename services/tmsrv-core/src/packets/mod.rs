@@ -12,6 +12,7 @@ pub mod item_wire;
 pub mod send_packets;
 pub mod social_wire;
 pub mod trade_wire;
+pub mod whisper_wire;
 
 use dbsrv_core::protocol::account_codec::{encode_item, encode_score};
 use dbsrv_core::protocol::types::{Item, Score};
