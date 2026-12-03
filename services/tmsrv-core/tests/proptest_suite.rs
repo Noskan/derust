@@ -3203,4 +3203,250 @@ proptest! {
             _ => exec_msg_combine_odin(&mut cctx, &mut sink, conn, &raw),
         }
     }
+
+    #[test]
+    fn prop_social_wire_codecs_never_panic_and_nul_terminate(
+        raw in proptest::collection::vec(any::<u8>(), 0..192),
+    ) {
+        use tmsrv_core::packets::social_wire::{
+            MsgAcceptPartyWire, MsgMessageChatWire, MsgSendReqPartyWire, MsgStandardParm2Wire, MsgStandardParmWire,
+        };
+        let _ = MsgStandardParmWire::decode(&raw);
+        let _ = MsgStandardParm2Wire::decode(&raw);
+        if let Some(ap) = MsgAcceptPartyWire::decode(&raw) {
+            prop_assert_eq!(ap.mob_name[15], 0);
+        }
+        if let Some(rq) = MsgSendReqPartyWire::decode(&raw) {
+            prop_assert_eq!(rq.leader_name[15], 0);
+        }
+        if let Some(mc) = MsgMessageChatWire::decode(&raw) {
+            prop_assert_eq!(mc.text[126], 0);
+            prop_assert_eq!(mc.text[127], 0);
+        }
+    }
+
+    #[test]
+    fn prop_social_soa_party_and_carry_masks_exact(
+        party in proptest::collection::vec(0i16..50, 12),
+        carry_idx in proptest::collection::vec(0i16..5000, 60),
+        bag1 in any::<bool>(),
+        bag2 in any::<bool>(),
+    ) {
+        use tmsrv_core::items::inventory::next_carry;
+        use tmsrv_core::systems::social_soa::SocialSoA;
+        let mut mobs = vec![ServerMob::default(); 2];
+        mobs[1].party_list.copy_from_slice(&party);
+        for (i, &idx) in carry_idx.iter().enumerate() {
+            mobs[1].mob.carry[i].index = idx;
+        }
+        if bag1 {
+            mobs[1].mob.carry[60].index = 3467;
+        }
+        if bag2 {
+            mobs[1].mob.carry[61].index = 3467;
+        }
+        let gz = tmsrv_core::tables::world_event_tables::DEFAULT_GUILD_ZONES;
+        let mut soa = SocialSoA::with_capacity(2);
+        soa.sync_from_world(&mobs, &gz);
+
+        let expected_any = party.iter().any(|&p| p != 0);
+        let expected_cnt = party.iter().filter(|&&p| p != 0).count();
+        let expected_first = party.iter().position(|&p| p == 0).unwrap_or(12);
+        prop_assert_eq!(soa.has_party_members(1), expected_any);
+        prop_assert_eq!(soa.party_count(1), expected_cnt);
+        prop_assert_eq!(soa.first_free_party_slot(1), expected_first);
+
+        let mut sc = 0usize;
+        while sc < 60 && mobs[1].mob.carry[sc].index != 0 {
+            sc = next_carry(&mobs[1].mob.carry, sc);
+        }
+        prop_assert_eq!(soa.first_free_carry_usable(1, &mobs[1].mob.carry), sc);
+    }
+
+    #[test]
+    fn prop_social_party_handlers_never_panic(
+        op in 0u8..3,
+        conn in 0usize..8,
+        raw in proptest::collection::vec(any::<u8>(), 0..64),
+    ) {
+        use tmsrv_core::systems::session_state::{SessionContext, SessionRuntimeState, SessionSink};
+        use tmsrv_core::systems::social_party::{exec_msg_accept_party, exec_msg_remove_party, exec_msg_send_req_party};
+        use tmsrv_core::systems::social_state::{SocialContext, SocialHandlerSink, SocialRuntimeState};
+        use tmsrv_core::systems::world_event_state::{
+            WorldEventContext, WorldEventSink, WorldEventState, WorldEventTime,
+        };
+        struct NoopSoc;
+        impl tmsrv_core::dispatch::DispatchSink for NoopSoc {
+            fn send_message(&mut self, _: usize, _: &[u8], _: bool) -> bool { true }
+            fn on_close_user(&mut self, _: usize) {}
+            fn on_do_teleport(&mut self, _: usize, _: i32, _: i32) {}
+            fn on_set_req_hp(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: &[ServerMob], _: usize) {}
+            fn on_set_req_mp(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: &[ServerMob], _: usize) {}
+            fn on_set_circlet_sub_god(&mut self, _: usize) {}
+            fn on_do_item_level(&mut self, _: usize) {}
+            fn on_delete_mob(&mut self, _: usize, _: i32) {}
+            fn on_generate_summon(&mut self, _: usize, _: i32, _: &Item, _: i32) {}
+        }
+        impl WorldEventSink for NoopSoc {
+            fn on_do_great_teleport(&mut self, _: usize, _: i32, _: i32) {}
+            fn on_generate_mob(&mut self, _: i32, _: i32, _: i32) {}
+            fn on_create_mob(&mut self, _: &[u8], _: i32, _: i32, _: &[u8], _: i32) {}
+            fn on_update_world_item(&mut self, _: &mut [tmsrv_core::entities::GroundItem], _: usize, _: i32, _: &mut i32) -> i32 { 0 }
+            fn on_create_ground_item(&mut self, _: i32, _: i32, _: &Item, _: i32, _: i32) -> i32 { 0 }
+            fn on_db_send_packet(&mut self, _: &[u8]) {}
+            fn on_user_log(&mut self, _: &str, _: &str, _: u32) {}
+            fn on_process_client_message(&mut self, _: usize, _: &[u8], _: i32) {}
+            fn on_write_challanger(&mut self) {}
+            fn on_write_guild(&mut self) {}
+            fn on_initialize_guild_names(&mut self, _: &mut GuildNameTable) {}
+            fn on_war_tower_guild_process(&mut self, _: WorldEventTime) {}
+        }
+        impl SessionSink for NoopSoc {
+            fn on_crack_log(&mut self, _: usize, _: &str) {}
+            fn on_send_billing(&mut self, _: usize, _: &[u8], _: i32, _: i32) -> i32 { 1 }
+            fn on_put_item(&mut self, _: usize, _: &Item, _: bool) -> bool { true }
+            fn on_process_imple(&mut self, _: usize, _: i32, _: &str) {}
+            fn on_close_socket(&mut self, _: usize) {}
+            fn on_flush_socket(&mut self, _: usize) {}
+        }
+        impl SocialHandlerSink for NoopSoc {
+            fn on_chat_log(&mut self, _: &str, _: &str, _: u32) {}
+        }
+        let mut mobs = vec![ServerMob::default(); 8];
+        let mut users = vec![tmsrv_core::entities::UserSessionView::default(); 8];
+        let mut gi = vec![];
+        let mut mg = MobGrid::new(0, 0, 8, 8);
+        let mut ig = ItemGrid::new(0, 0, 8, 8);
+        let hm = HeightMap::new(0, 0, 8, 8);
+        let il = ItemList::new();
+        let lang = LanguageTable::new();
+        let mut gn = GuildNameTable::new();
+        let mut rj = TmRejects::default();
+        let mut gin = vec![];
+        let mut gw = vec![];
+        let mut ga = vec![];
+        let mut pista = [tmsrv_core::tables::mob_killed_tables::PistaRoom::default(); 7];
+        let ch = [[0i32; MAX_GUILDZONE]; MAX_SERVER];
+        let mut ws = WorldEventState::default();
+        let mut rng = W2Rng::new(9);
+        let attr = tmsrv_core::world::terrain::AttributeMap::new();
+        let spells = tmsrv_core::tables::spell::SpellTable::default();
+        let mut ss = SessionRuntimeState::default();
+        let mut soc = SocialRuntimeState::default();
+        let mut wctx = WorldEventContext {
+            mobs: &mut mobs, users: &mut users, ground_items: &mut gi, mob_grid: &mut mg, item_grid: &mut ig,
+            heights: &hm, item_list: &il, lang: &lang, guild_names: &mut gn, rejects: &mut rj,
+            guild_info: &mut gin, guild_war: &mut gw, guild_ally: &mut ga, pista: &mut pista,
+            charged_guild_list: &ch, tax_charge_scratch: [(0, 0, 0); MAX_GUILDZONE],
+            state: &mut ws, broadcast_soa: None, event_soa: None, rng: &mut rng, use_soa: false,
+        };
+        let mut sctx = SessionContext { world: &mut wctx, attr: &attr, spells: &spells, session: &mut ss, soa: None };
+        let mut ctx = SocialContext { sess: &mut sctx, state: &mut soc, social_soa: None };
+        let mut sink = NoopSoc;
+        match op {
+            0 => exec_msg_send_req_party(&mut ctx, &mut sink, conn, &raw),
+            1 => exec_msg_accept_party(&mut ctx, &mut sink, conn, &raw),
+            _ => exec_msg_remove_party(&mut ctx, &mut sink, conn, &raw),
+        }
+    }
+
+    #[test]
+    fn prop_social_chat_guildtax_and_br_mask_bounds(
+        tax_str in "[ -~]{0,12}",
+        in_br in any::<bool>(),
+    ) {
+        use tmsrv_core::packets::send_packets::encode_message_chat;
+        use tmsrv_core::packets::social_wire::MSG_MESSAGE_CHAT_OPCODE;
+        use tmsrv_core::systems::session_state::{SessionContext, SessionRuntimeState, SessionSink};
+        use tmsrv_core::systems::social_chat::exec_msg_message_chat;
+        use tmsrv_core::systems::social_state::{SocialContext, SocialHandlerSink, SocialRuntimeState};
+        use tmsrv_core::systems::world_event_state::{
+            WorldEventContext, WorldEventSink, WorldEventState, WorldEventTime,
+        };
+        struct CapSoc { last_chat: String }
+        impl tmsrv_core::dispatch::DispatchSink for CapSoc {
+            fn send_message(&mut self, _: usize, _: &[u8], _: bool) -> bool { true }
+            fn on_close_user(&mut self, _: usize) {}
+            fn on_do_teleport(&mut self, _: usize, _: i32, _: i32) {}
+            fn on_set_req_hp(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: &[ServerMob], _: usize) {}
+            fn on_set_req_mp(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: &[ServerMob], _: usize) {}
+            fn on_set_circlet_sub_god(&mut self, _: usize) {}
+            fn on_do_item_level(&mut self, _: usize) {}
+            fn on_delete_mob(&mut self, _: usize, _: i32) {}
+            fn on_generate_summon(&mut self, _: usize, _: i32, _: &Item, _: i32) {}
+        }
+        impl WorldEventSink for CapSoc {
+            fn on_do_great_teleport(&mut self, _: usize, _: i32, _: i32) {}
+            fn on_generate_mob(&mut self, _: i32, _: i32, _: i32) {}
+            fn on_create_mob(&mut self, _: &[u8], _: i32, _: i32, _: &[u8], _: i32) {}
+            fn on_update_world_item(&mut self, _: &mut [tmsrv_core::entities::GroundItem], _: usize, _: i32, _: &mut i32) -> i32 { 0 }
+            fn on_create_ground_item(&mut self, _: i32, _: i32, _: &Item, _: i32, _: i32) -> i32 { 0 }
+            fn on_db_send_packet(&mut self, _: &[u8]) {}
+            fn on_user_log(&mut self, _: &str, _: &str, _: u32) {}
+            fn on_process_client_message(&mut self, _: usize, _: &[u8], _: i32) {}
+            fn on_write_challanger(&mut self) {}
+            fn on_write_guild(&mut self) {}
+            fn on_initialize_guild_names(&mut self, _: &mut GuildNameTable) {}
+            fn on_war_tower_guild_process(&mut self, _: WorldEventTime) {}
+        }
+        impl SessionSink for CapSoc {
+            fn on_crack_log(&mut self, _: usize, _: &str) {}
+            fn on_send_billing(&mut self, _: usize, _: &[u8], _: i32, _: i32) -> i32 { 1 }
+            fn on_put_item(&mut self, _: usize, _: &Item, _: bool) -> bool { true }
+            fn on_process_imple(&mut self, _: usize, _: i32, _: &str) {}
+            fn on_close_socket(&mut self, _: usize) {}
+            fn on_flush_socket(&mut self, _: usize) {}
+        }
+        impl SocialHandlerSink for CapSoc {
+            fn on_chat_log(&mut self, msg: &str, _: &str, _: u32) { self.last_chat = msg.to_owned(); }
+        }
+        let mut mobs = vec![ServerMob::default(); 8];
+        let mut users = vec![tmsrv_core::entities::UserSessionView::default(); 8];
+        users[1].mode = tmsrv_core::tables::USER_PLAY;
+        mobs[1].mob.guild = 10;
+        mobs[1].mob.guild_level = 9;
+        mobs[1].mob.mob_name[0] = b'A';
+        if in_br { mobs[1].target_x = 2620; mobs[1].target_y = 1720; }
+        let mut gi = vec![];
+        let mut mg = MobGrid::new(0, 0, 4096, 4096);
+        let mut ig = ItemGrid::new(0, 0, 8, 8);
+        let hm = HeightMap::new(0, 0, 8, 8);
+        let il = ItemList::new();
+        let lang = LanguageTable::new();
+        let mut gn = GuildNameTable::new();
+        let mut rj = TmRejects::default();
+        let mut gin = vec![];
+        let mut gw = vec![];
+        let mut ga = vec![];
+        let mut pista = [tmsrv_core::tables::mob_killed_tables::PistaRoom::default(); 7];
+        let ch = [[0i32; MAX_GUILDZONE]; MAX_SERVER];
+        let mut ws = WorldEventState::default();
+        ws.guild_zones[0].charge_guild = 10;
+        ws.br_state = i32::from(in_br);
+        ws.br_item = i32::from(in_br);
+        let mut rng = W2Rng::new(1);
+        let attr = tmsrv_core::world::terrain::AttributeMap::new();
+        let spells = tmsrv_core::tables::spell::SpellTable::default();
+        let mut ss = SessionRuntimeState::default();
+        let mut soc = SocialRuntimeState::default();
+        let mut wctx = WorldEventContext {
+            mobs: &mut mobs, users: &mut users, ground_items: &mut gi, mob_grid: &mut mg, item_grid: &mut ig,
+            heights: &hm, item_list: &il, lang: &lang, guild_names: &mut gn, rejects: &mut rj,
+            guild_info: &mut gin, guild_war: &mut gw, guild_ally: &mut ga, pista: &mut pista,
+            charged_guild_list: &ch, tax_charge_scratch: [(0, 0, 0); MAX_GUILDZONE],
+            state: &mut ws, broadcast_soa: None, event_soa: None, rng: &mut rng, use_soa: false,
+        };
+        let mut sctx = SessionContext { world: &mut wctx, attr: &attr, spells: &spells, session: &mut ss, soa: None };
+        let mut ctx = SocialContext { sess: &mut sctx, state: &mut soc, social_soa: None };
+        let mut sink = CapSoc { last_chat: String::new() };
+        let tax_cmd = format!("guildtax {tax_str}");
+        let pkt = encode_message_chat(MSG_MESSAGE_CHAT_OPCODE, 1, 0, tax_cmd.as_bytes());
+        exec_msg_message_chat(&mut ctx, &mut sink, 1, &pkt);
+        prop_assert!((0..=30).contains(&ctx.sess.world.state.guild_zones[0].tax) || ctx.sess.world.state.guild_zones[0].tax == 5);
+        let say = encode_message_chat(MSG_MESSAGE_CHAT_OPCODE, 1, 0, b"HelloWorld");
+        exec_msg_message_chat(&mut ctx, &mut sink, 1, &say);
+        if in_br {
+            prop_assert!(sink.last_chat.contains("??????"));
+        }
+    }
 }

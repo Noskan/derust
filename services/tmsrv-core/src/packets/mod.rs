@@ -10,6 +10,7 @@ pub mod db_packets;
 pub mod item_shop_wire;
 pub mod item_wire;
 pub mod send_packets;
+pub mod social_wire;
 pub mod trade_wire;
 
 use dbsrv_core::protocol::account_codec::{encode_item, encode_score};
