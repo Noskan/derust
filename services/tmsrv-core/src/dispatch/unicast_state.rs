@@ -74,7 +74,7 @@ pub fn send_score(world: &mut DispatchWorld<'_>, sink: &mut dyn DispatchSink, co
     if conn >= world.mobs.len() {
         return;
     }
-    let (tx, ty, mut guild, mut guild_level, critical, save_mana, regen_hp, regen_mp, magic, resist, score, aff) = {
+    let (tx, ty, mut guild, mut guild_level, critical, save_mana, magic, resist, score, aff) = {
         let m = &world.mobs[conn];
         (
             m.target_x,
@@ -83,8 +83,6 @@ pub fn send_score(world: &mut DispatchWorld<'_>, sink: &mut dyn DispatchSink, co
             (m.mob.guild_level as i8) as i16 as u16,
             m.mob.critical,
             m.mob.save_mana,
-            m.mob.regen_hp,
-            m.mob.regen_mp,
             m.mob.magic,
             m.mob.resist,
             m.mob.current_score,
@@ -104,8 +102,8 @@ pub fn send_score(world: &mut DispatchWorld<'_>, sink: &mut dyn DispatchSink, co
         guild,
         guild_level,
         resist,
-        regen_hp,
-        regen_mp,
+        regen_hp: 0,
+        regen_mp: 0,
         req_hp,
         req_mp,
         magic: u16::from(magic),

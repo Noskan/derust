@@ -133,6 +133,9 @@ pub struct WorldEventState {
     pub n_title1: [u8; 32],
     pub n_title2: [u8; 32],
     pub water_clear1: [[i32; 10]; 3],
+    pub party_pesa: [i32; 3],
+    pub carta_time: i32,
+    pub carta_sala: i32,
     pub current_time: u32,
     pub now_secs: i64,
 }
@@ -185,6 +188,9 @@ impl Default for WorldEventState {
             n_title1: [0; 32],
             n_title2: [0; 32],
             water_clear1: [[0; 10]; 3],
+            party_pesa: [0; 3],
+            carta_time: 0,
+            carta_sala: 0,
             current_time: 123_456,
             now_secs: 0,
         }

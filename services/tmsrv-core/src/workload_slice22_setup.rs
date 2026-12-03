@@ -79,6 +79,7 @@ impl Slice22WorldBuffers {
             current_tick_ms: 100_000,
             wall_unix_secs: 1_700_000_000 + i64::from(seed) * 86_400,
             castle_state: (seed % 2) as i32,
+            enable_quests: false,
             ..UseItemConfig::default()
         };
 

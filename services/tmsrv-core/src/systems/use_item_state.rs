@@ -17,6 +17,8 @@ use crate::systems::mount::process_adult_mount;
 use crate::systems::session_state::{SessionContext, SessionSink};
 use crate::systems::use_item_extractions::handle_use_item_extractions_and_specials;
 use crate::systems::use_item_gems::handle_use_item_gems_and_mithril;
+use crate::systems::use_item_quests_a::QuestItemTables;
+use crate::systems::use_item_quests_c::handle_use_item_quests_and_dungeons;
 use crate::systems::use_item_refine_b::handle_use_item_potions_and_refine;
 use crate::systems::use_item_scrolls_b::handle_use_item_mounts_and_scrolls;
 use crate::systems::use_item_soa::UseItemSoA;
@@ -38,6 +40,9 @@ pub struct UseItemConfig {
     pub wall_unix_secs: i64,
     pub tz_offset_secs: i64,
     pub summon_max_hp: [i32; MAX_SUMMONLIST],
+    pub enable_quests: bool,
+    pub max_nightmare: i32,
+    pub quest_tables: QuestItemTables,
 }
 
 impl Default for UseItemConfig {
@@ -53,6 +58,9 @@ impl Default for UseItemConfig {
             wall_unix_secs: 1_700_000_000,
             tz_offset_secs: 0,
             summon_max_hp: [0; MAX_SUMMONLIST],
+            enable_quests: true,
+            max_nightmare: 3,
+            quest_tables: QuestItemTables::default(),
         }
     }
 }
@@ -350,6 +358,7 @@ pub fn exec_msg_use_item(ctx: &mut UseItemContext<'_, '_, '_>, sink: &mut dyn Us
 
     let handled = handle_use_item_potions_and_refine(ctx, sink, conn, &pkt, vol, amount)
         || handle_use_item_mounts_and_scrolls(ctx, sink, conn, &pkt, vol, amount)
+        || (ctx.cfg.enable_quests && handle_use_item_quests_and_dungeons(ctx, sink, conn, &pkt, vol, amount))
         || sink.on_use_item_quests_dungeons(conn, vol, amount)
         || handle_use_item_gems_and_mithril(ctx, sink, conn, &pkt, vol, amount)
         || sink.on_use_item_gems_mithril(conn, vol, amount)

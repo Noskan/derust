@@ -9,15 +9,24 @@ use crate::tables::{MAX_AFFECT, MAX_USER, MOB_EMPTY, NAME_LENGTH, USER_PLAY};
 pub const RECOVERY_CLEAR_MASK: u64 =
     (1 << 1) | (1 << 3) | (1 << 5) | (1 << 7) | (1 << 10) | (1 << 12) | (1 << 20) | (1 << 32);
 
-/// Packed `UseItem` SoA metadata (`affect` masks + dense living `USER_PLAY` positions).
+/// Bitmask of affect kinds preserved across `PedraMisteriosa` (`4148`): `{4, 8, 29, 30, 34, 35, 39}`.
+pub const MYSTERY_KEEP_AFFECT_MASK: u64 =
+    (1 << 4) | (1 << 8) | (1 << 29) | (1 << 30) | (1 << 34) | (1 << 35) | (1 << 39);
+
+/// Packed `UseItem` SoA metadata (`affect` masks + dense living `USER_PLAY` & NPC coordinate slices).
 #[derive(Debug, Clone)]
 pub struct UseItemSoA {
     pub affect_used_mask: Vec<u32>,
+    pub affect_dirty_mask: Vec<u32>,
     pub affect_kinds: Vec<[u8; MAX_AFFECT]>,
     pub active_user_ids: Vec<u16>,
     pub active_x: Vec<i32>,
     pub active_y: Vec<i32>,
     pub user_dense: Vec<u16>,
+    pub active_npc_ids: Vec<u16>,
+    pub active_npc_x: Vec<i32>,
+    pub active_npc_y: Vec<i32>,
+    pub npc_scratch: Vec<(i32, i32, u16)>,
 }
 
 impl Default for UseItemSoA {
@@ -39,15 +48,20 @@ impl UseItemSoA {
         let n = cap.min(MAX_USER);
         Self {
             affect_used_mask: vec![0u32; n],
+            affect_dirty_mask: vec![0u32; n],
             affect_kinds: vec![[0u8; MAX_AFFECT]; n],
             active_user_ids: Vec::with_capacity(64),
             active_x: Vec::with_capacity(64),
             active_y: Vec::with_capacity(64),
             user_dense: vec![u16::MAX; n],
+            active_npc_ids: Vec::with_capacity(128),
+            active_npc_x: Vec::with_capacity(128),
+            active_npc_y: Vec::with_capacity(128),
+            npc_scratch: Vec::with_capacity(64),
         }
     }
 
-    /// Rebuilds packed `u32` affect masks + active living player coordinates from `users` and `mobs`.
+    /// Rebuilds packed `u32` affect masks + active living player & NPC coordinates from `users` and `mobs`.
     pub fn sync_from_world(&mut self, users: &[UserSessionView], mobs: &[ServerMob]) {
         self.active_user_ids.clear();
         self.active_x.clear();
@@ -64,6 +78,21 @@ impl UseItemSoA {
                 self.active_y.push(mobs[c].target_y);
             }
         }
+        self.sync_npcs_from_mobs(mobs);
+    }
+
+    /// Rebuilds contiguous active-NPC coordinate vectors (`MAX_USER..mobs.len()`).
+    pub fn sync_npcs_from_mobs(&mut self, mobs: &[ServerMob]) {
+        self.active_npc_ids.clear();
+        self.active_npc_x.clear();
+        self.active_npc_y.clear();
+        for (idx, m) in mobs.iter().enumerate().skip(MAX_USER) {
+            if m.mode != MOB_EMPTY {
+                self.active_npc_ids.push(idx as u16);
+                self.active_npc_x.push(m.target_x);
+                self.active_npc_y.push(m.target_y);
+            }
+        }
     }
 
     /// Syncs a single player's 32 affect kinds into `u32` occupancy bitmask + kind byte array.
@@ -73,14 +102,19 @@ impl UseItemSoA {
             return;
         }
         let mut mask = 0u32;
+        let mut dirty = 0u32;
         let dst = &mut self.affect_kinds[conn];
         for (i, a) in affects.iter().enumerate() {
             dst[i] = a.kind;
             if a.kind != 0 {
                 mask |= 1u32 << i;
+                dirty |= 1u32 << i;
+            } else if a.level != 0 || a.value != 0 || a.time != 0 {
+                dirty |= 1u32 << i;
             }
         }
         self.affect_used_mask[conn] = mask;
+        self.affect_dirty_mask[conn] = dirty;
     }
 
     /// Updates one affect slot (`0..32`) in `O(1)`.
@@ -95,6 +129,7 @@ impl UseItemSoA {
             self.affect_used_mask[conn] &= !bit;
         } else {
             self.affect_used_mask[conn] |= bit;
+            self.affect_dirty_mask[conn] |= bit;
         }
     }
 
@@ -198,5 +233,41 @@ impl UseItemSoA {
             }
         }
         count
+    }
+
+    /// Clears all affect slots NOT in `MYSTERY_KEEP_AFFECT_MASK` via active-slot bitscan (`PedraMisteriosa`).
+    #[inline]
+    pub fn clear_non_mystery_affects(&mut self, conn: usize, affects: &mut [Affect; MAX_AFFECT]) {
+        if conn >= self.affect_used_mask.len() {
+            return;
+        }
+        let mut m = self.affect_used_mask[conn] | self.affect_dirty_mask[conn];
+        while m != 0 {
+            let s = m.trailing_zeros() as usize;
+            let kind = self.affect_kinds[conn][s];
+            if kind >= 64 || ((MYSTERY_KEEP_AFFECT_MASK >> kind) & 1) == 0 {
+                affects[s] = Affect::default();
+                self.affect_kinds[conn][s] = 0;
+                self.affect_used_mask[conn] &= !(1u32 << s);
+                self.affect_dirty_mask[conn] &= !(1u32 << s);
+            }
+            m &= m - 1;
+        }
+    }
+
+    /// Collects active NPCs in `[x1, x2) x [y1, y2)` sorted by `(x, y)` to match column-major grid scans.
+    #[inline]
+    pub fn collect_npcs_in_rect_sorted(&mut self, x1: i32, y1: i32, x2: i32, y2: i32) -> &[(i32, i32, u16)] {
+        self.npc_scratch.clear();
+        let len = self.active_npc_ids.len();
+        for idx in 0..len {
+            let nx = self.active_npc_x[idx];
+            let ny = self.active_npc_y[idx];
+            if nx >= x1 && nx < x2 && ny >= y1 && ny < y2 {
+                self.npc_scratch.push((nx, ny, self.active_npc_ids[idx]));
+            }
+        }
+        self.npc_scratch.sort_unstable();
+        &self.npc_scratch
     }
 }

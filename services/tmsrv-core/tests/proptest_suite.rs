@@ -3925,4 +3925,111 @@ proptest! {
         tmsrv_core::items::date::set_item_date_at(&mut bag, days, now);
         prop_assert!(!tmsrv_core::items::date::check_item_date_at(&bag, now));
     }
+
+    #[test]
+    fn slice24_mystery_affect_mask_parity(
+        kinds in prop::array::uniform32(0u8..48u8),
+        stale_val in 0u16..100,
+    ) {
+        let mut sc = ServerMob::default();
+        let mut soa_mob = ServerMob::default();
+        for (i, &k) in kinds.iter().enumerate() {
+            sc.affect[i].kind = k;
+            sc.affect[i].value = stale_val;
+            soa_mob.affect[i] = sc.affect[i];
+        }
+        let mut soa = tmsrv_core::systems::use_item_soa::UseItemSoA::with_capacity(4);
+        soa.sync_affects(1, &soa_mob.affect);
+        soa.clear_non_mystery_affects(1, &mut soa_mob.affect);
+        for a in &mut sc.affect {
+            if !matches!(a.kind, 4 | 8 | 29 | 30 | 34 | 35 | 39) {
+                *a = Default::default();
+            }
+        }
+        for i in 0..32 {
+            prop_assert_eq!(soa_mob.affect[i], sc.affect[i]);
+            prop_assert_eq!(soa.affect_kinds[1][i], sc.affect[i].kind);
+        }
+    }
+
+    #[test]
+    fn slice24_carta_npc_rect_sort_parity(
+        coords in prop::collection::vec((760i32..905, 3575i32..3720), 0..40),
+    ) {
+        use std::collections::BTreeSet;
+        let mut mobs = vec![ServerMob::default(); MAX_USER + 48];
+        let mut grid = tmsrv_core::world::grid::MobGrid::new(0, 0, 4096, 4096);
+        let mut seen = BTreeSet::new();
+        let mut id = MAX_USER;
+        for (x, y) in coords {
+            if seen.insert((x, y)) {
+                mobs[id].mode = 2;
+                mobs[id].target_x = x;
+                mobs[id].target_y = y;
+                grid.set(x, y, id as u16);
+                id += 1;
+            }
+        }
+        let mut soa = tmsrv_core::systems::use_item_soa::UseItemSoA::with_capacity(4);
+        soa.sync_npcs_from_mobs(&mobs);
+        let fast: Vec<usize> = soa
+            .collect_npcs_in_rect_sorted(767, 3582, 897, 3712)
+            .iter()
+            .filter(|&&(nx, ny, nid)| grid.get(nx, ny) == nid && usize::from(nid) >= MAX_USER)
+            .map(|&(_, _, nid)| usize::from(nid))
+            .collect();
+        let mut scalar = Vec::new();
+        for xx in 767..897 {
+            for yy in 3582..3712 {
+                let tmob = usize::from(grid.get(xx, yy));
+                if tmob >= MAX_USER {
+                    scalar.push(tmob);
+                }
+            }
+        }
+        prop_assert_eq!(fast, scalar);
+    }
+
+    #[test]
+    fn slice24_fury_stones_single_pass_parity(
+        slots in prop::collection::vec(prop::sample::select(&[0i16, 4010, 5334, 5335, 5336, 5337][..]), 60),
+    ) {
+        let mut carry = [Item::empty(); 64];
+        for (i, &idx) in slots[..60].iter().enumerate() {
+            carry[i].index = idx;
+        }
+        let fast = tmsrv_core::systems::use_item_quests_c::find_fury_stone_slots(&carry);
+        let find_one = |target: i16| -> Option<usize> {
+            let mut i = 0usize;
+            while i < 60 {
+                if carry[i].index == target {
+                    return Some(i);
+                }
+                i = tmsrv_core::items::inventory::next_carry(&carry, i);
+            }
+            None
+        };
+        let expected = match (find_one(5334), find_one(5335), find_one(5336), find_one(5337)) {
+            (Some(a), Some(b), Some(c), Some(d)) => Some([a, b, c, d]),
+            _ => None,
+        };
+        prop_assert_eq!(fast, expected);
+    }
+
+    #[test]
+    fn slice24_yday_bounds_and_monotonicity(
+        ts in 1_000_000_000i64..2_000_000_000i64,
+    ) {
+        let t1 = tmsrv_core::systems::whisper_state::WhisperLocalTime::from_unix_local(ts, 0);
+        let t2 = tmsrv_core::systems::whisper_state::WhisperLocalTime::from_unix_local(ts + 86_400, 0);
+        let y1 = t1.yday();
+        let y2 = t2.yday();
+        prop_assert!((0..=365).contains(&y1));
+        prop_assert!((0..=365).contains(&y2));
+        if t1.year == t2.year {
+            prop_assert_eq!(y2, y1 + 1);
+        } else {
+            prop_assert_eq!(y2, 0);
+        }
+    }
 }

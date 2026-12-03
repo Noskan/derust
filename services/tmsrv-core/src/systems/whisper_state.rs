@@ -117,6 +117,21 @@ impl WhisperLocalTime {
             sec: (sod % 60) as i32,
         }
     }
+
+    /// Returns 0-based day of year (`0..=365`) matching `struct tm::tm_yday`.
+    #[must_use]
+    pub const fn yday(&self) -> i32 {
+        const CUM: [i32; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+        let m = if self.mon < 1 {
+            1
+        } else if self.mon > 12 {
+            12
+        } else {
+            self.mon
+        } as usize;
+        let leap = (self.year % 4 == 0 && self.year % 100 != 0) || self.year % 400 == 0;
+        CUM[m - 1] + (self.day - 1) + if m > 2 && leap { 1 } else { 0 }
+    }
 }
 
 /// Persistent Slice 19 runtime state with zero-alloc scratch buffers.
