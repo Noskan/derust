@@ -4145,4 +4145,182 @@ proptest! {
         }
         prop_assert_eq!(g_soa.cells(), g_scalar.cells());
     }
+
+    #[test]
+    fn slice26_runtime_soa_simd_matches_scalar_socket_and_empty_slot(
+        fds in prop::collection::vec(0u32..5000, 16..1000),
+        query_idx in 0usize..1000,
+    ) {
+        use tmsrv_core::systems::runtime_soa::{
+            RuntimeSoA, find_empty_user_scalar, find_empty_user_simd, find_user_from_socket_scalar,
+            find_user_from_socket_simd,
+        };
+        use tmsrv_core::systems::runtime_state::RuntimeUserSlot;
+        use tmsrv_core::tables::{MAX_USER, USER_PLAY};
+
+        let mut users = vec![RuntimeUserSlot::default(); MAX_USER];
+        for (i, &fd) in fds.iter().enumerate().take(MAX_USER).skip(1) {
+            users[i].sock_fd = fd;
+            users[i].mode = if fd == 0 { 0 } else { USER_PLAY };
+        }
+        let mut soa = RuntimeSoA::new();
+        let mm = vec![0i32; MAX_USER];
+        soa.sync_from(&users, &mm);
+
+        let q = users[query_idx % MAX_USER].sock_fd as i32;
+        prop_assert_eq!(
+            find_user_from_socket_simd(&soa.sock_fd, q),
+            find_user_from_socket_scalar(&users, q)
+        );
+        prop_assert_eq!(
+            find_empty_user_simd(&soa.user_mode),
+            find_empty_user_scalar(&users)
+        );
+    }
+
+    #[test]
+    fn slice26_epoch_to_utc_tm_in_bounds_and_ts_cache_consistent(
+        epoch_a in 0i64..2_000_000_000,
+        epoch_b in 0i64..2_000_000_000,
+    ) {
+        use tmsrv_core::systems::runtime_soa::RuntimeSoA;
+        use tmsrv_core::systems::runtime_state::epoch_to_utc_tm;
+
+        let tm = epoch_to_utc_tm(epoch_a);
+        prop_assert!((1970..=2035).contains(&tm.year));
+        prop_assert!((1..=12).contains(&tm.month));
+        prop_assert!((1..=31).contains(&tm.day));
+        prop_assert!(tm.hour < 24 && tm.min < 60 && tm.sec < 60);
+
+        let mut soa = RuntimeSoA::new();
+        soa.ensure_ts_cache(epoch_a);
+        soa.ensure_ts_cache(epoch_b);
+        let tb = epoch_to_utc_tm(epoch_b);
+        let expected_b = format!(
+            "[{:02}/{:02}/{:04}][{:02}:{:02}:{:02}]",
+            tb.day, tb.month, tb.year, tb.hour, tb.min, tb.sec
+        );
+        prop_assert_eq!(&soa.cached_bracket_ts, expected_b.as_bytes());
+    }
+
+    #[test]
+    fn slice26_write_game_config_fast_equals_scalar_bytes(
+        ev_idx in -10i32..500,
+        party in -50i32..400,
+        drop0 in -5i32..9999,
+        rate0 in -1i16..10000,
+    ) {
+        use tmsrv_core::systems::runtime_state::{RuntimeContext, ServerRuntimeState};
+        use tmsrv_core::systems::server_config_fmt::{format_game_config_fast, format_game_config_scalar};
+
+        let mut st = ServerRuntimeState::default();
+        st.config.ev_index = ev_idx;
+        st.config.party_bonus = party;
+        st.config.drop_bonus[0] = drop0;
+        st.config.treasures[0].rates[0] = rate0;
+        let ctx = RuntimeContext {
+            state: &mut st,
+            users: &mut [],
+            mobs: &mut [],
+            listen_sock_fd: 0,
+        };
+        prop_assert_eq!(format_game_config_fast(&ctx), format_game_config_scalar(&ctx));
+    }
+
+    #[test]
+    fn slice26_crack_log_and_log_never_exceed_1023_bytes_and_clear_acct_tail(
+        conn in -5i32..1020,
+        detail in prop::collection::vec(0x20u8..0x7eu8, 0..1200),
+        ip in any::<u32>(),
+    ) {
+        use tmsrv_core::systems::runtime_soa::RuntimeSoA;
+        use tmsrv_core::systems::runtime_state::{
+            LogChannel, RuntimeContext, RuntimeMobSlot, RuntimeUserSlot, ServerRuntimeSink, ServerRuntimeState,
+        };
+        use tmsrv_core::systems::server_logs::{crack_log, write_server_log};
+        use tmsrv_core::tables::MAX_USER;
+
+        struct CapSink(Vec<Vec<u8>>);
+        impl ServerRuntimeSink for CapSink {
+            fn now_epoch(&mut self) -> i64 { 1_730_000_000 }
+            fn tick_count(&mut self) -> u32 { 0 }
+            fn server_alert(&mut self, _: &str, _: &str) {}
+            fn open_log_file(&mut self, _: LogChannel, _: &str) {}
+            fn write_log_line(&mut self, _: LogChannel, line: &[u8]) { self.0.push(line.to_vec()); }
+            fn close_log_file(&mut self, _: LogChannel) {}
+            fn read_text_file(&mut self, _: &str) -> Option<Vec<u8>> { None }
+            fn write_text_file(&mut self, _: &str, _: &[u8]) -> bool { false }
+            fn w2_loop_init(&mut self) {}
+            fn w2_loop_add_command(&mut self, _: i32, _: &str) {}
+            fn w2_loop_set_timer(&mut self, _: i32, _: u32) {}
+            fn w2_loop_post_close(&mut self) {}
+            fn w2_loop_quit(&mut self, _: i32) {}
+            fn w2_loop_run(&mut self) -> i32 { 0 }
+            fn w2_close_socket(&mut self, _: i32) {}
+            fn w2_sleep_ms(&mut self, _: u32) {}
+            fn base_init_module_dir(&mut self) {}
+            fn base_initialize_hit_rate(&mut self) {}
+            fn base_initialize_guild_name(&mut self) {}
+            fn read_files_ctor(&mut self) {}
+            fn read_guild(&mut self) {}
+            fn write_guild(&mut self) {}
+            fn read_castle_quest(&mut self) {}
+            fn read_npc_generator(&mut self) {}
+            fn tm_metrics_init(&mut self) {}
+            fn tm_metric_add(&mut self, _: usize, _: i64) {}
+            fn tm_metrics_sec_timer(&mut self) {}
+            fn process_sec_timer(&mut self) {}
+            fn process_min_timer(&mut self) {}
+            fn reboot(&mut self) {}
+            fn save_all(&mut self) {}
+            fn set_castle_door(&mut self, _: i32) {}
+            fn set_coloseum_door(&mut self, _: i32) {}
+            fn set_coloseum_door2(&mut self, _: i32) {}
+            fn guild_zone_report(&mut self) {}
+            fn generate_mob(&mut self, _: i32, _: i32, _: i32) {}
+            fn send_billing2(&mut self, _: i32) {}
+            fn connect_db_server(&mut self, _: &[u8], _: i32, _: i32, _: i32) -> i32 { 1 }
+            fn connect_bill_server(&mut self, _: &[u8], _: i32, _: i32, _: i32) -> i32 { 1 }
+            fn set_max_send_buffer(&mut self, _: i32) {}
+            fn start_listen(&mut self, _: i32, _: i32, _: i32) {}
+            fn close_db_socket(&mut self) {}
+            fn close_bill_socket(&mut self) {}
+            fn send_db_message(&mut self) {}
+            fn send_bill_message(&mut self) {}
+            fn drain_db_send(&mut self, _: i32) {}
+            fn recv_db(&mut self) -> i32 { 1 }
+            fn read_db_message(&mut self, _: &mut [u8], _: &mut i32, _: &mut i32) -> usize { 0 }
+            fn process_db_message(&mut self, _: &[u8]) {}
+            fn recv_bill(&mut self) -> i32 { 1 }
+            fn read_bill_message(&mut self, _: &mut [u8], _: &mut i32, _: &mut i32) -> usize { 0 }
+            fn process_bill_message(&mut self, _: &[u8]) {}
+            fn send_user_message(&mut self, _: usize) {}
+            fn recv_user(&mut self, _: usize) -> (i32, i32) { (1, 0) }
+            fn read_user_message(&mut self, _: usize, _: &mut [u8], _: &mut i32, _: &mut i32) -> usize { 0 }
+            fn process_client_message(&mut self, _: usize, _: &[u8], _: i32) {}
+            fn accept_user(&mut self, _: usize, _: u32) -> (bool, u32) { (false, 0) }
+            fn netguard_accept(&mut self, _: usize) -> bool { true }
+            fn send_client_message(&mut self, _: usize, _: &[u8]) {}
+            fn close_user(&mut self, _: usize) {}
+        }
+
+        let mut st = ServerRuntimeState { log_open: true, ..Default::default() };
+        let mut users = vec![RuntimeUserSlot::default(); MAX_USER];
+        let mut mobs = vec![RuntimeMobSlot::default(); MAX_USER + 32];
+        for u in &mut users {
+            u.account_name = [b'Z'; 16];
+        }
+        let mut ctx = RuntimeContext { state: &mut st, users: &mut users, mobs: &mut mobs, listen_sock_fd: 0 };
+        let mut soa = RuntimeSoA::new();
+        let mut sink = CapSink(Vec::new());
+        crack_log(&mut ctx, Some(&mut soa), &mut sink, conn, &detail);
+        write_server_log(&ctx, None, &mut sink, &detail, b"-s", ip);
+        write_server_log(&ctx, Some(&mut soa), &mut sink, &detail, b"-s", ip);
+        prop_assert!(sink.0[0].len() <= 1023);
+        prop_assert_eq!(&sink.0[1], &sink.0[2]);
+        if (1..MAX_USER as i32).contains(&conn) {
+            prop_assert_eq!(ctx.users[conn as usize].account_name[14], 0);
+            prop_assert_eq!(ctx.users[conn as usize].account_name[15], 0);
+        }
+    }
 }

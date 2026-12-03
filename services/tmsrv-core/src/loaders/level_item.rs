@@ -120,4 +120,33 @@ impl LevelItemTable {
     pub fn get_rewards(&self, cls: usize, stat_type: usize, level: usize) -> Option<&[Item; MAX_LEVEL_ITEM_PER_LEVEL]> {
         self.slots.get(cls)?.get(stat_type)?.get(level)
     }
+
+    /// Resets all level-item reward slots and loaded rule counter (`ReadLevelItemConfig`).
+    pub fn clear(&mut self) {
+        for cls in self.slots.iter_mut() {
+            for kind in cls.iter_mut() {
+                for lvl in kind.iter_mut() {
+                    lvl.fill(Item::empty());
+                }
+            }
+        }
+        self.loaded_rules = 0;
+    }
+
+    /// Inserts `item` into the first empty slot (`index == 0`) at `(cls, kind, level)`.
+    pub fn push_reward(&mut self, cls: usize, kind: usize, level: usize, item: Item) {
+        if let Some(bucket) = self
+            .slots
+            .get_mut(cls)
+            .and_then(|k| k.get_mut(kind))
+            .and_then(|l| l.get_mut(level))
+        {
+            for slot in bucket.iter_mut() {
+                if slot.index == 0 {
+                    *slot = item;
+                    break;
+                }
+            }
+        }
+    }
 }
