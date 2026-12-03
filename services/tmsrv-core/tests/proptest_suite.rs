@@ -3648,4 +3648,119 @@ proptest! {
             }
         }
     }
+
+    #[test]
+    fn msg_db_create_arch_wire_roundtrip(
+        id in any::<i16>(),
+        name_bytes in proptest::collection::vec(1u8..=126u8, 0..=15),
+        mob_class in 0i32..4i32,
+        mortal_face in 0i32..100i32,
+        mortal_slot in 0i32..4i32,
+        tick in any::<u32>(),
+    ) {
+        let mut mob_name = [0u8; 16];
+        mob_name[..name_bytes.len()].copy_from_slice(&name_bytes);
+        let wire = tmsrv_core::packets::quest_wire::MsgDbCreateArchWire {
+            id,
+            mob_name,
+            mob_class,
+            mortal_face,
+            mortal_slot,
+        };
+        let encoded = wire.encode(tick);
+        prop_assert_eq!(encoded.len(), tmsrv_core::packets::quest_wire::MSG_DB_CREATE_ARCH_SIZE);
+        let decoded = tmsrv_core::packets::quest_wire::MsgDbCreateArchWire::decode(&encoded).unwrap();
+        prop_assert_eq!(decoded, wire);
+        prop_assert!(tmsrv_core::packets::quest_wire::MsgDbCreateArchWire::decode(&encoded[..39]).is_none());
+    }
+
+    #[test]
+    fn king_sapphire_requirement_canonical(sapphire in any::<i32>(), rei_clan in -10i32..=15i32) {
+        let got = tmsrv_core::systems::quest_kingdom_a::king_sapphire_requirement(sapphire, rei_clan);
+        let expected = if rei_clan != 8 {
+            sapphire
+        } else {
+            match sapphire {
+                1 => 60,
+                2 => 32,
+                4 => 16,
+                16 => 4,
+                32 => 2,
+                64 => 1,
+                other => other,
+            }
+        };
+        prop_assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn quest_ext_soa_carry_scans_match_scalar(
+        slots in proptest::collection::vec(0usize..18usize, MAX_CARRY),
+    ) {
+        const POOL: [i16; 18] = [
+            0, 697, 4131, 3336, 1721, 1722, 1723, 1724, 1725, 421, 422, 427, 1744, 1748, 5334, 5335, 5336, 5337,
+        ];
+        let mut carry = [Item::empty(); MAX_CARRY];
+        for (i, &k) in slots.iter().enumerate() {
+            carry[i].index = POOL[k];
+        }
+        let mut wq = tmsrv_core::systems::world_quest_soa::WorldQuestSoA::with_capacity(4);
+        wq.sync_carry(1, &carry);
+        let mut ext = tmsrv_core::systems::quest_ext_soa::QuestExtSoA::with_capacity(4);
+        ext.sync_carry(1, &carry);
+
+        let (mut sc_sap, mut sc_ret) = (0i32, false);
+        let mut sc_arz = [0i32; 5];
+        let mut sc_crys = [None; 7];
+        let mut sc_elem = [None; 4];
+        let mut sc_seph_mask = 0u8;
+        let mut i = 0usize;
+        while i < MAX_CARRY - 4 {
+            let idx = carry[i].index;
+            match idx {
+                697 => sc_sap += 1,
+                4131 => sc_sap += 10,
+                3336 => sc_ret = true,
+                1721..=1725 => sc_arz[(idx - 1721) as usize] += 1,
+                421..=427 if sc_crys[(idx - 421) as usize].is_none() => sc_crys[(idx - 421) as usize] = Some(i),
+                1744..=1751 => sc_seph_mask |= 1u8 << (idx - 1744),
+                5334..=5337 if sc_elem[(idx - 5334) as usize].is_none() => sc_elem[(idx - 5334) as usize] = Some(i),
+                _ => {}
+            }
+            i = tmsrv_core::items::inventory::next_carry(&carry, i);
+        }
+        prop_assert_eq!(ext.count_sapphires(1, &carry), (sc_sap, sc_ret));
+        prop_assert_eq!(ext.count_arzan_materials(&wq, 1, &carry), sc_arz);
+        prop_assert_eq!(ext.find_7_crystals(&wq, 1, &carry), sc_crys);
+        prop_assert_eq!(ext.find_element_stones(&wq, 1, &carry), sc_elem);
+        prop_assert_eq!(ext.count_sephira_stones(&wq, 1, &carry), sc_seph_mask.count_ones() as usize);
+    }
+
+    #[test]
+    fn quest_ext_treasure_bounds_and_map_scan_safe(
+        map_origin in proptest::option::of(0usize..MAX_CARRY),
+        bag_slot_0 in 0usize..=100usize,
+    ) {
+        let mut carry = [Item::empty(); MAX_CARRY];
+        if let Some(orig) = map_origin {
+            for (off, id) in [(0, 788), (1, 789), (9, 790), (10, 791), (18, 792), (19, 793)] {
+                if orig + off < MAX_CARRY {
+                    carry[orig + off].index = id;
+                }
+            }
+        }
+        let mut wq = tmsrv_core::systems::world_quest_soa::WorldQuestSoA::with_capacity(4);
+        wq.sync_carry(1, &carry);
+        let ext = tmsrv_core::systems::quest_ext_soa::QuestExtSoA::with_capacity(4);
+        let scalar_orig = (0..MAX_CARRY).find(|&i| {
+            [(0, 788), (1, 789), (9, 790), (10, 791), (18, 792), (19, 793)]
+                .iter()
+                .all(|&(off, exp)| carry.get(i + off).is_some_and(|it| it.index == exp))
+        });
+        prop_assert_eq!(ext.find_treasure_map_origin(&wq, 1, &carry), scalar_orig);
+
+        let cfg = tmsrv_core::systems::quest_ext_state::QuestExtConfig::default();
+        let safe_rate1 = cfg.treasure.get(bag_slot_0).map_or(0, |t| t.rate[1]);
+        prop_assert_eq!(safe_rate1, 0);
+    }
 }

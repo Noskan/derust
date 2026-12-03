@@ -9,6 +9,7 @@ pub mod db_login_packets;
 pub mod db_packets;
 pub mod item_shop_wire;
 pub mod item_wire;
+pub mod quest_wire;
 pub mod send_packets;
 pub mod social_wire;
 pub mod trade_wire;
