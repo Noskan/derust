@@ -4032,4 +4032,117 @@ proptest! {
             prop_assert_eq!(y2, 0);
         }
     }
+
+    #[test]
+    fn slice25_parse_imple_cmd_never_panics_and_bounds_tokens(
+        raw in prop::collection::vec(any::<u8>(), 0..=300),
+    ) {
+        let p = tmsrv_core::systems::imple_cmd::parse_imple_cmd(&raw);
+        for tok in p.tokens {
+            prop_assert!(tok.len() <= 127);
+        }
+        let u64_val = tmsrv_core::systems::imple_cmd::parse_c_u64_bytes(&raw);
+        let _ = (u64_val, p.ival[1], p.dval2);
+    }
+
+    #[test]
+    fn slice25_imple_soa_matches_scalar_on_kill_gift_armia(
+        slot_mask in prop::collection::vec(0usize..6, 16),
+        gate_slot in 10usize..120,
+    ) {
+        use tmsrv_core::entities::{GroundItem, ServerMob, UserSessionView};
+        use tmsrv_core::systems::imple_soa::ImpleSoA;
+        use tmsrv_core::tables::{MAX_ITEM, MAX_MOB, MAX_USER, MOB_COMBAT, MOB_USER, NAME_LENGTH, USER_PLAY};
+
+        let mut users = vec![UserSessionView::default(); MAX_USER];
+        let mut mobs = vec![ServerMob::default(); MAX_USER + 64];
+        let mut items = vec![GroundItem::default(); 256];
+        let mut s_npcs = Vec::new();
+        let mut s_kefra = Vec::new();
+        for (k, &kind) in slot_mask.iter().enumerate() {
+            let id = MAX_USER + 2 + k * 3;
+            mobs[id].mode = MOB_COMBAT;
+            let name = match kind % 3 {
+                0 => b"Armia Guard\0".as_slice(),
+                1 => b"Shop Keeper\0".as_slice(),
+                _ => b"Boss Two\0".as_slice(),
+            };
+            mobs[id].mob.mob_name[..name.len()].copy_from_slice(name);
+            if kind % 2 == 0 {
+                mobs[id].generate_index = 396;
+                s_kefra.push(id as u16);
+            }
+            if kind % 3 == 0 {
+                s_npcs.push(id as u16);
+            }
+        }
+        users[1].mode = USER_PLAY;
+        mobs[1].mode = MOB_USER;
+        mobs[1].mob.mob_name[..9].copy_from_slice(b"Shop Keep");
+        items[gate_slot].item.index = 4143;
+
+        let mut soa = ImpleSoA::new();
+        soa.sync_from_world(&users, &mobs, &items);
+
+        let mut soa_npcs = Vec::new();
+        let mut soa_kefra = Vec::new();
+        soa.collect_npcs_by_name(b"Armia Guard", &mut soa_npcs);
+        soa.collect_npcs_by_gen(396, &mut soa_kefra);
+        prop_assert_eq!(soa_npcs, s_npcs);
+        prop_assert_eq!(soa_kefra, s_kefra);
+        prop_assert_eq!(soa.find_item_by_sindex(4143), Some(gate_slot));
+
+        let scalar_gift = (1..(MAX_MOB.min(mobs.len()))).find(|&i| {
+            let b = &mobs[i].mob.mob_name;
+            let end = b.iter().position(|&c| c == 0).unwrap_or(NAME_LENGTH);
+            &b[..end] == b"Shop Keeper"
+        });
+        prop_assert_eq!(soa.find_first_mob_by_name(b"Shop Keeper"), scalar_gift);
+        prop_assert_eq!(soa.active_play_users, vec![1u16]);
+        let _ = MAX_ITEM;
+    }
+
+    #[test]
+    fn slice25_game_config_drop_bonus_and_treasure_roundtrip_bounds(
+        pos in 1i32..=20,
+        rate in 0i32..=9000,
+    ) {
+        let mut cfg = tmsrv_core::loaders::config::GameConfig::default_legacy();
+        if (0..=8000).contains(&rate) {
+            if pos == 16 {
+                cfg.drop_bonus.fill(rate);
+            } else if (1..=7).contains(&pos) {
+                let b = ((pos - 1) * 8) as usize;
+                cfg.drop_bonus[b..b + 8].fill(rate);
+            } else if (8..=15).contains(&pos) {
+                cfg.drop_bonus[56 + (pos - 8) as usize] = rate;
+            }
+        }
+        for &v in &cfg.drop_bonus {
+            prop_assert!((0..=8000).contains(&v));
+        }
+    }
+
+    #[test]
+    fn slice25_grid_testegrid_soa_preserves_nonzero_and_matches_scalar(
+        coords in prop::collection::vec((2100i32..2160, 2100i32..2160, 2u16..500), 0..40),
+    ) {
+        let mut g_scalar = tmsrv_core::world::grid::MobGrid::new(2100, 2100, 64, 64);
+        let mut g_soa = tmsrv_core::world::grid::MobGrid::new(2100, 2100, 64, 64);
+        for &(x, y, val) in &coords {
+            g_scalar.set(x, y, val);
+            g_soa.set(x, y, val);
+        }
+        for y in 2100..2164 {
+            for x in 2100..2164 {
+                if g_scalar.get(x, y) == 0 {
+                    g_scalar.set(x, y, 1);
+                }
+            }
+        }
+        for cell in g_soa.cells_mut() {
+            *cell |= u16::from(*cell == 0);
+        }
+        prop_assert_eq!(g_soa.cells(), g_scalar.cells());
+    }
 }

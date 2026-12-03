@@ -105,6 +105,11 @@ impl MobGrid {
     pub fn cells(&self) -> &[u16] {
         &self.cells
     }
+    /// Mutable access to contiguous occupancy cells.
+    #[inline]
+    pub fn cells_mut(&mut self) -> &mut [u16] {
+        &mut self.cells
+    }
 
     #[inline]
     fn box_in_windows(&self, heights: &HeightMap, min_x: i32, max_x: i32, min_y: i32, max_y: i32) -> bool {
@@ -328,8 +333,7 @@ impl MobGrid {
         if self.get(*tx, *ty) == 0 && heights.get(*tx, *ty).is_some_and(|h| h != 127) {
             return true;
         }
-        let cx = *tx;
-        let cy = *ty;
+        let (cx, cy) = (*tx, *ty);
         for k in 1..30 {
             let (min_x, max_x) = (cx - k, cx + k);
             let (min_y, max_y) = (cy - k, cy + k);
@@ -383,8 +387,7 @@ impl MobGrid {
         if self.get(*tx, *ty) == 0 && heights.get(*tx, *ty).is_some_and(|h| h != 127) {
             return true;
         }
-        let cx = *tx;
-        let cy = *ty;
+        let (cx, cy) = (*tx, *ty);
         for k in 1..30 {
             if let Some((nx, ny)) = self.check_ring(cx, cy, k, heights) {
                 *tx = nx;
