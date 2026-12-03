@@ -235,6 +235,16 @@ pub fn do_ally(ctx: &mut WorldEventContext<'_>, sink: &mut dyn WorldEventSink, m
     send_war_sync(ctx, sink, my_guild, None);
 }
 
+#[inline]
+fn send_lang_raw_stack(ctx: &mut WorldEventContext<'_>, sink: &mut dyn WorldEventSink, conn: usize, id: i32) {
+    if let Some(raw) = ctx.lang.get_raw(id) {
+        let mut buf = [0u8; 128];
+        let n = raw.len().min(buf.len());
+        buf[..n].copy_from_slice(&raw[..n]);
+        ctx.with_dispatch(|w| send_client_message(w, sink, conn, &buf[..n]));
+    }
+}
+
 /// Expels or demotes a guild member/subleader (`DoDeprivate`).
 pub fn do_deprivate(ctx: &mut WorldEventContext<'_>, sink: &mut dyn WorldEventSink, conn: usize, target: usize) {
     if conn == 0 || conn >= MAX_USER || conn >= ctx.mobs.len() || conn >= ctx.users.len() {
@@ -244,15 +254,11 @@ pub fn do_deprivate(ctx: &mut WorldEventContext<'_>, sink: &mut dyn WorldEventSi
     let guild = i32::from(ctx.mobs[conn].mob.guild);
     let glv = ctx.mobs[conn].mob.guild_level;
     if target == 0 || target >= MAX_USER || target >= ctx.users.len() || ctx.users[target].mode != USER_PLAY {
-        if let Some(raw) = ctx.lang.get_raw(NN_NOT_CONNECTED).map(<[u8]>::to_vec) {
-            ctx.with_dispatch(|w| send_client_message(w, sink, conn, &raw));
-        }
+        send_lang_raw_stack(ctx, sink, conn, NN_NOT_CONNECTED);
         return;
     }
     if glv <= ctx.mobs[target].mob.guild_level {
-        if let Some(raw) = ctx.lang.get_raw(NN_ONLY_GUILD_MASTER_CAN_DEPR).map(<[u8]>::to_vec) {
-            ctx.with_dispatch(|w| send_client_message(w, sink, conn, &raw));
-        }
+        send_lang_raw_stack(ctx, sink, conn, NN_ONLY_GUILD_MASTER_CAN_DEPR);
         return;
     }
     let g_guild = i32::from(ctx.mobs[target].mob.guild);
@@ -262,9 +268,7 @@ pub fn do_deprivate(ctx: &mut WorldEventContext<'_>, sink: &mut dyn WorldEventSi
 
     let tgt_glv = ctx.mobs[target].mob.guild_level;
     if (!(6..=8).contains(&glv) || tgt_glv >= 6) && glv != 9 {
-        if let Some(raw) = ctx.lang.get_raw(NN_DEPRIVATE).map(<[u8]>::to_vec) {
-            ctx.with_dispatch(|w| send_client_message(w, sink, conn, &raw));
-        }
+        send_lang_raw_stack(ctx, sink, conn, NN_DEPRIVATE);
         return;
     }
     if (6..=8).contains(&tgt_glv) {
@@ -304,10 +308,6 @@ pub fn do_deprivate(ctx: &mut WorldEventContext<'_>, sink: &mut dyn WorldEventSi
         grid_multicast_pos(w, sink, tx, ty, &mut raw, 0);
         send_score(w, sink, target);
     });
-    if let Some(raw) = ctx.lang.get_raw(NN_DISQUALIFIED_BY_GUILD_MASTER).map(<[u8]>::to_vec) {
-        ctx.with_dispatch(|w| send_client_message(w, sink, target, &raw));
-    }
-    if let Some(raw) = ctx.lang.get_raw(NN_DISQUALIFY).map(<[u8]>::to_vec) {
-        ctx.with_dispatch(|w| send_client_message(w, sink, conn, &raw));
-    }
+    send_lang_raw_stack(ctx, sink, target, NN_DISQUALIFIED_BY_GUILD_MASTER);
+    send_lang_raw_stack(ctx, sink, conn, NN_DISQUALIFY);
 }

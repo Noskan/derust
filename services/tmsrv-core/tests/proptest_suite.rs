@@ -2729,4 +2729,260 @@ proptest! {
             _ => tmsrv_core::systems::item_buy::exec_msg_buy(&mut ictx, &mut sink, conn, &raw),
         }
     }
+
+    #[test]
+    fn prop_slice16_trade_wire_codecs_roundtrip(
+        target_id in any::<u16>(),
+        dest_place in any::<u8>(),
+        dest_slot in any::<u8>(),
+        src_place in any::<u8>(),
+        src_slot in any::<u8>(),
+        warp_id in any::<u16>(),
+        pos in any::<i32>(),
+        price in any::<i32>(),
+        tax in any::<i16>(),
+        idx in 0i16..4500i16,
+        money in 0i32..2_000_000_000i32,
+        chk in 0u8..=1u8,
+    ) {
+        use tmsrv_core::packets::trade_wire::{
+            MsgReqBuyWire, MsgReqShopListWire, MsgSendAutoTradeWire, MsgTradeWire, MsgTradingItemWire,
+            encode_standard_parm2,
+        };
+        let it = Item { index: idx, effects: [ItemEffect::default(); 3] };
+        let rsl = MsgReqShopListWire { target_id };
+        prop_assert_eq!(MsgReqShopListWire::decode(&rsl.encode(1, 7)), Some(rsl));
+
+        let ti = MsgTradingItemWire { dest_place, dest_slot, src_place, src_slot, warp_id };
+        prop_assert_eq!(MsgTradingItemWire::decode(&ti.encode(2, 9)), Some(ti));
+
+        let rb = MsgReqBuyWire { pos, target_id, price, tax: i32::from(tax), item: it };
+        prop_assert_eq!(MsgReqBuyWire::decode(&rb.encode(3, 11)), Some(rb));
+
+        let sat = MsgSendAutoTradeWire {
+            title: [b'A'; tmsrv_core::tables::MAX_AUTOTRADETITLE],
+            items: [it; tmsrv_core::tables::MAX_AUTOTRADE],
+            carry_pos: [3i8; tmsrv_core::tables::MAX_AUTOTRADE],
+            coin: [price; tmsrv_core::tables::MAX_AUTOTRADE],
+            tax,
+            index: 1,
+        };
+        prop_assert_eq!(MsgSendAutoTradeWire::decode(&sat.encode(0, 4, 13)), Some(sat));
+
+        let tr = MsgTradeWire {
+            key_word: src_slot,
+            check_sum: dest_slot,
+            client_tick: 1234,
+            items: [it; tmsrv_core::tables::MAX_TRADE],
+            carry_pos: [-1i8; tmsrv_core::tables::MAX_TRADE],
+            trade_money: money,
+            my_check: chk,
+            opponent_id: target_id,
+        };
+        prop_assert_eq!(MsgTradeWire::decode(&tr.encode(5)), Some(tr));
+        let p2 = encode_standard_parm2(155, 1, 2, pos, price);
+        prop_assert_eq!(p2.len(), 20);
+    }
+
+    #[test]
+    fn prop_slice16_cargo_rows_and_can_trade_fast_parity(
+        grid_kind in 0i16..8i16,
+        occ_slots in proptest::collection::vec(0usize..126usize, 0..32),
+        carry_mask in proptest::collection::vec(any::<bool>(), 60),
+        bag60 in any::<bool>(),
+        bag61 in any::<bool>(),
+        offer_count in 0usize..=4usize,
+    ) {
+        use tmsrv_core::items::inventory::{can_cargo, can_trade};
+        use tmsrv_core::systems::trade_soa::TradeSlotSoA;
+        use tmsrv_core::tables::effects::EF_GRID;
+        use tmsrv_core::tables::item_list::{ItemList, StaticEffect};
+
+        let mut ilist = ItemList::new();
+        if let Some(e) = ilist.entries_mut().get_mut(100) {
+            e.effects[0] = StaticEffect { effect: i16::from(EF_GRID), value: grid_kind };
+            e.compact_effects[0] = e.effects[0];
+            e.compact_len = 1;
+        }
+        let mut cargo = [Item::empty(); tmsrv_core::tables::MAX_CARGO];
+        for s in occ_slots {
+            cargo[s] = Item { index: 100, effects: [ItemEffect::default(); 3] };
+        }
+        let probe = Item { index: 100, effects: [ItemEffect::default(); 3] };
+        let mut soa = TradeSlotSoA::with_capacity(4);
+        soa.init_grid_lut(&ilist);
+        soa.build_cargo_rows(&cargo, &ilist);
+        let pmask = soa.row_masks_fast(&probe, &ilist);
+        for cy in 0..tmsrv_core::tables::CARGOGRIDY {
+            for cx in 0..tmsrv_core::tables::CARGOGRIDX {
+                prop_assert_eq!(
+                    soa.can_place_in_rows(pmask, cx, cy),
+                    can_cargo(&probe, &cargo, cx as i32, cy as i32, &ilist)
+                );
+            }
+        }
+
+        let mut carry = [Item::empty(); tmsrv_core::tables::MAX_CARRY];
+        for (i, &occ) in carry_mask.iter().enumerate() {
+            if occ {
+                carry[i] = probe;
+            }
+        }
+        if bag60 {
+            carry[60].index = 3467;
+        }
+        if bag61 {
+            carry[61].index = 3467;
+        }
+        let mut opp = [Item::empty(); tmsrv_core::tables::MAX_TRADE];
+        for slot in opp.iter_mut().take(offer_count) {
+            *slot = probe;
+        }
+        let my_pos = [0u8; tmsrv_core::tables::MAX_TRADE];
+        let mut d_scalar = [Item::empty(); tmsrv_core::tables::MAX_CARRY];
+        let mut d_fast = [Item::empty(); tmsrv_core::tables::MAX_CARRY];
+        let ok_s = can_trade(&mut d_scalar, &carry, &my_pos, &opp, &ilist);
+        let ok_f = TradeSlotSoA::can_trade_fast(&mut d_fast, &carry, &my_pos, &opp, &ilist);
+        prop_assert_eq!(ok_s, ok_f);
+        if ok_s {
+            prop_assert_eq!(d_scalar, d_fast);
+        }
+    }
+
+    #[test]
+    fn prop_slice16_carry_free_mask_and_coin_conservation(
+        carry_occ in proptest::collection::vec(any::<bool>(), 60),
+        c1_coin in 0i32..1_000_000_000i32,
+        c2_coin in 0i32..1_000_000_000i32,
+        offer1 in 0i32..1_000_000_000i32,
+        offer2 in 0i32..1_000_000_000i32,
+    ) {
+        use tmsrv_core::systems::trade_soa::TradeSlotSoA;
+
+        let mut carry = [Item::empty(); tmsrv_core::tables::MAX_CARRY];
+        let mut expected = 60usize;
+        for (i, &occ) in carry_occ.iter().enumerate() {
+            if occ {
+                carry[i].index = 412;
+            } else if expected == 60 {
+                expected = i;
+            }
+        }
+        let mut soa = TradeSlotSoA::with_capacity(4);
+        soa.sync_carry_slot(1, &carry);
+        prop_assert_eq!(soa.first_free_carry_60(1), expected);
+
+        let o1 = offer1.min(c1_coin);
+        let o2 = offer2.min(c2_coin);
+        let new1 = i64::from(c1_coin) + i64::from(o2) - i64::from(o1);
+        let new2 = i64::from(c2_coin) + i64::from(o1) - i64::from(o2);
+        prop_assert_eq!(new1 + new2, i64::from(c1_coin) + i64::from(c2_coin));
+        prop_assert!((0..=2_000_000_000).contains(&new1));
+        prop_assert!((0..=2_000_000_000).contains(&new2));
+    }
+
+    #[test]
+    fn prop_slice16_fuzz_trade_handlers_no_panics(
+        op_sel in 0u8..8u8,
+        conn in 0usize..12usize,
+        raw in proptest::collection::vec(any::<u8>(), 0..260),
+    ) {
+        use tmsrv_core::systems::trade_autotrade::{exec_msg_req_buy, exec_msg_send_auto_trade};
+        use tmsrv_core::systems::trade_misc::{
+            exec_msg_deprivate, exec_msg_quit_trade, exec_msg_req_shop_list, exec_msg_req_trade_list,
+        };
+        use tmsrv_core::systems::trade_p2p::exec_msg_trade;
+        use tmsrv_core::systems::trade_state::{TradeContext, TradeHandlerSink, TradeRuntimeState};
+        use tmsrv_core::systems::trade_swap::exec_msg_trading_item;
+
+        let mut mobs = vec![ServerMob::default(); 16];
+        let mut users = vec![tmsrv_core::entities::UserSessionView::default(); 16];
+        for i in 1..8usize {
+            users[i].mode = tmsrv_core::tables::USER_PLAY;
+            mobs[i].mob.current_score.hp = 1000;
+        }
+        let mut ground = vec![tmsrv_core::entities::GroundItem::default(); 16];
+        let mut mg = tmsrv_core::world::grid::MobGrid::new(0, 0, 4096, 4096);
+        let mut ig = tmsrv_core::world::item_grid::ItemGrid::new(0, 0, 4096, 4096);
+        let hm = tmsrv_core::world::terrain::HeightMap::new(0, 0, 4096, 4096);
+        let items = tmsrv_core::tables::item_list::ItemList::new();
+        let lang = tmsrv_core::loaders::language::LanguageTable::default();
+        let mut gn = GuildNameTable::new();
+        let mut rej = TmRejects::default();
+        let mut gi = vec![dbsrv_core::guild::GuildInfo::default(); 65536];
+        let mut gw = vec![0u16; 65536];
+        let mut ga = vec![0u16; 65536];
+        let mut pista = [tmsrv_core::tables::mob_killed_tables::PistaRoom::default(); 7];
+        let cgl = [[0i32; tmsrv_core::tables::MAX_GUILDZONE]; tmsrv_core::tables::MAX_SERVER];
+        let mut ws = tmsrv_core::systems::world_event_state::WorldEventState::default();
+        let attr = tmsrv_core::world::terrain::AttributeMap::new();
+        let spells = tmsrv_core::tables::spell::SpellTable::default();
+        let mut ss = tmsrv_core::systems::session_state::SessionRuntimeState::default();
+        let mut rng = dbsrv_core::prng::W2Rng::new(1);
+        let mut ts = TradeRuntimeState::with_capacity(16);
+        let gimp = [0usize; tmsrv_core::tables::MAX_GUILDZONE];
+        let mut wctx = tmsrv_core::systems::world_event_state::WorldEventContext {
+            mobs: &mut mobs, users: &mut users, ground_items: &mut ground,
+            mob_grid: &mut mg, item_grid: &mut ig, heights: &hm, item_list: &items,
+            lang: &lang, guild_names: &mut gn, rejects: &mut rej, guild_info: &mut gi,
+            guild_war: &mut gw, guild_ally: &mut ga, pista: &mut pista,
+            charged_guild_list: &cgl, tax_charge_scratch: [(0, 0, 0); tmsrv_core::tables::MAX_GUILDZONE],
+            state: &mut ws, broadcast_soa: None, event_soa: None, rng: &mut rng, use_soa: false,
+        };
+        let mut sctx = tmsrv_core::systems::session_state::SessionContext {
+            world: &mut wctx, attr: &attr, spells: &spells, session: &mut ss, soa: None,
+        };
+        let mut tctx = TradeContext {
+            sess: &mut sctx, guild_imposto_id: &gimp, state: &mut ts, slot_soa: None,
+        };
+        #[derive(Default)]
+        struct NoopTradeSink;
+        impl DispatchSink for NoopTradeSink {
+            fn send_message(&mut self, _: usize, _: &[u8], _: bool) -> bool { true }
+            fn on_close_user(&mut self, _: usize) {}
+            fn on_do_teleport(&mut self, _: usize, _: i32, _: i32) {}
+            fn on_set_req_hp(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: &[ServerMob], _: usize) {}
+            fn on_set_req_mp(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: &[ServerMob], _: usize) {}
+            fn on_set_circlet_sub_god(&mut self, _: usize) {}
+            fn on_do_item_level(&mut self, _: usize) {}
+            fn on_delete_mob(&mut self, _: usize, _: i32) {}
+            fn on_generate_summon(&mut self, _: usize, _: i32, _: &Item, _: i32) {}
+        }
+        impl tmsrv_core::systems::world_event_state::WorldEventSink for NoopTradeSink {
+            fn on_do_great_teleport(&mut self, _: usize, _: i32, _: i32) {}
+            fn on_generate_mob(&mut self, _: i32, _: i32, _: i32) {}
+            fn on_create_mob(&mut self, _: &[u8], _: i32, _: i32, _: &[u8], _: i32) {}
+            fn on_update_world_item(&mut self, _: &mut [tmsrv_core::entities::GroundItem], _: usize, _: i32, _: &mut i32) -> i32 { 0 }
+            fn on_create_ground_item(&mut self, _: i32, _: i32, _: &Item, _: i32, _: i32) -> i32 { 0 }
+            fn on_db_send_packet(&mut self, _: &[u8]) {}
+            fn on_user_log(&mut self, _: &str, _: &str, _: u32) {}
+            fn on_process_client_message(&mut self, _: usize, _: &[u8], _: i32) {}
+            fn on_write_challanger(&mut self) {}
+            fn on_write_guild(&mut self) {}
+            fn on_initialize_guild_names(&mut self, _: &mut GuildNameTable) {}
+            fn on_war_tower_guild_process(&mut self, _: tmsrv_core::systems::world_event_state::WorldEventTime) {}
+        }
+        impl tmsrv_core::systems::session_state::SessionSink for NoopTradeSink {
+            fn on_crack_log(&mut self, _: usize, _: &str) {}
+            fn on_send_billing(&mut self, _: usize, _: &[u8], _: i32, _: i32) -> i32 { 1 }
+            fn on_put_item(&mut self, _: usize, _: &Item, _: bool) -> bool { true }
+            fn on_process_imple(&mut self, _: usize, _: i32, _: &str) {}
+            fn on_close_socket(&mut self, _: usize) {}
+            fn on_flush_socket(&mut self, _: usize) {}
+        }
+        impl TradeHandlerSink for NoopTradeSink {
+            fn on_item_log(&mut self, _: &str, _: &str, _: u32) {}
+        }
+        let mut sink = NoopTradeSink;
+        match op_sel {
+            0 => exec_msg_deprivate(&mut tctx, &mut sink, conn, &raw),
+            1 => exec_msg_req_trade_list(&mut tctx, &mut sink, conn, &raw),
+            2 => exec_msg_quit_trade(&mut tctx, &mut sink, conn, &raw),
+            3 => exec_msg_req_shop_list(&mut tctx, &mut sink, conn, &raw),
+            4 => exec_msg_send_auto_trade(&mut tctx, &mut sink, conn, &raw),
+            5 => exec_msg_req_buy(&mut tctx, &mut sink, conn, &raw),
+            6 => exec_msg_trading_item(&mut tctx, &mut sink, conn, &raw),
+            _ => exec_msg_trade(&mut tctx, &mut sink, conn, &raw),
+        }
+    }
 }

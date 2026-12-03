@@ -6,7 +6,7 @@ use crate::dispatch::grid_multicast::{grid_multicast_move, grid_multicast_pos};
 use crate::dispatch::unicast::send_client_signal;
 use crate::packets::MSG_ACTION_SIZE;
 use crate::packets::builders::{build_action, build_create_mob};
-use crate::packets::db_packets::{SaveMobPayload, encode_save_mob};
+use crate::packets::db_packets::{MSG_SAVE_MOB_SIZE, SaveMobPayload, encode_save_mob, encode_save_mob_into};
 use crate::packets::send_packets::encode_standard;
 use crate::systems::session_core::take_handoffs;
 use crate::systems::session_state::{SessionContext, SessionSink};
@@ -67,7 +67,8 @@ pub fn save_user(ctx: &mut SessionContext<'_, '_>, sink: &mut dyn SessionSink, c
         handoff_count: hc,
         handoffs: &handoffs,
     };
-    let pkt = encode_save_mob(&payload);
+    let mut pkt = [0u8; MSG_SAVE_MOB_SIZE];
+    encode_save_mob_into(&payload, &mut pkt);
     sink.on_db_send_packet(&pkt);
 }
 

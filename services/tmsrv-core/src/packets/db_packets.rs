@@ -117,31 +117,38 @@ pub struct SaveMobPayload<'a> {
     pub handoffs: &'a [ItemHandoff; MAX_ITEM_HANDOFF],
 }
 
-/// Encodes `MSG_DBSaveMob` or `MSG_SavingQuit` into `3352` bytes matching `Basedef.h`.
-#[must_use]
-pub fn encode_save_mob(p: &SaveMobPayload<'_>) -> Vec<u8> {
-    let mut out = vec![0u8; MSG_SAVE_MOB_SIZE];
-    write_header(&mut out, MSG_SAVE_MOB_SIZE as u16, p.opcode, p.conn, p.client_tick);
-    wr_i32(&mut out, 12, p.slot);
+/// Encodes `MSG_DBSaveMob` or `MSG_SavingQuit` into `out[3352]` without heap allocation.
+pub fn encode_save_mob_into(p: &SaveMobPayload<'_>, out: &mut [u8; MSG_SAVE_MOB_SIZE]) {
+    out.fill(0);
+    write_header(out, MSG_SAVE_MOB_SIZE as u16, p.opcode, p.conn, p.client_tick);
+    wr_i32(out, 12, p.slot);
     encode_mob(p.mob, &mut out[16..16 + MOB_SIZE]);
     for (i, it) in p.cargo.iter().enumerate() {
         encode_item(it, &mut out[1040 + i * 8..1040 + (i + 1) * 8]);
     }
-    wr_i32(&mut out, 2064, p.coin);
+    wr_i32(out, 2064, p.coin);
     out[2068..2084].copy_from_slice(p.short_skill);
     copy_cstr_prefix(&mut out[2084..2100], p.account_name);
-    wr_i32(&mut out, 2100, p.export);
+    wr_i32(out, 2100, p.export);
     encode_mob_extra(p.extra, &mut out[2104..2104 + MOBEXTRA_SIZE]);
     encode_affects_wire(p.affect, &mut out[2640..2896]);
-    wr_i32(&mut out, 2896, p.donate);
+    wr_i32(out, 2896, p.donate);
     let hc = p.handoff_count.clamp(0, MAX_ITEM_HANDOFF as i32);
-    wr_i32(&mut out, 2900, hc);
+    wr_i32(out, 2900, hc);
     for (i, h) in p.handoffs.iter().take(hc as usize).enumerate() {
         let base = 2904 + i * 28;
         copy_cstr_prefix(&mut out[base..base + ACCOUNTNAME_LENGTH], &h.from_account);
-        wr_i32(&mut out, base + 16, h.from_carry);
+        wr_i32(out, base + 16, h.from_carry);
         encode_item(&h.item, &mut out[base + 20..base + 28]);
     }
+}
+
+/// Encodes `MSG_DBSaveMob` or `MSG_SavingQuit` into `3352` bytes matching `Basedef.h`.
+#[must_use]
+pub fn encode_save_mob(p: &SaveMobPayload<'_>) -> Vec<u8> {
+    let mut out = vec![0u8; MSG_SAVE_MOB_SIZE];
+    let buf: &mut [u8; MSG_SAVE_MOB_SIZE] = out.as_mut_slice().try_into().expect("fixed length");
+    encode_save_mob_into(p, buf);
     out
 }
 

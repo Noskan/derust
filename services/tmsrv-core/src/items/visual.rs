@@ -1,7 +1,5 @@
 //! Visual network item codes, ancient aura codes, and bounded debug item strings (`BaseItem.cpp`).
 
-use std::fmt::Write as _;
-
 use dbsrv_core::protocol::types::Item;
 
 use crate::tables::MAX_ITEMLIST;
@@ -101,64 +99,94 @@ pub fn visual_anct_code(item: &Item) -> i32 {
     ANCT_TYPE[(value as usize) % 4] << 4
 }
 
-struct BufWriter<'a> {
-    buf: &'a mut [u8],
-    pos: usize,
+#[inline]
+fn push_byte(out: &mut [u8], pos: &mut usize, b: u8) {
+    if *pos < out.len() {
+        out[*pos] = b;
+        *pos += 1;
+    }
 }
 
-impl std::fmt::Write for BufWriter<'_> {
-    fn write_str(&mut self, s: &str) -> std::fmt::Result {
-        let bytes = s.as_bytes();
-        let avail = self.buf.len().saturating_sub(self.pos);
-        let n = bytes.len().min(avail);
-        self.buf[self.pos..self.pos + n].copy_from_slice(&bytes[..n]);
-        self.pos += n;
-        Ok(())
+#[inline]
+fn push_u32_dec(out: &mut [u8], pos: &mut usize, mut v: u32) {
+    let mut tmp = [0u8; 10];
+    let mut len = 0usize;
+    loop {
+        tmp[len] = b'0' + (v % 10) as u8;
+        len += 1;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
     }
+    while len > 0 {
+        len -= 1;
+        push_byte(out, pos, tmp[len]);
+    }
+}
+
+#[inline]
+fn push_i32_dec(out: &mut [u8], pos: &mut usize, v: i32) {
+    if v < 0 {
+        push_byte(out, pos, b'-');
+        push_u32_dec(out, pos, v.unsigned_abs());
+    } else {
+        push_u32_dec(out, pos, v as u32);
+    }
+}
+
+/// Formats bounded `BASE_GetItemCode` into `out`, returning byte length without `core::fmt`.
+#[inline]
+pub fn write_item_code_buf_len(item: &Item, list: &ItemList, out: &mut [u8]) -> usize {
+    let idx = i32::from(item.index);
+    if idx <= 0 || idx >= MAX_ITEMLIST as i32 {
+        if !out.is_empty() {
+            out[0] = 0;
+        }
+        return 0;
+    }
+    let Some(entry) = list.get(idx) else {
+        if !out.is_empty() {
+            out[0] = 0;
+        }
+        return 0;
+    };
+    let name_bytes = entry.name_bytes();
+    let mut pos = 0usize;
+    push_byte(out, &mut pos, b' ');
+    let nlen = name_bytes.len().min(out.len().saturating_sub(pos));
+    out[pos..pos + nlen].copy_from_slice(&name_bytes[..nlen]);
+    pos += nlen;
+    for &b in b" : " {
+        push_byte(out, &mut pos, b);
+    }
+    push_i32_dec(out, &mut pos, idx);
+    for ef in &item.effects {
+        push_byte(out, &mut pos, b'.');
+        push_u32_dec(out, &mut pos, u32::from(ef.effect));
+        push_byte(out, &mut pos, b'.');
+        push_u32_dec(out, &mut pos, u32::from(ef.value));
+    }
+    if pos < out.len() {
+        out[pos] = 0;
+    }
+    pos
 }
 
 /// Formats bounded `BASE_GetItemCode` representation into `out[256]` matching `BaseItem.cpp:78` byte-for-byte.
 pub fn write_item_code_buf(item: &Item, list: &ItemList, out: &mut [u8; 256]) {
     out.fill(0);
-    let idx = i32::from(item.index);
-    if idx <= 0 || idx >= MAX_ITEMLIST as i32 {
-        return;
-    }
-    let Some(entry) = list.get(idx) else {
-        return;
-    };
-    let name_bytes = entry.name_bytes();
-    let mut pos = 0usize;
-    if pos < out.len() {
-        out[pos] = b' ';
-        pos += 1;
-    }
-    let nlen = name_bytes.len().min(out.len().saturating_sub(pos));
-    out[pos..pos + nlen].copy_from_slice(&name_bytes[..nlen]);
-    pos += nlen;
-    let mut w = BufWriter { buf: out, pos };
-    let _ = write!(
-        w,
-        " : {}.{}.{}.{}.{}.{}.{}",
-        item.index,
-        item.effects[0].effect,
-        item.effects[0].value,
-        item.effects[1].effect,
-        item.effects[1].value,
-        item.effects[2].effect,
-        item.effects[2].value,
-    );
+    let _ = write_item_code_buf_len(item, list, out);
 }
 
 /// Allocates and formats `BASE_GetItemCode` string safely.
 #[must_use]
 pub fn get_item_code(item: &Item, list: &ItemList) -> String {
     let mut buf = [0u8; 256];
-    write_item_code_buf(item, list, &mut buf);
-    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    let end = write_item_code_buf_len(item, list, &mut buf);
     let mut s = String::with_capacity(end);
     for &b in &buf[..end] {
-        let _ = write!(s, "{}", b as char);
+        s.push(b as char);
     }
     s
 }
