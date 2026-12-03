@@ -4,6 +4,7 @@ pub mod attack;
 pub mod attack_wire;
 pub mod builders;
 pub mod client_packets;
+pub mod combine_wire;
 pub mod db_login_packets;
 pub mod db_packets;
 pub mod item_shop_wire;

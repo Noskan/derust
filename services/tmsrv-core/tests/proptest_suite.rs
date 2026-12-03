@@ -2985,4 +2985,222 @@ proptest! {
             _ => exec_msg_trade(&mut tctx, &mut sink, conn, &raw),
         }
     }
+
+    #[test]
+    fn prop_combine_wire_roundtrip_and_short_reject(
+        indices in [0i16..6500, 0..6500, 0..6500, 0..6500, 0..6500, 0..6500, 0..6500, 0..6500],
+        pos in any::<[i8; 8]>(),
+        opcode in any::<i16>(),
+        id in any::<i16>(),
+        tick in any::<u32>(),
+        short_len in 0usize..tmsrv_core::packets::combine_wire::MSG_COMBINE_ITEM_SIZE,
+    ) {
+        use tmsrv_core::packets::combine_wire::{MSG_COMBINE_ITEM_SIZE, MsgCombineItemWire};
+        let mut items = [Item::empty(); 8];
+        for (k, &idx) in indices.iter().enumerate() {
+            items[k].index = idx;
+            items[k].effects[0] = ItemEffect { effect: 43, value: (k as u8) + 1 };
+        }
+        let wire = MsgCombineItemWire { items, inven_pos: pos };
+        let enc = wire.encode(opcode, id, tick);
+        prop_assert_eq!(enc.len(), MSG_COMBINE_ITEM_SIZE);
+        prop_assert_eq!(MsgCombineItemWire::decode(&enc), Some(wire));
+        prop_assert_eq!(MsgCombineItemWire::decode(&enc[..short_len]), None);
+    }
+
+    #[test]
+    fn prop_combine_soa_masks_lut_and_celestial_match_scalar(
+        bag0 in any::<bool>(),
+        bag1 in any::<bool>(),
+        slot_mask in any::<u64>(),
+        cat_mask in any::<u64>(),
+        exp in 0i64..=9_000_000_000i64,
+    ) {
+        use tmsrv_core::items::inventory::next_carry;
+        use tmsrv_core::systems::combine_soa::CombineSoA;
+        use tmsrv_core::tables::{MAX_CARRY, MAX_CLEVEL, world_tables::NEXT_LEVEL_CELESTIAL};
+
+        let mut carry = [Item::empty(); MAX_CARRY];
+        for (i, dst) in carry.iter_mut().enumerate().take(MAX_CARRY - 4) {
+            if (cat_mask & (1u64 << i)) != 0 {
+                dst.index = 1774;
+            } else if (slot_mask & (1u64 << i)) != 0 {
+                dst.index = 412;
+            }
+        }
+        carry[60].index = if bag0 { 3467 } else { 0 };
+        carry[61].index = if bag1 { 3467 } else { 0 };
+
+        let mut soa = CombineSoA::with_capacity(4);
+        soa.sync_carry_masks(1, &carry);
+
+        let mut sc_free = 0usize;
+        while sc_free < MAX_CARRY - 4 {
+            if carry[sc_free].index == 0 {
+                break;
+            }
+            sc_free = next_carry(&carry, sc_free);
+        }
+        prop_assert_eq!(soa.first_free_carry_usable(1, &carry), sc_free);
+
+        let mut sc_cat = 0usize;
+        while sc_cat < MAX_CARRY - 4 {
+            if carry[sc_cat].index == 1774 {
+                break;
+            }
+            sc_cat = next_carry(&carry, sc_cat);
+        }
+        prop_assert_eq!(soa.first_catalyst_usable(1, &carry), sc_cat);
+
+        let mut sc_lv = 0i32;
+        for i in 0..MAX_CLEVEL as usize {
+            if exp >= NEXT_LEVEL_CELESTIAL[i] && exp <= NEXT_LEVEL_CELESTIAL[i + 1] {
+                sc_lv = i as i32;
+            }
+        }
+        prop_assert_eq!(CombineSoA::find_celestial_level_fast(exp), sc_lv);
+    }
+
+    #[test]
+    fn prop_combine_soa_matchers_equal_scalar_and_rng_bounded(
+        seed in any::<u32>(),
+        idxs in [0i16..=5400, 0..=5400, 0..=5400, 0..=5400, 0..=5400, 0..=5400, 0..=5400, 0..=5400],
+        sanc0 in 0u8..=15,
+        sanc1 in 0u8..=15,
+        sanc2 in 0u8..=15,
+    ) {
+        use tmsrv_core::combine::{match_combine, match_combine_agatha, match_combine_ailyn, match_combine_odin, match_combine_tiny};
+        use tmsrv_core::systems::combine_soa::CombineSoA;
+        use tmsrv_core::systems::combine_state::default_combine_rates;
+
+        let mut list = ItemList::new();
+        for &id in &idxs {
+            if (1..tmsrv_core::tables::MAX_ITEMLIST as i16).contains(&id) {
+                let e = &mut list.entries_mut()[id as usize];
+                e.unique = 45;
+                e.extra = 805;
+                e.pos = 16;
+                e.grade = 6;
+            }
+        }
+        let comp = default_combine_rates();
+        let mut soa = CombineSoA::with_capacity(2);
+        soa.init_ability_lut(&list);
+
+        let mut items = [Item::empty(); 8];
+        for (i, &id) in idxs.iter().enumerate() {
+            items[i].index = id;
+        }
+        items[0].effects[0] = ItemEffect { effect: 43, value: sanc0 };
+        items[1].effects[0] = ItemEffect { effect: 43, value: sanc1 };
+        items[2].effects[0] = ItemEffect { effect: 43, value: sanc2 };
+
+        prop_assert_eq!(soa.match_combine_fast(&items, &list, &comp), match_combine(&items, &list, &comp));
+        prop_assert_eq!(soa.match_combine_agatha_fast(&items, &list, &comp), match_combine_agatha(&items, &list, &comp));
+        prop_assert_eq!(soa.match_combine_ailyn_fast(&items, &list, &comp), match_combine_ailyn(&items, &list, &comp));
+        prop_assert_eq!(soa.match_combine_tiny_fast(&items, &list, &comp), match_combine_tiny(&items, &list, &comp));
+        prop_assert_eq!(soa.match_combine_odin_fast(&items, &list), match_combine_odin(&items, &list));
+
+        let mut rng = W2Rng::new(seed);
+        let mut r = rng.next_i32() % 115;
+        if r >= 100 { r -= 15; }
+        prop_assert!((0..100).contains(&r));
+    }
+
+    #[test]
+    fn prop_combine_handlers_oob_and_arbitrary_bytes_never_panic(
+        conn in 0usize..80,
+        op_sel in 0u8..10,
+        raw in proptest::collection::vec(any::<u8>(), 0..120),
+    ) {
+        use tmsrv_core::systems::combine_basic::{exec_msg_combine_agatha, exec_msg_combine_ailyn, exec_msg_combine_item, exec_msg_combine_tiny};
+        use tmsrv_core::systems::combine_craft::{exec_msg_combine_alquimia, exec_msg_combine_extracao, exec_msg_combine_lindy, exec_msg_combine_shany};
+        use tmsrv_core::systems::combine_ehre::exec_msg_combine_ehre;
+        use tmsrv_core::systems::combine_odin::exec_msg_combine_odin;
+        use tmsrv_core::systems::combine_state::{CombineContext, CombineHandlerSink, CombineRuntimeState};
+        use tmsrv_core::systems::session_state::{SessionContext, SessionRuntimeState, SessionSink};
+        use tmsrv_core::systems::world_event_state::{WorldEventContext, WorldEventSink, WorldEventState, WorldEventTime};
+
+        struct NoopCombSink;
+        impl DispatchSink for NoopCombSink {
+            fn send_message(&mut self, _: usize, _: &[u8], _: bool) -> bool { true }
+            fn on_close_user(&mut self, _: usize) {}
+            fn on_do_teleport(&mut self, _: usize, _: i32, _: i32) {}
+            fn on_set_req_hp(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: &[ServerMob], _: usize) {}
+            fn on_set_req_mp(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: &[ServerMob], _: usize) {}
+            fn on_set_circlet_sub_god(&mut self, _: usize) {}
+            fn on_do_item_level(&mut self, _: usize) {}
+            fn on_delete_mob(&mut self, _: usize, _: i32) {}
+            fn on_generate_summon(&mut self, _: usize, _: i32, _: &Item, _: i32) {}
+        }
+        impl WorldEventSink for NoopCombSink {
+            fn on_do_great_teleport(&mut self, _: usize, _: i32, _: i32) {}
+            fn on_generate_mob(&mut self, _: i32, _: i32, _: i32) {}
+            fn on_create_mob(&mut self, _: &[u8], _: i32, _: i32, _: &[u8], _: i32) {}
+            fn on_update_world_item(&mut self, _: &mut [tmsrv_core::entities::GroundItem], _: usize, _: i32, _: &mut i32) -> i32 { 0 }
+            fn on_create_ground_item(&mut self, _: i32, _: i32, _: &Item, _: i32, _: i32) -> i32 { 0 }
+            fn on_db_send_packet(&mut self, _: &[u8]) {}
+            fn on_user_log(&mut self, _: &str, _: &str, _: u32) {}
+            fn on_process_client_message(&mut self, _: usize, _: &[u8], _: i32) {}
+            fn on_write_challanger(&mut self) {}
+            fn on_write_guild(&mut self) {}
+            fn on_initialize_guild_names(&mut self, _: &mut GuildNameTable) {}
+            fn on_war_tower_guild_process(&mut self, _: WorldEventTime) {}
+        }
+        impl SessionSink for NoopCombSink {
+            fn on_crack_log(&mut self, _: usize, _: &str) {}
+            fn on_send_billing(&mut self, _: usize, _: &[u8], _: i32, _: i32) -> i32 { 1 }
+            fn on_put_item(&mut self, _: usize, _: &Item, _: bool) -> bool { true }
+            fn on_process_imple(&mut self, _: usize, _: i32, _: &str) {}
+            fn on_close_socket(&mut self, _: usize) {}
+            fn on_flush_socket(&mut self, _: usize) {}
+        }
+        impl CombineHandlerSink for NoopCombSink {
+            fn on_item_log(&mut self, _: &str, _: &str, _: u32) {}
+        }
+
+        let mut mobs = vec![ServerMob::default(); 8];
+        let mut users = vec![tmsrv_core::entities::UserSessionView::default(); 8];
+        let mut gi = vec![];
+        let mut mg = MobGrid::new(0, 0, 8, 8);
+        let mut ig = ItemGrid::new(0, 0, 8, 8);
+        let hm = HeightMap::new(0, 0, 8, 8);
+        let il = ItemList::new();
+        let lang = LanguageTable::new();
+        let mut gn = GuildNameTable::new();
+        let mut rj = TmRejects::default();
+        let mut gin = vec![];
+        let mut gw = vec![];
+        let mut ga = vec![];
+        let mut pista = [tmsrv_core::tables::mob_killed_tables::PistaRoom::default(); 7];
+        let ch = [[0i32; MAX_GUILDZONE]; MAX_SERVER];
+        let mut ws = WorldEventState::default();
+        let mut rng = W2Rng::new(9);
+        let attr = tmsrv_core::world::terrain::AttributeMap::new();
+        let spells = tmsrv_core::tables::spell::SpellTable::default();
+        let mut ss = SessionRuntimeState::default();
+        let mut cs = CombineRuntimeState::default();
+        let mut wctx = WorldEventContext {
+            mobs: &mut mobs, users: &mut users, ground_items: &mut gi, mob_grid: &mut mg, item_grid: &mut ig,
+            heights: &hm, item_list: &il, lang: &lang, guild_names: &mut gn, rejects: &mut rj,
+            guild_info: &mut gin, guild_war: &mut gw, guild_ally: &mut ga, pista: &mut pista,
+            charged_guild_list: &ch, tax_charge_scratch: [(0, 0, 0); MAX_GUILDZONE],
+            state: &mut ws, broadcast_soa: None, event_soa: None, rng: &mut rng, use_soa: false,
+        };
+        let mut sctx = SessionContext { world: &mut wctx, attr: &attr, spells: &spells, session: &mut ss, soa: None };
+        let mut cctx = CombineContext { sess: &mut sctx, state: &mut cs, combine_soa: None };
+        let mut sink = NoopCombSink;
+        match op_sel {
+            0 => exec_msg_combine_item(&mut cctx, &mut sink, conn, &raw),
+            1 => exec_msg_combine_agatha(&mut cctx, &mut sink, conn, &raw),
+            2 => exec_msg_combine_ailyn(&mut cctx, &mut sink, conn, &raw),
+            3 => exec_msg_combine_tiny(&mut cctx, &mut sink, conn, &raw),
+            4 => exec_msg_combine_alquimia(&mut cctx, &mut sink, conn, &raw),
+            5 => exec_msg_combine_extracao(&mut cctx, &mut sink, conn, &raw),
+            6 => exec_msg_combine_lindy(&mut cctx, &mut sink, conn, &raw),
+            7 => exec_msg_combine_shany(&mut cctx, &mut sink, conn, &raw),
+            8 => exec_msg_combine_ehre(&mut cctx, &mut sink, conn, &raw),
+            _ => exec_msg_combine_odin(&mut cctx, &mut sink, conn, &raw),
+        }
+    }
 }
