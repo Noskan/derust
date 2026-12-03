@@ -23,6 +23,7 @@ fn main() -> ExitCode {
     let mut slice12 = false;
     let mut slice13 = false;
     let mut slice14 = false;
+    let mut slice15 = false;
     let mut tree: Option<PathBuf> = None;
     let mut nums: Vec<usize> = Vec::new();
     for arg in args.iter().skip(1) {
@@ -43,6 +44,7 @@ fn main() -> ExitCode {
             "--slice12" => slice12 = true,
             "--slice13" => slice13 = true,
             "--slice14" => slice14 = true,
+            "--slice15" => slice15 = true,
             other => {
                 if let Ok(n) = other.parse::<usize>() {
                     nums.push(n);
@@ -58,7 +60,8 @@ fn main() -> ExitCode {
                     || slice11
                     || slice12
                     || slice13
-                    || slice14)
+                    || slice14
+                    || slice15)
                     && tree.is_none()
                     && !other.starts_with('-')
                 {
@@ -252,6 +255,20 @@ fn main() -> ExitCode {
         let reps = nums.get(1).copied().unwrap_or(1) as u32;
         let t0 = Instant::now();
         let (d, c) = tmsrv_core::workload_slice14::run_workload_slice14(&data, seeds, reps, soa);
+        (d, c, t0.elapsed().as_secs_f64() * 1000.0)
+    } else if slice15 {
+        let Some(tree_path) = tree else {
+            eprintln!("missing <game_tree_path> for --slice15");
+            return ExitCode::FAILURE;
+        };
+        let Ok(data) = tmsrv_core::workload_slice15::Slice15GameData::load_game_tree(&tree_path) else {
+            eprintln!("failed to load game tree: {}", tree_path.display());
+            return ExitCode::FAILURE;
+        };
+        let seeds = nums.first().copied().unwrap_or(100) as u32;
+        let reps = nums.get(1).copied().unwrap_or(1) as u32;
+        let t0 = Instant::now();
+        let (d, c) = tmsrv_core::workload_slice15::run_workload_slice15(&data, seeds, reps, soa);
         (d, c, t0.elapsed().as_secs_f64() * 1000.0)
     } else {
         let seeds = nums.first().copied().unwrap_or(100) as u32;

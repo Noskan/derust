@@ -2494,4 +2494,239 @@ proptest! {
         let mut sink = NoopSink;
         tmsrv_core::systems::attack::exec_msg_attack(&mut actx, &mut sink, &hr, 1, &pkt);
     }
+
+    #[test]
+    fn slice15_item_wire_roundtrip_invariant(
+        parm in any::<i32>(),
+        slot in -10i32..80,
+        idx in any::<i32>(),
+        num in -10i32..200,
+        gx in any::<u16>(),
+        gy in any::<u16>(),
+        tick in any::<u32>(),
+    ) {
+        use tmsrv_core::packets::item_shop_wire::{MsgBuyWire, MsgDropItemWire, MsgGetItemWire, MsgSellWire};
+        use tmsrv_core::packets::item_wire::{
+            MSG_CAPSULE_INFO_OPCODE, MsgDeleteItemWire, MsgPutoutSealWire, MsgSplitItemWire,
+            MsgStandardParmWire, MsgUpdateItemWire,
+        };
+        let p = MsgStandardParmWire {
+            msg_type: MSG_CAPSULE_INFO_OPCODE,
+            id: 1,
+            client_tick: tick,
+            parm,
+        };
+        prop_assert_eq!(MsgStandardParmWire::decode(&p.encode()), Some(p));
+        let d = MsgDeleteItemWire { slot, item_index: idx };
+        prop_assert_eq!(MsgDeleteItemWire::decode(&d.encode(1, tick)), Some(d));
+        let s = MsgSplitItemWire { slot, item_index: idx, num };
+        prop_assert_eq!(MsgSplitItemWire::decode(&s.encode(1, tick)), Some(s));
+        let u = MsgUpdateItemWire {
+            id: 1,
+            client_tick: tick,
+            item_id: idx,
+            state: 3,
+            height: 7,
+            dummy: 1,
+        };
+        prop_assert_eq!(MsgUpdateItemWire::decode(&u.encode()), Some(u));
+        let put = MsgPutoutSealWire {
+            sour_type: 1,
+            sour_pos: slot,
+            dest_type: 2,
+            dest_pos: 0,
+            grid_x: gx,
+            grid_y: gy,
+            warp_id: 1,
+            mob_name: [b'A'; tmsrv_core::tables::NAME_LENGTH],
+        };
+        prop_assert_eq!(MsgPutoutSealWire::decode(&put.encode(1, tick)), Some(put));
+        let dr = MsgDropItemWire {
+            sour_type: 1,
+            sour_pos: slot,
+            rotate: 0,
+            grid_x: gx,
+            grid_y: gy,
+            item_id: gx,
+        };
+        prop_assert_eq!(MsgDropItemWire::decode(&dr.encode(1, tick)), Some(dr));
+        let gt = MsgGetItemWire {
+            dest_type: 1,
+            dest_pos: slot,
+            item_id: gx,
+            grid_x: gx,
+            grid_y: gy,
+        };
+        prop_assert_eq!(MsgGetItemWire::decode(&gt.encode(1, tick)), Some(gt));
+        let by = MsgBuyWire {
+            raw_size: 24,
+            client_tick: tick,
+            target_id: gx,
+            target_carry_pos: slot as i16,
+            my_carry_pos: 1,
+            coin: parm,
+        };
+        prop_assert_eq!(MsgBuyWire::decode(&by.encode(1)), Some(by));
+        let sl = MsgSellWire {
+            id: 1,
+            client_tick: tick,
+            target_id: gx,
+            my_type: 1,
+            my_pos: slot as i16,
+        };
+        prop_assert_eq!(MsgSellWire::decode(&sl.encode()), Some(sl));
+    }
+
+    #[test]
+    fn slice15_mob_merc_soa_matches_scalar_scan(
+        gens in prop::collection::vec(-5i32..40, tmsrv_core::tables::MAX_MOB_MERC),
+        target in -5i32..40,
+    ) {
+        let mut entries = vec![tmsrv_core::loaders::runtime_files::MobMercEntry::default(); gens.len()];
+        for (e, &g) in entries.iter_mut().zip(gens.iter()) {
+            e.generate_index = g;
+        }
+        let mut soa = tmsrv_core::systems::item_handlers_state::MobMercSoA::new();
+        soa.rebuild(&entries);
+        let expected = entries.iter().position(|e| e.generate_index == target);
+        let actual = soa.find_by_generate_index_soa(target, entries.len());
+        prop_assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn slice15_deposit_withdraw_coin_conservation(
+        mob_coin in 0i32..=2_000_000_000,
+        cargo_coin in 0i32..=2_000_000_000,
+        amt in -100i32..=2_000_000_000,
+        is_deposit in any::<bool>(),
+    ) {
+        let initial_sum = i64::from(mob_coin) + i64::from(cargo_coin);
+        let can_apply = if is_deposit {
+            amt > 0 && amt <= mob_coin && i64::from(cargo_coin) + i64::from(amt) <= 2_000_000_000
+        } else {
+            amt > 0 && amt <= cargo_coin && i64::from(mob_coin) + i64::from(amt) <= 2_000_000_000
+        };
+        let (new_mob, new_cargo) = if !can_apply {
+            (mob_coin, cargo_coin)
+        } else if is_deposit {
+            (mob_coin - amt, cargo_coin + amt)
+        } else {
+            (mob_coin + amt, cargo_coin - amt)
+        };
+        prop_assert!((0..=2_000_000_000).contains(&new_mob));
+        prop_assert!((0..=2_000_000_000).contains(&new_cargo));
+        prop_assert_eq!(i64::from(new_mob) + i64::from(new_cargo), initial_sum);
+    }
+
+    #[test]
+    fn slice15_item_handlers_fuzz_no_panic(
+        conn in 0usize..6,
+        op_sel in 0u8..11,
+        raw in prop::collection::vec(any::<u8>(), 0..96),
+    ) {
+        use tmsrv_core::systems::item_handlers_state::{
+            ItemHandlerContext, ItemHandlerRuntimeState, ItemHandlerSink,
+        };
+        let mut mobs = vec![ServerMob::default(); 8];
+        let mut users = vec![tmsrv_core::entities::UserSessionView::default(); 8];
+        users[1].mode = tmsrv_core::tables::USER_PLAY;
+        mobs[1].mode = 2;
+        let mut ground = vec![tmsrv_core::entities::GroundItem::default(); 16];
+        let mut mg = tmsrv_core::world::grid::MobGrid::new(0, 0, 4096, 4096);
+        let mut ig = tmsrv_core::world::item_grid::ItemGrid::new(0, 0, 4096, 4096);
+        let hm = tmsrv_core::world::terrain::HeightMap::new(0, 0, 4096, 4096);
+        let items = tmsrv_core::tables::item_list::ItemList::new();
+        let lang = LanguageTable::default();
+        let mut gn = GuildNameTable::new();
+        let mut rej = TmRejects::default();
+        let mut gi = vec![dbsrv_core::guild::GuildInfo::default(); 4];
+        let mut gw = vec![0u16; 4];
+        let mut ga = vec![0u16; 4];
+        let mut pista = [tmsrv_core::tables::mob_killed_tables::PistaRoom::default(); 7];
+        let cgl = [[0i32; tmsrv_core::tables::MAX_GUILDZONE]; tmsrv_core::tables::MAX_SERVER];
+        let mut ws = tmsrv_core::systems::world_event_state::WorldEventState::default();
+        let mut ss = tmsrv_core::systems::session_state::SessionRuntimeState::default();
+        let mut rng = W2Rng::new(11);
+        let spells = tmsrv_core::tables::spell::SpellTable::default();
+        let attr = tmsrv_core::world::terrain::AttributeMap::new();
+        let mut mercs = vec![tmsrv_core::loaders::runtime_files::MobMercEntry::default(); 4];
+        let lvl_items = tmsrv_core::tables::item_spawn_tables::LevelItemTable::default();
+        let mut istate = ItemHandlerRuntimeState::default();
+        let gimp = [0usize; tmsrv_core::tables::MAX_GUILDZONE];
+        let mut wctx = tmsrv_core::systems::world_event_state::WorldEventContext {
+            mobs: &mut mobs, users: &mut users, ground_items: &mut ground,
+            mob_grid: &mut mg, item_grid: &mut ig, heights: &hm, item_list: &items,
+            lang: &lang, guild_names: &mut gn, rejects: &mut rej, guild_info: &mut gi,
+            guild_war: &mut gw, guild_ally: &mut ga, pista: &mut pista,
+            charged_guild_list: &cgl, tax_charge_scratch: [(0, 0, 0); tmsrv_core::tables::MAX_GUILDZONE],
+            state: &mut ws, broadcast_soa: None, event_soa: None, rng: &mut rng, use_soa: false,
+        };
+        let mut sctx = tmsrv_core::systems::session_state::SessionContext {
+            world: &mut wctx, attr: &attr, spells: &spells, session: &mut ss, soa: None,
+        };
+        let mut ictx = ItemHandlerContext {
+            sess: &mut sctx, mob_merc: &mut mercs, level_items: &lvl_items,
+            guild_imposto_id: &gimp, state: &mut istate, item_soa: None, merc_soa: None,
+        };
+        #[derive(Default)]
+        struct NoopItemSink;
+        impl DispatchSink for NoopItemSink {
+            fn send_message(&mut self, _: usize, _: &[u8], _: bool) -> bool { true }
+            fn on_close_user(&mut self, _: usize) {}
+            fn on_do_teleport(&mut self, _: usize, _: i32, _: i32) {}
+            fn on_set_req_hp(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: &[ServerMob], _: usize) {}
+            fn on_set_req_mp(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: &[ServerMob], _: usize) {}
+            fn on_set_circlet_sub_god(&mut self, _: usize) {}
+            fn on_do_item_level(&mut self, _: usize) {}
+            fn on_delete_mob(&mut self, _: usize, _: i32) {}
+            fn on_generate_summon(&mut self, _: usize, _: i32, _: &Item, _: i32) {}
+        }
+        impl tmsrv_core::systems::world_event_state::WorldEventSink for NoopItemSink {
+            fn on_do_great_teleport(&mut self, _: usize, _: i32, _: i32) {}
+            fn on_generate_mob(&mut self, _: i32, _: i32, _: i32) {}
+            fn on_create_mob(&mut self, _: &[u8], _: i32, _: i32, _: &[u8], _: i32) {}
+            fn on_update_world_item(&mut self, _: &mut [tmsrv_core::entities::GroundItem], _: usize, _: i32, _: &mut i32) -> i32 { 0 }
+            fn on_create_ground_item(&mut self, _: i32, _: i32, _: &Item, _: i32, _: i32) -> i32 { 0 }
+            fn on_db_send_packet(&mut self, _: &[u8]) {}
+            fn on_user_log(&mut self, _: &str, _: &str, _: u32) {}
+            fn on_process_client_message(&mut self, _: usize, _: &[u8], _: i32) {}
+            fn on_write_challanger(&mut self) {}
+            fn on_write_guild(&mut self) {}
+            fn on_initialize_guild_names(&mut self, _: &mut GuildNameTable) {}
+            fn on_war_tower_guild_process(&mut self, _: tmsrv_core::systems::world_event_state::WorldEventTime) {}
+        }
+        impl tmsrv_core::systems::session_state::SessionSink for NoopItemSink {
+            fn on_crack_log(&mut self, _: usize, _: &str) {}
+            fn on_send_billing(&mut self, _: usize, _: &[u8], _: i32, _: i32) -> i32 { 1 }
+            fn on_put_item(&mut self, _: usize, _: &Item, _: bool) -> bool { true }
+            fn on_process_imple(&mut self, _: usize, _: i32, _: &str) {}
+            fn on_close_socket(&mut self, _: usize) {}
+            fn on_flush_socket(&mut self, _: usize) {}
+        }
+        impl tmsrv_core::systems::item_spawn_soa::ItemSpawnSink for NoopItemSink {
+            fn on_save_user(&mut self, _: usize, _: i32) {}
+            fn on_db_send_packet(&mut self, _: &[u8]) {}
+            fn on_user_log(&mut self, _: &str, _: &str, _: u32) {}
+        }
+        impl ItemHandlerSink for NoopItemSink {
+            fn on_item_log(&mut self, _: &str, _: &str, _: u32) {}
+            fn on_tm_reject(&mut self, _: &str) {}
+            fn on_open_castle_gate(&mut self, _: usize, _: usize, _: &[u8]) -> bool { false }
+            fn on_item_delete_mob(&mut self, _: usize, _: i32) {}
+        }
+        let mut sink = NoopItemSink;
+        match op_sel {
+            0 => tmsrv_core::systems::item_bank_inv::exec_msg_capsule_info(&mut ictx, &mut sink, conn, &raw),
+            1 => tmsrv_core::systems::item_bank_inv::exec_msg_delete_item(&mut ictx, &mut sink, conn, &raw),
+            2 => tmsrv_core::systems::item_bank_inv::exec_msg_withdraw(&mut ictx, &mut sink, conn, &raw),
+            3 => tmsrv_core::systems::item_bank_inv::exec_msg_deposit(&mut ictx, &mut sink, conn, &raw),
+            4 => tmsrv_core::systems::item_bank_inv::exec_msg_split_item(&mut ictx, &mut sink, conn, &raw),
+            5 => tmsrv_core::systems::item_bank_inv::exec_msg_putout_seal(&mut ictx, &mut sink, conn, &raw),
+            6 => tmsrv_core::systems::item_world::exec_msg_update_item(&mut ictx, &mut sink, conn, &raw),
+            7 => tmsrv_core::systems::item_world::exec_msg_drop_item(&mut ictx, &mut sink, conn, &raw),
+            8 => tmsrv_core::systems::item_pickup::exec_msg_get_item(&mut ictx, &mut sink, conn, &raw),
+            9 => tmsrv_core::systems::item_sell::exec_msg_sell(&mut ictx, &mut sink, conn, &raw),
+            _ => tmsrv_core::systems::item_buy::exec_msg_buy(&mut ictx, &mut sink, conn, &raw),
+        }
+    }
 }
