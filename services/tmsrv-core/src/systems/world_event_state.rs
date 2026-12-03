@@ -132,7 +132,9 @@ pub struct WorldEventState {
     pub n_ranking2: [u8; 32],
     pub n_title1: [u8; 32],
     pub n_title2: [u8; 32],
+    pub water_clear1: [[i32; 10]; 3],
     pub current_time: u32,
+    pub now_secs: i64,
 }
 
 impl Default for WorldEventState {
@@ -182,7 +184,9 @@ impl Default for WorldEventState {
             n_ranking2: [0; 32],
             n_title1: [0; 32],
             n_title2: [0; 32],
+            water_clear1: [[0; 10]; 3],
             current_time: 123_456,
+            now_secs: 0,
         }
     }
 }
@@ -252,7 +256,7 @@ impl WorldEventContext<'_> {
             summon_max_hp: &[],
             npc_gen_resists: &[],
             current_time: self.state.current_time,
-            now_secs: 0,
+            now_secs: self.state.now_secs,
             server_index: self.state.server_index,
             server_group: self.state.server_group,
             br_state: self.state.br_state,

@@ -3763,4 +3763,89 @@ proptest! {
         let safe_rate1 = cfg.treasure.get(bag_slot_0).map_or(0, |t| t.rate[1]);
         prop_assert_eq!(safe_rate1, 0);
     }
+
+    #[test]
+    fn use_item_wire_roundtrip_and_short_reject(
+        id in any::<i16>(),
+        sour_type in -2i32..8,
+        sour_pos in -2i32..68,
+        dest_type in -2i32..8,
+        dest_pos in -2i32..68,
+        grid_x in any::<u16>(),
+        grid_y in any::<u16>(),
+        item_id in any::<u16>(),
+        short_len in 0usize..tmsrv_core::packets::use_item_wire::MSG_USE_ITEM_SIZE,
+    ) {
+        let pkt = tmsrv_core::packets::use_item_wire::MsgUseItemWire {
+            id,
+            sour_type,
+            sour_pos,
+            dest_type,
+            dest_pos,
+            grid_x,
+            grid_y,
+            item_id,
+        };
+        let enc = pkt.encode(12345);
+        prop_assert_eq!(tmsrv_core::packets::use_item_wire::MsgUseItemWire::decode(&enc), Some(pkt));
+        prop_assert_eq!(tmsrv_core::packets::use_item_wire::MsgUseItemWire::decode(&enc[..short_len]), None);
+    }
+
+    #[test]
+    fn use_item_soa_find_empty_affect_matches_scalar(
+        kinds in prop::array::uniform32(0u8..48u8),
+        query in 0u8..48u8,
+    ) {
+        let mut mob = ServerMob::default();
+        for (i, &k) in kinds.iter().enumerate() {
+            mob.affect[i].kind = k;
+        }
+        let mut soa = tmsrv_core::systems::use_item_soa::UseItemSoA::with_capacity(4);
+        soa.sync_affects(1, &mob.affect);
+        let scalar = tmsrv_core::entities::soa::get_empty_affect(&mob, query);
+        prop_assert_eq!(soa.find_empty_affect(1, query), scalar);
+    }
+
+    #[test]
+    fn use_item_soa_update_user_pos_area_matches_scalar(
+        coords in prop::collection::vec((1usize..8, 1000i32..1200, 3500i32..3600, any::<bool>()), 1..20),
+    ) {
+        let mut mobs = vec![ServerMob::default(); 10];
+        let mut users = vec![tmsrv_core::entities::UserSessionView::default(); 10];
+        let mut soa = tmsrv_core::systems::use_item_soa::UseItemSoA::with_capacity(10);
+        for &(c, x, y, act) in &coords {
+            users[c].mode = if act { tmsrv_core::tables::USER_PLAY } else { 0 };
+            mobs[c].mode = if act { 1 } else { 0 };
+            mobs[c].target_x = x;
+            mobs[c].target_y = y;
+            mobs[c].mob.mob_name[0] = b'A' + (c as u8);
+            soa.update_user_pos(c, x, y, act);
+        }
+        let mut soa_name = [0u8; 16];
+        let soa_cnt = soa.get_user_in_area(&mobs, 1050, 3520, 1150, 3580, &mut soa_name);
+        let sc_cnt = (1..10)
+            .filter(|&c| {
+                users[c].mode == tmsrv_core::tables::USER_PLAY
+                    && mobs[c].mode != 0
+                    && mobs[c].target_x >= 1050
+                    && mobs[c].target_x <= 1150
+                    && mobs[c].target_y >= 3520
+                    && mobs[c].target_y <= 3580
+            })
+            .count() as i32;
+        prop_assert_eq!(soa_cnt, sc_cnt);
+    }
+
+    #[test]
+    fn use_item_soa_dense_mask_and_update_affect_roundtrip(
+        slot in 0usize..32,
+        kind in 1u8..60,
+    ) {
+        let mut soa = tmsrv_core::systems::use_item_soa::UseItemSoA::with_capacity(4);
+        soa.update_affect(1, slot, kind);
+        prop_assert_ne!(soa.affect_used_mask[1] & (1u32 << slot), 0);
+        prop_assert_eq!(soa.find_empty_affect(1, kind), slot as i32);
+        soa.update_affect(1, slot, 0);
+        prop_assert_eq!(soa.affect_used_mask[1] & (1u32 << slot), 0);
+    }
 }

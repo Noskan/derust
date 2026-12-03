@@ -13,6 +13,7 @@ pub mod quest_wire;
 pub mod send_packets;
 pub mod social_wire;
 pub mod trade_wire;
+pub mod use_item_wire;
 pub mod whisper_wire;
 pub mod world_wire;
 
