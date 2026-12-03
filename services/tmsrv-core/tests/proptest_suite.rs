@@ -3539,4 +3539,113 @@ proptest! {
             }
         }
     }
+
+    #[test]
+    fn world_wire_parm_and_parm2_roundtrip(
+        id in any::<i16>(),
+        parm1 in any::<i32>(),
+        parm2 in any::<i32>(),
+        opcode in any::<i16>(),
+        tick in any::<u32>(),
+    ) {
+        let p1 = tmsrv_core::packets::world_wire::MsgWorldParmWire { id, parm: parm1 };
+        let b1 = p1.encode(opcode, tick);
+        prop_assert_eq!(b1.len(), tmsrv_core::packets::world_wire::MSG_STANDARD_PARM_SIZE);
+        prop_assert_eq!(tmsrv_core::packets::world_wire::MsgWorldParmWire::decode(&b1), Some(p1));
+
+        let p2 = tmsrv_core::packets::world_wire::MsgWorldParm2Wire { id, parm1, parm2 };
+        let b2 = p2.encode(opcode, tick);
+        prop_assert_eq!(b2.len(), tmsrv_core::packets::world_wire::MSG_STANDARD_PARM2_SIZE);
+        prop_assert_eq!(tmsrv_core::packets::world_wire::MsgWorldParm2Wire::decode(&b2), Some(p2));
+    }
+
+    #[test]
+    fn resolve_npc_mode_total_and_grade0_guard(
+        merc in -10i32..260,
+        grade in -10i32..260,
+        eff_slot in 0usize..3,
+        has_grade in any::<bool>(),
+    ) {
+        let mut eq0 = Item::empty();
+        if has_grade {
+            eq0.effects[eff_slot] = ItemEffect {
+                effect: tmsrv_core::tables::effects::EF_GRADE0,
+                value: grade as u8,
+            };
+        }
+        let m = tmsrv_core::systems::quest_router::resolve_npc_mode(merc, grade, &eq0);
+        if merc == 100 && !has_grade {
+            prop_assert_eq!(m, -2);
+        } else {
+            prop_assert!(m == -1 || (1..=35).contains(&m));
+        }
+    }
+
+    #[test]
+    fn world_quest_soa_carry_queries_match_scalar(
+        mask in any::<u64>(),
+        target_slot in 0usize..60,
+        bag0 in any::<bool>(),
+        bag1 in any::<bool>(),
+    ) {
+        let mut carry = [Item::empty(); tmsrv_core::tables::MAX_CARRY];
+        for (i, slot) in carry.iter_mut().enumerate().take(60) {
+            if (mask & (1u64 << i)) != 0 {
+                slot.index = if i == target_slot { 4038 } else { 419 };
+            }
+        }
+        if bag0 {
+            carry[60].index = 3467;
+        }
+        if bag1 {
+            carry[61].index = 3467;
+        }
+        let mut soa = tmsrv_core::systems::world_quest_soa::WorldQuestSoA::with_capacity(4);
+        soa.sync_carry(1, &carry);
+        let mut scalar_find = tmsrv_core::tables::MAX_CARRY - 4;
+        let mut p = 0usize;
+        while p < tmsrv_core::tables::MAX_CARRY - 4 {
+            if carry[p].index == 4038 {
+                scalar_find = p;
+                break;
+            }
+            p = tmsrv_core::items::inventory::next_carry(&carry, p);
+        }
+        prop_assert_eq!(soa.find_first_item(1, &carry, 4038), scalar_find);
+
+        let mut scalar_empty = tmsrv_core::tables::MAX_CARRY - 4;
+        let mut q = 0usize;
+        while q < tmsrv_core::tables::MAX_CARRY - 4 {
+            if carry[q].index == 0 {
+                scalar_empty = q;
+                break;
+            }
+            q = tmsrv_core::items::inventory::next_carry(&carry, q);
+        }
+        prop_assert_eq!(soa.find_first_empty_usable(1, &carry), scalar_empty);
+    }
+
+    #[test]
+    fn world_quest_soa_update_mob_pos_bijection_preserved(
+        ops in proptest::collection::vec((1usize..32, any::<bool>(), 100i32..4000, 100i32..4000), 0..100),
+    ) {
+        let mut soa = tmsrv_core::systems::world_quest_soa::WorldQuestSoA::with_capacity(40);
+        let mut oracle = [(false, 0i32, 0i32); 32];
+        for (conn, active, x, y) in ops {
+            soa.update_mob_pos(conn, x, y, active);
+            oracle[conn] = (active, x, y);
+            for (idx, &id) in soa.active_mob_ids.iter().enumerate() {
+                let u = usize::from(id);
+                prop_assert_eq!(soa.pos_dense[u], idx as u16);
+                prop_assert!(oracle[u].0);
+                prop_assert_eq!(soa.active_pos_x[idx], oracle[u].1);
+                prop_assert_eq!(soa.active_pos_y[idx], oracle[u].2);
+            }
+            for (u, &(is_act, _, _)) in oracle.iter().enumerate().skip(1) {
+                if !is_act {
+                    prop_assert_eq!(soa.pos_dense[u], u16::MAX);
+                }
+            }
+        }
+    }
 }
