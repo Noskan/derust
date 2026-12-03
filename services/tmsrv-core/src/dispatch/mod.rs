@@ -131,6 +131,32 @@ impl BroadcastSoA {
             self.active_play_ids.remove(pos);
         }
     }
+
+    /// Updates a single user slot in packed `BroadcastSoA` in O(log N_active) without a full scan.
+    #[inline]
+    pub fn update_slot(&mut self, conn: usize, u: &UserSessionView, m: &ServerMob) {
+        if conn >= self.user_mode.len() {
+            return;
+        }
+        self.user_mode[conn] = u.mode;
+        self.sock_active[conn] = u.sock_active;
+        self.king_chat[conn] = u.king_chat;
+        self.party_chat[conn] = u.party_chat;
+        self.pos_x[conn] = m.target_x;
+        self.pos_y[conn] = m.target_y;
+        self.guild[conn] = m.mob.guild;
+        self.guild_level[conn] = m.mob.guild_level as i8;
+        self.clan[conn] = m.mob.clan;
+        self.leader[conn] = m.leader;
+        let id = conn as u16;
+        if u.mode == USER_PLAY {
+            if let Err(pos) = self.active_play_ids.binary_search(&id) {
+                self.active_play_ids.insert(pos, id);
+            }
+        } else if let Ok(pos) = self.active_play_ids.binary_search(&id) {
+            self.active_play_ids.remove(pos);
+        }
+    }
 }
 
 /// Borrowed mutable/immutable world context required by `SendFunc` and `MountSystem`.

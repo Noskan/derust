@@ -107,6 +107,12 @@ impl NetGuard {
         }
     }
 
+    /// Resets accept and login rate-limit tables while keeping backing allocations.
+    pub fn clear(&mut self) {
+        self.accept_limit.clear();
+        self.login_limit.clear();
+    }
+
     /// Checks whether a newly accepted socket from `ip` should stay open (`NetGuardAccept`).
     pub fn check_accept(&mut self, ip: u32, active_same_ip: usize, now_ms: u32) -> Result<(), GuardReject> {
         if active_same_ip >= NETGUARD_MAX_CONN_PER_IP {

@@ -135,6 +135,21 @@ impl TmMetrics {
         self.entries[id as usize].value = value;
     }
 
+    /// Returns all 12 metric counter/gauge values in enum order.
+    #[must_use]
+    #[inline]
+    pub fn values(&self) -> [f64; 12] {
+        std::array::from_fn(|i| self.entries[i].value)
+    }
+
+    /// Resets all 12 metric values to `0.0` in place.
+    #[inline]
+    pub fn reset(&mut self) {
+        for e in &mut self.entries {
+            e.value = 0.0;
+        }
+    }
+
     /// Records a `ProcessSecTimer` duration in seconds, updating `TickSeconds`, `Ticks`, and `TickMax`.
     #[inline]
     pub fn record_tick(&mut self, elapsed_secs: f64) {

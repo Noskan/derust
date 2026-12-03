@@ -2,6 +2,7 @@
 
 pub mod attack;
 pub mod builders;
+pub mod client_packets;
 pub mod db_login_packets;
 pub mod db_packets;
 pub mod send_packets;
