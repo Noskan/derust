@@ -1,6 +1,7 @@
 //! Exact client-matched WYD wire packet encoders (`ProtocolLayoutCheck.cpp` verified).
 
 pub mod attack;
+pub mod attack_wire;
 pub mod builders;
 pub mod client_packets;
 pub mod db_login_packets;

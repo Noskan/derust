@@ -3,6 +3,12 @@
 pub mod affect;
 mod affect_aura;
 pub mod affect_tick;
+pub mod attack;
+mod attack_damage;
+mod attack_guards;
+mod attack_skills;
+mod attack_specials;
+pub mod attack_state;
 pub mod castle_zakum;
 pub mod client_account;
 pub mod client_action;

@@ -2334,4 +2334,164 @@ proptest! {
         act[50..52].copy_from_slice(&ty.to_le_bytes());
         tmsrv_core::systems::client_action::exec_msg_action(&mut cctx, &mut sink, 1, &act);
     }
+
+    #[test]
+    fn slice14_msg_attack_wire_roundtrip_invariant(
+        size in prop_oneof![Just(72usize), Just(80usize), Just(168usize)],
+        skill in -1i16..=103i16,
+        t0 in 1u16..5000u16,
+        d0 in -5i32..=50000i32,
+        dc in any::<u8>(),
+        mp in 0i32..10000i32,
+    ) {
+        let mut raw = vec![0u8; size];
+        raw[0..2].copy_from_slice(&(size as u16).to_le_bytes());
+        raw[44..46].copy_from_slice(&7u16.to_le_bytes());
+        raw[48] = dc;
+        raw[52..56].copy_from_slice(&mp.to_le_bytes());
+        raw[56..58].copy_from_slice(&skill.to_le_bytes());
+        raw[60..62].copy_from_slice(&t0.to_le_bytes());
+        raw[64..68].copy_from_slice(&d0.to_le_bytes());
+        let wire = tmsrv_core::packets::attack_wire::MsgAttackWire::decode(&raw).expect("valid attack wire");
+        let expected_slots = match size { 72 => 1, 80 => 2, _ => tmsrv_core::tables::MAX_TARGET };
+        prop_assert_eq!(wire.max_iter_slots(), expected_slots);
+        let mut out = [0u8; tmsrv_core::packets::MSG_ATTACK_SIZE];
+        let written = wire.write_back(&raw, &mut out);
+        prop_assert_eq!(written, size);
+        let wire2 = tmsrv_core::packets::attack_wire::MsgAttackWire::decode(&out[..written]).unwrap();
+        prop_assert_eq!(wire, wire2);
+    }
+
+    #[test]
+    fn slice14_attack_npc_soa_matches_scalar_scan(
+        target in 1u16..500u16,
+        entries in proptest::collection::vec((tmsrv_core::tables::MAX_USER..tmsrv_core::tables::MAX_MOB, any::<bool>(), 0u16..500u16), 0..48),
+    ) {
+        let mut mobs = vec![ServerMob::default(); tmsrv_core::tables::MAX_MOB];
+        for (idx, is_combat, ct) in entries {
+            mobs[idx].mode = if is_combat { tmsrv_core::tables::MOB_COMBAT } else { tmsrv_core::tables::MOB_PEACE };
+            mobs[idx].current_target = ct as i16;
+        }
+        let mut soa = tmsrv_core::systems::attack_state::AttackNpcSoA::new();
+        soa.rebuild(&mobs);
+        let mut soa_hits = Vec::new();
+        soa.scan_combat_target_soa(usize::from(target), &mut soa_hits);
+        let scalar_hits: Vec<usize> = (tmsrv_core::tables::MAX_USER..tmsrv_core::tables::MAX_MOB)
+            .filter(|&l| mobs[l].mode == tmsrv_core::tables::MOB_COMBAT && mobs[l].current_target == target as i16)
+            .collect();
+        prop_assert_eq!(soa_hits, scalar_hits);
+    }
+
+    #[test]
+    fn slice14_tower_attack_allowed_invariant(
+        att_guild in 0u16..10u16,
+        tgt_guild in 0u16..10u16,
+        is_tower in any::<bool>(),
+    ) {
+        let mut mobs = vec![ServerMob::default(); 8];
+        mobs[1].mob.guild = att_guild;
+        mobs[2].mob.guild = tgt_guild;
+        mobs[2].generate_index = if is_tower { tmsrv_core::tables::spawn_tables::GTORRE as i32 } else { 0 };
+        let allowed = tmsrv_core::systems::attack_state::tower_attack_allowed(&mobs, 1, 2);
+        let expected = !is_tower || (att_guild != 0 && att_guild != tgt_guild);
+        prop_assert_eq!(allowed, expected);
+    }
+
+    #[test]
+    fn slice14_exec_msg_attack_fuzz_no_panic(
+        skill in -2i16..=105i16,
+        dam0 in -10i32..=1000i32,
+        tid in 0u16..30050u16,
+        raw_extra in proptest::collection::vec(any::<u8>(), 72..172),
+    ) {
+        let mut mobs = vec![ServerMob::default(); 32];
+        let mut users = vec![tmsrv_core::entities::UserSessionView::default(); 32];
+        users[1].mode = tmsrv_core::tables::USER_PLAY;
+        mobs[1].mode = tmsrv_core::tables::MOB_USER;
+        mobs[1].mob.current_score.hp = 1000;
+        mobs[1].target_x = 2100;
+        mobs[1].target_y = 2100;
+        let mut ground = vec![tmsrv_core::entities::GroundItem::default(); 4];
+        let mut mg = tmsrv_core::world::grid::MobGrid::new(0, 0, 4096, 4096);
+        let mut ig = tmsrv_core::world::grid::ItemGrid::new(0, 0, 4096, 4096);
+        let hm = tmsrv_core::world::terrain::HeightMap::new(0, 0, 4096, 4096);
+        let items = tmsrv_core::tables::item_list::ItemList::default();
+        let lang = LanguageTable::new();
+        let mut gn = GuildNameTable::new();
+        let mut rej = TmRejects::default();
+        let mut gi = vec![dbsrv_core::guild::GuildInfo::default(); 4];
+        let mut gw = vec![0u16; 4];
+        let mut ga = vec![0u16; 4];
+        let mut pista = [tmsrv_core::tables::mob_killed_tables::PistaRoom::default(); 7];
+        let cgl = [[0i32; tmsrv_core::tables::MAX_GUILDZONE]; tmsrv_core::tables::MAX_SERVER];
+        let mut ws = tmsrv_core::systems::world_event_state::WorldEventState::default();
+        let mut ss = tmsrv_core::systems::session_state::SessionRuntimeState::default();
+        let mut atk = tmsrv_core::systems::attack_state::AttackRuntimeState::default();
+        let mut rng = W2Rng::new(7);
+        let spells = tmsrv_core::tables::spell::SpellTable::default();
+        let attr = tmsrv_core::world::terrain::AttributeMap::new();
+        let hr = tmsrv_core::tables::HitRateTable::new();
+        let mut wctx = tmsrv_core::systems::world_event_state::WorldEventContext {
+            mobs: &mut mobs, users: &mut users, ground_items: &mut ground,
+            mob_grid: &mut mg, item_grid: &mut ig, heights: &hm, item_list: &items,
+            lang: &lang, guild_names: &mut gn, rejects: &mut rej, guild_info: &mut gi,
+            guild_war: &mut gw, guild_ally: &mut ga, pista: &mut pista,
+            charged_guild_list: &cgl, tax_charge_scratch: [(0, 0, 0); tmsrv_core::tables::MAX_GUILDZONE],
+            state: &mut ws, broadcast_soa: None, event_soa: None, rng: &mut rng, use_soa: false,
+        };
+        let mut sctx = tmsrv_core::systems::session_state::SessionContext {
+            world: &mut wctx, attr: &attr, spells: &spells, session: &mut ss, soa: None,
+        };
+        let mut actx = tmsrv_core::systems::attack_state::AttackContext {
+            sess: &mut sctx, state: &mut atk, npc_soa: None,
+        };
+        #[derive(Default)]
+        struct NoopSink;
+        impl DispatchSink for NoopSink {
+            fn send_message(&mut self, _: usize, _: &[u8], _: bool) -> bool { true }
+            fn on_close_user(&mut self, _: usize) {}
+            fn on_do_teleport(&mut self, _: usize, _: i32, _: i32) {}
+            fn on_set_req_hp(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: &[ServerMob], _: usize) {}
+            fn on_set_req_mp(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: &[ServerMob], _: usize) {}
+            fn on_set_circlet_sub_god(&mut self, _: usize) {}
+            fn on_do_item_level(&mut self, _: usize) {}
+            fn on_delete_mob(&mut self, _: usize, _: i32) {}
+            fn on_generate_summon(&mut self, _: usize, _: i32, _: &Item, _: i32) {}
+        }
+        impl tmsrv_core::systems::world_event_state::WorldEventSink for NoopSink {
+            fn on_do_great_teleport(&mut self, _: usize, _: i32, _: i32) {}
+            fn on_generate_mob(&mut self, _: i32, _: i32, _: i32) {}
+            fn on_create_mob(&mut self, _: &[u8], _: i32, _: i32, _: &[u8], _: i32) {}
+            fn on_update_world_item(&mut self, _: &mut [tmsrv_core::entities::GroundItem], _: usize, _: i32, _: &mut i32) -> i32 { 0 }
+            fn on_create_ground_item(&mut self, _: i32, _: i32, _: &Item, _: i32, _: i32) -> i32 { 0 }
+            fn on_db_send_packet(&mut self, _: &[u8]) {}
+            fn on_user_log(&mut self, _: &str, _: &str, _: u32) {}
+            fn on_process_client_message(&mut self, _: usize, _: &[u8], _: i32) {}
+            fn on_write_challanger(&mut self) {}
+            fn on_write_guild(&mut self) {}
+            fn on_initialize_guild_names(&mut self, _: &mut GuildNameTable) {}
+            fn on_war_tower_guild_process(&mut self, _: tmsrv_core::systems::world_event_state::WorldEventTime) {}
+        }
+        impl tmsrv_core::systems::session_state::SessionSink for NoopSink {
+            fn on_crack_log(&mut self, _: usize, _: &str) {}
+            fn on_send_billing(&mut self, _: usize, _: &[u8], _: i32, _: i32) -> i32 { 1 }
+            fn on_put_item(&mut self, _: usize, _: &Item, _: bool) -> bool { true }
+            fn on_process_imple(&mut self, _: usize, _: i32, _: &str) {}
+            fn on_close_socket(&mut self, _: usize) {}
+            fn on_flush_socket(&mut self, _: usize) {}
+        }
+        impl tmsrv_core::systems::attack_state::AttackSink for NoopSink {
+            fn on_set_battle(&mut self, _: usize, _: usize) {}
+            fn on_attack_generate_summon(&mut self, _: usize, _: i32, _: i32) -> i32 { 0 }
+            fn on_mob_killed(&mut self, _: usize, _: usize, _: i32, _: i32) {}
+        }
+        let mut pkt = raw_extra;
+        let sz = pkt.len() as u16;
+        pkt[0..2].copy_from_slice(&sz.to_le_bytes());
+        pkt[56..58].copy_from_slice(&skill.to_le_bytes());
+        pkt[60..62].copy_from_slice(&tid.to_le_bytes());
+        pkt[64..68].copy_from_slice(&dam0.to_le_bytes());
+        let mut sink = NoopSink;
+        tmsrv_core::systems::attack::exec_msg_attack(&mut actx, &mut sink, &hr, 1, &pkt);
+    }
 }

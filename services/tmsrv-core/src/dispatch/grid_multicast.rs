@@ -111,6 +111,7 @@ pub fn send_grid_mob(world: &mut DispatchWorld<'_>, sink: &mut dyn DispatchSink,
 }
 
 /// Broadcasts packet around `(tx, ty)` skipping `skip`, handling `_MSG_CreateMob` & `_MSG_CNFMobKill` (`GridMulticast(tx, ty)`).
+#[inline(never)]
 pub fn grid_multicast_pos(
     world: &mut DispatchWorld<'_>,
     sink: &mut dyn DispatchSink,
@@ -136,6 +137,49 @@ pub fn grid_multicast_pos(
             wr_u16(msg, 34 + 30, 3999);
             msg[186 + 15] = 0;
         }
+    }
+
+    if msg_type != MSG_CNF_MOB_KILL_OPCODE {
+        let mob_limit = world.mobs.len().min(MAX_USER);
+        for y in sy1..sy2 {
+            if let Some(row) = world.mob_grid.row_slice(y, sx1, sx2) {
+                if use_soa {
+                    let (chunks, rem) = row.as_chunks::<8>();
+                    for c in chunks {
+                        if *c == [0; 8] {
+                            continue;
+                        }
+                        for &cell in c {
+                            let tmob = usize::from(cell);
+                            if tmob > 0 && tmob != skip && tmob < mob_limit && world.mobs[tmob].mode != MOB_EMPTY {
+                                let _ = sink.send_message(tmob, msg, false);
+                            }
+                        }
+                    }
+                    for &cell in rem {
+                        let tmob = usize::from(cell);
+                        if tmob > 0 && tmob != skip && tmob < mob_limit && world.mobs[tmob].mode != MOB_EMPTY {
+                            let _ = sink.send_message(tmob, msg, false);
+                        }
+                    }
+                } else {
+                    for &cell in row {
+                        let tmob = usize::from(cell);
+                        if tmob > 0 && tmob != skip && tmob < mob_limit && world.mobs[tmob].mode != MOB_EMPTY {
+                            let _ = sink.send_message(tmob, msg, false);
+                        }
+                    }
+                }
+                continue;
+            }
+            for x in sx1..sx2 {
+                let tmob = usize::from(world.mob_grid.get(x, y));
+                if tmob > 0 && tmob != skip && tmob < mob_limit && world.mobs[tmob].mode != MOB_EMPTY {
+                    let _ = sink.send_message(tmob, msg, false);
+                }
+            }
+        }
+        return;
     }
 
     for y in sy1..sy2 {
@@ -168,6 +212,7 @@ pub fn grid_multicast_pos(
     }
 }
 
+#[inline]
 fn visit_pos_cell(
     world: &mut DispatchWorld<'_>,
     sink: &mut dyn DispatchSink,

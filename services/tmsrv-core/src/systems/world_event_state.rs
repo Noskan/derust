@@ -214,6 +214,7 @@ pub struct WorldEventContext<'a> {
 
 impl WorldEventContext<'_> {
     /// Builds a [`DispatchWorld`] view over the borrowed slices (with synced guild tax table).
+    #[inline]
     pub fn refresh_tax_charge_scratch(&mut self) {
         for (i, z) in self.state.guild_zones.iter().enumerate() {
             self.tax_charge_scratch[i] = (z.tax, z.charge_guild, z.charge_clan);
