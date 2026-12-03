@@ -3,6 +3,7 @@
 //! Includes [`GuildZone`], [`GUILD_ZONES`], [`DISTANCE_TABLE`], and [`HitRateTable`]
 //! ported from `server/common/Basedef.cpp` and `server/common/BaseLoaders.cpp`.
 
+pub mod db_message_tables;
 pub mod effects;
 pub mod ground_mask;
 pub mod item_list;

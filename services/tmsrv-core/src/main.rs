@@ -20,6 +20,7 @@ fn main() -> ExitCode {
     let mut slice9 = false;
     let mut slice10 = false;
     let mut slice11 = false;
+    let mut slice12 = false;
     let mut tree: Option<PathBuf> = None;
     let mut nums: Vec<usize> = Vec::new();
     for arg in args.iter().skip(1) {
@@ -37,6 +38,7 @@ fn main() -> ExitCode {
             "--slice9" => slice9 = true,
             "--slice10" => slice10 = true,
             "--slice11" => slice11 = true,
+            "--slice12" => slice12 = true,
             other => {
                 if let Ok(n) = other.parse::<usize>() {
                     nums.push(n);
@@ -49,7 +51,8 @@ fn main() -> ExitCode {
                     || slice8
                     || slice9
                     || slice10
-                    || slice11)
+                    || slice11
+                    || slice12)
                     && tree.is_none()
                     && !other.starts_with('-')
                 {
@@ -201,6 +204,20 @@ fn main() -> ExitCode {
         let reps = nums.get(1).copied().unwrap_or(1) as u32;
         let t0 = Instant::now();
         let (d, c) = tmsrv_core::workload_slice11::run_workload_slice11(&data, seeds, reps, soa);
+        (d, c, t0.elapsed().as_secs_f64() * 1000.0)
+    } else if slice12 {
+        let Some(tree_path) = tree else {
+            eprintln!("missing <game_tree_path> for --slice12");
+            return ExitCode::FAILURE;
+        };
+        let Ok(data) = tmsrv_core::workload_slice12::Slice12GameData::load_game_tree(&tree_path) else {
+            eprintln!("failed to load game tree: {}", tree_path.display());
+            return ExitCode::FAILURE;
+        };
+        let seeds = nums.first().copied().unwrap_or(100) as u32;
+        let reps = nums.get(1).copied().unwrap_or(1) as u32;
+        let t0 = Instant::now();
+        let (d, c) = tmsrv_core::workload_slice12::run_workload_slice12(&data, seeds, reps, soa);
         (d, c, t0.elapsed().as_secs_f64() * 1000.0)
     } else {
         let seeds = nums.first().copied().unwrap_or(100) as u32;

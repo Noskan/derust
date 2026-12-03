@@ -1795,4 +1795,210 @@ proptest! {
             prop_assert_eq!(ctx.state.current_weather, force_w);
         }
     }
+
+    #[test]
+    fn prop_get_angle_and_get_length_bounded(
+        x in -500i32..500,
+        y in -500i32..500,
+    ) {
+        let ang = tmsrv_core::systems::session_core::get_angle(x, y);
+        prop_assert!((0..=3600).contains(&ang));
+        if x == 0 || y == 0 {
+            prop_assert_eq!(ang, 0);
+        }
+        let len = tmsrv_core::systems::session_core::get_length(x, y);
+        prop_assert!((0..=100).contains(&len));
+    }
+
+    #[test]
+    fn prop_session_soa_lookup_matches_scalar(
+        target_idx in 1usize..40,
+        query_by_acc in any::<bool>(),
+    ) {
+        let mut mobs = vec![ServerMob::default(); 64];
+        let mut users = vec![tmsrv_core::entities::UserSessionView::default(); 64];
+        let mut gi = vec![];
+        let mut mg = tmsrv_core::world::grid::MobGrid::new(0, 0, 8, 8);
+        let mut ig = tmsrv_core::world::grid::ItemGrid::new(0, 0, 8, 8);
+        let hm = tmsrv_core::world::terrain::HeightMap::new(0, 0, 8, 8);
+        let il = ItemList::new();
+        let lang = tmsrv_core::loaders::language::LanguageTable::new();
+        let mut gn = tmsrv_core::loaders::guild_names::GuildNameTable::new();
+        let mut rj = tmsrv_core::metrics::rejects::TmRejects::default();
+        let mut ginfo = vec![];
+        let mut gw = vec![];
+        let mut ga = vec![];
+        let mut pista = [tmsrv_core::tables::mob_killed_tables::PistaRoom::default(); 7];
+        let cg = [[0; MAX_GUILDZONE]; MAX_SERVER];
+        let mut rng = W2Rng::new(11);
+        let mut ws = tmsrv_core::systems::world_event_state::WorldEventState::default();
+        let attr = tmsrv_core::world::terrain::AttributeMap::default();
+        let spells = tmsrv_core::tables::spell::SpellTable::default();
+        let mut ss = tmsrv_core::systems::session_state::SessionRuntimeState::default();
+        for i in 1..40usize {
+            users[i].mode = USER_PLAY;
+            users[i].sock_fd = (700 + i) as i32;
+            let acc = format!("PACC{i:02}");
+            users[i].account_name[..acc.len()].copy_from_slice(acc.as_bytes());
+            mobs[i].mode = 2;
+            let mn = format!("Hero{i:02}");
+            mobs[i].mob.mob_name[..mn.len()].copy_from_slice(mn.as_bytes());
+        }
+        let mut bsoa = tmsrv_core::dispatch::BroadcastSoA::with_capacity(64);
+        let mut ssoa = tmsrv_core::systems::session_state::SessionSoA::with_capacity(64);
+        ssoa.sync_from_world(&users, &mobs, &ss.ext);
+        let q = if query_by_acc {
+            format!("+pacc{target_idx:02}\0").into_bytes()
+        } else {
+            format!("Hero{target_idx:02}\0").into_bytes()
+        };
+        let sock = (700 + target_idx) as i32;
+        let mut run_lookup = |use_soa: bool| {
+            let mut wctx = tmsrv_core::systems::world_event_state::WorldEventContext {
+                mobs: &mut mobs, users: &mut users, ground_items: &mut gi, mob_grid: &mut mg, item_grid: &mut ig,
+                heights: &hm, item_list: &il, lang: &lang, guild_names: &mut gn, rejects: &mut rj,
+                guild_info: &mut ginfo, guild_war: &mut gw, guild_ally: &mut ga, pista: &mut pista,
+                charged_guild_list: &cg, tax_charge_scratch: [(0, 0, 0); MAX_GUILDZONE],
+                state: &mut ws, broadcast_soa: use_soa.then_some(&mut bsoa), event_soa: None, rng: &mut rng, use_soa,
+            };
+            let ctx = tmsrv_core::systems::session_state::SessionContext {
+                world: &mut wctx, attr: &attr, spells: &spells, session: &mut ss,
+                soa: use_soa.then_some(&mut ssoa),
+            };
+            let mut qbuf = q.clone();
+            (
+                tmsrv_core::systems::session_core::get_user_from_socket(&ctx, sock),
+                tmsrv_core::systems::session_core::get_empty_user(&ctx),
+                tmsrv_core::systems::session_core::get_user_by_name(&ctx, &mut qbuf),
+            )
+        };
+        prop_assert_eq!(run_lookup(false), run_lookup(true));
+    }
+
+    #[test]
+    fn prop_handoff_ring_and_save_mob_wire_roundtrip(
+        coin in -1000i32..2_000_000,
+        donate in 0i32..50_000,
+        slot in 0i32..4,
+        handoff_n in 0usize..24,
+    ) {
+        let wire_aff = [dbsrv_core::protocol::types::Affect { kind: 28, level: 2, value: 9, time: 50 }; dbsrv_core::protocol::MAX_AFFECT];
+        let mut abuf = [0u8; dbsrv_core::protocol::MAX_AFFECT * 8];
+        tmsrv_core::packets::db_packets::encode_affects_wire(&wire_aff, &mut abuf);
+        let dec = tmsrv_core::packets::db_packets::decode_affects_wire(&abuf);
+        prop_assert_eq!(dec[0], wire_aff[0]);
+
+        let mob = dbsrv_core::protocol::account_types::Mob::default();
+        let cargo = [Item::empty(); dbsrv_core::protocol::MAX_CARGO];
+        let extra = dbsrv_core::protocol::account_types::MobExtra::default();
+        let hos = [dbsrv_core::protocol::types::ItemHandoff {
+            from_account: [b'A'; dbsrv_core::protocol::ACCOUNTNAME_LENGTH],
+            from_char: 0,
+            from_carry: 1,
+            item: Item::new(412, [ItemEffect::default(); 3]),
+        }; tmsrv_core::tables::db_message_tables::MAX_ITEM_HANDOFF];
+        let pkt = tmsrv_core::packets::db_packets::encode_save_mob(
+            &tmsrv_core::packets::db_packets::SaveMobPayload {
+                opcode: tmsrv_core::tables::db_message_tables::MSG_DB_SAVE_MOB_OPCODE,
+                conn: 7,
+                client_tick: 100,
+                slot,
+                mob: &mob,
+                cargo: &cargo,
+                coin,
+                short_skill: &[3; 16],
+                account_name: b"ACCTEST\0\0\0\0\0\0\0\0\0",
+                export: 1,
+                extra: &extra,
+                affect: &wire_aff,
+                donate,
+                handoff_count: handoff_n as i32,
+                handoffs: &hos,
+            },
+        );
+        prop_assert_eq!(pkt.len(), tmsrv_core::packets::db_packets::MSG_SAVE_MOB_SIZE);
+        let hc = i32::from_le_bytes(pkt[2900..2904].try_into().unwrap());
+        prop_assert_eq!(hc, (handoff_n as i32).min(tmsrv_core::tables::db_message_tables::MAX_ITEM_HANDOFF as i32));
+        prop_assert_eq!(i32::from_le_bytes(pkt[2064..2068].try_into().unwrap()), coin);
+        prop_assert_eq!(i32::from_le_bytes(pkt[2896..2900].try_into().unwrap()), donate);
+    }
+
+    #[test]
+    fn prop_process_db_message_truncated_or_oob_never_panics(
+        raw in proptest::collection::vec(any::<u8>(), 0..96),
+        opcode in any::<i16>(),
+        id in -10i16..1060,
+    ) {
+        struct PropDbSink;
+        impl DispatchSink for PropDbSink {
+            fn send_message(&mut self, _: usize, _: &[u8], _: bool) -> bool { true }
+            fn on_close_user(&mut self, _: usize) {}
+            fn on_do_teleport(&mut self, _: usize, _: i32, _: i32) {}
+            fn on_set_req_hp(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: &[ServerMob], _: usize) {}
+            fn on_set_req_mp(&mut self, _: &mut [tmsrv_core::entities::UserSessionView], _: &[ServerMob], _: usize) {}
+            fn on_set_circlet_sub_god(&mut self, _: usize) {}
+            fn on_do_item_level(&mut self, _: usize) {}
+            fn on_delete_mob(&mut self, _: usize, _: i32) {}
+            fn on_generate_summon(&mut self, _: usize, _: i32, _: &Item, _: i32) {}
+        }
+        impl tmsrv_core::systems::world_event_state::WorldEventSink for PropDbSink {
+            fn on_do_great_teleport(&mut self, _: usize, _: i32, _: i32) {}
+            fn on_generate_mob(&mut self, _: i32, _: i32, _: i32) {}
+            fn on_create_mob(&mut self, _: &[u8], _: i32, _: i32, _: &[u8], _: i32) {}
+            fn on_update_world_item(&mut self, _: &mut [tmsrv_core::entities::GroundItem], _: usize, _: i32, _: &mut i32) -> i32 { 0 }
+            fn on_create_ground_item(&mut self, _: i32, _: i32, _: &Item, _: i32, _: i32) -> i32 { 0 }
+            fn on_db_send_packet(&mut self, _: &[u8]) {}
+            fn on_user_log(&mut self, _: &str, _: &str, _: u32) {}
+            fn on_process_client_message(&mut self, _: usize, _: &[u8], _: i32) {}
+            fn on_write_challanger(&mut self) {}
+            fn on_write_guild(&mut self) {}
+            fn on_initialize_guild_names(&mut self, _: &mut tmsrv_core::loaders::guild_names::GuildNameTable) {}
+            fn on_war_tower_guild_process(&mut self, _: tmsrv_core::systems::world_event_state::WorldEventTime) {}
+        }
+        impl tmsrv_core::systems::session_state::SessionSink for PropDbSink {
+            fn on_crack_log(&mut self, _: usize, _: &str) {}
+            fn on_send_billing(&mut self, _: usize, _: &[u8], _: i32, _: i32) -> i32 { 1 }
+            fn on_put_item(&mut self, _: usize, _: &Item, _: bool) -> bool { true }
+            fn on_process_imple(&mut self, _: usize, _: i32, _: &str) {}
+            fn on_close_socket(&mut self, _: usize) {}
+            fn on_flush_socket(&mut self, _: usize) {}
+        }
+        let mut mobs = vec![ServerMob::default(); MAX_USER];
+        let mut users = vec![tmsrv_core::entities::UserSessionView::default(); MAX_USER];
+        let mut gi = vec![];
+        let mut mg = tmsrv_core::world::grid::MobGrid::new(0, 0, 8, 8);
+        let mut ig = tmsrv_core::world::grid::ItemGrid::new(0, 0, 8, 8);
+        let hm = tmsrv_core::world::terrain::HeightMap::new(0, 0, 8, 8);
+        let il = ItemList::new();
+        let lang = tmsrv_core::loaders::language::LanguageTable::new();
+        let mut gn = tmsrv_core::loaders::guild_names::GuildNameTable::new();
+        let mut rj = tmsrv_core::metrics::rejects::TmRejects::default();
+        let mut ginfo = vec![];
+        let mut gw = vec![];
+        let mut ga = vec![];
+        let mut pista = [tmsrv_core::tables::mob_killed_tables::PistaRoom::default(); 7];
+        let cg = [[0; MAX_GUILDZONE]; MAX_SERVER];
+        let mut rng = W2Rng::new(5);
+        let mut ws = tmsrv_core::systems::world_event_state::WorldEventState::default();
+        let attr = tmsrv_core::world::terrain::AttributeMap::default();
+        let spells = tmsrv_core::tables::spell::SpellTable::default();
+        let mut ss = tmsrv_core::systems::session_state::SessionRuntimeState::default();
+        let mut wctx = tmsrv_core::systems::world_event_state::WorldEventContext {
+            mobs: &mut mobs, users: &mut users, ground_items: &mut gi, mob_grid: &mut mg, item_grid: &mut ig,
+            heights: &hm, item_list: &il, lang: &lang, guild_names: &mut gn, rejects: &mut rj,
+            guild_info: &mut ginfo, guild_war: &mut gw, guild_ally: &mut ga, pista: &mut pista,
+            charged_guild_list: &cg, tax_charge_scratch: [(0, 0, 0); MAX_GUILDZONE],
+            state: &mut ws, broadcast_soa: None, event_soa: None, rng: &mut rng, use_soa: false,
+        };
+        let mut ctx = tmsrv_core::systems::session_state::SessionContext {
+            world: &mut wctx, attr: &attr, spells: &spells, session: &mut ss, soa: None,
+        };
+        let mut pkt = raw;
+        if pkt.len() >= 12 {
+            pkt[4..6].copy_from_slice(&opcode.to_le_bytes());
+            pkt[6..8].copy_from_slice(&id.to_le_bytes());
+        }
+        let mut sink = PropDbSink;
+        tmsrv_core::systems::db_message::process_db_message(&mut ctx, &mut sink, &pkt);
+    }
 }

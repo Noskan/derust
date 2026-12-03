@@ -2,6 +2,8 @@
 
 pub mod attack;
 pub mod builders;
+pub mod db_login_packets;
+pub mod db_packets;
 pub mod send_packets;
 
 use dbsrv_core::protocol::account_codec::{encode_item, encode_score};

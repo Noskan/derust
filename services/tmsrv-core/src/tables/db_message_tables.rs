@@ -1,0 +1,108 @@
+//! Wire opcodes, session lifecycle constants, and language IDs for Slice 12 (`ProcessDBMessage` + `Server`).
+
+pub const FLAG_GAME2CLIENT: i16 = 0x0100;
+pub const FLAG_CLIENT2GAME: i16 = 0x0200;
+pub const FLAG_DB2GAME: i16 = 0x0400;
+pub const FLAG_GAME2DB: i16 = 0x0800;
+
+/// Session lifecycle mode for character-selection state (`CUser.h::USER_SELCHAR`).
+pub const USER_SELCHAR: i32 = 11;
+
+/// Maximum blocked MAC entries (`Basedef.h::MAX_MAC`).
+pub const MAX_MAC: usize = 200;
+/// Maximum offline/active failed-account tracking ring size (`Server.cpp`).
+pub const MAX_FAIL_ACCOUNT: usize = 16;
+/// Maximum per-character item handoff provenance records (`Basedef.h::MAX_ITEM_HANDOFF`).
+pub const MAX_ITEM_HANDOFF: usize = 16;
+/// Sentinel carry slot for kill mark (`Basedef.h::KILL_MARK`).
+pub const KILL_MARK: usize = 63;
+/// Kill-mark item effect constants (`ItemEffect.h`).
+pub const EF_CURKILL: u8 = 75;
+pub const EF_LTOTKILL: u8 = 76;
+pub const EF_HTOTKILL: u8 = 77;
+/// Initial anti-cheat skip tick (`Basedef.h::SKIPCHECKTICK`).
+pub const SKIPCHECKTICK: i32 = 235_543_242;
+
+/// DB-to-Game and Game-to-DB opcodes (`Basedef.h`).
+pub const MSG_TRANSPER_CHARACTER_OPCODE: i16 = (169 | 0x0100 | 0x0200 | 0x0400) as i16;
+pub const MSG_REQ_TRANSPER_OPCODE: i16 = (170 | 0x0100 | 0x0200 | 0x0400 | 0x0800) as i16;
+pub const MSG_DB_SET_INDEX_OPCODE: i16 = 0x0423;
+pub const MSG_WAR_OPCODE: i16 = 0x0E0E;
+pub const MSG_GUILD_ALLY_OPCODE: i16 = 0x0E12;
+pub const MSG_GUILD_INFO_OPCODE: i16 = 0x0E13;
+pub const MSG_GUILD_REPORT_OPCODE: i16 = 0x0427;
+pub const MSG_NP_NOTICE_OPCODE: i16 = (9 | 0x2000 | 0x1000 | 0x0400) as i16; // 0x3409
+pub const MSG_MESSAGE_DB_IMPLE_OPCODE: i16 = 0x0C0B;
+pub const MSG_MAGIC_TRUMPET_OPCODE: i16 = 0x0D1D;
+pub const MSG_DB_NOTICE_OPCODE: i16 = 0x0D1E;
+pub const MSG_DB_CHECK_PRIMARY_ACCOUNT_OPCODE: i16 = 0x0414;
+pub const MSG_DB_NO_NEED_SAVE_OPCODE: i16 = 0x0805;
+pub const MSG_SAVING_QUIT_OPCODE: i16 = 0x0806;
+pub const MSG_DB_SAVE_MOB_OPCODE: i16 = 0x0807;
+pub const MSG_DB_SEND_ITEM_OPCODE: i16 = 0x0C0F;
+pub const MSG_DB_CNF_ACCOUNT_LOGIN_OPCODE: i16 = 0x0416;
+pub const MSG_CNF_ACCOUNT_LOGIN_OPCODE: i16 = 10 | FLAG_GAME2CLIENT;
+pub const MSG_DB_NEW_ACCOUNT_FAIL_OPCODE: i16 = 0x041A;
+pub const MSG_NEW_ACCOUNT_FAIL_OPCODE: i16 = 23 | FLAG_GAME2CLIENT;
+pub const MSG_DB_ACCOUNT_LOGIN_FAIL_ACCOUNT_OPCODE: i16 = 0x0421;
+pub const MSG_DB_ACCOUNT_LOGIN_FAIL_BLOCK_OPCODE: i16 = 0x0424;
+pub const MSG_DB_ACCOUNT_LOGIN_FAIL_DISABLE_OPCODE: i16 = 0x0425;
+pub const MSG_ACCOUNT_SECURE_OPCODE: i16 = (222 | 0x0400 | 0x0800 | 0x0200 | 0x0100) as i16;
+pub const MSG_ACCOUNT_SECURE_FAIL_OPCODE: i16 = (223 | 0x0400 | 0x0800 | 0x0200 | 0x0100) as i16;
+pub const MSG_DB_ONLY_ONCE_PER_DAY_OPCODE: i16 = 38 | FLAG_DB2GAME;
+pub const MSG_DB_ACCOUNT_LOGIN_FAIL_PASS_OPCODE: i16 = 0x0422;
+pub const MSG_DB_CNF_NEW_CHARACTER_OPCODE: i16 = 0x0418;
+pub const MSG_CNF_NEW_CHARACTER_OPCODE: i16 = 16 | FLAG_GAME2CLIENT;
+pub const MSG_DB_CNF_DELETE_CHARACTER_OPCODE: i16 = 0x0419;
+pub const MSG_CNF_DELETE_CHARACTER_OPCODE: i16 = 18 | FLAG_GAME2CLIENT;
+pub const MSG_DB_DELETE_CHARACTER_FAIL_OPCODE: i16 = 0x041E;
+pub const MSG_DELETE_CHARACTER_FAIL_OPCODE: i16 = 27 | FLAG_GAME2CLIENT;
+pub const MSG_DB_NEW_CHARACTER_FAIL_OPCODE: i16 = 0x041D;
+pub const MSG_NEW_CHARACTER_FAIL_OPCODE: i16 = 26 | FLAG_GAME2CLIENT;
+pub const MSG_DB_CNF_CHARACTER_LOGIN_OPCODE: i16 = 0x0417;
+pub const MSG_CNF_CHARACTER_LOGIN_OPCODE: i16 = 20 | FLAG_GAME2CLIENT;
+pub const MSG_DB_CHARACTER_LOGIN_FAIL_OPCODE: i16 = 0x041C;
+pub const MSG_CHARACTER_LOGIN_FAIL_OPCODE: i16 = 25 | FLAG_GAME2CLIENT;
+pub const MSG_DB_MESSAGE_BOX_OK_OPCODE: i16 = 0x0402;
+pub const MSG_MESSAGE_BOX_OK_OPCODE: i16 = 2 | FLAG_GAME2CLIENT;
+pub const MSG_DB_ALREADY_PLAYING_OPCODE: i16 = 0x041F;
+pub const MSG_ALREADY_PLAYING_OPCODE: i16 = 28 | FLAG_GAME2CLIENT;
+pub const MSG_DB_STILL_PLAYING_OPCODE: i16 = 0x0420;
+pub const MSG_STILL_PLAYING_OPCODE: i16 = 29 | FLAG_GAME2CLIENT;
+pub const MSG_DB_SAVING_QUIT_OPCODE: i16 = 0x040A;
+pub const MSG_DB_CNF_ACCOUNT_LOGOUT_OPCODE: i16 = 0x040B;
+pub const MSG_CNF_CHARACTER_LOGOUT_OPCODE: i16 = 22 | FLAG_GAME2CLIENT;
+pub const MSG_DB_CNF_ARCH_CHARACTER_SUCESS_OPCODE: i16 = 0x040E;
+pub const MSG_DB_CNF_ARCH_CHARACTER_FAIL_OPCODE: i16 = 0x040F;
+pub const MSG_DB_SEND_DONATE_OPCODE: i16 = 0x0C11;
+pub const MSG_CNF_CAPSULE_INFO_OPCODE: i16 = 0x0DC3;
+pub const MSG_DB_CNF_CAPSULE_FAIL_OPCODE: i16 = 0x0410;
+pub const MSG_DB_CNF_CAPSULE_FAIL2_OPCODE: i16 = 0x0411;
+pub const MSG_DB_CNF_CAPSULE_SUCESS_OPCODE: i16 = 0x0412;
+pub const MSG_GRIND_RANKING_DATA_OPCODE: i16 = 0x4501;
+pub const MSG_DB_CLIENT_MESSAGE_OPCODE: i16 = 0x0413;
+pub const MSG_DB_SERVER_SEND1_OPCODE: i16 = 0x052B;
+pub const MSG_DB_CNF_SERVER_CHANGE_OPCODE: i16 = 0x052A;
+pub const MSG_SEND_CASTLE_STATE_OPCODE: i16 = 172 | FLAG_GAME2CLIENT | FLAG_CLIENT2GAME;
+pub const MSG_SEND_ARCH_EFFECT_OPCODE: i16 = 180 | FLAG_GAME2CLIENT | FLAG_CLIENT2GAME;
+
+/// Language table string IDs (`Language.h`) used in Slice 12.
+pub const NN_BAD_NETWORK_PACKETS: i32 = 23;
+pub const NN_TRY_RECONNECT: i32 = 130;
+pub const NN_NO_ACCOUNT_WITH_THAT_NAME: i32 = 131;
+pub const SN_BLOCKED_ACCOUNT: i32 = 132;
+pub const NN_WRONG_PASSWORD: i32 = 133;
+pub const NN_YOUR_ACCOUNT_FROM_OTHERS: i32 = 134;
+pub const NN_DISABLED_ACCOUNT: i32 = 161;
+pub const NN_ONLY_VILLAGE: i32 = 172;
+pub const NN_ONLY_ONCE_PER_DAY: i32 = 174;
+pub const NN_MY_KING_BLESS1: i32 = 178;
+pub const NN_ITEM_ARRIVED: i32 = 272;
+pub const NN_NO_EMPTY_SLOT: i32 = 307;
+pub const SN_END_KHEPRA: i32 = 378;
+pub const NN_CASH_CHARGE_OK: i32 = 404;
+pub const NN_CANT_USE_ID: i32 = 430;
+pub const NN_KINGDOM_BLUE: i32 = 455;
+pub const NN_KINGDOM_RED: i32 = 456;
+pub const SN_KINGDOMWAR_DROP: i32 = 506;
+pub const NN_MAC_BLOCK: i32 = 522;
