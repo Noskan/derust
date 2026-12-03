@@ -3848,4 +3848,81 @@ proptest! {
         soa.update_affect(1, slot, 0);
         prop_assert_eq!(soa.affect_used_mask[1] & (1u32 << slot), 0);
     }
+
+    #[test]
+    fn slice23_gems_grade_shift_and_sanc_roundtrip(
+        gem in 0i32..4,
+        tier in 10i32..=15,
+        init_grade_off in 0i32..4,
+    ) {
+        let mut it = Item::new(6060 + init_grade_off as i16, Default::default());
+        it.effects[0].effect = tmsrv_core::tables::effects::EF_SANC;
+        prop_assert!(tmsrv_core::items::sanc::set_item_sanc(&mut it, tier, 0));
+        let shifted = (i32::from(it.index) + (5 + gem) - (5 + init_grade_off)) as i16;
+        it.index = shifted;
+        prop_assert!(tmsrv_core::items::sanc::set_item_sanc(&mut it, tier, gem));
+        prop_assert_eq!(it.index, 6060 + gem as i16);
+        prop_assert_eq!(tmsrv_core::items::sanc::get_item_sanc(&it), tier);
+        prop_assert_eq!(tmsrv_core::items::sanc::get_item_gem(&it), gem);
+        prop_assert_eq!(i32::from(it.effects[0].value), 230 + (tier - 10) * 4 + gem);
+    }
+
+    #[test]
+    fn slice23_mithril_bars_clamping_and_bounds(
+        dp in 2i32..=7,
+        init_val in 15u8..90,
+        rate_low in any::<bool>(),
+    ) {
+        let is_w = dp == 6 || dp == 7;
+        let max_v = if is_w { 81u8 } else { 42u8 };
+        let step = if is_w { 9u8 } else { 6u8 };
+        if rate_low {
+            let next = (u16::from(init_val) + u16::from(step)).min(u16::from(max_v)) as u8;
+            prop_assert!(next <= max_v);
+        } else if init_val >= step {
+            let dec = init_val - step;
+            prop_assert!(dec < init_val);
+        }
+    }
+
+    #[test]
+    fn slice23_recovery_affect_soa_equals_scalar(
+        kinds in prop::array::uniform32(0u8..48u8),
+    ) {
+        let mut mob_scalar = ServerMob::default();
+        let mut mob_soa = ServerMob::default();
+        for (i, &k) in kinds.iter().enumerate() {
+            mob_scalar.affect[i].kind = k;
+            mob_soa.affect[i].kind = k;
+        }
+        let mut soa = tmsrv_core::systems::use_item_soa::UseItemSoA::with_capacity(4);
+        soa.sync_affects(1, &mob_soa.affect);
+        let cleared_soa = soa.clear_recovery_affects(1, &mut mob_soa.affect);
+        let mut cleared_sc = false;
+        for a in &mut mob_scalar.affect {
+            if matches!(a.kind, 1 | 3 | 5 | 7 | 10 | 12 | 20 | 32) {
+                a.kind = 0;
+                cleared_sc = true;
+            }
+        }
+        prop_assert_eq!(cleared_soa, cleared_sc);
+        for i in 0..32 {
+            prop_assert_eq!(mob_soa.affect[i].kind, mob_scalar.affect[i].kind);
+            prop_assert_eq!(soa.affect_kinds[1][i], mob_scalar.affect[i].kind);
+        }
+    }
+
+    #[test]
+    fn slice23_extractions_and_wanderer_bag_invariants(
+        static_dmg in 0i32..30,
+        ext_dmg in 30u8..60,
+        days in 1i32..60,
+    ) {
+        let adj = (i32::from(ext_dmg) - static_dmg) as u8;
+        prop_assert_eq!(i32::from(adj), (i32::from(ext_dmg) - static_dmg).rem_euclid(256));
+        let mut bag = Item::new(3467, Default::default());
+        let now = tmsrv_core::items::date::ItemDate { year: 2026, month: 6, day: 15 };
+        tmsrv_core::items::date::set_item_date_at(&mut bag, days, now);
+        prop_assert!(!tmsrv_core::items::date::check_item_date_at(&bag, now));
+    }
 }

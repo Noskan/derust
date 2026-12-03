@@ -5,8 +5,8 @@ use dbsrv_core::protocol::types::Item;
 use crate::dispatch::unicast::{send_hp_mode, send_item};
 use crate::entities::progression::compute_mob_current_score;
 use crate::items::ability::{
-    get_bonus_item_ability, get_item_ability, get_item_ability_soa, get_static_item_ability,
-    get_static_item_ability_soa,
+    get_bonus_item_ability, get_item_ability, get_item_ability_nosanc, get_item_ability_nosanc_soa,
+    get_item_ability_soa, get_static_item_ability, get_static_item_ability_soa,
 };
 use crate::items::stack::{get_item_amount, set_item_amount};
 use crate::loaders::language::LangArg;
@@ -15,6 +15,8 @@ use crate::packets::use_item_wire::{MSG_USE_ITEM_OPCODE, MsgUseItemWire};
 use crate::systems::item_handlers_state::{get_item_pointer, get_item_pointer_mut, push_b, push_i};
 use crate::systems::mount::process_adult_mount;
 use crate::systems::session_state::{SessionContext, SessionSink};
+use crate::systems::use_item_extractions::handle_use_item_extractions_and_specials;
+use crate::systems::use_item_gems::handle_use_item_gems_and_mithril;
 use crate::systems::use_item_refine_b::handle_use_item_potions_and_refine;
 use crate::systems::use_item_scrolls_b::handle_use_item_mounts_and_scrolls;
 use crate::systems::use_item_soa::UseItemSoA;
@@ -34,6 +36,7 @@ pub struct UseItemConfig {
     pub free_exp: i32,
     pub current_tick_ms: u32,
     pub wall_unix_secs: i64,
+    pub tz_offset_secs: i64,
     pub summon_max_hp: [i32; MAX_SUMMONLIST],
 }
 
@@ -48,17 +51,19 @@ impl Default for UseItemConfig {
             free_exp: 35,
             current_tick_ms: 100_000,
             wall_unix_secs: 1_700_000_000,
+            tz_offset_secs: 0,
             summon_max_hp: [0; MAX_SUMMONLIST],
         }
     }
 }
 
-/// Host callback boundary for Slice 22 (`ItemLog`, `AddCrackError`, `RemoveTrade`, `RebuildGenerator`, Slice 23 stubs).
+/// Host callback boundary for `_MSG_UseItem` (`ItemLog`, `AddCrackError`, `RemoveTrade`, `RebuildGenerator`, `CharLogOut`, Slice 24 hook).
 pub trait UseItemSink: WorldEventSink + SessionSink {
     fn on_item_log(&mut self, msg: &str, tag: &str, ip: u32);
     fn on_add_crack_error(&mut self, conn: usize, val: i32, err_type: i32);
     fn on_remove_trade(&mut self, conn: usize);
     fn on_rebuild_generator(&mut self);
+    fn on_char_logout(&mut self, _conn: usize) {}
     fn on_use_item_quests_dungeons(&mut self, conn: usize, vol: i32, amount: i32) -> bool;
     fn on_use_item_gems_mithril(&mut self, conn: usize, vol: i32, amount: i32) -> bool;
     fn on_use_item_extractions_specials(&mut self, conn: usize, vol: i32, amount: i32) -> bool;
@@ -94,6 +99,15 @@ pub(crate) fn item_static_ability(ctx: &UseItemContext<'_, '_, '_>, item: &Item,
 #[inline]
 pub(crate) fn item_bonus_ability(ctx: &UseItemContext<'_, '_, '_>, item: &Item, eff: u8) -> i32 {
     get_bonus_item_ability(item, eff, ctx.sess.world.item_list)
+}
+
+#[inline]
+pub(crate) fn item_ability_nosanc(ctx: &UseItemContext<'_, '_, '_>, item: &Item, eff: u8) -> i32 {
+    if ctx.sess.world.use_soa {
+        get_item_ability_nosanc_soa(item, eff, ctx.sess.world.item_list)
+    } else {
+        get_item_ability_nosanc(item, eff, ctx.sess.world.item_list)
+    }
 }
 
 /// Recomputes `mobs[conn].mob.current_score` and keeps SoA state synced (`CMob::GetCurrentScore`).
@@ -337,7 +351,9 @@ pub fn exec_msg_use_item(ctx: &mut UseItemContext<'_, '_, '_>, sink: &mut dyn Us
     let handled = handle_use_item_potions_and_refine(ctx, sink, conn, &pkt, vol, amount)
         || handle_use_item_mounts_and_scrolls(ctx, sink, conn, &pkt, vol, amount)
         || sink.on_use_item_quests_dungeons(conn, vol, amount)
+        || handle_use_item_gems_and_mithril(ctx, sink, conn, &pkt, vol, amount)
         || sink.on_use_item_gems_mithril(conn, vol, amount)
+        || handle_use_item_extractions_and_specials(ctx, sink, conn, &pkt, vol, amount)
         || sink.on_use_item_extractions_specials(conn, vol, amount);
     let _ = handled;
 

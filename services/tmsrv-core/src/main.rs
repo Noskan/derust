@@ -75,6 +75,7 @@ fn main() -> ExitCode {
             "--slice20" => slice = 20,
             "--slice21" => slice = 21,
             "--slice22" => slice = 22,
+            "--slice23" => slice = 23,
             other => {
                 if let Ok(n) = other.parse::<usize>() {
                     nums.push(n);
@@ -276,6 +277,15 @@ fn main() -> ExitCode {
             workload_slice22,
             Slice22GameData,
             run_workload_slice22
+        ),
+        23 => run_modern_slice!(
+            23,
+            tree,
+            nums,
+            soa,
+            workload_slice23,
+            Slice23GameData,
+            run_workload_slice23
         ),
         _ => {
             let seeds = nums.first().copied().unwrap_or(100) as u32;

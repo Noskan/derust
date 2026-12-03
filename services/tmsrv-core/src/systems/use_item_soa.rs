@@ -5,6 +5,10 @@ use dbsrv_core::protocol::types::Affect;
 use crate::entities::{ServerMob, UserSessionView};
 use crate::tables::{MAX_AFFECT, MAX_USER, MOB_EMPTY, NAME_LENGTH, USER_PLAY};
 
+/// Bitmask of affect kinds cleared by `Recovery_Jewel` (`3203`): `{1, 3, 5, 7, 10, 12, 20, 32}`.
+pub const RECOVERY_CLEAR_MASK: u64 =
+    (1 << 1) | (1 << 3) | (1 << 5) | (1 << 7) | (1 << 10) | (1 << 12) | (1 << 20) | (1 << 32);
+
 /// Packed `UseItem` SoA metadata (`affect` masks + dense living `USER_PLAY` positions).
 #[derive(Debug, Clone)]
 pub struct UseItemSoA {
@@ -145,14 +149,29 @@ impl UseItemSoA {
             m &= m - 1;
         }
         let free = !used;
-        if free != 0 {
-            free.trailing_zeros() as i32
-        } else if affect_type == 0 {
-            // `affect_type == 0` when `!used == 0` is already handled above, otherwise full.
-            -1
-        } else {
-            -1
+        if free != 0 { free.trailing_zeros() as i32 } else { -1 }
+    }
+
+    /// Clears affect types in `RECOVERY_CLEAR_MASK` via active-slot bitscan and returns whether any cleared.
+    #[inline]
+    pub fn clear_recovery_affects(&mut self, conn: usize, affects: &mut [Affect; MAX_AFFECT]) -> bool {
+        if conn >= self.affect_used_mask.len() {
+            return false;
         }
+        let mut m = self.affect_used_mask[conn];
+        let mut cleared = false;
+        while m != 0 {
+            let s = m.trailing_zeros() as usize;
+            let kind = self.affect_kinds[conn][s];
+            if kind < 64 && ((RECOVERY_CLEAR_MASK >> kind) & 1) != 0 {
+                affects[s].kind = 0;
+                self.affect_kinds[conn][s] = 0;
+                self.affect_used_mask[conn] &= !(1u32 << s);
+                cleared = true;
+            }
+            m &= m - 1;
+        }
+        cleared
     }
 
     /// Dense contiguous branchless area count matching `get_user_in_area` (`WaterScroll` room occupancy check).

@@ -2,6 +2,7 @@
 
 use crate::packets::world_wire::{FLAG_CLIENT2GAME, FLAG_GAME2CLIENT};
 use crate::packets::{wr_i32, wr_u16, write_header};
+use crate::tables::db_message_tables::{FLAG_DB2GAME, FLAG_GAME2DB};
 
 #[inline]
 fn rd_i16(buf: &[u8], off: usize) -> i16 {
@@ -26,6 +27,8 @@ pub const MSG_USE_ITEM_SIZE: usize = 36;
 pub const MSG_SOUND_EFFECT_OPCODE: i16 = 163 | FLAG_GAME2CLIENT | FLAG_CLIENT2GAME;
 /// Opcode for `_MSG_GuildBoard` (`165 | FLAG_GAME2CLIENT | FLAG_CLIENT2GAME = 0x03A5`).
 pub const MSG_GUILD_BOARD_OPCODE: i16 = 165 | FLAG_GAME2CLIENT | FLAG_CLIENT2GAME;
+/// Opcode for `_MSG_DBPutInCapsule` (`61 | FLAG_DB2GAME | FLAG_GAME2DB`).
+pub const MSG_DB_PUT_IN_CAPSULE_OPCODE: i16 = 61 | FLAG_DB2GAME | FLAG_GAME2DB;
 
 /// Duration constant `AFFECT_1H` (`450` ticks).
 pub const AFFECT_1H: i32 = 450;
@@ -33,7 +36,7 @@ pub const AFFECT_1H: i32 = 450;
 /// Canonical celestial refine table (`Basedef.cpp::g_pCelestialRate`).
 pub const CELESTIAL_RATE: [i32; 15] = [100, 100, 100, 100, 100, 100, 100, 100, 70, 50, 40, 40, 40, 10, 5];
 
-// `Language.h` IDs referenced by `_MSG_UseItem`, `UseItem_Refine`, and `UseItem_Scrolls`.
+// `Language.h` IDs referenced by `_MSG_UseItem` and `UseItem_*` sub-handlers.
 pub const NN_LEVEL_UP: i32 = 53;
 pub const NN_ONLY_TO_EQUIPS: i32 = 74;
 pub const NN_CANT_REFINE_MORE: i32 = 75;
@@ -49,12 +52,17 @@ pub const NN_CANT_UPGRADE_MORE: i32 = 254;
 pub const NN_MOUNT_GROWTH: i32 = 255;
 pub const NN_MOUNT_NOT_MATCH: i32 = 256;
 pub const NN_INCU_WAIT_MORE: i32 = 261;
+pub const NN_CANT_GET_MORE_THAN_2G: i32 = 273;
 pub const SN_LEARN_SEPHERA: i32 = 274;
 pub const NN_ONLY_WHEN_CASTLE_WAR: i32 = 279;
 pub const NN_ONLY_SAME_KINGDOM: i32 = 282;
 pub const NN_SOMEONE_IS_ON_QUEST: i32 = 295;
 pub const NN_CANT_EAT_MORE: i32 = 345;
+pub const NN_CASH_CHARGE_OK: i32 = 404;
 pub const NS_GETEXP: i32 = 473;
+pub const NN_GOD2CHARONLY: i32 = 498;
+pub const DN_SANCREQ: i32 = 520;
+pub const NN_MAX_BAG: i32 = 531;
 
 /// Decoded `MSG_UseItem` (`36B`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
