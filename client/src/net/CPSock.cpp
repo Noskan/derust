@@ -65,7 +65,7 @@ bool CPSock::WSAInitialize()
 {
 	WSAData WSAData;
 
-	return WSAStartup(MAKEWORD(1, 1), &WSAData) == 0;
+	return WSAStartup(MAKEWORD(2, 2), &WSAData) == 0;
 }
 
 unsigned int CPSock::StartListen(HWND hWnd, int ip, int port, int WSA)

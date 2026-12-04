@@ -17,35 +17,6 @@
 #include "common/Basedef.h"
 #include "core/TMAutoLogin.h"
 
-void SwapLauncher()
-{
-	char szNewFileName[MAX_PATH] = { 0 };
-	char szOldFileName[MAX_PATH] = { 0 };
-	struct _stat64i32 buf0 {};
-	struct _stat64i32 buf1 {};
-	struct _stat64i32 buf2 {};
-	if (_stat64i32("WYDLauncher.exe", &buf0))
-	{
-		g_bTestServer = 1;
-		sprintf_s(szOldFileName, "TWYDLauncher.exe");
-		sprintf_s(szNewFileName, "TMPTWYDLauncher.exe");
-	}
-	else
-	{
-		sprintf_s(szOldFileName, "WYDLauncher.exe");
-		sprintf_s(szNewFileName, "TMPWYDLauncher.exe");
-	}
-
-	if (!_stat64i32(szNewFileName, &buf1))
-	{
-		if (!_stat64i32(szOldFileName, &buf2))
-			SetFileAttributes(szOldFileName, FILE_ATTRIBUTE_NORMAL);
-
-		if (CopyFileA(szNewFileName, szOldFileName, 0) == 1)
-			DeleteFileA(szNewFileName);
-	}
-}
-
 int IsCastle(int nServerIndex)
 {
 	int iweek = BASE_GetWeekNumber();
@@ -355,7 +326,6 @@ int TMSelectServerScene::InitializeScene()
 				if (!g_pSoundManager->GetSoundData(101)->IsSoundPlaying())
 					g_pSoundManager->GetSoundData(101)->Play(0);
 
-		SwapLauncher();
 		return 1;
 	}
 	else
@@ -570,8 +540,6 @@ int TMSelectServerScene::OnControlEvent(unsigned int idwControlID, unsigned int 
 		}
 	}
 
-	SwapLauncher();
-
 	break;
 	case B_SERVER_SEL_OK:
 	{
@@ -637,8 +605,6 @@ int TMSelectServerScene::OnControlEvent(unsigned int idwControlID, unsigned int 
 			else
 				PostMessage(g_pApp->m_hWnd, 0x10u, 0, 0);
 		}
-		else if(m_pMessageBox->m_dwMessage == B_CREATE_ID)
-			ShellExecute(0, 0, g_pMessageStringTable[263], 0, 0, 3);
 		break;
 	}
 
@@ -709,31 +675,34 @@ int TMSelectServerScene::OnControlEvent(unsigned int idwControlID, unsigned int 
 
 			if (dwSize)
 			{
-				IP_ADAPTER_INFO* pInfo = nullptr;
-				pInfo = (IP_ADAPTER_INFO*)malloc(dwSize);
-
-				GetAdaptersInfo(pInfo, &dwSize);
-				char* sour = pInfo->AdapterName;
-				int tpos = 0;
-				int grid = 0;
-				char temp[256] = { 0 };
-				int len = strlen(pInfo->AdapterName); // v18;
-				for (int i = 0; i < len; ++i)
+				IP_ADAPTER_INFO* pInfo = (IP_ADAPTER_INFO*)malloc(dwSize);
+				if (pInfo)
 				{
-					if (sour[i] != 123 && sour[i] != 125 && sour[i] != 45)
+					if (GetAdaptersInfo(pInfo, &dwSize) == ERROR_SUCCESS)
 					{
-						temp[tpos++] = sour[i];
+						char* sour = pInfo->AdapterName;
+						int tpos = 0;
+						int grid = 0;
+						char temp[256] = { 0 };
+						size_t len = strnlen(pInfo->AdapterName, sizeof(pInfo->AdapterName));
+						for (size_t i = 0; i < len && tpos < (int)sizeof(temp) - 2; ++i)
+						{
+							if (sour[i] != 123 && sour[i] != 125 && sour[i] != 45)
+							{
+								temp[tpos++] = sour[i];
 
-						if (!(++grid % 8))
-							temp[tpos++] = 32;
+								if (!(++grid % 8))
+									temp[tpos++] = 32;
+							}
+						}
+
+						temp[tpos] = '\0';
+
+						sscanf_s(temp, "%x %x %x %x", &stAccountLogin.Mac[0], &stAccountLogin.Mac[1], &stAccountLogin.Mac[2], &stAccountLogin.Mac[3]);
 					}
+
+					free(pInfo);
 				}
-
-				temp[tpos] = '\0';
-
-				sscanf_s(temp, "%x %x %x %x", &stAccountLogin.Mac[0], &stAccountLogin.Mac[1], &stAccountLogin.Mac[2], &stAccountLogin.Mac[3]);
-
-				free(pInfo);
 			}
 
 			sprintf_s(stAccountLogin.AccountName, "%s", pEditID->GetText());

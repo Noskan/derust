@@ -1970,8 +1970,8 @@ int TMFieldScene::InitializeScene()
 			stWhisper.Header.ID = g_pObjectManager->m_dwCharID;
 			stWhisper.Header.Type = MSG_MessageWhisper_Opcode;
 
-			sprintf(stWhisper.MobName, "tab");
-			sprintf(stWhisper.String, g_TempNick);
+			snprintf(stWhisper.MobName, sizeof(stWhisper.MobName), "tab");
+			snprintf(stWhisper.String, sizeof(stWhisper.String), "%s", g_TempNick);
 			SendOneMessage((char*)&stWhisper, sizeof(stWhisper));
 		}
 	}

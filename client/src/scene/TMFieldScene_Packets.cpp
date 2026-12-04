@@ -260,18 +260,18 @@ int TMFieldScene::OnPacketMessageChat_Index(MSG_MessageChat* pStd)
 		return 0;
 
 	char str[128]{};
-	char num[5]{};
 
-	g_pMessageStringTable[*(short*)&pStd->String[2] + 1000][127] = 0;
-	g_pMessageStringTable[*(short*)&pStd->String[2] + 1000][126] = 0;
-
-	strcpy(str, g_pMessageStringTable[*(short*)&pStd->String[2] + 1000]);
+	short sId = *reinterpret_cast<short*>(&pStd->String[2]);
+	int index = static_cast<int>(sId) + 1000;
+	if (index >= 0 && index < MAX_STRING)
+	{
+		g_pMessageStringTable[index][127] = 0;
+		g_pMessageStringTable[index][126] = 0;
+		snprintf(str, sizeof(str), "%s", g_pMessageStringTable[index]);
+	}
 
 	if (strlen(str) < 1)
-	{
-		_itoa(*(short*)&pStd->String[2], num, 10);
-		strcpy(str, num);
-	}
+		snprintf(str, sizeof(str), "%d", static_cast<int>(sId));
 
 	if (m_pPartyList->m_nNumItem <= 0)
 		return 0;
@@ -426,7 +426,7 @@ int TMFieldScene::OnPacketLongMessagePanel(MSG_LongMessagePanel* pMsg)
 	if (pMsg->Parm1 == 10)
 	{
 		for (int i = 0; i < 4; ++i)
-			strcpy(m_szEventTextTemp[i], pMsg->Line[i]);
+			snprintf(m_szEventTextTemp[i], sizeof(m_szEventTextTemp[i]), "%s", pMsg->Line[i]);
 		m_dwEventStartTime = 0;
 
 		return 1;
@@ -458,7 +458,7 @@ int TMFieldScene::OnPacketReqSummon(MSG_ReqSummon* pStd)
 
 	m_pHelpSummon->SetVisible(1);
 
-	sprintf(m_szSummoner, pStd->Name);
+	snprintf(m_szSummoner, sizeof(m_szSummoner), "%s", pStd->Name);
 	return 1;
 }
 
@@ -559,8 +559,8 @@ int TMFieldScene::OnPacketCreateMob(MSG_STANDARD* pStd)
 			pCreateMob->MobName[12] = 0;
 			pCreateMob->MobName[15] = 0;
 			pCreateMob->Nick[25] = 0;
-			sprintf(pHuman->m_szName, "%s", pCreateMob->MobName);
-			sprintf(pHuman->m_szNickName, "%s", pCreateMob->Nick);
+			snprintf(pHuman->m_szName, sizeof(pHuman->m_szName), "%s", pCreateMob->MobName);
+			snprintf(pHuman->m_szNickName, sizeof(pHuman->m_szNickName), "%s", pCreateMob->Nick);
 			// Na loja (0x363) a cidadania vem depois de Desc, no layout de MSG_CreateMobTrade; pelo
 			// layout de MSG_CreateMob este byte seria Desc[0].
 			pHuman->m_citizen = pStd->Type == MSG_CreateMobTrade_Opcode ? pCreateMobTrade->Server : pCreateMob->Server;
@@ -572,8 +572,8 @@ int TMFieldScene::OnPacketCreateMob(MSG_STANDARD* pStd)
 			pHuman->m_ucChaosLevel = 75;
 			pCreateMob->MobName[15] = 0;
 			pCreateMob->Nick[25] = 0;
-			sprintf(pHuman->m_szName, "%s", pCreateMob->MobName);
-			sprintf(pHuman->m_szNickName, "%s", pCreateMob->Nick);
+			snprintf(pHuman->m_szName, sizeof(pHuman->m_szName), "%s", pCreateMob->MobName);
+			snprintf(pHuman->m_szNickName, sizeof(pHuman->m_szNickName), "%s", pCreateMob->Nick);
 			pHuman->m_citizen = 0;
 		}
 
@@ -766,7 +766,7 @@ int TMFieldScene::OnPacketCreateMob(MSG_STANDARD* pStd)
 			pCreateMob->MobName[12] = 0;
 			pCreateMob->MobName[15] = 0;
 			pCreateMob->MobName[14] = 0;
-			sprintf(pHuman->m_szName, "%s", pCreateMob->MobName);
+			snprintf(pHuman->m_szName, sizeof(pHuman->m_szName), "%s", pCreateMob->MobName);
 		}
 		else
 		{
@@ -774,7 +774,7 @@ int TMFieldScene::OnPacketCreateMob(MSG_STANDARD* pStd)
 			pHuman->m_nTotalKill = 0;
 			pHuman->m_ucChaosLevel = 75;
 			pCreateMob->MobName[15] = 0;
-			sprintf(pHuman->m_szName, "%s", pCreateMob->MobName);
+			snprintf(pHuman->m_szName, sizeof(pHuman->m_szName), "%s", pCreateMob->MobName);
 
 			int nItemCode = pCreateMob->Equip[13] & 0xFFF;
 			int nHP = 0;
@@ -808,7 +808,7 @@ int TMFieldScene::OnPacketCreateMob(MSG_STANDARD* pStd)
 
 		pCreateMob->Nick[25] = 0;
 
-		sprintf(pHuman->m_szNickName, "%s", pCreateMob->Nick);
+		snprintf(pHuman->m_szNickName, sizeof(pHuman->m_szNickName), "%s", pCreateMob->Nick);
 		memcpy(pHuman->m_usAffect, pCreateMob->Affect, sizeof(pHuman->m_usAffect));
 
 		pHuman->SetPacketEquipItem(pCreateMob->Equip);
@@ -993,7 +993,7 @@ int TMFieldScene::OnPacketCreateMob(MSG_STANDARD* pStd)
 			pCreateMobTrade->Desc[22] = 0;
 			pCreateMobTrade->Desc[21] = 0;
 
-			sprintf(pHuman->m_TradeDesc, pCreateMobTrade->Desc);
+			snprintf(pHuman->m_TradeDesc, sizeof(pHuman->m_TradeDesc), "%s", pCreateMobTrade->Desc);
 			pHuman->m_pAutoTradeDesc->SetText(pHuman->m_TradeDesc, 0);
 		}
 		else
@@ -1231,25 +1231,30 @@ int TMFieldScene::OnPacketCNFRemoveServer(MSG_CNFRemoveServer* pStd)
 		if (dwSize)
 		{
 			PIP_ADAPTER_INFO pInfo = (PIP_ADAPTER_INFO)malloc(dwSize);
-			GetAdaptersInfo(pInfo, &dwSize);
-
-			char* sour = pInfo->AdapterName;
-			int tpos = 0;
-			int grid = 0;
-			char temp[256]{};
-			for (size_t i = 0; i < strlen(pInfo->AdapterName); ++i)
+			if (pInfo)
 			{
-				if (sour[i] != '{' && sour[i] != '}' && sour[i] != '-')
+				if (GetAdaptersInfo(pInfo, &dwSize) == ERROR_SUCCESS)
 				{
-					temp[tpos++] = sour[i];
-					if (!(++grid % 8))
-						temp[tpos++] = 32;
-				}
-			}
+					char* sour = pInfo->AdapterName;
+					int tpos = 0;
+					int grid = 0;
+					char temp[256]{};
+					size_t len = strnlen(pInfo->AdapterName, sizeof(pInfo->AdapterName));
+					for (size_t i = 0; i < len && tpos < (int)sizeof(temp) - 2; ++i)
+					{
+						if (sour[i] != '{' && sour[i] != '}' && sour[i] != '-')
+						{
+							temp[tpos++] = sour[i];
+							if (!(++grid % 8))
+								temp[tpos++] = 32;
+						}
+					}
 
-			temp[tpos] = 0;
-			sscanf(temp, "%x %x %x %x",	stAccountLogin.Mac,	&stAccountLogin.Mac[1],	&stAccountLogin.Mac[2],	&stAccountLogin.Mac[3]);
-			free(pInfo);
+					temp[tpos] = 0;
+					sscanf(temp, "%x %x %x %x", stAccountLogin.Mac, &stAccountLogin.Mac[1], &stAccountLogin.Mac[2], &stAccountLogin.Mac[3]);
+				}
+				free(pInfo);
+			}
 		}
 
 		strncpy(stAccountLogin.AccountName, pStd->AccountName, sizeof(pStd->AccountName));
@@ -1425,14 +1430,16 @@ int TMFieldScene::OnPacketREQParty(MSG_REQParty* pStd)
 
 	auto pChatList = m_pChatList;
 
+	pStd->Leader.Name[sizeof(pStd->Leader.Name) - 1] = 0;
+
 	char szMsg[128]{};
-	sprintf(szMsg, g_pMessageStringTable[62], pStd->Leader.Name);
+	snprintf(szMsg, sizeof(szMsg), g_pMessageStringTable[62], pStd->Leader.Name);
 
 	pChatList->AddItem(new SListBoxItem(szMsg, 0xFFCCAAFF, 0.0f, 0.0f, 300.0f, 16.0f, 0, 0x77777777, 1, 0));
 
 	if (!m_bAutoParty)
 	{
-		sprintf(szMsg, g_pMessageStringTable[63], pStd->Leader.Name);
+		snprintf(szMsg, sizeof(szMsg), g_pMessageStringTable[63], pStd->Leader.Name);
 
 		pChatList->AddItem(new SListBoxItem(szMsg, 0xFFCCAAFF, 0.0f, 0.0f, 300.0f, 16.0f, 0, 0x77777777, 1, 0));
 		m_pPartyAutoButton->SetVisible(0);
@@ -1449,7 +1456,7 @@ int TMFieldScene::OnPacketREQParty(MSG_REQParty* pStd)
 		stCnfParty.Header.ID = m_pMyHuman->m_dwID;
 		stCnfParty.Header.Type = MSG_CNFParty2_Opcode;
 		stCnfParty.LeaderID = pStd->Leader.ID;
-		sprintf(stCnfParty.LeaderName, pStd->Leader.Name);
+		snprintf(stCnfParty.LeaderName, sizeof(stCnfParty.LeaderName), "%s", pStd->Leader.Name);
 		
 		if (pNode)
 			pNode->m_bParty = 1;

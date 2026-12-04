@@ -46,10 +46,6 @@ NewApp::NewApp()
 	china_bWrite = 0;
 	china_Playtime = -1;
 	m_binactive = 1;
-
-#ifdef _DEBUG
-	CreateConsole();
-#endif
 }
 
 NewApp::~NewApp()
@@ -504,13 +500,13 @@ void NewApp::InitMusicList()
 			szTemp2[nLen - 2] = 0;
 		}
 
-		sprintf(DS_SOUND_MANAGER::m_szMusicPath[i], szTemp2);
+		snprintf(DS_SOUND_MANAGER::m_szMusicPath[i], sizeof(DS_SOUND_MANAGER::m_szMusicPath[i]), "%s", szTemp2);
 	}
 
 	fclose(fp);
 
-	sprintf(DS_SOUND_MANAGER::m_szMusicPathOrigin[14], DSSound_1_Path);
-	sprintf(DS_SOUND_MANAGER::m_szMusicPathOrigin[13], DSSound_2_Path);
+	snprintf(DS_SOUND_MANAGER::m_szMusicPathOrigin[14], sizeof(DS_SOUND_MANAGER::m_szMusicPathOrigin[14]), "%s", DSSound_1_Path);
+	snprintf(DS_SOUND_MANAGER::m_szMusicPathOrigin[13], sizeof(DS_SOUND_MANAGER::m_szMusicPathOrigin[13]), "%s", DSSound_2_Path);
 }
 
 HRESULT NewApp::Finalize()
@@ -682,14 +678,22 @@ void NewApp::SwitchWebBoard()
 
 DWORD NewApp::GetHttpRequest(char* httpname, char* Request, int MaxBuffer)
 {
-	HINTERNET m_Session = InternetOpen("MS", 0, 0, 0, 0);
+	if (!Request || MaxBuffer <= 0)
+		return 0;
+
+	HINTERNET m_Session = InternetOpen("DerustClient/1.0", 0, 0, 0, 0);
+	if (!m_Session)
+		return 0;
+
 	HINTERNET hHttpFile = InternetOpenUrl(m_Session, httpname, 0, 0, 0x4000000, 0);
 
 	if (hHttpFile)
 	{
 		DWORD dwBytesRead = 0;
-		InternetReadFile(hHttpFile, Request, MaxBuffer, &dwBytesRead);
+		InternetReadFile(hHttpFile, Request, MaxBuffer - 1, &dwBytesRead);
 		InternetCloseHandle(hHttpFile);
+		if (dwBytesRead >= static_cast<DWORD>(MaxBuffer))
+			dwBytesRead = static_cast<DWORD>(MaxBuffer - 1);
 		Request[dwBytesRead] = 0;
 		InternetCloseHandle(m_Session);
 		return 1;
@@ -697,7 +701,7 @@ DWORD NewApp::GetHttpRequest(char* httpname, char* Request, int MaxBuffer)
 	else
 	{
 		GetLastError();
-		InternetCloseHandle(m_Session);	
+		InternetCloseHandle(m_Session);
 	}
 
 	return 0;
@@ -1318,14 +1322,3 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 
 	return 0;
 }
-
-#ifdef _DEBUG
-void CreateConsole()
-{
-	AllocConsole();
-
-	// Output fix 
-	freopen_s((FILE**)stdout, "CONOUT$", "w", stdout);
-	freopen_s((FILE**)stdin, "CONIN$", "r", stdin);
-}
-#endif

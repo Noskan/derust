@@ -754,10 +754,7 @@ int TMSelectCharScene::OnControlEvent(unsigned int idwControlID, unsigned int id
 			return 1;
 		}
 		if (m_pMessageBox->m_dwMessage == 65875)
-		{
-			ShellExecute(0, 0, g_pMessageStringTable[263], 0, 0, 3);
 			return 1;
-		}
 		if (m_pMessageBox->m_dwMessage == 1)
 		{
 			if (characterSlot < 0)

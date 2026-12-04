@@ -375,7 +375,8 @@ int TMFieldScene::OnPacketAutoTrade(MSG_STANDARD* pStd)
 
 	if (pAutoTrade->TargetID == m_pMyHuman->m_dwID)
 	{
-		sprintf(m_pMyHuman->m_TradeDesc, pAutoTrade->Desc);
+		snprintf(m_pMyHuman->m_TradeDesc, sizeof(m_pMyHuman->m_TradeDesc), "%.*s",
+			static_cast<int>(sizeof(pAutoTrade->Desc)), pAutoTrade->Desc);
 
 		m_pMyHuman->m_pAutoTradeDesc->SetText(m_pMyHuman->m_TradeDesc, 0);
 	}

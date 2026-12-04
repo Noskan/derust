@@ -66,14 +66,7 @@ TMGround::TMGround()
 
         if (pFile)
         {
-            fread(&TMGround::m_nCheckSum, sizeof m_nCheckSum, 1u, pFile);
-
-            int nCDataCheckSum = 0;
-            for (int k = 0; k < 64; ++k)
-                for (int j = 0; j < 32; ++j)
-                    nCDataCheckSum += 8 * k + 4 * m_nCheckSum[j][j] * 16 * j;
-
-            if (g_pCurrentScene->GetSceneType() == ESCENE_TYPE::ESCENE_FIELD && nCDataCheckSum != 5855606140)
+            if (fread(&TMGround::m_nCheckSum, sizeof m_nCheckSum, 1u, pFile) != 1u)
             {
                 fclose(pFile);
 

@@ -671,7 +671,8 @@ HRESULT D3DDevice::Initialize3DEnvironment()
 				pAdapterInfo->AdapterIdentifier.Description, cchDesc);
 			int maxAppend = sizeof(m_strDeviceStats) / sizeof(TCHAR) -
 				lstrlen(m_strDeviceStats) - 1;
-			_tcsncat(m_strDeviceStats, szDescription, maxAppend);
+			if (maxAppend > 0)
+				strncat(m_strDeviceStats, szDescription, static_cast<size_t>(maxAppend));
 		}
 
 		// Store render target surface desc

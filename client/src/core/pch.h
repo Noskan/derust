@@ -5,7 +5,6 @@
 #include "core/framework.h"
 
 #include <Windows.h>
-#include <shellapi.h>
 #include <cstdio>
 #include <algorithm>
 #include <io.h>

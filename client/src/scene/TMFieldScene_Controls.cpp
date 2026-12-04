@@ -1899,7 +1899,7 @@ int TMFieldScene::OnControl_PartyListClick(unsigned int idwControlID, unsigned i
 		stCNFParty2.Header.Type = MSG_CNFParty2_Opcode;
 		stCNFParty2.LeaderID = pPartyItem->m_dwCharID;
 		
-		sprintf(stCNFParty2.LeaderName, pPartyItem->GetText());
+		snprintf(stCNFParty2.LeaderName, sizeof(stCNFParty2.LeaderName), "%s", pPartyItem->GetText());
 
 		auto pHuman = (TMHuman*)g_pObjectManager->GetHumanByID(pPartyItem->m_dwCharID);
 		if (pHuman)
@@ -1914,7 +1914,7 @@ int TMFieldScene::OnControl_PartyListClick(unsigned int idwControlID, unsigned i
 		if (charId >= 0 && charId < 1000)
 		{
 			char szText[128]{};
-			sprintf(szText, pPartyItem->GetText());
+			snprintf(szText, sizeof(szText), "%s", pPartyItem->GetText());
 			m_pMessageBox->SetMessage(szText, 50001u, 0);
 			m_pMessageBox->m_dwArg = pPartyItem->m_dwCharID;
 			m_pMessageBox->SetVisible(1);
