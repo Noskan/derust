@@ -75,8 +75,8 @@ int TMScene::OnPacketEvent(unsigned int dwCode, char* pSBuffer)
 	{
 		MSG_Encode* pEncode = reinterpret_cast<MSG_Encode*>(pStd);
 
-		int EncodeByte1 = *(DWORD*)&pEncode->Parm[40];
-		int EncodeByte2 = *(DWORD*)&pEncode->Parm[41];
+		int EncodeByte1 = pEncode->Parm[40];
+		int EncodeByte2 = pEncode->Parm[41];
 
 		int type = (3 * (EncodeByte1 / 7) + 7 * (EncodeByte2 / 3) + 220) % 3;
 		if (type)

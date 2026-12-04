@@ -748,7 +748,7 @@ void TMArrow::ReleaseEffect()
         }
     }
 
-    TMVector3 vecDir = *reinterpret_cast<TMVector3*>(&vecMyToTarget);
+    TMVector3 vecDir(vecMyToTarget.x, vecMyToTarget.y, vecMyToTarget.z);
     if (g_pCurrentScene->m_pMyHuman->m_bCritical)
     {
         auto pParticle = new TMEffectParticle({ vec + (vecDir * 0.3f) }, 5, 50, 1.0f, 0x00883333, 0, 231, 1.0f, 1, vecDir, 300);

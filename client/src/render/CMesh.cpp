@@ -634,7 +634,7 @@ int CMesh::RenderMesh(char cAlpha)
 
         for (size_t i = 0; i < m_numPalette; ++i)
         {
-            D3DXMATRIXA16 mat;
+            alignas(16) D3DXMATRIX mat;
             D3DXMatrixMultiply(&mat, &m_pBoneMatrix[i], m_pBoneOffset[i]);
             D3DXMatrixMultiplyTranspose(&mat, &mat, &g_pDevice->m_matView);
             g_pDevice->m_pd3dDevice->SetVertexShaderConstantF(3 * i + 9, (const float*)&mat, 3);
@@ -644,7 +644,7 @@ int CMesh::RenderMesh(char cAlpha)
         D3DXVec3Normalize(&vecDir, &vecDir);
         g_pDevice->m_pd3dDevice->SetVertexShaderConstantF(1, (const float*)&vecDir, 1);
 
-        D3DXMATRIXA16 matViewInv;
+        alignas(16) D3DXMATRIX matViewInv;
         D3DXMatrixInverse(&matViewInv, 0, &g_pDevice->m_matView);
         D3DXMatrixTranspose(&matViewInv, &matViewInv);
         g_pDevice->m_pd3dDevice->SetVertexShaderConstantF(92, (const float*)&matViewInv, 4);

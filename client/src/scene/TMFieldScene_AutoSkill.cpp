@@ -227,7 +227,7 @@ int TMFieldScene::AutoSkillUse(int nX, int nY, D3DXVECTOR3 vec, unsigned int dwS
 		return 0;
 	}
 
-	if (pOver->m_dwID <= 0 && pOver->m_dwID >= 1000 && !pOver->m_bParty && !pOver->m_cSummons && pOver->IsMerchant())
+	if ((pOver->m_dwID <= 0 || pOver->m_dwID >= 1000) && !pOver->m_bParty && !pOver->m_cSummons && pOver->IsMerchant())
 		return 0;
 	if (pOver->m_TradeDesc[0])
 		return 0;
