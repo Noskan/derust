@@ -14,6 +14,7 @@ pub use soa::{
 use dbsrv_core::protocol::account_types::{Mob, MobExtra};
 use dbsrv_core::protocol::types::{Affect, Item};
 
+use crate::systems::qol_loot_filter::QolLootFilterState;
 use crate::tables::{
     ACCOUNTNAME_LENGTH, MAX_AFFECT, MAX_AUTOTRADE, MAX_AUTOTRADETITLE, MAX_CARGO, MAX_ENEMY, MAX_MOB, MAX_PARTY,
     MAX_ROUTE, MAX_SEGMENT, MOB_EMPTY,
@@ -71,6 +72,7 @@ pub struct UserSessionView {
     pub sock_fd: i32,
     pub send_pos: i32,
     pub sent_pos: i32,
+    pub loot_filter: QolLootFilterState,
 }
 
 impl Default for UserSessionView {
@@ -107,6 +109,7 @@ impl Default for UserSessionView {
             sock_fd: 0,
             send_pos: 0,
             sent_pos: 0,
+            loot_filter: QolLootFilterState::default(),
         }
     }
 }

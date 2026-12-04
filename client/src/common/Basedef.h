@@ -69,6 +69,19 @@ struct MSG_QolTeleport
 	unsigned short Reserved;
 };
 
+struct MSG_QolLootFilter
+{
+	MSG_STANDARD Header;
+	unsigned char Enabled;
+	unsigned char EquipQuality;
+	unsigned char ProtectRare;
+	unsigned char Flags;
+	unsigned short CategoryMask;
+	unsigned short Reserved;
+	unsigned int SoldCount;
+	unsigned int GoldEarned;
+};
+
 #include "protocol/Opcodes.h"	// MSG_X_Opcode (os mesmos valores do servidor)
 #include "protocol/GameStructs.h"	// STRUCT_ITEM, STRUCT_SCORE, STRUCT_MOB, STRUCT_SELCHAR, STRUCT_ITEMLIST e outras (iguais nos dois lados)
 

@@ -211,6 +211,7 @@ pub(crate) fn handle_db_cnf_character_login(
         ext.unk_2628 = 0;
         ext.unk_2632 = 0;
     }
+    ctx.world.users[conn].loot_filter = crate::systems::qol_loot_filter::QolLootFilterState::default();
     if mob_guild != 0 && usize::from(mob_guild) < ctx.world.guild_info.len() {
         ctx.world.mobs[conn].extra.citizen = ctx.world.guild_info[usize::from(mob_guild)].citizen;
     }

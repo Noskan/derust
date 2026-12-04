@@ -2,6 +2,7 @@
 
 use dbsrv_core::protocol::types::Item;
 
+use crate::dispatch::DispatchSink;
 use crate::dispatch::broadcast::send_notice;
 use crate::dispatch::unicast::{send_client_message, send_etc, send_say};
 use crate::loaders::language::LangArg;
@@ -9,6 +10,7 @@ use crate::packets::send_packets::encode_standard_parm;
 use crate::systems::castle_zakum::castle_key_drop;
 use crate::systems::mob_killed_events::{handle_kefra_kill, handle_noatum_gate, handle_world_drop_events};
 use crate::systems::mob_killed_state::{MobKilledContext, MobKilledSink, cstr_slice, cstr_string};
+use crate::systems::qol_loot_filter::{DropDecision, LOOT_MAX_COIN_CAP, encode_qol_loot_filter, evaluate_drop};
 use crate::systems::spawn::delete_mob;
 use crate::systems::spawn_generate::generate_mob;
 use crate::systems::war_tower::war_tower_mob_killed;
@@ -205,25 +207,69 @@ fn process_common_drop_slot(
         0
     };
     sink.on_set_item_bonus(&mut item, target_level, 0, bonus);
+    let mut auto_sold_gold: Option<i32> = None;
     if castle_key_drop(ctx.spawn, sink, target, conn, pos_x, pos_y, &mut item) {
-        sink.on_put_item(conn, &item, true);
+        let decision = if conn > 0 && conn < MAX_USER && conn < ctx.spawn.world.users.len() {
+            evaluate_drop(
+                &ctx.spawn.world.users[conn].loot_filter,
+                &item,
+                ctx.spawn.world.item_list,
+            )
+        } else {
+            DropDecision::Keep
+        };
+        match decision {
+            DropDecision::Keep => {
+                sink.on_put_item(conn, &item, true);
+            }
+            DropDecision::AutoSell { gold } => {
+                let cur_coin = i64::from(ctx.spawn.world.mobs[conn].mob.coin);
+                let added = if gold > 0 && cur_coin < LOOT_MAX_COIN_CAP {
+                    (LOOT_MAX_COIN_CAP - cur_coin).min(i64::from(gold)) as i32
+                } else {
+                    0
+                };
+                if added > 0 {
+                    ctx.spawn.world.mobs[conn].mob.coin += added;
+                    send_etc(ctx.spawn.world, sink, conn);
+                }
+                let filter = &mut ctx.spawn.world.users[conn].loot_filter;
+                filter.sold_count = filter.sold_count.saturating_add(1);
+                filter.gold_earned = filter.gold_earned.saturating_add(added as u32);
+                let snapshot = *filter;
+                let pkt = encode_qol_loot_filter(conn, ctx.spawn.world.current_time, &snapshot);
+                let _ = DispatchSink::send_message(sink, conn, &pkt, false);
+                auto_sold_gold = Some(added);
+            }
+        }
     }
     ctx.spawn.world.mobs[target].mob.carry[i] = item;
 
     let iname = String::from_utf8_lossy(cstr_slice(&iname_buf));
-    let log_str = format!(
-        "MobName:{} dropou o item: {}:{} {}.{}.{}.{}.{}.{} do mob:{}",
-        cstr_string(&ctx.spawn.world.mobs[conn].mob.mob_name),
-        iname,
-        item.index,
-        item.effects[0].effect,
-        item.effects[0].value,
-        item.effects[1].effect,
-        item.effects[1].value,
-        item.effects[2].effect,
-        item.effects[2].value,
-        cstr_string(&ctx.spawn.world.mobs[target].mob.mob_name)
-    );
+    let log_str = if let Some(gold) = auto_sold_gold {
+        format!(
+            "MobName:{} auto-vendeu o item: {}:{} (+{} gold) do mob:{}",
+            cstr_string(&ctx.spawn.world.mobs[conn].mob.mob_name),
+            iname,
+            item.index,
+            gold,
+            cstr_string(&ctx.spawn.world.mobs[target].mob.mob_name)
+        )
+    } else {
+        format!(
+            "MobName:{} dropou o item: {}:{} {}.{}.{}.{}.{}.{} do mob:{}",
+            cstr_string(&ctx.spawn.world.mobs[conn].mob.mob_name),
+            iname,
+            item.index,
+            item.effects[0].effect,
+            item.effects[0].value,
+            item.effects[1].effect,
+            item.effects[1].value,
+            item.effects[2].effect,
+            item.effects[2].value,
+            cstr_string(&ctx.spawn.world.mobs[target].mob.mob_name)
+        )
+    };
     if conn > 0 && conn < MAX_USER {
         let acc = cstr_string(&ctx.spawn.world.users[conn].account_name);
         let ip = ctx.spawn.world.users[conn].ip;

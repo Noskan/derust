@@ -53,6 +53,7 @@ mod mob_killed_pista;
 pub mod mob_killed_pvp;
 pub mod mob_killed_state;
 pub mod mount;
+pub mod qol_loot_filter;
 pub mod qol_teleport;
 pub mod quest_ext_soa;
 pub mod quest_ext_state;
