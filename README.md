@@ -4,13 +4,14 @@ Monorepo unificando o servidor (**W2PP**) e o cliente (**TMProject**) do *With Y
 
 ## Estrutura do Projeto
 
-- `services/` — Servidores e utilitários em Rust (`#![forbid(unsafe_code)]` em `dbsrv*` e `tmsrv*`):
+- `services/` — Servidores e utilitários em Rust (`#![forbid(unsafe_code)]` em `dbsrv*`, `tmsrv*` e `loadbot`):
   - `services/dbsrv-core/` + `services/dbsrv/` (`DBSrv`) — Servidor de banco de dados em Rust (gRPC para `w2db`, flat-file legado e métricas Prometheus).
   - `services/tmsrv-core/` + `services/tmsrv/` (`TMSrv`) — Game server completo em Rust (26 slices migrados + daemon assíncrono).
+  - `services/loadbot/` (`loadbot`) — Bots de carga da B4 em Rust seguro (`selftest`, `plan`, `prepare`, `run` via `tools/load_bots.py`).
   - `services/w2db/` (`w2db`) — Serviço de persistência PostgreSQL via gRPC em Unix socket. Ver [`docs/W2DB.md`](docs/W2DB.md).
   - `services/w2gm/` (`w2gm`) — Painel web de GM e bot Discord. Ver [`docs/GM.md`](docs/GM.md).
   - `services/launcher/` (`Launcher.exe`) — Atualizador Win32 do cliente. Ver [`docs/LAUNCHER.md`](docs/LAUNCHER.md).
-- [`server/`](server/README.md) — Bibliotecas C++ legadas (`server/common/`, `server/tmsrv/` como `tmsrv_core`) mantidas temporariamente no Linux apenas para os harnesses de teste (`tests/loadbot`, `tests/scenario`, `tests/fuzz`); não gera mais executáveis de servidor (`server/dbsrv/` e `TMSrv` C++ já foram descomissionados).
+- [`server/`](server/README.md) — Bibliotecas C++ legadas (`server/common/`, `server/tmsrv/` como `tmsrv_core`) mantidas temporariamente no Linux apenas para os harnesses de teste (`tests/scenario`, `tests/fuzz`); não gera mais executáveis de servidor (`server/dbsrv/`, `TMSrv` C++ e `tests/loadbot/` já foram descomissionados).
 - `shared/protocol/` (`w2_shared`) — Cabeçalhos compartilhados (`GameStructs.h`, `Opcodes.h`, `ItemEffect.h`, `Language.h` e `account_layout.txt`).
 - [`client/`](client/README.md) — Cliente C++ DirectX 9 importado de [Noskan/tm-project](https://github.com/Noskan/tm-project), organizado em:
   - `client/src/` (`TMProject`) — `core/`, `common/`, `net/`, `crypto/` (`tm_crypto`), `render/`, `audio/`, `ui/`, `scene/`, `world/`, `entities/`, `skills/`, `effects/`, `gameplay/` e `resources/`.
@@ -54,7 +55,7 @@ Os servidores de produção (`DBSrv`, `TMSrv`, `w2db`, `w2gm`) rodam em Rust no 
 cargo build --manifest-path services/Cargo.toml --locked --release -p dbsrv --bin DBSrv -p tmsrv --bin TMSrv -p w2db
 python3 tools/linux_deploy.py /srv/w2 --w2db services/target/release/w2db   # árvore da produção e unidades do systemd
 
-# Suíte de testes C++ legados (loadbot, scenario_tests, w2pp_*_tests)
+# Suíte de testes C++ legados (scenario_tests, w2pp_*_tests)
 python3 tools/linux_warning_check.py --build-dir build/linux   # compila e confere avisos do gcc com a linha de base
 ctest --test-dir build/linux --output-on-failure
 ```

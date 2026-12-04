@@ -13,13 +13,7 @@ cargo build --release -p dbsrv -p tmsrv
 
 Os binários ficam em `services/target/release/DBSrv` e `services/target/release/TMSrv`.
 
-Os fallbacks legados em C++ (`server/dbsrv/`, `server/tmsrv/`) e as suítes em C++ (`ctest`, cenários, fuzzing e `loadbot`) são compilados com CMake. Para os testes C++ de conversão do w2db (`w2db_convert`, caso queira compilar também o cliente C++ legado em Debian/Ubuntu):
-
-```bash
-sudo apt install libgrpc++-dev libprotobuf-dev protobuf-compiler protobuf-compiler-grpc
-```
-
-Sem esses pacotes (ou com `-DDERUST_W2DB=OFF`), o CMake compila o `TMSrv` legado e os demais alvos normalmente.
+As bibliotecas C++ legadas (`server/common/`, `server/tmsrv/` como `tmsrv_core`) e as suítes em C++ (`ctest`, cenários e fuzzing) são compiladas com CMake (enquanto `DBSrv`, `TMSrv` e `loadbot` vivem em Rust em `services/`):
 
 ```bash
 cmake -S . -B build/linux -DCMAKE_BUILD_TYPE=Release
@@ -27,7 +21,7 @@ cmake --build build/linux --parallel
 ctest --test-dir build/linux --output-on-failure
 ```
 
-Os binários legados do CMake ficam em `build/linux/server/tmsrv/TMSrv` e `build/linux/server/dbsrv/DBSrv`. Fora do Windows o cliente é desligado (`DERUST_BUILD_CLIENT` vale `OFF`), e no Windows os servidores (`DERUST_BUILD_SERVER` vale `OFF` e ligar dá erro).
+Fora do Windows o cliente é desligado (`DERUST_BUILD_CLIENT` vale `OFF`), e no Windows os servidores (`DERUST_BUILD_SERVER` vale `OFF` e ligar dá erro).
 
 Com AddressSanitizer e UBSan, como no CI:
 
