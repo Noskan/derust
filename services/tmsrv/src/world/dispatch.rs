@@ -14,7 +14,7 @@ use tmsrv_core::systems::sec_timer_state::SecTimerTime;
 use tmsrv_core::systems::session_lifecycle::{close_user, save_user};
 use tmsrv_core::systems::world_event_state::WorldEventSink;
 use tmsrv_core::tables::client_message_tables::ADMIN_RESERV;
-use tmsrv_core::tables::sec_timer_tables::{USER_ACCEPT, USER_EMPTY};
+use tmsrv_core::tables::sec_timer_tables::{USER_ACCEPT, USER_EMPTY, USER_SAVING4QUIT};
 use tmsrv_core::tables::{MAX_USER, USER_PLAY};
 
 use super::{TmWorld, actions};
@@ -78,6 +78,9 @@ impl TmWorld {
             return Err(cstr_slice(&self.runtime.msg_reboot_no_conn).to_vec());
         }
 
+        self.mobs[slot].leader = 0;
+        self.mobs[slot].party_list.fill(0);
+        self.mobs[slot].last_req_party = 0;
         self.users[slot] = UserSessionView {
             mode: USER_ACCEPT,
             sock_active: true,
@@ -97,13 +100,15 @@ impl TmWorld {
         if slot == 0 || slot >= MAX_USER {
             return;
         }
-        if self.users[slot].mode != USER_EMPTY || self.users[slot].sock_active {
+        if self.users[slot].sock_active {
             self.with_session_ctx(|s| {
                 close_user(s, sink, slot);
             });
             actions::drain_actions(self, sink);
         }
-        self.users[slot].mode = USER_EMPTY;
+        if !sink.db_connected && self.users[slot].mode == USER_SAVING4QUIT {
+            self.users[slot].mode = USER_EMPTY;
+        }
         self.users[slot].sock_active = false;
         self.users[slot].sock_fd = 0;
         sink.active_user_socks[slot] = false;
@@ -150,6 +155,7 @@ pub fn tick_sec(world: &mut TmWorld, sink: &mut LiveSink) {
     world.with_sec_timer_ctx(|ctx| {
         process_sec_timer(ctx, sink, now);
     });
+    world.session.sec_counter = world.sec_timer.sec_counter;
     actions::drain_actions(world, sink);
     world.runtime.server_down = world.sec_timer.server_down;
     world.client.server_down = world.sec_timer.server_down;

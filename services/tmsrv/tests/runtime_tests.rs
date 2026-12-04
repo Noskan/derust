@@ -263,3 +263,70 @@ fn cutover_bench_logs_rejects_scope_and_test_hooks_gate() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn sec_counter_sync_and_saving4quit_slot_isolation() {
+    use std::net::Ipv4Addr;
+    use tmsrv::world::dispatch::{dispatch_client_packet, dispatch_db_packet, tick_sec};
+    use tmsrv_core::packets::send_packets::encode_standard;
+    use tmsrv_core::tables::USER_PLAY;
+    use tmsrv_core::tables::db_message_tables::MSG_DB_CNF_ACCOUNT_LOGOUT_OPCODE;
+    use tmsrv_core::tables::sec_timer_tables::{USER_EMPTY, USER_SAVING4QUIT};
+
+    let root = temp_tree("sec_sync_saving4quit");
+    let tm_run = root.join("TMSRV/Run");
+    let (mut world, mut sink) = boot_from_dir(tm_run, Instant::now()).expect("boot");
+    sink.db_connected = true;
+
+    let slot1 = world
+        .on_client_accept(&mut sink, Ipv4Addr::new(127, 0, 0, 1), 1)
+        .expect("accept slot 1");
+    assert_eq!(slot1, 1);
+    world.users[slot1].mode = USER_PLAY;
+    world.session.ext[slot1].slot = 0;
+
+    // Advance past the 720-tick (6-minute) idle threshold; a client ping must update
+    // `last_receive_time` to the live `sec_counter` (not 0), so `tick_sec` keeps slot 1 online.
+    world.sec_timer.sec_counter = 800;
+    let ping = encode_standard(0x03A0, slot1 as i16, 0);
+    dispatch_client_packet(&mut world, &mut sink, slot1, &ping, false);
+    assert_eq!(world.session.sec_counter, 800);
+    assert_eq!(world.users[slot1].last_receive_time, 800);
+    for _ in 0..32 {
+        tick_sec(&mut world, &mut sink);
+    }
+    assert_eq!(world.users[slot1].mode, USER_PLAY);
+    assert!(world.users[slot1].sock_active);
+
+    // Disconnecting a USER_PLAY player while DB is connected must keep the slot in USER_SAVING4QUIT
+    // until DBSrv acknowledges via MSG_DB_CNF_ACCOUNT_LOGOUT_OPCODE, preventing premature slot reuse.
+    world.mobs[slot1].leader = 7;
+    world.mobs[slot1].party_list[0] = 9;
+    world.on_client_disconnect(&mut sink, slot1);
+    assert_eq!(world.users[slot1].mode, USER_SAVING4QUIT);
+    assert!(!world.users[slot1].sock_active);
+    let slot2 = world
+        .on_client_accept(&mut sink, Ipv4Addr::new(127, 0, 0, 2), 2)
+        .expect("accept slot 2");
+    assert_eq!(slot2, 2);
+
+    // Duplicate ClientClosed while already USER_SAVING4QUIT must not double-send SavingQuit.
+    let db_pkts_before = sink.db_outbox.len();
+    world.on_client_disconnect(&mut sink, slot1);
+    assert_eq!(sink.db_outbox.len(), db_pkts_before);
+    assert_eq!(world.users[slot1].mode, USER_SAVING4QUIT);
+
+    // Once DBSrv confirms account logout, slot 1 returns to USER_EMPTY and new accept clears stale party fields.
+    let cnf = encode_standard(MSG_DB_CNF_ACCOUNT_LOGOUT_OPCODE, slot1 as i16, 0);
+    dispatch_db_packet(&mut world, &mut sink, &cnf);
+    assert_eq!(world.users[slot1].mode, USER_EMPTY);
+
+    let reused = world
+        .on_client_accept(&mut sink, Ipv4Addr::new(127, 0, 0, 3), 3)
+        .expect("re-accept slot 1");
+    assert_eq!(reused, 1);
+    assert_eq!(world.mobs[reused].leader, 0);
+    assert_eq!(world.mobs[reused].party_list[0], 0);
+
+    let _ = fs::remove_dir_all(&root);
+}

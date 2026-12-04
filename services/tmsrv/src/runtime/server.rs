@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tmsrv_core::metrics::TmMetricId;
 use tmsrv_core::systems::runtime_state::LogChannel;
 use tmsrv_core::tables::MAX_USER;
-use tmsrv_core::tables::sec_timer_tables::USER_EMPTY;
+use tmsrv_core::tables::sec_timer_tables::{USER_EMPTY, USER_SAVING4QUIT};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 
@@ -201,6 +201,12 @@ fn handle_net_event(
         NetEvent::DbDisconnected => {
             sink.db_connected = false;
             world.sec_timer.db_sock_active = false;
+            for slot in 1..MAX_USER {
+                if world.users[slot].mode == USER_SAVING4QUIT {
+                    world.users[slot].mode = USER_EMPTY;
+                    world.sync_user_slot(slot);
+                }
+            }
             world.update_metrics_gauges(false);
             sink.push_log(LogChannel::General, "err wsareaddb", "-system", 0);
         }

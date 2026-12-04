@@ -215,6 +215,7 @@ impl TmWorld {
         self.world_state.current_time = tick;
         self.world_state.now_secs = epoch;
         self.runtime.current_time = tick;
+        self.session.sec_counter = self.sec_timer.sec_counter;
         self.client.g_hour = now.hour() as i32;
         self.sec_timer.g_hour = now.hour() as i32;
         self.trade.cfg.today = ItemDate {

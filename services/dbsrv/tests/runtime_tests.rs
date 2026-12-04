@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use dbsrv::runtime::config::{
     check_skill_data, find_tmsrv_slot, init_state_from_dir, load_base_mobs, load_server_list, read_admin_list,
-    read_config, read_guild_info, resolve_daemon_run_dir, resolve_server_group, write_config, write_guild_info,
+    read_config, read_guild_info, resolve_daemon_run_dir, resolve_local_ipv4s, resolve_server_group, write_config,
+    write_guild_info,
 };
 use dbsrv::runtime::control::{ControlCmd, handle_control_line, normalize_cmd, open_control_fifo};
 use dbsrv::runtime::imports::{
@@ -32,8 +33,16 @@ fn setup_fake_run_dir(tag: &str) -> PathBuf {
     std::fs::create_dir_all(&common_dir).expect("mkdir common");
     std::fs::create_dir_all(common_dir.join("ImportUser")).expect("mkdir importuser");
     std::fs::create_dir_all(common_dir.join("UpdateUser0")).expect("mkdir updateuser");
+    let host_ip = resolve_local_ipv4s()
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| "127.0.0.1".to_string());
     std::fs::write(common_dir.join("SkillData.csv"), "id,name\n1,Slash\n").expect("skilldata");
-    std::fs::write(common_dir.join("serverlist.txt"), "0 0 127.0.0.1\n0 1 127.0.0.1\n").expect("serverlist");
+    std::fs::write(
+        common_dir.join("serverlist.txt"),
+        format!("0 0 {host_ip}\n0 1 127.0.0.1\n"),
+    )
+    .expect("serverlist");
     std::fs::write(run_dir.join("Config.txt"), "Sapphire 9\nLastCapsule 17\n").expect("config");
     std::fs::write(run_dir.join("Admin.txt"), "GMONE pw1 3\n").expect("admin");
     for name in ["TK", "FM", "BM", "HT"] {
@@ -49,10 +58,18 @@ fn config_loaders_and_guild_persistence() {
 
     check_skill_data(&run_dir).expect("skill data ok");
     let sl = load_server_list(&run_dir).expect("server list ok");
-    let (idx, ip) = resolve_server_group(&sl, &["127.0.0.1".into()]).expect("group");
+    let host_ip = resolve_local_ipv4s()
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    let host_octets = host_ip.parse::<std::net::Ipv4Addr>().expect("ipv4").octets();
+    let (idx, ip) = resolve_server_group(&sl, std::slice::from_ref(&host_ip)).expect("group");
     assert_eq!(idx, 0);
-    assert_eq!(ip, [127, 0, 0, 1]);
-    assert_eq!(find_tmsrv_slot(&sl, idx, ip, "127.0.0.1".parse().unwrap()), Some(0));
+    assert_eq!(ip, host_octets);
+    assert_eq!(
+        find_tmsrv_slot(&sl, idx, [127, 0, 0, 1], "127.0.0.1".parse().unwrap()),
+        Some(0)
+    );
 
     let mobs = load_base_mobs(&run_dir).expect("base mobs");
     assert_eq!(mobs.len(), 4);
@@ -99,8 +116,14 @@ fn config_loaders_and_guild_persistence() {
     assert!(read_admin_list(&empty_dir).is_empty());
     write_guild_info(&root.join("missing/a/b"), &guilds);
     assert!(resolve_server_group(&sl, &["192.0.2.5".into()]).is_err());
-    assert_eq!(find_tmsrv_slot(&sl, idx, ip, "127.0.0.99".parse().unwrap()), Some(0));
-    assert_eq!(find_tmsrv_slot(&sl, idx, ip, "10.0.0.5".parse().unwrap()), None);
+    assert_eq!(
+        find_tmsrv_slot(&sl, idx, [127, 0, 0, 1], "127.0.0.99".parse().unwrap()),
+        Some(0)
+    );
+    assert_eq!(
+        find_tmsrv_slot(&sl, idx, [127, 0, 0, 1], "10.0.0.5".parse().unwrap()),
+        None
+    );
 
     // Extra error/fallback branches: unknown Config.txt key, truncated BaseMob, bad/oob serverlist lines.
     std::fs::write(run_dir.join("Config.txt"), "UnknownKey 1\nSapphire 12\n").unwrap();
