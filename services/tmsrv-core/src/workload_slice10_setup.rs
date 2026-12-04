@@ -140,9 +140,9 @@ impl Slice10Workspace {
             colo_state: 0,
             ..WorldEventState::default()
         };
-        for g in 1..=16usize {
-            self.guild_info[g].fame = 300 + (g as i16) * 50;
-            self.guild_info[g].sub1 = 10 + g as i8;
+        for (g, info) in self.guild_info.iter_mut().enumerate().take(17).skip(1) {
+            info.fame = 300 + (g as i16) * 50;
+            info.sub1 = 10 + g as i8;
         }
         self.state.guild_zones[0].charge_guild = 1;
         self.state.guild_zones[1].charge_guild = 2;
@@ -205,15 +205,15 @@ impl Slice10Workspace {
         self.pista[4].party[1].leader_id = l1 as i16;
         self.pista[4].party[1].leader_name = self.mobs[l1].mob.mob_name;
 
-        for g in 1..=39usize {
-            self.ground_items[g] = GroundItem {
+        for (g, gi) in self.ground_items.iter_mut().enumerate().take(40).skip(1) {
+            *gi = GroundItem {
                 mode: 2,
                 state: if g % 2 == 0 { STATE_OPEN } else { STATE_LOCKED - 1 },
                 pos_x: 2100 + g as i32,
                 pos_y: 2100,
                 ..GroundItem::default()
             };
-            self.ground_items[g].item.index = if g == 36 { 420 } else { 359 };
+            gi.item.index = if g == 36 { 420 } else { 359 };
         }
 
         for (k, &id) in self.npc_slots.iter().enumerate() {

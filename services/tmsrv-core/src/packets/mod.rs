@@ -328,10 +328,10 @@ impl MsgAttack {
         out[49] = self.skill_parm;
         wr_i32(out, 52, self.current_mp);
         wr_i16(out, 56, self.skill_index);
-        for i in 0..count {
+        for (i, dam) in self.dam.iter().enumerate().take(count) {
             let base = 60 + i * STRUCT_DAM_SIZE;
-            wr_u16(out, base, self.dam[i].target_id);
-            wr_i32(out, base + 4, self.dam[i].damage);
+            wr_u16(out, base, dam.target_id);
+            wr_i32(out, base + 4, dam.damage);
         }
     }
 

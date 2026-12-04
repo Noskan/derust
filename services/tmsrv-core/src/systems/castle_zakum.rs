@@ -197,8 +197,7 @@ pub fn castle_open_gate(
     }
 
     let (mut matched_slot, mut quest_idx) = (None, -1i32);
-    for i in 0..MAX_CARRY {
-        let carry_item = &mob.mob.carry[i];
+    for (i, carry_item) in mob.mob.carry.iter().enumerate() {
         let k = get_item_ability(carry_item, EF_KEYID, ctx.world.item_list);
         let q = get_item_ability(carry_item, EF_QUEST, ctx.world.item_list);
         if k == gate_key && (q == ctx.castle_zakum.level || gate_key == 10) {
@@ -303,9 +302,9 @@ fn reward_player(ctx: &mut SpawnContext<'_, '_>, sink: &mut dyn SpawnSink, recip
     if recipient >= ctx.world.mobs.len() {
         return;
     }
-    for j in 0..MAX_CARRY {
-        if q.prize[j].index != 0 {
-            sink.on_put_item(recipient, &q.prize[j], true);
+    for prize in &q.prize {
+        if prize.index != 0 {
+            sink.on_put_item(recipient, prize, true);
         }
     }
     let cm = (ctx.world.mobs[recipient].extra.class_master as usize).min(5);

@@ -15,7 +15,7 @@ use crate::systems::attack_state::{
 };
 use crate::systems::session_core::set_req_hp;
 use crate::systems::world_event_state::cstr_bytes;
-use crate::tables::{MAX_AFFECT, MAX_ENEMY, MAX_MOB, MAX_USER, MOB_PEACE, MSG_ACTION_OPCODE};
+use crate::tables::{MAX_MOB, MAX_USER, MOB_PEACE, MSG_ACTION_OPCODE};
 use crate::world::get_village;
 use crate::world::grid::get_attribute;
 
@@ -179,9 +179,9 @@ fn resolve_invisibility_scan(ctx: &mut AttackContext<'_, '_, '_>, conn: usize, i
         let mut hits = core::mem::take(&mut ctx.state.hits_scratch);
         soa.scan_combat_target_soa(idx, &mut hits);
         for &l in &hits {
-            for m in 0..MAX_ENEMY {
-                if i32::from(ctx.sess.world.mobs[l].enemy_list[m]) == idx as i32 {
-                    ctx.sess.world.mobs[l].enemy_list[m] = conn as i16;
+            for slot in &mut ctx.sess.world.mobs[l].enemy_list {
+                if i32::from(*slot) == idx as i32 {
+                    *slot = conn as i16;
                 }
             }
             ctx.sess.world.mobs[l].current_target = conn as i16;
@@ -225,10 +225,10 @@ fn resolve_ethereal_flames(ctx: &mut AttackContext<'_, '_, '_>, sink: &mut dyn A
         ctx.sync_player_slot(idx);
         return;
     }
-    for k in 0..MAX_AFFECT {
-        let t = ctx.sess.world.mobs[idx].affect[k].kind;
+    for af in &mut ctx.sess.world.mobs[idx].affect {
+        let t = af.kind;
         if t == 18 || t == 16 || t == 14 || t == 19 {
-            ctx.sess.world.mobs[idx].affect[k].kind = 0;
+            af.kind = 0;
         }
     }
     ctx.sess.world.with_dispatch(|w| send_equip(w, sink, idx, 0));
@@ -307,10 +307,10 @@ pub(crate) fn apply_skill_instance_type(
         8 => {
             let mut need_update = false;
             let has_b7 = (ctx.sess.world.mobs[conn].mob.learned_skill[0] & (1 << 7)) != 0;
-            for k in 0..MAX_AFFECT {
-                let t = ctx.sess.world.mobs[idx].affect[k].kind;
+            for af in &mut ctx.sess.world.mobs[idx].affect {
+                let t = af.kind;
                 if matches!(t, 1 | 3 | 5 | 7 | 10 | 12 | 20) || (t == 32 && has_b7) {
-                    ctx.sess.world.mobs[idx].affect[k].kind = 0;
+                    af.kind = 0;
                     need_update = true;
                 }
             }

@@ -280,9 +280,8 @@ fn process_pista_exit(ctx: &mut SecTimerContext<'_, '_>, sink: &mut dyn SecTimer
     award_pista_room(ctx, sink, 1, 2, "+1");
     award_pista_room(ctx, sink, 3, 4, "+3");
 
-    for x in 0..7usize {
-        for z in 0..3usize {
-            let pt = &mut ctx.world.pista[x].party[z];
+    for pista in ctx.world.pista.iter_mut().take(7) {
+        for pt in pista.party.iter_mut().take(3) {
             pt.leader_id = 0;
             pt.leader_name.fill(0);
             pt.leader_name[0] = b' ';

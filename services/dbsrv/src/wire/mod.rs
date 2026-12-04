@@ -212,9 +212,9 @@ pub(crate) fn decode_sel_char(b: &[u8]) -> SelChar {
         sel.home_town_y[s] = rd_i16(b, 8 + s * 2);
         sel.mob_name[s].copy_from_slice(&b[16 + s * NAME_LENGTH..16 + (s + 1) * NAME_LENGTH]);
         sel.score[s] = decode_score(&b[80 + s * 48..80 + (s + 1) * 48]);
-        for e in 0..MAX_EQUIP {
+        for (e, slot) in sel.equip[s].iter_mut().enumerate() {
             let off = 272 + (s * MAX_EQUIP + e) * 8;
-            sel.equip[s][e] = decode_item(&b[off..off + 8]);
+            *slot = decode_item(&b[off..off + 8]);
         }
         sel.guild[s] = rd_u16(b, 784 + s * 2);
         sel.coin[s] = rd_i32(b, 792 + s * 4);
@@ -231,9 +231,9 @@ pub(crate) fn encode_sel_char(sel: &SelChar, b: &mut [u8]) {
         wr_i16(b, 8 + s * 2, sel.home_town_y[s]);
         b[16 + s * NAME_LENGTH..16 + (s + 1) * NAME_LENGTH].copy_from_slice(&sel.mob_name[s]);
         encode_score(&sel.score[s], &mut b[80 + s * 48..80 + (s + 1) * 48]);
-        for e in 0..MAX_EQUIP {
+        for (e, item) in sel.equip[s].iter().enumerate() {
             let off = 272 + (s * MAX_EQUIP + e) * 8;
-            encode_item(&sel.equip[s][e], &mut b[off..off + 8]);
+            encode_item(item, &mut b[off..off + 8]);
         }
         wr_u16(b, 784 + s * 2, sel.guild[s]);
         wr_i32(b, 792 + s * 4, sel.coin[s]);

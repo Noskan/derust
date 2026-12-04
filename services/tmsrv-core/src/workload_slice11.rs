@@ -97,9 +97,9 @@ fn hash_final_state(ws: &Slice11Workspace, h: &mut Fnv1a64) {
         h.write_i32(ws.users[i].req_mp);
         h.write_i32(ws.mobs[i].quest_flag);
     }
-    for g in 17..26usize {
-        h.write_i32(ws.ground_items[g].state);
-        h.write_i32(ws.ground_items[g].delay);
+    for gi in &ws.ground_items[17..26] {
+        h.write_i32(gi.state);
+        h.write_i32(gi.delay);
     }
 }
 

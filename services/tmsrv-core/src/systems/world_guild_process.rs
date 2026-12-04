@@ -250,9 +250,9 @@ fn process_colosseum_and_battle(ctx: &mut WorldEventContext<'_>, sink: &mut dyn 
     } else if wm == 5 && (fweek == gd || fw == 0) {
         send_raw_notice(ctx, sink, NN_GUILD_BATTLE_NOTICE6);
         ctx.state.week_mode = 0;
-        for i in 0..MAX_GUILDZONE {
-            if i != 4 && ctx.state.guild_zones[i].challange_guild == 0 && ctx.state.guild_zones[i].charge_count < 4 {
-                ctx.state.guild_zones[i].charge_count += 1;
+        for (i, zone) in ctx.state.guild_zones.iter_mut().enumerate() {
+            if i != 4 && zone.challange_guild == 0 && zone.charge_count < 4 {
+                zone.charge_count += 1;
             }
         }
     }

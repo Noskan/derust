@@ -383,6 +383,11 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
 
+      # Testes de integração de tmsrv-core e tmsrv lêem a árvore real em build/linux/game-tree.
+      - name: Build server game-tree for tmsrv tests
+        working-directory: .
+        run: PYTHONUTF8=1 python3 tools/global_server_data.py build data/w2pp data/global build/linux/game-tree --ip 127.0.0.1 --no-binaries --user derust
+
       - name: Tests (sqlx::test creates one database per test)
         run: cargo test --locked
 

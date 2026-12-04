@@ -47,8 +47,8 @@ pub fn send_notice(world: &mut DispatchWorld<'_>, sink: &mut dyn DispatchSink, m
         return;
     }
     let limit = MAX_USER.min(world.users.len());
-    for i in 1..limit {
-        if world.users[i].mode == USER_PLAY {
+    for (i, user) in world.users.iter().enumerate().take(limit).skip(1) {
+        if user.mode == USER_PLAY {
             let _ = sink.send_message(i, &buf, false);
         }
     }
@@ -175,8 +175,8 @@ pub fn sync_multicast(world: &DispatchWorld<'_>, sink: &mut dyn DispatchSink, co
         return;
     }
     let limit = MAX_USER.min(world.users.len());
-    for i in 0..limit {
-        if world.users[i].mode == USER_PLAY && i != conn {
+    for (i, user) in world.users.iter().enumerate().take(limit) {
+        if user.mode == USER_PLAY && i != conn {
             let _ = sink.send_message(i, msg, flush);
         }
     }
@@ -231,8 +231,8 @@ pub fn send_weather(world: &DispatchWorld<'_>, sink: &mut dyn DispatchSink) {
         return;
     }
     let limit = MAX_USER.min(world.users.len());
-    for i in 0..limit {
-        if world.users[i].mode == USER_PLAY && world.users[i].sock_active && !sink.send_message(i, &buf, false) {
+    for (i, user) in world.users.iter().enumerate().take(limit) {
+        if user.mode == USER_PLAY && user.sock_active && !sink.send_message(i, &buf, false) {
             sink.on_close_user(i);
         }
     }

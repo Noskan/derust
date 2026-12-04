@@ -256,9 +256,9 @@ fn handle_extraction(
         eq_mut.effects[1] = sour.effects[1];
         eq_mut.effects[2] = sour.effects[2];
         if slot == 5 && static_dmg != 0 {
-            for s in 1..=2 {
-                if eq_mut.effects[s].effect == EF_DAMAGE {
-                    eq_mut.effects[s].value = (i32::from(eq_mut.effects[s].value) - static_dmg) as u8;
+            for eff_slot in &mut eq_mut.effects[1..=2] {
+                if eff_slot.effect == EF_DAMAGE {
+                    eff_slot.value = (i32::from(eff_slot.value) - static_dmg) as u8;
                 }
             }
         }

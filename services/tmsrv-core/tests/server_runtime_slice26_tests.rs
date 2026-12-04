@@ -511,9 +511,9 @@ fn slice26_logs_cracklog_and_utc_calendar_cover_all_paths() {
 fn slice26_simd_lookups_event_loop_and_boot_cover_all_paths() {
     build_list();
     let mut e = Env::new();
-    for i in 1..MAX_USER {
-        e.users[i].sock_fd = 2000 + i as u32;
-        e.users[i].mode = USER_PLAY;
+    for (i, u) in e.users.iter_mut().enumerate().take(MAX_USER).skip(1) {
+        u.sock_fd = 2000 + i as u32;
+        u.mode = USER_PLAY;
     }
     e.users[MAX_USER - 1].mode = 0; // tail test
     e.users[MAX_USER - 2].sock_fd = 9999; // tail fd test

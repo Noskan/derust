@@ -868,8 +868,8 @@ fn progression_part_b_and_soa_unit_paths() {
 
         // NB4 when carry is full (put_wq_item fails with NoSpace) + normal success
         h.clear_events();
-        for s in 0..30 {
-            h.mobs[1].mob.carry[s].index = if s == 0 { 524 } else { 4038 };
+        for (s, slot) in h.mobs[1].mob.carry.iter_mut().enumerate().take(30) {
+            slot.index = if s == 0 { 524 } else { 4038 };
         }
         h.sync_soa(1);
         // Clear slot 0 becomes free for reward, so fill ALL 30 except let's verify clean reward when free exists

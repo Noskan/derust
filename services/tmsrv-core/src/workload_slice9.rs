@@ -9,7 +9,7 @@ use crate::systems::item_combine::{combine_items, combine_treasure_map, do_item_
 use crate::systems::item_spawn::{create_item, create_treasure_box, process_decay_item, put_item};
 use crate::tables::effects::{EF_DAMAGE, EF_SANC};
 use crate::tables::item_spawn_tables::EF_GRADE0;
-use crate::tables::{MAX_CARGO, MAX_CARRY, STATE_CLOSED, STATE_OPEN};
+use crate::tables::{MAX_CARGO, STATE_CLOSED, STATE_OPEN};
 use crate::workload_slice9_data::{K_BONUS_POOL, K_BONUS2_POOL, item_to_c_bytes, mk_item};
 use crate::workload_slice9_setup::Slice9Workspace;
 use crate::workload_slice9_sink::Slice9BenchSink;
@@ -114,11 +114,11 @@ fn run_seed(ws: &mut Slice9Workspace, data: &Slice9GameData, seed: u32, use_soa:
                 );
                 sink.hash.write_i32(i32::from(ok));
             }
-            for slot in 501..530usize {
-                if ctx.world.ground_items[slot].mode == 1 {
-                    ctx.world.ground_items[slot].delay = slot as i32 % 3;
+            for (slot, gi) in ctx.world.ground_items.iter_mut().enumerate().take(530).skip(501) {
+                if gi.mode == 1 {
+                    gi.delay = slot as i32 % 3;
                     if slot == 515 {
-                        ctx.world.ground_items[slot].decay = -1;
+                        gi.decay = -1;
                     }
                 }
             }
@@ -176,8 +176,8 @@ fn run_seed(ws: &mut Slice9Workspace, data: &Slice9GameData, seed: u32, use_soa:
             if rep.is_multiple_of(3) {
                 ctx.world.mobs[c_comb].mob.carry[0] = mk_item(412, 61, 15, 0, 0, 0, 0);
             } else if rep % 3 == 1 {
-                for s in 0..MAX_CARRY {
-                    ctx.world.mobs[c_comb].mob.carry[s] = mk_item(if s < 10 { 412 } else { 400 }, 0, 0, 0, 0, 0, 0);
+                for (s, slot) in ctx.world.mobs[c_comb].mob.carry.iter_mut().enumerate() {
+                    *slot = mk_item(if s < 10 { 412 } else { 400 }, 0, 0, 0, 0, 0, 0);
                 }
             } else {
                 ctx.world.mobs[c_comb].mob.carry[0] = mk_item(412, 61, 4, 0, 0, 0, 0);

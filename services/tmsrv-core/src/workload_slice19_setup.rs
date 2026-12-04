@@ -109,14 +109,14 @@ impl Slice19WorldBuffers {
             self.whisper_state.mute_chat[c] = 0;
             self.whisper_state.last_chat[c].fill(0);
         }
-        for g in 10..=20 {
-            self.guild_info[g] = GuildInfo::default();
-            self.guild_info[g].fame = (400 + g) as i16;
-            self.guild_info[g].clan = (7 + (g % 2)) as i8;
+        for (g, info) in self.guild_info.iter_mut().enumerate().take(21).skip(10) {
+            *info = GuildInfo::default();
+            info.fame = (400 + g) as i16;
+            info.clan = (7 + (g % 2)) as i8;
         }
         let gc_end = (self.whisper_state.guild_counter as usize).clamp(2048, 65536);
-        for g in 2048..gc_end {
-            self.guild_info[g] = GuildInfo::default();
+        for info in &mut self.guild_info[2048..gc_end] {
+            *info = GuildInfo::default();
         }
         self.guild_ally[10] = 11;
         self.guild_ally[11] = 10;

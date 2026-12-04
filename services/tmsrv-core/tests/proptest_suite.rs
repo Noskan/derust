@@ -1017,9 +1017,9 @@ proptest! {
             mobs[MAX_USER].mob.current_score.level = target_level;
             mobs[MAX_USER].target_x = 2200;
             mobs[MAX_USER].target_y = 1800;
-            for i in 0..tmsrv_core::tables::MAX_CARRY {
+            for (i, slot) in mobs[MAX_USER].mob.carry.iter_mut().enumerate() {
                 if (carry_mask & (1u64 << i)) != 0 {
-                    mobs[MAX_USER].mob.carry[i] = Item::new(412, [dbsrv_core::protocol::types::ItemEffect::default(); 3]);
+                    *slot = Item::new(412, [dbsrv_core::protocol::types::ItemEffect::default(); 3]);
                 }
             }
             let mut users = vec![tmsrv_core::entities::UserSessionView::default(); MAX_USER];

@@ -179,9 +179,9 @@ pub fn parse_level_item_bytes(raw: &[u8]) -> LevelItemTable {
         );
         let (c0, c1) = if cls == 4 { (0, 3) } else { (cls as usize, cls as usize) };
         let (t0, t1) = if typ == 4 { (0, 3) } else { (typ as usize, typ as usize) };
-        for c in c0..=c1 {
-            for t in t0..=t1 {
-                for dst in &mut table.slots[c][t][level as usize] {
+        for cls_slots in &mut table.slots[c0..=c1] {
+            for type_slots in &mut cls_slots[t0..=t1] {
+                for dst in &mut type_slots[level as usize] {
                     if dst.index == 0 {
                         *dst = item;
                         break;

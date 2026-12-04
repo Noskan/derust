@@ -436,9 +436,7 @@ fn craft_handlers_alquimia_extracao_lindy_shany_cover_all_branches() {
     h.cs.cfg.local_server = true;
 
     // Alquimia stacked 4127 full carry -> NN_YOU_HAVE_NO_SPACE_TO_TRADE
-    for s in 0..60 {
-        h.mobs[1].mob.carry[s] = mk_item(412, 0, 0);
-    }
+    h.mobs[1].mob.carry[..60].fill(mk_item(412, 0, 0));
     h.soa.sync_carry_masks(1, &h.mobs[1].mob.carry);
     let raw_full = h.set_slots(
         1,

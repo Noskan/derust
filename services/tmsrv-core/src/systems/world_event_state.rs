@@ -344,8 +344,8 @@ pub(crate) fn for_each_play_user(ctx: &WorldEventContext<'_>, mut f: impl FnMut(
         return;
     }
     let n = MAX_USER.min(ctx.users.len()).min(ctx.mobs.len());
-    for i in 0..n {
-        if ctx.users[i].mode == crate::tables::USER_PLAY {
+    for (i, user) in ctx.users.iter().enumerate().take(n) {
+        if user.mode == crate::tables::USER_PLAY {
             f(i);
         }
     }

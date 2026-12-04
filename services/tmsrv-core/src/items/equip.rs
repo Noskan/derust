@@ -118,14 +118,10 @@ pub fn can_equip(
         con_req = rate * con_req / 100;
     }
 
-    if trans < 5
+    !(trans < 5
         && (lvl > i32::from(score.level)
             || str_req > i32::from(score.str_stat)
             || int_req > i32::from(score.int_stat)
             || dex_req > i32::from(score.dex_stat)
-            || con_req > i32::from(score.con_stat))
-    {
-        return false;
-    }
-    true
+            || con_req > i32::from(score.con_stat)))
 }

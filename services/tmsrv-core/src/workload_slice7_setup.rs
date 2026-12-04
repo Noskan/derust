@@ -291,13 +291,9 @@ pub(crate) fn setup_seed_world(ws: &mut Slice7Workspace, data: &Slice7GameData, 
     ws.mobs[ws.player_slots[0]].party_list[0] = ws.player_slots[3] as i16;
     ws.mobs[ws.player_slots[3]].leader = ws.player_slots[0] as i32;
 
-    for g in 1..=4 {
-        ws.ground_items[g].item = mk_item(772 + (g % 2) as i16, EF_KEYID, (9 + g) as u8, 0, 0, 0, 0);
-        (
-            ws.ground_items[g].pos_x,
-            ws.ground_items[g].pos_y,
-            ws.ground_items[g].state,
-        ) = (2225 + g as i32, 1210, STATE_CLOSED);
+    for (g, gi) in ws.ground_items.iter_mut().enumerate().take(5).skip(1) {
+        gi.item = mk_item(772 + (g % 2) as i16, EF_KEYID, (9 + g) as u8, 0, 0, 0, 0);
+        (gi.pos_x, gi.pos_y, gi.state) = (2225 + g as i32, 1210, STATE_CLOSED);
     }
     ws.war_tower = WarTowerState {
         newbie_event_server: 1,

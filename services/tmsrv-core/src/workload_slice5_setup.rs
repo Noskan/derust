@@ -291,9 +291,9 @@ pub(crate) fn setup_seed_world(ws: &mut Slice5Workspace, seed: u32, use_soa: boo
             (1 + ((k / 5) * 5) * 16) as i32
         };
         if k.is_multiple_of(5) {
-            for p in 0..4 {
+            for (p, slot) in m.party_list.iter_mut().enumerate().take(4) {
                 if k + p + 1 < 60 {
-                    m.party_list[p] = (1 + (k + p + 1) * 16) as i16;
+                    *slot = (1 + (k + p + 1) * 16) as i16;
                 }
             }
         }

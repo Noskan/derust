@@ -1,6 +1,5 @@
 //! Session lifecycle helpers: add/remove account, name swap, saving quit, and channel login.
 
-use dbsrv_core::protocol::MOB_PER_ACCOUNT;
 use dbsrv_core::protocol::account_types::AccountFile;
 use dbsrv_core::ranking::{RANK_FIRST, RANK_LAST, RankConnId, RankEntry};
 use dbsrv_core::sessions::{AccountSession, SessionIdx};
@@ -132,11 +131,11 @@ pub async fn maybe_swap_character_names(
     upper_name: &str,
 ) {
     let (mut left, mut right) = (None, None);
-    for q in 0..MOB_PER_ACCOUNT {
-        if file.chars[q].mob_name[0] != 0 {
-            if file.chars[q].equip[13].index == 774 {
+    for (q, ch) in file.chars.iter().enumerate() {
+        if ch.mob_name[0] != 0 {
+            if ch.equip[13].index == 774 {
                 left = Some(q);
-            } else if file.chars[q].equip[13].index == 775 {
+            } else if ch.equip[13].index == 775 {
                 right = Some(q);
             }
         }

@@ -202,9 +202,9 @@ pub fn decode_account_file(raw: &[u8]) -> Result<AccountFile, ProtocolError> {
         let ss_off = OFF_SHORTSKILL + c * 16;
         acc.short_skill[c].copy_from_slice(&raw[ss_off..ss_off + 16]);
         let af_base = OFF_AFFECT + c * MAX_AFFECT * 8;
-        for a in 0..MAX_AFFECT {
+        for (a, slot) in acc.affects[c].iter_mut().enumerate() {
             let p = af_base + a * 8;
-            acc.affects[c][a] = Affect {
+            *slot = Affect {
                 kind: raw[p],
                 level: raw[p + 1],
                 value: rd_u16(raw, p + 2),
@@ -242,9 +242,8 @@ pub fn encode_account_file(acc: &AccountFile, out: &mut [u8]) -> Result<(), Prot
         let ss_off = OFF_SHORTSKILL + c * 16;
         out[ss_off..ss_off + 16].copy_from_slice(&acc.short_skill[c]);
         let af_base = OFF_AFFECT + c * MAX_AFFECT * 8;
-        for a in 0..MAX_AFFECT {
+        for (a, af) in acc.affects[c].iter().enumerate() {
             let p = af_base + a * 8;
-            let af = &acc.affects[c][a];
             out[p] = af.kind;
             out[p + 1] = af.level;
             wr_u16(out, p + 2, af.value);

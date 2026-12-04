@@ -15,7 +15,6 @@ name = "DBSrv"
 path = "src/main.rs"
 
 [dependencies]
-anyhow = "1.0.105"
 bytes = "1.12.2"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 dbsrv-core = { path = "../dbsrv-core" }

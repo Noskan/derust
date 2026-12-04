@@ -180,23 +180,23 @@ fn run_serial_bench(ops: u32, rng: &mut W2Rng, h: &mut Fnv1a64) {
             version: 1,
             ..Default::default()
         };
-        for e in 0..4 {
+        for (e, slot) in file.chars[0].equip.iter_mut().enumerate().take(4) {
             let it = make_item((700 + e) as i16, 43, (e + 1) as u8, 0, 0);
-            file.chars[0].equip[e] = it;
+            *slot = it;
             let idx = SerialSlots::equip_offset(0, e);
             st.items[idx] = it.to_bits();
             st.serials[idx] = tracker.alloc_serial();
         }
-        for c in 0..20 {
+        for (c, slot) in file.chars[0].carry.iter_mut().enumerate().take(20) {
             let it = make_item((400 + ((a + c) % 40)) as i16, 61, (1 + (c % 5)) as u8, 0, 0);
-            file.chars[0].carry[c] = it;
+            *slot = it;
             let idx = SerialSlots::carry_offset(0, c);
             st.items[idx] = it.to_bits();
             st.serials[idx] = tracker.alloc_serial();
         }
-        for b in 0..8 {
+        for (b, slot) in file.cargo.iter_mut().enumerate().take(8) {
             let it = make_item((900 + b) as i16, 0, 0, 0, 0);
-            file.cargo[b] = it;
+            *slot = it;
             let idx = SerialSlots::cargo_offset(b);
             st.items[idx] = it.to_bits();
             st.serials[idx] = tracker.alloc_serial();

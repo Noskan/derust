@@ -124,14 +124,14 @@ pub(crate) fn handle_kill_and_mute(
                 && let Some(soa) = ctx.soa.as_deref()
             {
                 soa.collect_npcs_by_gen(KEFRA_BOSS as i16, &mut ctx.imple.scratch_ids);
-                for idx in 0..ctx.imple.scratch_ids.len() {
-                    let mob = usize::from(ctx.imple.scratch_ids[idx]);
+                for &mob_id in &ctx.imple.scratch_ids {
+                    let mob = usize::from(mob_id);
                     sink.on_mob_killed(mob, conn, 0, 0);
                 }
             } else {
                 let limit = MAX_MOB.min(ctx.sess.world.mobs.len());
-                for i in MAX_USER..limit {
-                    if ctx.sess.world.mobs[i].generate_index == KEFRA_BOSS {
+                for (i, mob) in ctx.sess.world.mobs.iter().enumerate().take(limit).skip(MAX_USER) {
+                    if mob.generate_index == KEFRA_BOSS {
                         sink.on_mob_killed(i, conn, 0, 0);
                     }
                 }
@@ -146,16 +146,16 @@ pub(crate) fn handle_kill_and_mute(
                 && let Some(soa) = ctx.soa.as_deref()
             {
                 soa.collect_npcs_by_name(needle, &mut ctx.imple.scratch_ids);
-                for idx in 0..ctx.imple.scratch_ids.len() {
-                    let mob = usize::from(ctx.imple.scratch_ids[idx]);
+                for &mob_id in &ctx.imple.scratch_ids {
+                    let mob = usize::from(mob_id);
                     ctx.sess.world.mobs[mob].mob.current_score.hp = 0;
                     sink.on_mob_killed(mob, conn, 0, 0);
                 }
             } else {
                 let limit = MAX_MOB.min(ctx.sess.world.mobs.len());
-                for i in MAX_USER..limit {
-                    if cstr_bytes(&ctx.sess.world.mobs[i].mob.mob_name) == needle {
-                        ctx.sess.world.mobs[i].mob.current_score.hp = 0;
+                for (i, mob) in ctx.sess.world.mobs.iter_mut().enumerate().take(limit).skip(MAX_USER) {
+                    if cstr_bytes(&mob.mob.mob_name) == needle {
+                        mob.mob.current_score.hp = 0;
                         sink.on_mob_killed(i, conn, 0, 0);
                     }
                 }

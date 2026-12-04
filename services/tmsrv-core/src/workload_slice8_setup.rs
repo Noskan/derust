@@ -161,9 +161,9 @@ impl Slice8Workspace {
         if use_soa && let Some(sp) = self.spawn_soa.as_mut() {
             sp.reset_empty(MAX_MOB);
         }
-        for g in 0..64 {
-            self.guild_info[g] = GuildInfo::default();
-            self.guild_info[g].fame = (10 + g) as i16;
+        for (g, info) in self.guild_info.iter_mut().enumerate().take(64) {
+            *info = GuildInfo::default();
+            info.fame = (10 + g) as i16;
         }
         self.guild_war[10] = 11;
         self.guild_war[11] = 10;

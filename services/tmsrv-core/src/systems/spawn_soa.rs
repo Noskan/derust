@@ -135,7 +135,13 @@ impl SpawnSoA {
             self.free_npc_mask.resize(words, 0);
         }
         self.free_npc_mask.fill(0);
-        for idx_word in (MAX_USER >> 6)..limit.div_ceil(64) {
+        for (idx_word, slot) in self
+            .free_npc_mask
+            .iter_mut()
+            .enumerate()
+            .take(limit.div_ceil(64))
+            .skip(MAX_USER >> 6)
+        {
             let base = idx_word << 6;
             let mut mask = !0u64;
             if base < MAX_USER {
@@ -144,7 +150,7 @@ impl SpawnSoA {
             if base + 64 > limit {
                 mask &= (1u64 << (limit - base)) - 1;
             }
-            self.free_npc_mask[idx_word] = mask;
+            *slot = mask;
         }
         self.gen_index.clear();
         self.gen_index.resize(max_mobs, 0);
@@ -257,8 +263,8 @@ impl SpawnSoA {
             return None;
         }
         let max_w = w_end.min(self.free_npc_mask.len() - 1);
-        for w in w_start..=max_w {
-            let mut word = self.free_npc_mask[w];
+        for (w, &mask_word) in self.free_npc_mask.iter().enumerate().take(max_w + 1).skip(w_start) {
+            let mut word = mask_word;
             if w == w_start {
                 word &= !0u64 << (start & 63);
             }

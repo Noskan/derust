@@ -425,8 +425,8 @@ fn quest_kingdom_king_and_kingdom_all_branches() {
     h.mobs[1].mode = MOB_USER;
 
     // 4 element stones -> 5338 Ideal Stone.
-    for k in 0..4usize {
-        h.mobs[1].mob.carry[k].index = 5334 + k as i16;
+    for (k, slot) in h.mobs[1].mob.carry.iter_mut().enumerate().take(4) {
+        slot.index = 5334 + k as i16;
     }
     h.dispatch(1, king, 1, true);
     assert_eq!(h.mobs[1].mob.carry[0].index, 5338);
@@ -537,13 +537,13 @@ fn quest_kingdom_urnammu_uxmal_arzan_gold_exploit_god() {
     h.dispatch(1, arzan, 1, false);
     h.mobs[1].mob.coin = 10_000_000;
     h.dispatch(1, arzan, 1, false);
-    for s in 0..10 {
-        h.mobs[1].mob.carry[s].index = 1721;
+    for slot in &mut h.mobs[1].mob.carry[..10] {
+        slot.index = 1721;
     }
     h.mobs[1].mob.carry[10].index = 1722;
     h.mobs[1].mob.carry[11].index = 1722;
-    for s in 12..16 {
-        h.mobs[1].mob.carry[s].index = 1723;
+    for slot in &mut h.mobs[1].mob.carry[12..16] {
+        slot.index = 1723;
     }
     h.mobs[1].mob.carry[16].index = 1724;
     h.mobs[1].mob.carry[17].index = 1725;
@@ -570,8 +570,8 @@ fn quest_kingdom_urnammu_uxmal_arzan_gold_exploit_god() {
     // 7 crystals: missing -> no weapon -> sanc>0 -> success.
     h.mobs[1].mob.carry.fill(Item::empty());
     h.dispatch(1, gold, 1, false);
-    for k in 0..7usize {
-        h.mobs[1].mob.carry[k].index = 421 + k as i16;
+    for (k, slot) in h.mobs[1].mob.carry.iter_mut().enumerate().take(7) {
+        slot.index = 421 + k as i16;
     }
     h.mobs[1].mob.equip[6] = Item::empty();
     h.dispatch(1, gold, 1, false);
@@ -643,8 +643,8 @@ fn quest_special_all_8_npcs_and_router_guards() {
     h.mobs[1].mob.carry[0].index = 3336;
     h.dispatch(1, hab, 1, true);
     assert_eq!(h.mobs[1].mob.carry[0].index, 0);
-    for s in 0..3usize {
-        h.mobs[1].mob.carry[s].index = 4131;
+    for slot in &mut h.mobs[1].mob.carry[..3] {
+        slot.index = 4131;
     }
     h.dispatch(1, hab, 1, false);
     h.mobs[1].mob.class = 9;
@@ -656,8 +656,8 @@ fn quest_special_all_8_npcs_and_router_guards() {
     h.dispatch(1, sephi, 0, false);
     h.mobs[1].mob.carry.fill(Item::empty());
     h.dispatch(1, sephi, 1, false);
-    for k in 0..8usize {
-        h.mobs[1].mob.carry[k].index = 1744 + k as i16;
+    for (k, slot) in h.mobs[1].mob.carry.iter_mut().enumerate().take(8) {
+        slot.index = 1744 + k as i16;
     }
     h.dispatch(1, sephi, 1, true);
     assert!(h.mobs[1].mob.carry.iter().any(|it| it.index == 1762));

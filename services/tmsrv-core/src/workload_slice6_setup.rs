@@ -365,8 +365,8 @@ pub(crate) fn setup_seed_world(ws: &mut Slice6Workspace, seed: u32, use_soa: boo
     ws.user_play.fill(false);
     ws.mobs.iter_mut().for_each(|m| *m = ServerMob::default());
     ws.users.iter_mut().for_each(|u| *u = UserSessionView::default());
-    for k in 0..60 {
-        ws.player_slots[k] = 1 + k * 16;
+    for (k, slot) in ws.player_slots.iter_mut().enumerate().take(60) {
+        *slot = 1 + k * 16;
     }
     for k in 0..60 {
         init_player(ws, k);

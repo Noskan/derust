@@ -57,8 +57,8 @@ pub fn war_tower_guild_process(ctx: &mut SpawnContext<'_, '_>, sink: &mut dyn Sp
             }
             gtorre_ids.sort_unstable();
         } else {
-            for i in MAX_USER..limit {
-                if ctx.world.mobs[i].generate_index == GTORRE as i32 {
+            for (i, mob) in ctx.world.mobs.iter().enumerate().take(limit).skip(MAX_USER) {
+                if mob.generate_index == GTORRE as i32 {
                     gtorre_ids.push(i);
                 }
             }

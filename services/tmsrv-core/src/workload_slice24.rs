@@ -86,9 +86,9 @@ fn prep_round(w: &mut Slice24WorldBuffers, use_soa: bool, round: usize, c: usize
             w.mobs[c].mob.base_score.level = lv;
             w.mobs[c].mob.current_score.level = lv;
             w.mobs[c].extra.mortal_quests[2] = i8::from(round.is_multiple_of(4));
-            for eq in 1..6 {
-                w.mobs[c].mob.equip[eq].index = 1200 + eq as i16;
-                set_sanc(&mut w.mobs[c].mob.equip[eq], ((round + eq) % 8) as u8);
+            for (eq, slot) in w.mobs[c].mob.equip.iter_mut().enumerate().take(6).skip(1) {
+                slot.index = 1200 + eq as i16;
+                set_sanc(slot, ((round + eq) % 8) as u8);
             }
         }
         4..=6 => {

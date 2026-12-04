@@ -109,9 +109,7 @@ fn run_seed(
             with_ctx(w, data, use_soa, |ic| exec_msg_withdraw(ic, sink, c, &wit));
 
             w.mobs[c].mob.carry[0] = mk_item(412, EF_AMOUNT, 50, 0, 0, 0, 0);
-            for cl in 10..18 {
-                w.mobs[c].mob.carry[cl] = Item::empty();
-            }
+            w.mobs[c].mob.carry[10..18].fill(Item::empty());
             let sp_slot = if round % 5 == 0 && p.is_multiple_of(4) { 2 } else { 0 };
             let sp = MsgSplitItemWire {
                 slot: sp_slot,
@@ -284,8 +282,8 @@ fn run_seed(
         let npc = w.npcs[n];
         sink.hash_i32(w.mobs[npc].mob.exp as i32);
     }
-    for m in 115..127 {
-        sink.hash_i32(i32::from(w.mob_merc[m].stock[0]));
+    for merc in &w.mob_merc[115..127] {
+        sink.hash_i32(i32::from(merc.stock[0]));
     }
     sink.hash
 }

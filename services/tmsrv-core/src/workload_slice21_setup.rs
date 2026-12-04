@@ -135,8 +135,8 @@ impl Slice21WorldBuffers {
             }
             self.mobs[idx] = ServerMob::default();
         }
-        for g in 1..=10usize {
-            self.guild_info[g] = GuildInfo {
+        for (g, info) in self.guild_info.iter_mut().enumerate().take(11).skip(1) {
+            *info = GuildInfo {
                 clan: if g.is_multiple_of(2) { 7 } else { 8 },
                 fame: 100,
                 ..GuildInfo::default()
@@ -229,8 +229,8 @@ impl Slice21WorldBuffers {
                 wsoa.sync_from_world(&self.mobs[..=PLAYER_COUNT]);
             }
             if let Some(esoa) = self.ext_soa.as_mut() {
-                for c in 1..=PLAYER_COUNT {
-                    esoa.sync_carry(c, &self.mobs[c].mob.carry);
+                for (c, mob) in self.mobs.iter().enumerate().take(PLAYER_COUNT + 1).skip(1) {
+                    esoa.sync_carry(c, &mob.mob.carry);
                 }
             }
         }

@@ -81,10 +81,10 @@ pub fn encode_item_list_entry(entry: &ItemListEntry, out: &mut [u8]) {
     wr_i16(out, 74, entry.req_int);
     wr_i16(out, 76, entry.req_dex);
     wr_i16(out, 78, entry.req_con);
-    for j in 0..MAX_STATICEFFECT {
+    for (j, eff) in entry.effects.iter().enumerate() {
         let base = 80 + j * 4;
-        wr_i16(out, base, entry.effects[j].effect);
-        wr_i16(out, base + 2, entry.effects[j].value);
+        wr_i16(out, base, eff.effect);
+        wr_i16(out, base + 2, eff.value);
     }
     wr_i32(out, 128, entry.price);
     wr_i16(out, 132, entry.unique);

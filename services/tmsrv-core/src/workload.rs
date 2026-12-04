@@ -134,8 +134,8 @@ fn sample_combat_actor(r: &mut Lcg, mob: &mut Mob, def: &mut Score) -> i32 {
     mob.current_score.str_stat = r.range(10, 3000) as i16;
     mob.current_score.int_stat = r.range(10, 3000) as i16;
     mob.current_score.dex_stat = r.range(1, 3000) as i16;
-    for j in 0..4 {
-        mob.current_score.special[j] = r.range(0, 255) as i16;
+    for slot in &mut mob.current_score.special {
+        *slot = r.range(0, 255) as i16;
     }
     def.level = r.range(1, 400) as i16;
     def.ac = r.range(0, 3500);

@@ -218,8 +218,7 @@ fn clear_clan4_aggro_for_player(ctx: &mut SimContext<'_, '_>, conn: usize) {
     }
 
     let limit = ctx.world.mobs.len().min(MAX_MOB);
-    for j in MAX_USER..limit {
-        let m = &mut ctx.world.mobs[j];
+    for m in &mut ctx.world.mobs[MAX_USER..limit] {
         if m.mode == MOB_COMBAT && m.mob.clan == 4 {
             if i32::from(m.current_target) == conn as i32 {
                 m.current_target = 0;

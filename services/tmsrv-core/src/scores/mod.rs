@@ -11,10 +11,10 @@ use dbsrv_core::protocol::types::{Item, Score};
 
 use crate::items::ability::get_item_ability;
 use crate::items::clear_item;
+use crate::tables::MAX_ITEMLIST;
 use crate::tables::effects::{EF_DAMAGE, EF_DAMAGE2, EF_MAGIC, EF_RANGE};
 use crate::tables::item_list::ItemList;
 use crate::tables::item_tables::CLASS_MASTER_MORTAL;
-use crate::tables::{MAX_CARRY, MAX_EQUIP, MAX_ITEMLIST};
 
 /// Side outputs produced alongside mutating `mob` in `get_current_score` (`BaseCombat.cpp:677`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -49,11 +49,11 @@ pub fn clear_mob_extra(extra: &mut MobExtra) {
 pub fn get_mob_checksum(mob: &mut Mob) -> i32 {
     mob.base_score = Score::default();
     let mut sum = 0i32;
-    for i in 0..MAX_EQUIP {
-        sum += i32::from(mob.equip[i].index) * (i as i32);
+    for (i, eq) in mob.equip.iter().enumerate() {
+        sum += i32::from(eq.index) * (i as i32);
     }
-    for i in 0..MAX_CARRY {
-        sum += i32::from(mob.carry[i].index) * (i as i32);
+    for (i, item) in mob.carry.iter().enumerate() {
+        sum += i32::from(item.index) * (i as i32);
     }
     sum
 }

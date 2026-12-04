@@ -128,9 +128,7 @@ impl Slice12Workspace {
             self.users[i].ip = 0x7F00_0001u32 + k as u32;
             self.users[i].coin = 5000 + (k as i32) * 10;
             self.users[i].trade_mode = i32::from(k % 3 == 0);
-            for t in 0..MAX_AUTOTRADE {
-                self.users[i].auto_trade_carry_pos[t] = -1;
-            }
+            self.users[i].auto_trade_carry_pos[..MAX_AUTOTRADE].fill(-1);
             let mut acc_b = *b"ACC00";
             acc_b[3] = b'0' + (k / 10) as u8;
             acc_b[4] = b'0' + (k % 10) as u8;

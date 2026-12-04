@@ -85,9 +85,8 @@ pub fn remove_party(ctx: &mut WorldEventContext<'_>, sink: &mut dyn WorldEventSi
             let old_len = cstr_bytes(&ctx.mobs[conn].mob.mob_name).len();
             let mut old_name = [0u8; NAME_LENGTH];
             old_name[..old_len].copy_from_slice(&ctx.mobs[conn].mob.mob_name[..old_len]);
-            for s in 0..7 {
-                for t in 0..3 {
-                    let pt = &mut ctx.pista[s].party[t];
+            for pista in ctx.pista.iter_mut().take(7) {
+                for pt in pista.party.iter_mut().take(3) {
                     if pt.leader_id == conn as i16 && cstr_bytes(&pt.leader_name) == &old_name[..old_len] {
                         pt.leader_name[..NAME_LENGTH].copy_from_slice(&nl_name[..NAME_LENGTH]);
                         pt.leader_id = novolider as i16;

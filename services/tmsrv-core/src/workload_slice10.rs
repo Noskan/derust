@@ -73,8 +73,8 @@ fn hash_final_state(ws: &Slice10Workspace, h: &mut Fnv1a64) {
         h.write_i32(ws.mobs[i].quest_flag);
         h.write_i32(ws.users[i].num_error);
     }
-    for g in 1..=39usize {
-        h.write_i32(ws.ground_items[g].state);
+    for gi in &ws.ground_items[1..=39] {
+        h.write_i32(gi.state);
     }
 }
 

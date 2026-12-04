@@ -36,8 +36,8 @@ fn prep_round(w: &mut Slice21WorldBuffers, use_soa: bool, round: usize, c: usize
                 m.mob.equip[10].index = 1742;
                 m.mob.equip[11].index = 1760 + (round % 4) as i16;
                 if round.is_multiple_of(4) {
-                    for k in 0..4usize {
-                        m.mob.carry[k].index = 5334 + k as i16;
+                    for (k, slot) in m.mob.carry.iter_mut().enumerate().take(4) {
+                        slot.index = 5334 + k as i16;
                     }
                 }
             } else {
@@ -72,8 +72,8 @@ fn prep_round(w: &mut Slice21WorldBuffers, use_soa: bool, round: usize, c: usize
             m.mob.carry[0].effects[0].value = (round % 6) as u8;
         }
         5 => {
-            for k in 0..10usize {
-                m.mob.carry[k].index = 1721;
+            for slot in m.mob.carry.iter_mut().take(10) {
+                slot.index = 1721;
             }
             m.mob.carry[10].index = 1722;
             m.mob.carry[11].index = 1722;
@@ -91,8 +91,8 @@ fn prep_round(w: &mut Slice21WorldBuffers, use_soa: bool, round: usize, c: usize
             } else if round % 3 == 1 {
                 m.mob.carry[0].index = 485;
             } else {
-                for k in 0..7usize {
-                    m.mob.carry[k].index = 421 + k as i16;
+                for (k, slot) in m.mob.carry.iter_mut().enumerate().take(7) {
+                    slot.index = 421 + k as i16;
                 }
                 m.mob.equip[6].index = 801;
             }
@@ -111,8 +111,8 @@ fn prep_round(w: &mut Slice21WorldBuffers, use_soa: bool, round: usize, c: usize
             m.mob.carry[2].index = 4131;
         }
         10 => {
-            for k in 0..8usize {
-                m.mob.carry[k].index = 1744 + k as i16;
+            for (k, slot) in m.mob.carry.iter_mut().enumerate().take(8) {
+                slot.index = 1744 + k as i16;
             }
         }
         11 => {
@@ -176,8 +176,7 @@ pub(crate) fn run_one_seed(
 
     let mut ibuf = [0u8; ITEM_SIZE];
     let mut sbuf = [0u8; SCORE_SIZE];
-    for c in 1..=PLAYER_COUNT {
-        let m = &w.mobs[c];
+    for m in &w.mobs[1..=PLAYER_COUNT] {
         sink.hash_i32(m.mode);
         sink.hash_i32(m.mob.coin);
         sink.hash_i32(i32::from(m.mob.clan));
@@ -203,10 +202,10 @@ pub(crate) fn run_one_seed(
             sink.hash_bytes(&ibuf);
         }
     }
-    for g in 1..=10usize {
-        sink.hash_i32(i32::from(w.guild_info[g].clan));
-        sink.hash_i32(i32::from(w.guild_info[g].fame));
-        sink.hash_i32(i32::from(w.guild_info[g].citizen));
+    for info in &w.guild_info[1..=10] {
+        sink.hash_i32(i32::from(info.clan));
+        sink.hash_i32(i32::from(info.fame));
+        sink.hash_i32(i32::from(info.citizen));
     }
     for room in &w.pista {
         for p in &room.party[..3] {

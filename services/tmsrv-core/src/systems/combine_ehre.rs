@@ -55,17 +55,17 @@ fn apply_ehre_jewel(out: &mut Item, stone_idx: i16) {
         663 => (71u8, 10u8, 100u8, 100u8),
         _ => return,
     };
-    for s in 1..=2 {
-        if out.effects[s].effect == eff {
-            let v = out.effects[s].value.saturating_add(step);
-            out.effects[s].value = if v >= cap { clamped } else { v };
+    for eff_slot in &mut out.effects[1..=2] {
+        if eff_slot.effect == eff {
+            let v = eff_slot.value.saturating_add(step);
+            eff_slot.value = if v >= cap { clamped } else { v };
             return;
         }
     }
-    for s in 1..=2 {
-        if out.effects[s].effect == 0 {
-            out.effects[s].effect = eff;
-            out.effects[s].value = step;
+    for eff_slot in &mut out.effects[1..=2] {
+        if eff_slot.effect == 0 {
+            eff_slot.effect = eff;
+            eff_slot.value = step;
             return;
         }
     }

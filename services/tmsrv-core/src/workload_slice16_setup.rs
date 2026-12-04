@@ -203,7 +203,7 @@ impl Slice16WorldBuffers {
                 m.mob.carry[61] = mk_item(3467, 0, 0, 0, 0, 0, 0);
 
                 let limit = if c.is_multiple_of(3) { 58 } else { 48 };
-                for s in 0..limit {
+                for (s, carry_slot) in m.mob.carry.iter_mut().enumerate().take(limit) {
                     let id = match s % 5 {
                         0 => 413,
                         1 => 4150,
@@ -211,7 +211,7 @@ impl Slice16WorldBuffers {
                         3 => 2330,
                         _ => 412,
                     };
-                    m.mob.carry[s] = if id == 413 {
+                    *carry_slot = if id == 413 {
                         mk_item(413, EF_AMOUNT, (10 + (s % 50)) as u8, 0, 0, 0, 0)
                     } else if id == 3980 {
                         mk_item(3980, EF_WDAY, 1, EF_WMONTH, 1, EF_YEAR, 20)

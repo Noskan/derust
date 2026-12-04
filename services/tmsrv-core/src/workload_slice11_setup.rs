@@ -230,11 +230,11 @@ impl Slice11Workspace {
             self.mob_grid.set(m.target_x, m.target_y, id as u16);
         }
 
-        for k in 0..12usize {
-            self.timer_state.mob_merc[k].generate_index = 500 + k as i32;
-            self.timer_state.mob_merc[k].renew_time = 30;
-            self.timer_state.mob_merc[k].reborn_time = 45;
-            self.timer_state.mob_merc[k].max_stock[0] = 10 + k as i16;
+        for (k, merc) in self.timer_state.mob_merc.iter_mut().enumerate().take(12) {
+            merc.generate_index = 500 + k as i32;
+            merc.renew_time = 30;
+            merc.reborn_time = 45;
+            merc.max_stock[0] = 10 + k as i16;
         }
         for g in 17..26usize {
             self.timer_state.init_items[g].pos_x = 2100 + g as i16;
@@ -244,8 +244,8 @@ impl Slice11Workspace {
             self.ground_items[g].state = STATE_OPEN;
             self.ground_items[g].delay = (g % 2) as i32;
         }
-        for g in 0..24usize {
-            self.timer_state.npc_gen[g].minute_generate = if g < 8 {
+        for (g, npc) in self.timer_state.npc_gen.iter_mut().enumerate().take(24) {
+            npc.minute_generate = if g < 8 {
                 2
             } else if g < 16 {
                 600

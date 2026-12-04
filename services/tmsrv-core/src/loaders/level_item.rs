@@ -100,9 +100,9 @@ impl LevelItemTable {
             } else {
                 (kind as usize, kind as usize)
             };
-            for c in cs..=ce {
-                for t in ts..=te {
-                    for slot in &mut tbl.slots[c][t][level as usize] {
+            for cls_slots in &mut tbl.slots[cs..=ce] {
+                for type_slots in &mut cls_slots[ts..=te] {
+                    for slot in &mut type_slots[level as usize] {
                         if slot.index == 0 {
                             *slot = item;
                             break;

@@ -81,8 +81,8 @@ impl Slice9Workspace {
             bonus_diag: Default::default(),
         };
 
-        for i in 1..=500 {
-            self.ground_items[i] = GroundItem {
+        for (i, gi) in self.ground_items.iter_mut().enumerate().take(501).skip(1) {
+            *gi = GroundItem {
                 mode: 2,
                 pos_x: 2110 + (i as i32 % 10),
                 pos_y: 1760 + (i as i32 / 10),

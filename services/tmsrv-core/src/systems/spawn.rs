@@ -281,8 +281,8 @@ pub fn delete_generate_mob(ctx: &mut SpawnContext<'_, '_>, sink: &mut dyn SpawnS
         to_delete.sort_unstable();
     } else {
         let limit = MAX_MOB.min(ctx.world.mobs.len());
-        for i in MAX_USER..limit {
-            if ctx.world.mobs[i].mode != MOB_EMPTY && ctx.world.mobs[i].generate_index == generate {
+        for (i, mob) in ctx.world.mobs.iter().enumerate().take(limit).skip(MAX_USER) {
+            if mob.mode != MOB_EMPTY && mob.generate_index == generate {
                 to_delete.push(i);
             }
         }

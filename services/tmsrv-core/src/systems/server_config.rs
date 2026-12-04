@@ -208,11 +208,10 @@ pub fn read_config_bytes(ctx: &mut RuntimeContext<'_>, sink: &mut dyn ServerRunt
         sink.server_alert("not game server generated gameconfig.txt - Line12", "Error");
         return;
     }
-    for k in 0..8 {
+    for tr in cfg.treasures.iter_mut().take(8) {
         let mut vals = [-1i32; 26];
         let l_it = next_fgets_chunk(&mut cur, 512).unwrap_or(&[]);
         scan_int_list(l_it, &mut vals);
-        let tr = &mut cfg.treasures[k];
         *tr = Default::default();
         tr.source = vals[0] as i16;
         for i in 0..5 {

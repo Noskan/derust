@@ -18,7 +18,6 @@ use crate::systems::combine_craft::{
 };
 use crate::systems::combine_ehre::exec_msg_combine_ehre;
 use crate::systems::combine_odin::exec_msg_combine_odin;
-use crate::tables::MAX_CARRY;
 use crate::tables::effects::{EF_AMOUNT, EF_SANC};
 use crate::tables::item_tables::{CLASS_MASTER_ARCH, CLASS_MASTER_CELESTIAL};
 use crate::tables::world_tables::NEXT_LEVEL_CELESTIAL;
@@ -332,8 +331,7 @@ fn run_one_seed(
     }
 
     let mut ibuf = [0u8; ITEM_SIZE];
-    for c in 1..=PLAYER_COUNT {
-        let m = &w.mobs[c];
+    for m in &w.mobs[1..=PLAYER_COUNT] {
         sink.hash_i32(m.mob.coin);
         sink.hash_bytes(&m.mob.exp.to_le_bytes());
         sink.hash_i32(i32::from(m.mob.base_score.level));
@@ -343,8 +341,8 @@ fn run_one_seed(
         sink.hash_i32(i32::from(m.extra.arch_quests[3]));
         sink.hash_i32(i32::from(m.extra.celestial_quests[0]));
         hash_item(sink, &m.mob.equip[15], &mut ibuf);
-        for slot in 0..MAX_CARRY {
-            hash_item(sink, &m.mob.carry[slot], &mut ibuf);
+        for item in &m.mob.carry {
+            hash_item(sink, item, &mut ibuf);
         }
     }
     sink.hash

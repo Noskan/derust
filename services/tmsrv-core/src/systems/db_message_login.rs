@@ -255,10 +255,10 @@ pub(crate) fn handle_db_cnf_character_login(
     let city_id = usize::from((ctx.world.mobs[conn].mob.merchant & 0xC0) >> 6).min(MAX_GUILDZONE - 1);
     let mut tx = ctx.world.state.guild_zones[city_id].start_x + i32::from(ctx.world.rng.next_u16() % 15);
     let mut ty = ctx.world.state.guild_zones[city_id].start_y + i32::from(ctx.world.rng.next_u16() % 15);
-    for z in 0..MAX_GUILDZONE {
-        if mob_guild != 0 && i32::from(mob_guild) == ctx.world.state.guild_zones[z].charge_guild {
-            tx = ctx.world.state.guild_zones[z].guild_start_x;
-            ty = ctx.world.state.guild_zones[z].guild_start_y;
+    for zone in &ctx.world.state.guild_zones {
+        if mob_guild != 0 && i32::from(mob_guild) == zone.charge_guild {
+            tx = zone.guild_start_x;
+            ty = zone.guild_start_y;
             break;
         }
     }

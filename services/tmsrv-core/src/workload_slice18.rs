@@ -187,8 +187,8 @@ pub(crate) fn run_one_seed(
         let npc = w.social_state.guild_imposto_id[z];
         sink.hash_bytes(&w.mobs[npc].mob.exp.to_le_bytes());
     }
-    for g in 10..=20 {
-        sink.hash_i32(i32::from(w.guild_info[g].fame));
+    for info in &w.guild_info[10..=20] {
+        sink.hash_i32(i32::from(info.fame));
     }
     sink.hash
 }

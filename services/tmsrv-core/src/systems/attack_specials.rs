@@ -185,8 +185,8 @@ fn apply_multi_target_buff(
 ) {
     let skill_target = ((special / 25) + 2).clamp(2, MAX_TARGET as i32) as usize;
     let limit = skill_target.min(pkt.max_iter_slots());
-    for q in 0..limit {
-        let tid = usize::from(pkt.dam[q].target_id);
+    for dam in &pkt.dam[..limit] {
+        let tid = usize::from(dam.target_id);
         if tid == 0 || tid >= MAX_USER || ctx.sess.world.users[tid].mode != USER_PLAY {
             continue;
         }

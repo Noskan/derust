@@ -336,9 +336,9 @@ fn challange_guards_and_decide_winner_transitions() {
         assert_eq!(challange(ctx, &mut sink, 2, npc, 0), 1);
         assert_eq!(ctx.state.guild_zones[0].challange_guild, 2);
         // Zone 0..3 unified takeover
-        for z in 0..=3 {
-            ctx.state.guild_zones[z].charge_guild = 1;
-            ctx.state.guild_zones[z].challange_guild = 2;
+        for zone in &mut ctx.state.guild_zones[0..=3] {
+            zone.charge_guild = 1;
+            zone.challange_guild = 2;
         }
         ctx.mobs[2].target_x = 10; // move challenger outside arena so champion wins zones 0..2
         decide_winner(ctx, &mut sink);
@@ -433,12 +433,12 @@ fn area_clear_doors_guild_process_and_ranking_full_coverage() {
     rig.spawn_player(37, 2620, 1720, 2, 1, 1000, 150);
     rig.mobs[37].leader = 35;
 
-    for g in 12..=39usize {
-        rig.ground_items[g].mode = 2;
-        rig.ground_items[g].item.index = 359;
-        rig.ground_items[g].state = STATE_OPEN;
-        rig.ground_items[g].pos_x = 2100 + g as i32;
-        rig.ground_items[g].pos_y = 2100;
+    for (g, gi) in rig.ground_items.iter_mut().enumerate().take(40).skip(12) {
+        gi.mode = 2;
+        gi.item.index = 359;
+        gi.state = STATE_OPEN;
+        gi.pos_x = 2100 + g as i32;
+        gi.pos_y = 2100;
     }
 
     let twr = MAX_USER + 10;

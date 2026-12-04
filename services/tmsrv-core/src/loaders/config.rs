@@ -224,10 +224,10 @@ impl GameConfig {
             let (ti, n_ti) = collect_tokens::<26>(l_items);
             if n_ti > 0 {
                 tr.source = parse_c_int_bytes(ti[0]) as i16;
-                for i in 0..5usize {
+                for (i, target) in tr.targets.iter_mut().enumerate().take(5) {
                     let base = 1 + i * 5;
                     if base + 4 < n_ti {
-                        tr.targets[i] = Item::new(
+                        *target = Item::new(
                             parse_c_int_bytes(ti[base]) as i16,
                             [
                                 ItemEffect {

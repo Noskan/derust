@@ -111,8 +111,8 @@ pub fn get_user_from_socket(ctx: &SessionContext<'_, '_>, sock: i32) -> usize {
         return 0;
     }
     let n = MAX_USER.min(ctx.world.users.len());
-    for i in 1..n {
-        if ctx.world.users[i].sock_fd == sock {
+    for (i, user) in ctx.world.users.iter().enumerate().take(n).skip(1) {
+        if user.sock_fd == sock {
             return i;
         }
     }
@@ -136,8 +136,8 @@ pub fn get_empty_user(ctx: &SessionContext<'_, '_>) -> usize {
         return 0;
     }
     let n = MAX_USER.min(ctx.world.users.len());
-    for i in 1..n {
-        if ctx.world.users[i].mode == USER_EMPTY {
+    for (i, user) in ctx.world.users.iter().enumerate().take(n).skip(1) {
+        if user.mode == USER_EMPTY {
             return i;
         }
     }

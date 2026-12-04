@@ -288,9 +288,9 @@ fn load_slice2_game_data() -> (ItemList, Vec<i16>, SpellTable, Vec<Mob>) {
 
 fn item_instance(r: &mut Lcg, index: i16) -> Item {
     let mut it = Item { index, ..Item::empty() };
-    for e in 0..3 {
-        it.effects[e].effect = CHAR_EFFS[r.range(0, (CHAR_EFFS.len() - 1) as i32) as usize];
-        it.effects[e].value = r.range(0, 255) as u8;
+    for eff in &mut it.effects {
+        eff.effect = CHAR_EFFS[r.range(0, (CHAR_EFFS.len() - 1) as i32) as usize];
+        eff.value = r.range(0, 255) as u8;
     }
     if (2360..2390).contains(&index) {
         it.effects[1].effect = r.range(0, 119) as u8;

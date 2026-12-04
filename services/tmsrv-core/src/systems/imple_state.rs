@@ -237,11 +237,11 @@ pub fn save_all(ctx: &mut ImpleContext<'_, '_, '_>, sink: &mut dyn ImpleSink) {
         return;
     }
     let limit = MAX_USER.min(ctx.sess.world.users.len());
-    for i in 0..limit {
-        if ctx.sess.world.users[i].mode == USER_PLAY {
+    for (i, user) in ctx.sess.world.users.iter().enumerate().take(limit) {
+        if user.mode == USER_PLAY {
             sink.on_char_log_out(i);
-            let acc = ctx.sess.world.users[i].account_name;
-            let ip = ctx.sess.world.users[i].ip;
+            let acc = user.account_name;
+            let ip = user.ip;
             sink.on_user_log_bytes(b"saveall", &String::from_utf8_lossy(cstr_bytes(&acc)), ip);
         }
     }

@@ -251,10 +251,10 @@ fn level_item_parser_handles_wildcards_malformed_and_missing_file() {
         b"\xff\xfe nonutf8\n\r\n# header\n4 4 50 62 43 7\n0 1 50 101\n0 1 50 102\n0 1 50 103\n0 1 50 104\n".to_vec();
     raw.extend_from_slice(b"-1 0 10 62\n0 0 400 62\n0 0 10 99999\n");
     let tbl = parse_level_item_bytes(&raw);
-    for c in 0..4 {
-        for t in 0..4 {
-            assert_eq!(tbl.slots[c][t][50][0].index, 62);
-            assert_eq!(tbl.slots[c][t][50][0].effects[0].value, 7);
+    for cls_slots in &tbl.slots[..4] {
+        for type_slots in &cls_slots[..4] {
+            assert_eq!(type_slots[50][0].index, 62);
+            assert_eq!(type_slots[50][0].effects[0].value, 7);
         }
     }
     assert_eq!(tbl.slots[0][1][50][MAX_LEVEL_ITEM_PER_LEVEL - 1].index, 103);
@@ -304,9 +304,9 @@ fn set_item_bonus_and_bonus2_cover_all_positions_grades_and_clamps() {
         }
         let mut boot = mk(104, EF_DAMAGE, 40);
         set_item_bonus2(&mut boot, &rig.item_list, &mut r, use_soa);
-        for s in 1..=2 {
-            if boot.effects[s].effect == EF_DAMAGE {
-                assert!(boot.effects[s].value <= 30);
+        for eff in &boot.effects[1..=2] {
+            if eff.effect == EF_DAMAGE {
+                assert!(eff.value <= 30);
             }
         }
         // Explicitly test set_item_bonus2 across nPos = 2,4,8,16,32 with SANC=0, SANC=3, SANC=6, and none
@@ -331,10 +331,10 @@ fn ground_item_soa_empty_scan_decay_segments_and_update_world_item() {
     soa.sync_slot(MAX_ITEM, &GroundItem::default());
 
     let mut rig = TestRig::new(true);
-    for i in 1..200 {
-        rig.ground_items[i].mode = 1;
-        rig.ground_items[i].item = mk(412, 0, 0);
-        rig.ground_items[i].delay = 0;
+    for gi in &mut rig.ground_items[1..200] {
+        gi.mode = 1;
+        gi.item = mk(412, 0, 0);
+        gi.delay = 0;
     }
     rig.ground_items[65].mode = 2;
     rig.ground_items[66].item = mk(1727, 0, 0);
@@ -457,9 +457,7 @@ fn put_create_decay_treasure_combine_level_circlet_and_html_work() {
         assert_eq!(ctx.world.ground_items[1].mode, 0);
 
         // PutItem full carry error
-        for s in 0..MAX_CARRY - 4 {
-            ctx.world.mobs[1].mob.carry[s] = mk(101, 0, 0);
-        }
+        ctx.world.mobs[1].mob.carry[..MAX_CARRY - 4].fill(mk(101, 0, 0));
         assert!(!put_item(ctx, &mut sink, 1, &mk(101, 0, 0), false));
         assert!(!put_item(ctx, &mut sink, 1, &mk(412, 61, 10), true));
 
@@ -480,12 +478,8 @@ fn put_create_decay_treasure_combine_level_circlet_and_html_work() {
         ctx.world.mobs[1].mob.carry[0] = mk(412, 61, 12);
         combine_items(ctx, &mut sink, 1, 412, 413);
         assert_eq!(ctx.world.mobs[1].mob.carry[0].effects[0].value, 2);
-        for s in 0..MAX_CARRY {
-            ctx.world.mobs[1].mob.carry[s] = mk(101, 0, 0);
-        }
-        for s in 0..10 {
-            ctx.world.mobs[1].mob.carry[s] = mk(412, 0, 0);
-        }
+        ctx.world.mobs[1].mob.carry.fill(mk(101, 0, 0));
+        ctx.world.mobs[1].mob.carry[..10].fill(mk(412, 0, 0));
         combine_items(ctx, &mut sink, 1, 412, 413);
 
         // DoItemLevel: invalid conn/class/level + no entry + build ties -> default fallback + USER_SELCHAR save

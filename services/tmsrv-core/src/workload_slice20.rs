@@ -110,8 +110,8 @@ fn prep_quest_round(w: &mut Slice20WorldBuffers, use_soa: bool, round: usize, c:
         _ => {}
     }
     if use_soa && let Some(ws) = w.wq_soa.as_mut() {
-        for slot in 0..8 {
-            ws.update_carry_slot(c, slot, w.mobs[c].mob.carry[slot].index);
+        for (slot, item) in w.mobs[c].mob.carry.iter().enumerate().take(8) {
+            ws.update_carry_slot(c, slot, item.index);
         }
     }
 }

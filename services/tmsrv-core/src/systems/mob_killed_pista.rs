@@ -84,8 +84,7 @@ fn collect_matching_npcs(ctx: &MobKilledContext<'_, '_, '_>, gen_a: i32, gen_b: 
         return ids;
     }
     let limit = MAX_MOB.min(ctx.spawn.world.mobs.len());
-    for c in MAX_USER..limit {
-        let m = &ctx.spawn.world.mobs[c];
+    for (c, m) in ctx.spawn.world.mobs.iter().enumerate().take(limit).skip(MAX_USER) {
         if (use_rvr_idx || m.mode != MOB_EMPTY) && (m.generate_index == gen_a || m.generate_index == gen_b) {
             ids.push(c);
         }

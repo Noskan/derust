@@ -92,16 +92,16 @@ fn handoffs_claimed_guard_gone_eviction_and_forget() {
         version: 1,
         ..Default::default()
     };
-    for c in 0..64 {
+    for (c, slot) in giver_file.chars[0].carry.iter_mut().enumerate().take(64) {
         let it = item((500 + c) as i16, 43, 1);
-        giver_file.chars[0].carry[c] = it;
+        *slot = it;
         let idx = SerialSlots::carry_offset(0, c);
         g_state.items[idx] = it.to_bits();
         g_state.serials[idx] = tracker.alloc_serial();
     }
-    for e in 0..8 {
+    for (e, slot) in giver_file.chars[0].equip.iter_mut().enumerate().take(8) {
         let it = item((700 + e) as i16, 43, 2);
-        giver_file.chars[0].equip[e] = it;
+        *slot = it;
         let idx = SerialSlots::equip_offset(0, e);
         g_state.items[idx] = it.to_bits();
         g_state.serials[idx] = tracker.alloc_serial();

@@ -126,9 +126,9 @@ impl Slice25WorldBuffers {
         self.charged_guild_list[0][0] = 10;
         self.charged_guild_list[0][1] = 20;
         self.charged_guild_list[0][2] = 30;
-        for g in 1..=32usize {
-            self.guild_info[g] = GuildInfo::default();
-            self.guild_info[g].fame = (g * 10) as i16;
+        for (g, info) in self.guild_info.iter_mut().enumerate().take(33).skip(1) {
+            *info = GuildInfo::default();
+            info.fame = (g * 10) as i16;
         }
 
         for c in 1..=PLAYER_COUNT {
