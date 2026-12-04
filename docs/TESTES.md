@@ -135,7 +135,7 @@ Junto vem a checagem estática `tools/data_lint.py`:
 - o `ItemList` do cliente e o do servidor têm os mesmos itens nos mesmos índices.
 
 A primeira rodada vai achar muita coisa. As falhas aceitas ficam em
-`tests/scenario/known_failures.txt`, cada uma com o motivo, como o `mingw_known_failures.txt`.
+`services/tmscenario/known_failures.txt`, cada uma com o motivo, como o `mingw_known_failures.txt`.
 Falha nova quebra o CI, e a lista só cresce com decisão.
 
 No push roda a checagem estática, mais a varredura dos dados que mudaram. A varredura completa
@@ -246,9 +246,9 @@ Estado (2026-11-29, conferido localmente; falta o CI):
 T3 e T4: a varredura, a lista de falhas conhecidas, o workflow diário e a métrica de recusas.
 
 Estado (2026-11-30, conferido localmente; falta o CI):
-- **Varredura:** `scenario_tests <árvore> --sweep [--known ARQ] [--failures ARQ]` roda os
-  `SWEEP(...)` de `tests/scenario/sw_*.cpp`, cada um num processo filho, como os cenários.
-  - Cada caso que falha sai como `@@caso` e é comparado com `tests/scenario/known_failures.txt`.
+- **Varredura:** `tmscenario <árvore> --sweep [--known ARQ] [--failures ARQ]` roda as
+  9 varreduras de `services/tmscenario/src/sweeps/sw_*.rs` contra o `TmWorld` de produção em Rust.
+  - Cada caso que falha é comparado com `services/tmscenario/known_failures.txt`.
   - O CI reprova com caso novo, com queda e com caso conhecido que deixou de falhar.
   - São 9 varreduras e cerca de 27 mil casos: 44 s no build nativo e 2 min com ASan e UBSan.
 

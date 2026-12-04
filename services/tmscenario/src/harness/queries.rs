@@ -148,6 +148,11 @@ impl ScenarioEnv {
         found.into_iter().map(|(_, i)| i).collect()
     }
 
+    #[must_use]
+    pub fn find_mob(&self, name: &str, x: i32, y: i32, radius: i32) -> Option<usize> {
+        self.find_mobs(name, x, y, radius).into_iter().next()
+    }
+
     /// Finds the nearest NPC (`merchant != 0`) with exact name.
     #[must_use]
     pub fn find_npc(&self, name: &str) -> Option<usize> {

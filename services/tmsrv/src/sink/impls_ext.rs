@@ -277,8 +277,11 @@ impl SpawnSink for LiveSink {
 
     fn on_update_item(&mut self, gate_id: usize, state: i32, height: &mut i32) -> i32 {
         *height = 0;
-        self.actions
-            .push_back(DeferredAction::UpdateWorldItem { gate: gate_id, state });
+        self.actions.push_back(DeferredAction::UpdateWorldItem {
+            gate: gate_id,
+            prev_state: None,
+            state,
+        });
         1
     }
 

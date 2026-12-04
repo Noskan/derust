@@ -5,8 +5,9 @@ use std::net::Ipv4Addr;
 use dbsrv_core::protocol::types::Item;
 use tmsrv::world::actions::drain_actions;
 use tmsrv::world::dispatch::dispatch_client_packet;
+use tmsrv_core::dispatch::unicast::{send_client_lang, send_client_message};
 use tmsrv_core::entities::progression::compute_mob_current_score;
-use tmsrv_core::systems::item_spawn::put_item;
+use tmsrv_core::systems::item_spawn::{create_item, put_item};
 use tmsrv_core::systems::session_lifecycle::do_teleport;
 use tmsrv_core::tables::db_message_tables::USER_SELCHAR;
 use tmsrv_core::tables::sec_timer_tables::USER_EMPTY;
@@ -14,7 +15,7 @@ use tmsrv_core::tables::world_tables::NEXT_LEVEL;
 use tmsrv_core::tables::{MAX_CARRY, MAX_LEVEL, USER_PLAY};
 
 use crate::harness::{CharSpec, PlayerInbox, PlayerRef, ScenarioEnv};
-use crate::packet::{encode_account_login, encode_char_login};
+use crate::packet::{encode_account_login, encode_char_login, encode_standard};
 
 impl ScenarioEnv {
     /// Allocates a unique synthetic account name (`CENARIO01`, ...).
@@ -152,6 +153,69 @@ impl ScenarioEnv {
             ));
         }
         Ok(())
+    }
+
+    /// Logs out `p`, steps 1 second, reconnects to the same account, and re-enters slot `0`.
+    pub fn relogin(&mut self, p: &PlayerRef) -> Result<PlayerRef, String> {
+        let account = p.account.clone();
+        self.logout(p)?;
+        self.step(1_000);
+        let pass = self
+            .db
+            .accounts
+            .get(&account)
+            .ok_or_else(|| format!("relogin: account {account} missing"))?
+            .pass
+            .clone();
+        let q = self.connect(Some(&account))?;
+        self.send_account_login(&q, &pass);
+        if self.world.users[q.id].mode != USER_SELCHAR {
+            return Err(format!(
+                "{account}: relogin did not reach USER_SELCHAR (mode={})",
+                self.world.users[q.id].mode
+            ));
+        }
+        self.send_character_login(&q, 0);
+        if self.world.users[q.id].mode != USER_PLAY {
+            return Err(format!(
+                "{account}: relogin did not reach USER_PLAY (mode={})",
+                self.world.users[q.id].mode
+            ));
+        }
+        Ok(q)
+    }
+
+    /// Sends a 12-byte signal packet (`MSG_STANDARD`).
+    pub fn send_signal(&mut self, id: usize, opcode: i16) {
+        let pkt = encode_standard(opcode, id as i16, self.sink.tick_ms());
+        self.send_raw(id, pkt);
+    }
+
+    /// Direct server-side `CreateItem(x, y, item, rotate, create)` + pump.
+    pub fn create_ground_item(&mut self, x: i32, y: i32, item: &Item, rotate: i32, create: i32) -> bool {
+        let sink = &mut self.sink;
+        let ok = self
+            .world
+            .with_item_spawn_ctx(|ctx| create_item(ctx, sink, x, y, item, rotate, create));
+        drain_actions(&mut self.world, &mut self.sink);
+        self.pump();
+        ok
+    }
+
+    /// Direct server-side `SendClientMessage(conn, msg)` (used by `sc_rejects` scope tests).
+    pub fn send_client_message_direct(&mut self, conn: usize, msg: &[u8]) {
+        let sink = &mut self.sink;
+        self.world
+            .with_world_ctx(|w| w.with_dispatch(|dw| send_client_message(dw, sink, conn, msg)));
+        self.pump();
+    }
+
+    /// Direct server-side `SendClientMessage(conn, g_pMessageStringTable[id])` preserving exact ID.
+    pub fn send_client_lang_direct(&mut self, conn: usize, id: i32) {
+        let sink = &mut self.sink;
+        self.world
+            .with_world_ctx(|w| w.with_dispatch(|dw| send_client_lang(dw, sink, conn, id)));
+        self.pump();
     }
 
     /// Direct server-side `DoTeleport(mob, x, y)` + pump.

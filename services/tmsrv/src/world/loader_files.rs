@@ -12,7 +12,7 @@ use tmsrv_core::loaders::npc_gen::NpcGenEntry;
 use tmsrv_core::loaders::runtime_files::{
     GuildZoneState, parse_admin_bytes, parse_challenger_bytes, parse_mac_block_bytes, parse_mob_merc_bytes,
 };
-use tmsrv_core::loaders::settings::{CompRateConfig, QuestsRateConfig, SancRateConfig};
+use tmsrv_core::loaders::settings::{QuestsRateConfig, SancRateConfig};
 use tmsrv_core::loaders::world_tables::{ServerListTable, encode_init_item_bin};
 use tmsrv_core::loaders::{next_ws_token, parse_c_int_bytes, read_mob_bytes, trim_c_eol};
 use tmsrv_core::strings::EnglishTable;
@@ -268,7 +268,7 @@ pub fn load_read_files(world: &mut TmWorld, _sink: &mut LiveSink) {
         let _q = QuestsRateConfig::from_bytes(&raw);
     }
     if let Some(raw) = read_common_or_local(&world.run_dir, "Settings/CompRate.txt") {
-        world.combine.cfg.comp_rates = CompRateConfig::from_bytes(&raw);
+        world.combine.cfg.comp_rates.apply_bytes(&raw);
     }
     if let Some(raw) = read_common_or_local(&world.run_dir, "Settings/CastleQuest.txt") {
         world.castle_zakum.quests = parse_castle_quest_bytes(&raw);

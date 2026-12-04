@@ -293,36 +293,46 @@ jobs:
             ${{ runner.temp }}/fuzz-work/log/
           if-no-files-found: ignore
 
-  # Cobertura dos cenários do TMSrv (tests/scenario, docs/TESTES.md T2): build do clang com o
-  # profile do LLVM, cada cenário grava o seu .profraw, e o tools/coverage_map.py publica no resumo
-  # do job os handlers alcançados por grupo. O --min-handlers é a catraca: nenhum handler do
-  # cliente pode voltar a ficar sem cenário.
+  # Cobertura dos cenários do TMSrv (services/tmscenario, docs/TESTES.md T2): binário Rust
+  # compilado com `-C instrument-coverage`, o executor grava .profraw e o tools/coverage_map.py
+  # publica no resumo do job os handlers alcançados por grupo. O --min-handlers é a catraca:
+  # nenhum handler do cliente pode voltar a ficar sem cenário.
   scenario-coverage:
-    name: Scenario coverage of the TMSrv (clang, llvm-cov)
+    name: Scenario coverage of the TMSrv (Rust, llvm-cov)
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install the LLVM 18 tools
-        run: |
-          if ! command -v llvm-cov-18 >/dev/null || ! command -v llvm-profdata-18 >/dev/null; then
-            sudo apt-get update && sudo apt-get install -y llvm-18
-          fi
+      - name: Install Rust (stable + llvm-tools-preview)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
 
-      - name: Build the scenarios with coverage
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: services
+          key: scenario-coverage-rust
+
+      - name: Build game tree from data/
         run: |
-          cmake -S . -B "$RUNNER_TEMP/cov" -DCMAKE_BUILD_TYPE=Debug \
-            -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
-            -DCMAKE_C_FLAGS="-fprofile-instr-generate -fcoverage-mapping" \
-            -DCMAKE_CXX_FLAGS="-fprofile-instr-generate -fcoverage-mapping" \
-            -DCMAKE_EXE_LINKER_FLAGS="-fprofile-instr-generate"
-          cmake --build "$RUNNER_TEMP/cov" --parallel 4 --target scenario_tests
+          PYTHONUTF8=1 python3 tools/global_server_data.py build data/w2pp data/global "$RUNNER_TEMP/game-tree" \
+            --ip 127.0.0.1 --no-binaries --user derust
+
+      - name: Build Rust tmscenario with LLVM coverage instrumentation
+        working-directory: services
+        env:
+          SQLX_OFFLINE: "true"
+          RUSTFLAGS: "-C instrument-coverage"
+          LLVM_PROFILE_FILE: "/dev/null"
+        run: cargo build --locked --release -p tmscenario
 
       - name: Run the scenarios and publish the coverage map
         run: |
-          python3 tools/coverage_map.py "$RUNNER_TEMP/cov" --llvm-version 18 --work "$RUNNER_TEMP/cov-work" \
+          python3 tools/coverage_map.py services/target/release/tmscenario \
+            --tree "$RUNNER_TEMP/game-tree" --work "$RUNNER_TEMP/cov-work" -j 4 \
             --summary "$GITHUB_STEP_SUMMARY" --json "$RUNNER_TEMP/cov-work/coverage.json" --min-handlers 60
 
       - name: Upload the coverage map

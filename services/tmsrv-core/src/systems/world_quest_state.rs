@@ -2,7 +2,7 @@
 
 use dbsrv_core::protocol::types::{Item, ItemEffect};
 
-use crate::dispatch::unicast::{send_client_message, send_item, send_say};
+use crate::dispatch::unicast::{send_client_lang, send_client_message, send_item, send_say};
 use crate::entities::progression::compute_mob_current_score;
 use crate::items::inventory::{carry_usable, next_carry};
 use crate::items::stack::{is_quest_stack_item, stack_item_in_carry};
@@ -118,11 +118,7 @@ pub(crate) fn send_wq_lang(
     conn: usize,
     id: i32,
 ) {
-    let mut stack = [0u8; MESSAGE_LENGTH];
-    let n = copy_lang_raw(ctx, id, &mut stack);
-    ctx.sess
-        .world
-        .with_dispatch(|w| send_client_message(w, sink, conn, &stack[..n]));
+    ctx.sess.world.with_dispatch(|w| send_client_lang(w, sink, conn, id));
 }
 
 #[inline]
