@@ -1,0 +1,21 @@
+[package]
+name = "tmsrv-core"
+version = "0.1.0"
+description = "100% Safe Rust deterministic domain kernel for derust TMSrv"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "tmsrv_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tmsrv-core-cli"
+path = "src/main.rs"
+
+[dependencies]
+dbsrv-core = { path = "../dbsrv-core" }
+
+[dev-dependencies]
+proptest = "1"

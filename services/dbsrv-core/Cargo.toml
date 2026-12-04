@@ -1,0 +1,17 @@
+[package]
+name = "dbsrv-core"
+version = "0.1.0"
+description = "Safe Rust core for derust DBSrv: wire cipher, binary persistence codecs, anti-dupe serial tracker, sessions, ranking, guild transfer, and metrics"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "dbsrv-core-cli"
+path = "src/main.rs"
+
+[dependencies]
+thiserror = "2.0.21"
+
+[dev-dependencies]
+proptest = "1"

@@ -430,7 +430,16 @@ std::vector<std::pair<int, int>> World::Route(int x0, int y0, int x1, int y1, in
 			if (blocked[cy * kCells + cx] && !(cx == sx && cy == sy))
 				return false;
 		}
-		return true;
+		const int dx = x1 - x0, dy = y1 - y0;
+		const int d = std::max(std::abs(dx), std::abs(dy));
+		const int steps = std::max(1, (d + step - 1) / step);
+		for (int s = 1; s < steps; s++)
+		{
+			const int nx = x0 + dx * s / steps, ny = y0 + dy * s / steps;
+			if (Forbidden(nx, ny, level))
+				return false;
+		}
+		return !Forbidden(x1, y1, level);
 	};
 	std::vector<std::pair<int, int>> cells;
 	if (straight())
@@ -489,11 +498,13 @@ std::vector<std::pair<int, int>> World::Route(int x0, int y0, int x1, int y1, in
 	int px = x0, py = y0;
 	for (const auto& [cx, cy] : cells)
 	{
-		while (std::max(std::abs(cx - px), std::abs(cy - py)) > step)
+		const int dx = cx - px, dy = cy - py;
+		const int d = std::max(std::abs(dx), std::abs(dy));
+		if (d > step)
 		{
-			px += std::clamp(cx - px, -step, step);
-			py += std::clamp(cy - py, -step, step);
-			out.push_back({ px, py });
+			const int steps = (d + step - 1) / step;
+			for (int s = 1; s < steps; s++)
+				out.push_back({ px + dx * s / steps, py + dy * s / steps });
 		}
 		if (cx != px || cy != py)
 		{

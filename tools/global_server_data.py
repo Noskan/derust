@@ -15,7 +15,7 @@ falha fora de tools/data_lint_known.txt recusa o build.
 Uso:
   python3 tools/global_server_data.py build <servidor_w2pp> <wyd_global> <destino>
                                             --ip <ip> [--extra-ip <ip> ...]
-                                            [--bin <dir> | --no-binaries] [--user <usuário>]
+                                            [--bin <dir> | --no-binaries] [--dbsrv <bin>] [--tmsrv <bin>] [--user <usuário>]
   python3 tools/global_server_data.py selftest
 """
 
@@ -412,7 +412,7 @@ def fix_gameconfig(raw_lf: bytes) -> tuple[bytes, int]:
     return DROP_ITEM_RX.subn(rb"DropItem\g<1>0", raw_lf)
 
 
-def build(w2pp_dir, global_dir, dest_dir, ips, bin_dir=None, no_binaries=False, user=None):
+def build(w2pp_dir, global_dir, dest_dir, ips, bin_dir=None, no_binaries=False, user=None, dbsrv_bin=None, tmsrv_bin=None):
     w2pp = Path(w2pp_dir)
     glob = Path(global_dir)
     dst = Path(dest_dir)
@@ -451,11 +451,13 @@ def build(w2pp_dir, global_dir, dest_dir, ips, bin_dir=None, no_binaries=False, 
     tm = dst / "TMSRV/Run"
 
     if not no_binaries:
-        bins = Path(bin_dir).resolve() if bin_dir else ROOT / "build/linux"
         for exe, sub, run in (("DBSrv", "server/dbsrv", db), ("TMSrv", "server/tmsrv", tm)):
-            src_bin = next((p for p in (bins / exe, bins / sub / exe) if p.is_file()), None)
-            if not src_bin:
-                raise ValueError(f"não achei {exe} em {bins} (use --bin ou --no-binaries)")
+            try:
+                src_bin = LD.resolve_server_binary(
+                    exe, sub, bin_dir=bin_dir, explicit=(dbsrv_bin if exe == "DBSrv" else tmsrv_bin)
+                )
+            except FileNotFoundError as e:
+                raise ValueError(str(e)) from e
             shutil.copy2(src_bin, run / exe)
             os.chmod(run / exe, 0o755)
 
@@ -790,6 +792,8 @@ def main():
     b.add_argument("--ip", required=True, help="IP principal (localip.txt e grupo 0)")
     b.add_argument("--extra-ip", action="append", default=[], help="IPs adicionais no serverlist.txt")
     b.add_argument("--bin", help="diretório com DBSrv e TMSrv compilados no Linux")
+    b.add_argument("--dbsrv", help="binário do DBSrv (sobrepõe --bin e o padrão Rust)")
+    b.add_argument("--tmsrv", help="binário do TMSrv (sobrepõe --bin e o padrão Rust)")
     b.add_argument("--no-binaries", action="store_true", help="não copia DBSrv/TMSrv")
     b.add_argument("--user", help="usuário para as unidades do systemd")
     sub.add_parser("selftest", help="confere a conversão e o isolamento com os dados de data/")
@@ -805,6 +809,8 @@ def main():
             bin_dir=args.bin,
             no_binaries=args.no_binaries,
             user=args.user,
+            dbsrv_bin=args.dbsrv,
+            tmsrv_bin=args.tmsrv,
         )
     except (ValueError, OSError, W.FormatError) as e:
         print(f"erro: {e}", file=sys.stderr)

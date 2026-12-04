@@ -4,13 +4,22 @@ O DBSrv e o TMSrv compilam e rodam só no Linux x86_64. O cliente (TMProject, Di
 
 ## Build
 
-O DBSrv fala com o serviço de persistência (`docs/W2DB.md`) por gRPC. No Debian ou no Ubuntu:
+Os binários de produção (`DBSrv` em `services/dbsrv` e `TMSrv` em `services/tmsrv`) são compilados em Rust seguro (com cliente gRPC `tonic` embutido no `DBSrv`, sem dependência de `libgrpc++` em runtime):
+
+```bash
+cd services
+cargo build --release -p dbsrv -p tmsrv
+```
+
+Os binários ficam em `services/target/release/DBSrv` e `services/target/release/TMSrv`.
+
+Os fallbacks legados em C++ (`server/dbsrv/`, `server/tmsrv/`) e as suítes em C++ (`ctest`, cenários, fuzzing e `loadbot`) são compilados com CMake. Para os testes C++ de conversão do w2db (`w2db_convert`, caso queira compilar também o cliente C++ legado em Debian/Ubuntu):
 
 ```bash
 sudo apt install libgrpc++-dev libprotobuf-dev protobuf-compiler protobuf-compiler-grpc
 ```
 
-Sem esses pacotes, o CMake avisa e monta o DBSrv só com os arquivos (`DERUST_W2DB=OFF`).
+Sem esses pacotes (ou com `-DDERUST_W2DB=OFF`), o CMake compila o `TMSrv` legado e os demais alvos normalmente.
 
 ```bash
 cmake -S . -B build/linux -DCMAKE_BUILD_TYPE=Release
@@ -18,7 +27,7 @@ cmake --build build/linux --parallel
 ctest --test-dir build/linux --output-on-failure
 ```
 
-Os binários ficam em `build/linux/server/dbsrv/DBSrv` e `build/linux/server/tmsrv/TMSrv`. Fora do Windows o cliente é desligado (`DERUST_BUILD_CLIENT` vale `OFF`), e no Windows os servidores (`DERUST_BUILD_SERVER` vale `OFF` e ligar dá erro).
+Os binários legados do CMake ficam em `build/linux/server/tmsrv/TMSrv` e `build/linux/server/dbsrv/DBSrv`. Fora do Windows o cliente é desligado (`DERUST_BUILD_CLIENT` vale `OFF`), e no Windows os servidores (`DERUST_BUILD_SERVER` vale `OFF` e ligar dá erro).
 
 Com AddressSanitizer e UBSan, como no CI:
 
@@ -38,7 +47,7 @@ python3 tools/server_boot_smoke.py <diretório> --require-login
 
 O LoginClient roda no wine. O teste fica sendo um cliente Windows jogando contra servidores Linux. A árvore que o teste monta é a mesma da produção (próxima seção).
 
-Para o mesmo teste com as contas no Postgres, use `--w2db services/target/debug/w2db`. O Postgres é o do sistema: o teste roda `initdb` no próprio diretório. Com `--forced-dupe`, o teste também força uma duplicação e exige que ela seja acusada. Isso precisa de um TMSrv montado com `-DDERUST_TEST_HOOKS=ON`, que nunca vai para a produção. Detalhes em `docs/W2DB.md`.
+Para o mesmo teste com as contas no Postgres, use `--w2db services/target/debug/w2db`. O Postgres é o do sistema: o teste roda `initdb` no próprio diretório. Com `--forced-dupe`, o teste também força uma duplicação e exige que ela seja acusada. Isso precisa do `TMSrv` em Rust compilado com `--features test-hooks` (ou do legado C++ com `-DDERUST_TEST_HOOKS=ON`), que nunca vai para a produção. Detalhes em `docs/W2DB.md`.
 
 Avisos: `tools/linux_warning_check.py` compila o Release do zero e compara os avisos com a linha de base. Os tipos acompanhados são os mesmos da checagem mingw. Há uma linha de base por versão do gcc, `tools/linux_warning_baseline-gcc<N>.txt`, e a comparação vale por tipo e por arquivo. O CI usa esse mesmo build para os testes e para o artefato. Depois de remover ou justificar avisos:
 
@@ -51,8 +60,10 @@ python3 tools/linux_warning_check.py --build-dir build/linux --update-warning-ba
 `tools/linux_deploy.py` monta a árvore da produção e gera as unidades do systemd:
 
 ```bash
-python3 tools/linux_deploy.py /srv/derust --bin build/linux --user derust   # ou --bin com o artefato derust-linux-x86_64 do CI
+python3 tools/linux_deploy.py /srv/derust --dbsrv services/target/release/DBSrv --tmsrv services/target/release/TMSrv --user derust   # ou --bin com o artefato derust-linux-x86_64 do CI
 ```
+
+Sem `--bin`, `--dbsrv` e `--tmsrv`, o script procura `DBSrv` e `TMSrv` em `services/target/release-pgo/{DBSrv,TMSrv}` ou `services/target/release/{DBSrv,TMSrv}` antes de cair no `build/linux`; `--dbsrv <bin>` e `--tmsrv <bin>` sobrepõem explicitamente os caminhos.
 
 O script:
 - cria `Common/`, `DBSRV/Run/` e `TMSRV/Run/`;
