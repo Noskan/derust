@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """Checagem cruzada do cliente com mingw-w64 i686 (Linux): rede de segurança complementar ao build MSVC.
 
-Os servidores são só Linux e não entram aqui (o build deles é o CMake nativo, com
-tools/linux_warning_check.py); o tools/divergence_map.py continua compilando com estes flags as
-regras de server/common, que não dependem do sistema.
+Os servidores são escritos em Rust em services/ e não entram aqui.
 
 O que faz:
   1. Gera shims de headers do sistema cujo nome difere só em maiúsculas/minúsculas

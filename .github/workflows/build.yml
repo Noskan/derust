@@ -122,22 +122,12 @@ jobs:
           cargo build --locked -p tmsrv --features test-hooks
 
       # Servidores Linux em Rust (DBSrv e TMSrv com `--features test-hooks` para a duplicação
-      # forçada com o w2db) e testes C++ com AddressSanitizer/UBSan, contra o LoginClient.exe no
-      # wine; o build da hospedagem (linux-native) é compilado sem os ganchos de teste.
-      - name: Build native Linux C++ tests (ASan/UBSan) and stage Rust DBSrv + TMSrv
+      # forçada com o w2db) contra o LoginClient.exe no wine; o build da hospedagem (linux-native)
+      # é compilado sem os ganchos de teste.
+      - name: Stage Rust DBSrv, TMSrv, and LoginClient.exe
         run: |
-          cmake -S . -B "$RUNNER_TEMP/linux-asan" -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer" \
-            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
-          cmake --build "$RUNNER_TEMP/linux-asan" --parallel 4
           mkdir -p "$RUNNER_TEMP/linux-bin"
           cp services/target/debug/DBSrv services/target/debug/TMSrv "$RUNNER_TEMP/mingw/LoginClient.exe" "$RUNNER_TEMP/linux-bin/"
-
-      - name: Run the tests with ASan/UBSan
-        env:
-          ASAN_OPTIONS: detect_leaks=0
-          UBSAN_OPTIONS: print_stacktrace=1
-        run: ctest --test-dir "$RUNNER_TEMP/linux-asan" --output-on-failure
 
       - name: Boot Rust DBSrv + Rust TMSrv and log in with the Windows client
         timeout-minutes: 10
@@ -175,21 +165,12 @@ jobs:
           if-no-files-found: ignore
 
   linux-native:
-    name: Linux x86_64 native (gcc, Release)
+    name: Linux x86_64 servers (Rust, Release)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      # O build que vai para a hospedagem usa DBSrv e TMSrv em Rust (Release, sem ganchos de teste);
-      # o CMake continua compilando os testes unitários em C++ e comparando os avisos do gcc com a
-      # linha de base (os mesmos da checagem mingw).
-      - name: Build (Release) and compare gcc warnings with the baseline
-        run: python3 tools/linux_warning_check.py --build-dir build/linux --jobs 4
-
-      - name: Run unit tests
-        run: ctest --test-dir build/linux --output-on-failure
 
       - name: Install Rust (stable)
         uses: dtolnay/rust-toolchain@stable

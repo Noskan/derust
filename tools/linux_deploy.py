@@ -49,54 +49,52 @@ WRITE_DIRS = {
     "DBSRV/Run": ["Log", "DayLog", "capsule"] + [f"account/{i}" for i in INITIALS] + [f"char/{i}" for i in INITIALS],
     "TMSRV/Run": ["Log", "chat_log", "item_log", "npc"],
 }
-SERVER_DIR = {"server/tmsrv": ["TMSRV/Run"], "server/common": ["DBSRV/Run", "TMSRV/Run"]}
-
-# Arquivos lidos/gravados diretamente pelos daemons Rust (services/dbsrv e services/tmsrv) que
-# não aparecem mais nas bibliotecas C++ legadas de server/.
+# Arquivos lidos/gravados diretamente pelos daemons Rust (services/dbsrv e services/tmsrv),
+# conferidos quanto à caixa exata no sistema de arquivos Linux (--check-only / --fix-case).
 RUST_EXPECTED_FILES = {
+    "Common/ExtraItem.bin": "services/tmsrv/src/world/loader_files.rs",
     "Common/GuildInfo": "services/dbsrv/src/runtime/config.rs",
+    "Common/Guilds.txt": "services/tmsrv/src/world/loader.rs",
+    "Common/InitItem.bin": "services/tmsrv/src/world/loader_files.rs",
+    "Common/InitItem.csv": "services/tmsrv/src/world/loader.rs",
+    "Common/ItemEffect.h": "services/tmsrv/src/world/loader.rs",
+    "Common/ItemList.bin": "services/tmsrv/src/world/loader_files.rs",
+    "Common/MobName.txt": "services/tmsrv/src/world/loader.rs",
     "Common/Ranking.txt": "services/dbsrv/src/runtime/config.rs",
+    "Common/Settings/CastleQuest.txt": "services/tmsrv/src/world/loader_files.rs",
+    "Common/Settings/CompRate.txt": "services/tmsrv/src/world/loader_files.rs",
+    "Common/Settings/MobMerc.txt": "services/tmsrv/src/world/loader_files.rs",
+    "Common/Settings/QuestsRate.txt": "services/tmsrv/src/world/loader_files.rs",
+    "Common/Settings/SancRate.txt": "services/tmsrv/src/world/loader_files.rs",
+    "Common/SkillData.csv": "services/tmsrv/src/world/loader.rs",
+    "Common/extraitem.csv": "services/tmsrv/src/world/loader.rs",
+    "Common/itemlist.csv": "services/tmsrv/src/world/loader.rs",
+    "Common/serverlist.txt": "services/tmsrv/src/world/loader.rs",
     "Common/status": "services/dbsrv/src/runtime/server.rs",
+    "DBSRV/Run/Admin.txt": "services/dbsrv/src/runtime/config.rs",
     "DBSRV/Run/Config.txt": "services/dbsrv/src/runtime/config.rs",
+    "DBSRV/Run/Mac.txt": "services/tmsrv/src/world/loader_files.rs",
     "DBSRV/Run/Trans.txt": "services/dbsrv/src/runtime/config.rs",
     "DBSRV/Run/redirect.txt": "services/dbsrv/src/runtime/config.rs",
+    "DBSRV/Run/serverlist.txt": "services/dbsrv/src/runtime/config.rs",
     "DBSRV/Run/w2db.txt": "services/dbsrv/src/runtime/config.rs",
+    "TMSRV/Run/Admin.txt": "services/tmsrv/src/world/loader_files.rs",
+    "TMSRV/Run/AttributeMap.dat": "services/tmsrv/src/world/loader.rs",
+    "TMSRV/Run/Language.txt": "services/tmsrv/src/world/loader.rs",
+    "TMSRV/Run/LevelItem.txt": "services/tmsrv/src/world/loader.rs",
+    "TMSRV/Run/NPCGener.txt": "services/tmsrv/src/world/loader.rs",
+    "TMSRV/Run/biserver.txt": "services/tmsrv/src/world/loader_files.rs",
+    "TMSRV/Run/gameconfig.txt": "services/tmsrv/src/world/loader.rs",
+    "TMSRV/Run/heightmap.dat": "services/tmsrv/src/world/loader.rs",
     "TMSRV/Run/localip.txt": "services/tmsrv/src/runtime/config.rs",
+    "TMSRV/Run/serverlist.bin": "services/tmsrv/src/world/loader_files.rs",
+    "TMSRV/Run/serverlist.txt": "services/tmsrv/src/world/loader.rs",
 }
-
-# Literais de caminho nas fontes: argumentos de fopen/_open e de BASE_ReadItemListFile, e as
-# constantes `... = "../..."` / `... = "./..."` (CReadFiles::*_PATH) e strcpy(x, "./...").
-PATH_RX = [
-    re.compile(r'\b(?:fopen|_open)\s*\(\s*"([^"%*]+)"'),
-    re.compile(r'\bBASE_ReadItemListFile\s*\(\s*"([^"%*]+)"'),
-    re.compile(r'=\s*"((?:\.\./|\./)[^"%*]+)"'),
-    re.compile(r'\bstrcpy\s*\(\s*\w+\s*,\s*"((?:\.\./|\./)[^"%*]+)"'),
-]
 
 
 def expected_files():
-    """{caminho relativo ao destino: [fontes que o abrem]} para os arquivos que o código lê ou grava."""
-    out = {rel: {src} for rel, src in RUST_EXPECTED_FILES.items()}
-    for mod, run_dirs in SERVER_DIR.items():
-        for src in sorted((ROOT / mod).rglob("*.cpp")):
-            text = src.read_text("utf-8", errors="replace")
-            for rx in PATH_RX:
-                for m in rx.finditer(text):
-                    lit = m.group(1)
-                    if lit.endswith("/") or " " in lit:
-                        continue
-                    if lit.startswith("../../"):
-                        targets = [lit[len("../../"):]]
-                    elif lit.startswith("../"):
-                        continue  # cabeçalhos de checksum gravados fora da árvore (SkillCSum.h)
-                    else:
-                        name = lit[2:] if lit.startswith("./") else lit
-                        targets = [f"{d}/{name}" for d in run_dirs]
-                    for t in targets:
-                        top = t.split("/", 2)
-                        if top[0] == "Common" or "/".join(top[:2]) in ("DBSRV/Run", "TMSRV/Run"):
-                            out.setdefault(t, set()).add(src.relative_to(ROOT).as_posix())
-    return out
+    """{caminho relativo ao destino: {fontes Rust que o abrem}} para a checagem de caixa no Linux."""
+    return {rel: {src} for rel, src in RUST_EXPECTED_FILES.items()}
 
 
 def find_case_insensitive(dest, rel):
