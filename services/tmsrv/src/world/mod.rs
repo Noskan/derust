@@ -13,7 +13,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use chrono::{Datelike, Timelike};
 use dbsrv_core::guild::GuildInfo;
 use dbsrv_core::prng::W2Rng;
 use tmsrv_core::dispatch::BroadcastSoA;
@@ -127,6 +126,7 @@ impl TmWorld {
             ..Default::default()
         };
         let mut trade = TradeRuntimeState::default();
+        trade.cfg.g_week = 0;
         trade.cfg.enable_test_hooks = cfg!(feature = "test-hooks");
         let mut whisper = WhisperRuntimeState::default();
         whisper.cfg.enable_test_hooks = cfg!(feature = "test-hooks");
@@ -209,21 +209,21 @@ impl TmWorld {
     /// Updates monotonic clock, local calendar, and shared subsystem scalar copies.
     pub fn refresh_clock(&mut self, sink: &LiveSink) {
         let tick = sink.tick_ms();
-        let now = sink.wall_datetime();
-        let epoch = now.timestamp();
-        let tz_offset = i64::from(now.offset().local_minus_utc());
+        let now = sink.wall_clock_parts();
+        let epoch = now.epoch_secs;
+        let tz_offset = now.tz_offset_secs;
         self.world_state.current_time = tick;
         self.world_state.now_secs = epoch;
         self.runtime.current_time = tick;
         self.session.sec_counter = self.sec_timer.sec_counter;
-        self.client.g_hour = now.hour() as i32;
-        self.sec_timer.g_hour = now.hour() as i32;
+        self.client.g_hour = now.hour;
+        self.sec_timer.g_hour = now.hour;
         self.trade.cfg.today = ItemDate {
-            year: now.year(),
-            month: now.month() as i32,
-            day: now.day() as i32,
+            year: now.year,
+            month: now.month,
+            day: now.mday,
         };
-        self.social.cfg.wday = now.weekday().num_days_from_sunday() as i32;
+        self.social.cfg.wday = now.wday;
         self.whisper.tick_count = tick;
         self.whisper.wall_time = epoch;
         self.whisper.tz_offset_secs = tz_offset;
@@ -267,7 +267,6 @@ impl TmWorld {
         self.whisper.cfg.castle_state = self.world_state.castle_state;
         self.whisper.cfg.g_torre_state = self.war_tower.gtorre_state;
         self.whisper.cfg.num_server_in_group = self.world_state.num_server_in_group;
-        self.trade.cfg.g_week = self.world_state.week_mode;
         self.trade.cfg.g_torre_state = self.war_tower.gtorre_state;
         self.attack.cfg.g_torre_state = self.war_tower.gtorre_state;
         self.attack.cfg.current_weather = self.session.current_weather;

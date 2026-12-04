@@ -676,18 +676,22 @@ async fn e2e_loginclient_flow_banned_control_and_metrics() {
     assert!(read_cstr(&day_p[12..140]).starts_with("!#11  2"));
 
     let _ = ca.next_packet(200).await;
-    let mobs_364 = ca.take_matching_buffered(MSG_CREATE_MOB_OPCODE, |p| {
+    let is_porco = |p: &[u8]| {
         let mid = u16::from_le_bytes([p[16], p[17]]);
         usize::from(mid) >= 1000 && read_cstr(&p[18..34]).contains("Porco")
-    });
-    let m_pkt = mobs_364
-        .into_iter()
-        .min_by_key(|p| {
-            let mx = i16::from_le_bytes([p[12], p[13]]);
-            let my = i16::from_le_bytes([p[14], p[15]]);
-            (mx - ax).abs() + (my - ay).abs()
-        })
-        .expect("Porco spawned in Armia AOI");
+    };
+    let mobs_364 = ca.take_matching_buffered(MSG_CREATE_MOB_OPCODE, is_porco);
+    let m_pkt = match mobs_364.into_iter().min_by_key(|p| {
+        let mx = i16::from_le_bytes([p[12], p[13]]);
+        let my = i16::from_le_bytes([p[14], p[15]]);
+        (mx - ax).abs() + (my - ay).abs()
+    }) {
+        Some(pkt) => pkt,
+        None => ca
+            .wait_matching(MSG_CREATE_MOB_OPCODE, 25_000, is_porco)
+            .await
+            .expect("Porco spawned in Armia AOI by ProcessMinTimer"),
+    };
     let m_id = u16::from_le_bytes([m_pkt[16], m_pkt[17]]);
     let mut mx = i16::from_le_bytes([m_pkt[12], m_pkt[13]]);
     let mut my = i16::from_le_bytes([m_pkt[14], m_pkt[15]]);

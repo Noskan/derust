@@ -1,10 +1,10 @@
 name: Sweep (game data against the TMSrv)
 
 # docs/TESTES.md, T3: cada loja, quest, monstro, nível, skill, item, receita, refino e ponto do mapa
-# de data/ contra o TMSrv de verdade (tests/scenario/sw_*.cpp), com ASan/UBSan.
+# de data/ contra o TMSrv de produção em Rust seguro (services/tmscenario).
 #   - reprova com caso novo que falhou, com queda e com caso de tests/scenario/known_failures.txt
 #     que passou a funcionar (a lista encolhe junto com as correções);
-#   - roda inteira em cada push (são uns 3 min, então não vale escolher pelo que mudou) e todo dia:
+#   - roda inteira em cada push e PR (~1 min em Rust Release) e todo dia:
 #     algumas regras dependem da data (itens com prazo, quests de sábado e de domingo, a noite).
 # A checagem estática dos dados (data_lint) fica no build.yml.
 on:
@@ -26,27 +26,40 @@ on:
 
 jobs:
   sweep:
-    name: Game data sweep (ASan/UBSan)
+    name: Game data sweep (Rust tmscenario)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Build the scenario runner with ASan/UBSan
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: services
+          key: sweep
+
+      - name: Build Rust tmscenario (Release)
+        working-directory: services
+        env:
+          SQLX_OFFLINE: "true"
+        run: cargo build --locked --release -p tmscenario
+
+      - name: Build server game-tree and client Mixlist.bin
         run: |
-          cmake -S . -B "$RUNNER_TEMP/sweep" -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer" \
-            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
-          cmake --build "$RUNNER_TEMP/sweep" --parallel 4 --target scenario_tests
+          PYTHONUTF8=1 python3 tools/global_server_data.py build data/w2pp data/global "$RUNNER_TEMP/game-tree" \
+            --ip 127.0.0.1 --no-binaries --user derust
+          PYTHONUTF8=1 python3 tools/global_client_data.py mixlist data/global/Mixlist.bin \
+            "$RUNNER_TEMP/client-mixlist/Mixlist.bin"
 
       - name: Sweep the game data
-        env:
-          ASAN_OPTIONS: detect_leaks=0
-          UBSAN_OPTIONS: print_stacktrace=1
         run: |
           set -o pipefail
-          "$RUNNER_TEMP/sweep/tests/scenario/scenario_tests" "$RUNNER_TEMP/sweep/game-tree" --sweep -j 4 \
+          services/target/release/tmscenario "$RUNNER_TEMP/game-tree" \
+            --mixlist "$RUNNER_TEMP/client-mixlist/Mixlist.bin" --sweep -j 4 \
             --known tests/scenario/known_failures.txt --failures "$RUNNER_TEMP/sweep-failures.txt" \
             | tee "$RUNNER_TEMP/sweep.log"
 

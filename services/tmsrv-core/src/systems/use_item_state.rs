@@ -24,16 +24,18 @@ use crate::systems::use_item_scrolls_b::handle_use_item_mounts_and_scrolls;
 use crate::systems::use_item_soa::UseItemSoA;
 use crate::systems::world_event_state::{WorldEventSink, cstr_bytes};
 use crate::tables::effects::{EF_SANC, EF_VOLATILE};
+use crate::tables::item_tables::SANC_RATE;
 use crate::tables::world_tables::MSG_MESSAGE_PANEL_OPCODE;
 use crate::tables::{MAX_GRIDX, MAX_GRIDY, MAX_SUMMONLIST, MAX_USER, MESSAGE_LENGTH, USER_PLAY};
 
-/// Host globals/config injected cleanly into Slice 22 handlers (`PotionDelay`, `GUILDBOARD`, `g_pSancGrade`, clock).
+/// Host globals/config injected cleanly into Slice 22 handlers (`PotionDelay`, `GUILDBOARD`, `g_pSancRate`, `g_pSancGrade`, clock).
 #[derive(Debug, Clone)]
 pub struct UseItemConfig {
     pub potion_delay_ms: i32,
     pub guild_board: i32,
     pub local_server: bool,
     pub castle_state: i32,
+    pub sanc_rate: [[i32; 12]; 3],
     pub sanc_grade: [[i32; 5]; 2],
     pub free_exp: i32,
     pub current_tick_ms: u32,
@@ -52,6 +54,7 @@ impl Default for UseItemConfig {
             guild_board: 77,
             local_server: false,
             castle_state: 0,
+            sanc_rate: SANC_RATE,
             sanc_grade: [[1; 5]; 2],
             free_exp: 35,
             current_tick_ms: 100_000,

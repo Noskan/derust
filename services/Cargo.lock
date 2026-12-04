@@ -3422,6 +3422,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tmscenario"
+version = "0.1.0"
+dependencies = [
+ "dbsrv-core",
+ "tmsrv",
+ "tmsrv-core",
+]
+
+[[package]]
 name = "tmsrv"
 version = "0.1.0"
 dependencies = [

@@ -5,7 +5,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use chrono::{Datelike, Local, Timelike};
 use tmsrv_core::loaders::config::GameConfig;
 use tmsrv_core::loaders::guild_names::GuildNameTable;
 use tmsrv_core::loaders::language::{LanguageTable, load_mobname_bytes};
@@ -18,7 +17,7 @@ use tmsrv_core::systems::item_spawn::{create_item, get_empty_item, update_world_
 use tmsrv_core::systems::runtime_state::LogChannel;
 use tmsrv_core::systems::spawn::rebuild_generator;
 use tmsrv_core::systems::spawn_generate::generate_mob;
-use tmsrv_core::systems::world_doors::{set_castle_door, set_coloseum_door};
+use tmsrv_core::systems::world_doors::{set_castle_door, set_coloseum_door, set_coloseum_door2};
 use tmsrv_core::tables::effects::{EF_KEYID, EffectTable};
 use tmsrv_core::tables::item_list::ItemList;
 use tmsrv_core::tables::item_spawn_tables::parse_level_item_bytes;
@@ -37,14 +36,32 @@ use crate::sink::{LiveSink, cstr_slice};
 
 /// Boots [`TmWorld`] + [`LiveSink`] from `run_dir` (`Main.cpp` + `Server.cpp::Reboot`).
 pub fn boot_from_dir(run_dir: PathBuf, start_instant: Instant) -> Result<(TmWorld, LiveSink), String> {
+    boot_from_dir_opts(run_dir, start_instant, None, None, false)
+}
+
+/// Boots [`TmWorld`] + [`LiveSink`] with optional deterministic virtual clock and read-only mode (no disk writes).
+pub fn boot_from_dir_opts(
+    run_dir: PathBuf,
+    start_instant: Instant,
+    virtual_tick_ms: Option<u32>,
+    virtual_wall_secs: Option<i64>,
+    read_only: bool,
+) -> Result<(TmWorld, LiveSink), String> {
     let mut world = TmWorld::new_empty(run_dir.clone(), start_instant);
     let mut sink = LiveSink::new(run_dir, start_instant);
-    reboot_load(&mut world, &mut sink)?;
+    sink.virtual_tick_ms = virtual_tick_ms;
+    sink.virtual_wall_secs = virtual_wall_secs;
+    sink.read_only = read_only;
+    reboot_load_opts(&mut world, &mut sink, read_only)?;
     Ok((world, sink))
 }
 
 /// Loads all Common/Run tables, terrain grids, configs, and initial world entities.
 pub fn reboot_load(world: &mut TmWorld, sink: &mut LiveSink) -> Result<(), String> {
+    reboot_load_opts(world, sink, false)
+}
+
+fn reboot_load_opts(world: &mut TmWorld, sink: &mut LiveSink, read_only: bool) -> Result<(), String> {
     let run_dir = world.run_dir.clone();
     let common_dir = run_dir.join("../../Common");
 
@@ -58,7 +75,9 @@ pub fn reboot_load(world: &mut TmWorld, sink: &mut LiveSink) -> Result<(), Strin
     };
     let mut items = ItemList::new();
     items.apply_csv(&String::from_utf8_lossy(&item_csv), &effects);
-    write_common_item_bins(&common_dir, &items);
+    if !read_only {
+        write_common_item_bins(&common_dir, &items);
+    }
     if let Some(extra_csv) = read_common_or_local(&run_dir, "extraitem.csv") {
         items.apply_csv(&String::from_utf8_lossy(&extra_csv), &effects);
     }
@@ -113,7 +132,9 @@ pub fn reboot_load(world: &mut TmWorld, sink: &mut LiveSink) -> Result<(), Strin
             world.use_item_cfg.summon_max_hp[i] = hp;
         }
     }
-    write_init_and_serverlist_bins(&run_dir, &world.sec_timer.init_items, &world.server_list);
+    if !read_only {
+        write_init_and_serverlist_bins(&run_dir, &world.sec_timer.init_items, &world.server_list);
+    }
     resolve_local_ip_and_group(world, sink)?;
 
     if let Some(attr_raw) =
@@ -147,7 +168,7 @@ pub fn reboot_load(world: &mut TmWorld, sink: &mut LiveSink) -> Result<(), Strin
     world.sync_shared_scalars();
     world.sec_timer.sec_counter = 1;
     world.refresh_clock(sink);
-    apply_week_mode(world);
+    apply_week_mode(world, sink);
 
     sink.push_log(LogChannel::General, "sys,start server", "-system", 0);
     spawn_initial_world(world, sink);
@@ -170,9 +191,9 @@ fn populate_lang_banners(world: &mut TmWorld) {
     }
 }
 
-fn apply_week_mode(world: &mut TmWorld) {
-    let now = Local::now();
-    let wday = now.weekday().num_days_from_sunday() as i32;
+fn apply_week_mode(world: &mut TmWorld, sink: &LiveSink) {
+    let now = sink.wall_clock_parts();
+    let wday = now.wday;
     let g_day = world.world_state.guild_day;
     let g_hour = world.world_state.guild_hour;
     let prev = if g_day <= 0 { g_day + 6 } else { g_day - 1 };
@@ -180,11 +201,10 @@ fn apply_week_mode(world: &mut TmWorld) {
     if wday == prev {
         mode = 5;
     }
-    if wday == g_day && now.hour() < g_hour as u32 {
+    if wday == g_day && now.hour < g_hour {
         mode = 0;
     }
     world.world_state.week_mode = mode;
-    world.trade.cfg.g_week = mode;
 }
 
 fn spawn_initial_world(world: &mut TmWorld, sink: &mut LiveSink) {
@@ -229,14 +249,7 @@ fn spawn_initial_world(world: &mut TmWorld, sink: &mut LiveSink) {
     world.with_world_ctx(|w| {
         set_coloseum_door(w, sink, 1);
         set_castle_door(w, sink, 1);
-    });
-    let gen_count = world.npc_gen_runtime.len();
-    world.with_spawn_ctx(|ctx| {
-        for i in 0..gen_count {
-            if ctx.npc_gen[i].entry.minute_generate != -1 {
-                generate_mob(ctx, sink, i, 0, 0);
-            }
-        }
+        set_coloseum_door2(w, sink, 3);
     });
 }
 

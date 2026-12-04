@@ -122,9 +122,16 @@ fn handle_action(world: &mut TmWorld, sink: &mut LiveSink, act: DeferredAction) 
                 world.mobs[conn].mob.equip[15] = dbsrv_core::protocol::types::Item::empty();
             }
         }
-        DeferredAction::WriteGuild => write_guild_state_files(world),
-        DeferredAction::WriteChallenger => write_guild_state_files(world),
-        DeferredAction::WriteGameConfig => save_game_config(world),
+        DeferredAction::WriteGuild | DeferredAction::WriteChallenger => {
+            if !sink.read_only {
+                write_guild_state_files(world);
+            }
+        }
+        DeferredAction::WriteGameConfig => {
+            if !sink.read_only {
+                save_game_config(world);
+            }
+        }
         DeferredAction::ReadMacblock => reload_macblock(world),
         DeferredAction::ReadGuild => reload_guild(world),
         DeferredAction::ReadAdmin => reload_admin(world),

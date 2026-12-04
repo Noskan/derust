@@ -11,7 +11,7 @@ use dbsrv_core::protocol::{HEADER_SIZE, MAX_MESSAGE_SIZE, MOB_SIZE};
 use tmsrv::sink::{BASE_TICK_OFFSET_MS, LiveSink};
 use tmsrv::world::TmWorld;
 use tmsrv::world::dispatch::{dispatch_client_packet, dispatch_db_packet};
-use tmsrv::world::loader::boot_from_dir;
+use tmsrv::world::loader::boot_from_dir_opts;
 use tmsrv_core::netguard::packet_sizes::client_message_min_size;
 use tmsrv_core::packets::db_login_packets::{
     MSG_CNF_CHARACTER_LOGIN_SIZE, MSG_DB_CNF_ACCOUNT_LOGIN_SIZE, encode_sel_char,
@@ -113,9 +113,8 @@ impl ClientFuzzer {
     /// Boots the real game-tree (`<tree>/TMSRV/Run`) and verifies the login/logout roundtrip once.
     pub fn boot(tree: &Path) -> Result<Self, String> {
         let run_dir = tree.join("TMSRV").join("Run");
-        let (world, mut sink) = boot_from_dir(run_dir, Instant::now())?;
+        let (world, mut sink) = boot_from_dir_opts(run_dir, Instant::now(), Some(BASE_TICK_OFFSET_MS), None, true)?;
         sink.db_connected = true;
-        sink.virtual_tick_ms = Some(BASE_TICK_OFFSET_MS);
         sink.client_outbox.clear();
         sink.db_outbox.clear();
         sink.logs.clear();

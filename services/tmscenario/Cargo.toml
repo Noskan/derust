@@ -1,0 +1,20 @@
+[package]
+name = "tmscenario"
+version = "0.1.0"
+description = "100% Safe Rust in-process scenario and game-data sweep harness for TMSrv"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "tmscenario"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tmscenario"
+path = "src/main.rs"
+
+[dependencies]
+dbsrv-core = { path = "../dbsrv-core" }
+tmsrv = { path = "../tmsrv" }
+tmsrv-core = { path = "../tmsrv-core" }

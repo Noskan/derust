@@ -4,7 +4,7 @@ use dbsrv_core::protocol::types::{Item, ItemEffect};
 
 use crate::dispatch::unicast::{send_emotion, send_score};
 use crate::items::inventory::carry_usable;
-use crate::items::sanc::{get_item_gem, get_item_sanc, get_item_sanc_success, get_success_rate, set_item_sanc};
+use crate::items::sanc::{get_item_gem, get_item_sanc, get_item_sanc_success, get_success_rate_with, set_item_sanc};
 use crate::packets::use_item_wire::{
     MsgUseItemWire, NN_CANT_REFINE_MORE, NN_FAIL_TO_REFINE, NN_INCU_WAIT_MORE, NN_INCUBATED, NN_ONLY_TO_EQUIPS,
     NN_REFINE_SUCCESS,
@@ -163,9 +163,9 @@ fn handle_po_pl_refine(
 
     let ori_lacto = vol - 4;
     let rate_succ = if sour.index != 4141 {
-        get_success_rate(&dest_copy, ori_lacto)
+        get_success_rate_with(&dest_copy, ori_lacto, &ctx.cfg.sanc_rate)
     } else {
-        get_success_rate(&dest_copy, 2)
+        get_success_rate_with(&dest_copy, 2, &ctx.cfg.sanc_rate)
     };
     let rd = i32::from(ctx.sess.world.rng.next_u16() % 100);
     let item_grade = item_ability(ctx, &dest_copy, EF_ITEMLEVEL);

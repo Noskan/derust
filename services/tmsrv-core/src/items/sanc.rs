@@ -96,9 +96,9 @@ pub fn get_item_sanc_success(item: &Item) -> i32 {
     if sanc <= 210 { sanc / 10 } else { 0 }
 }
 
-/// Computes refinement success probability (`BaseItem.cpp::BASE_GetSuccessRate`).
+/// Computes refinement success probability using an explicit `SancRate` table (`BaseItem.cpp::BASE_GetSuccessRate`).
 #[must_use]
-pub fn get_success_rate(item: &Item, ori_lacto: i32) -> i32 {
+pub fn get_success_rate_with(item: &Item, ori_lacto: i32, sanc_rate: &[[i32; 12]; 3]) -> i32 {
     if item.index >= 2330 && item.index < 2390 {
         return 0;
     }
@@ -114,15 +114,21 @@ pub fn get_success_rate(item: &Item, ori_lacto: i32) -> i32 {
     }
     sanc %= 10;
     let succ = get_item_sanc_success(item);
-    let rate = SANC_RATE[ori_lacto as usize][(sanc + 1) as usize] + succ * SUCCESS_RATE[(sanc + 1) as usize];
+    let rate = sanc_rate[ori_lacto as usize][(sanc + 1) as usize] + succ * SUCCESS_RATE[(sanc + 1) as usize];
     if ori_lacto == 2 { 100 } else { rate }
 }
 
-/// Mount growth success rate for items `2360..2390` (`BaseItem.cpp::BASE_GetGrowthRate`).
+/// Computes refinement success probability using default `SANC_RATE` (`BaseItem.cpp::BASE_GetSuccessRate`).
+#[must_use]
+pub fn get_success_rate(item: &Item, ori_lacto: i32) -> i32 {
+    get_success_rate_with(item, ori_lacto, &SANC_RATE)
+}
+
+/// Mount growth success rate for items `2360..2390` using an explicit `SancRate` table (`BaseItem.cpp::BASE_GetGrowthRate`).
 ///
 /// Guards level >= 120 (`sanc >= 12`), fixing out-of-bounds read past `SANC_RATE[2][12]`.
 #[must_use]
-pub fn get_growth_rate(item: &Item) -> i32 {
+pub fn get_growth_rate_with(item: &Item, sanc_rate: &[[i32; 12]; 3]) -> i32 {
     if item.index < 2360 || item.index >= 2390 {
         return 0;
     }
@@ -130,7 +136,13 @@ pub fn get_growth_rate(item: &Item) -> i32 {
     if tier >= 12 {
         return 0;
     }
-    SANC_RATE[2][tier as usize]
+    sanc_rate[2][tier as usize]
+}
+
+/// Mount growth success rate for items `2360..2390` using default `SANC_RATE` (`BaseItem.cpp::BASE_GetGrowthRate`).
+#[must_use]
+pub fn get_growth_rate(item: &Item) -> i32 {
+    get_growth_rate_with(item, &SANC_RATE)
 }
 
 /// Encodes refinement tier (`0..=15`) and retry/gem value onto existing `EF_SANC` or dye slot.

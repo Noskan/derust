@@ -154,6 +154,10 @@ impl ImpleSink for LiveSink {
         let Some(name) = clean_safe_rel_name(filename) else {
             return false;
         };
+        if self.read_only {
+            self.npc_template_cache.insert(name, mob.clone());
+            return true;
+        }
         let dir = self.run_dir.join("npc");
         let _ = fs::create_dir_all(&dir);
         let mut bytes = [0u8; dbsrv_core::protocol::MOB_SIZE];
@@ -230,6 +234,9 @@ impl ImpleSink for LiveSink {
     }
 
     fn on_write_admin_ips(&mut self, ips: &[u32; MAX_ADMIN]) {
+        if self.read_only {
+            return;
+        }
         if let Ok(mut fp) = fs::File::create(self.run_dir.join("Admin.txt")) {
             for (i, &ip) in ips.iter().enumerate() {
                 if ip != 0 {
