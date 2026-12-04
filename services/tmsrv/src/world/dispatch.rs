@@ -3,7 +3,7 @@
 use std::net::Ipv4Addr;
 use std::time::Instant;
 
-use chrono::{Datelike, Local, Timelike};
+use chrono::{Datelike, Timelike};
 use tmsrv_core::entities::UserSessionView;
 use tmsrv_core::metrics::TmMetricId;
 use tmsrv_core::systems::client_message::process_client_message;
@@ -20,8 +20,8 @@ use tmsrv_core::tables::{MAX_USER, USER_PLAY};
 use super::{TmWorld, actions};
 use crate::sink::{LiveSink, cstr_slice};
 
-fn current_sec_timer_time() -> SecTimerTime {
-    let now = Local::now();
+fn current_sec_timer_time(sink: &LiveSink) -> SecTimerTime {
+    let now = sink.wall_datetime();
     SecTimerTime {
         year: now.year(),
         month: now.month() as i32,
@@ -151,7 +151,7 @@ pub fn tick_sec(world: &mut TmWorld, sink: &mut LiveSink) {
     let started = Instant::now();
     world.refresh_clock(sink);
     world.sec_timer.db_sock_active = sink.db_connected;
-    let now = current_sec_timer_time();
+    let now = current_sec_timer_time(sink);
     world.with_sec_timer_ctx(|ctx| {
         process_sec_timer(ctx, sink, now);
     });
@@ -167,7 +167,7 @@ pub fn tick_sec(world: &mut TmWorld, sink: &mut LiveSink) {
 /// Runs the 12-second world tick (`TIMER_MIN`) and drains queued deferred actions.
 pub fn tick_min(world: &mut TmWorld, sink: &mut LiveSink) {
     world.refresh_clock(sink);
-    let now = current_sec_timer_time();
+    let now = current_sec_timer_time(sink);
     world.with_sec_timer_ctx(|ctx| {
         process_min_timer(ctx, sink, now);
     });

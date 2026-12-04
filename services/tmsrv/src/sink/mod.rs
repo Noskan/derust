@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+use chrono::{DateTime, Local, TimeZone};
 use dbsrv_core::prng::W2Rng;
 use dbsrv_core::protocol::account_types::Mob;
 use dbsrv_core::protocol::types::Item;
@@ -238,6 +239,8 @@ pub struct LiveSink {
     pub db_connected: bool,
     pub run_dir: PathBuf,
     pub start_instant: Instant,
+    pub virtual_tick_ms: Option<u32>,
+    pub virtual_wall_secs: Option<i64>,
     pub quit_requested: Option<i32>,
     pub npc_template_cache: HashMap<String, Mob>,
     pub active_user_socks: [bool; MAX_USER],
@@ -259,6 +262,8 @@ impl LiveSink {
             db_connected: false,
             run_dir,
             start_instant,
+            virtual_tick_ms: None,
+            virtual_wall_secs: None,
             quit_requested: None,
             npc_template_cache: HashMap::with_capacity(256),
             active_user_socks: [false; MAX_USER],
@@ -271,8 +276,29 @@ impl LiveSink {
     /// Monotonic server millisecond tick matching `GetTickCount()` semantics (`BASE_TICK_OFFSET_MS + elapsed`).
     #[must_use]
     pub fn tick_ms(&self) -> u32 {
+        if let Some(v) = self.virtual_tick_ms {
+            return v;
+        }
         let elapsed = u32::try_from(self.start_instant.elapsed().as_millis()).unwrap_or(u32::MAX);
         BASE_TICK_OFFSET_MS.wrapping_add(elapsed)
+    }
+
+    /// Advances the virtual millisecond clock by `delta_ms` (initializing from `BASE_TICK_OFFSET_MS` if unset).
+    pub fn advance_virtual_tick_ms(&mut self, delta_ms: u32) -> u32 {
+        let next = self
+            .virtual_tick_ms
+            .unwrap_or(BASE_TICK_OFFSET_MS)
+            .wrapping_add(delta_ms);
+        self.virtual_tick_ms = Some(next);
+        next
+    }
+
+    /// Current local wall-clock datetime, respecting `virtual_wall_secs` when deterministic mode is active.
+    #[must_use]
+    pub fn wall_datetime(&self) -> DateTime<Local> {
+        self.virtual_wall_secs
+            .and_then(|secs| Local.timestamp_opt(secs, 0).single())
+            .unwrap_or_else(Local::now)
     }
 
     /// Queues a formatted log entry for flushing to disk by the runtime loop.
