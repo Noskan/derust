@@ -196,18 +196,14 @@ O despacho (`ProcessClientMessage`) descarta o pacote menor do que a estrutura d
 
 ## Fuzzing
 
-Dois alvos do libFuzzer, em `tests/fuzz`, compilados com clang, ASan e UBSan:
-- `fuzz_sock_read`: bytes crus no `CPSock::ReadMessage`;
-- `fuzz_client_message`: o TMSrv inteiro (`tmsrv_core`, o servidor sem o `main`) com a árvore real do teste de jogo, montada de `data/`. Cada entrada leva um jogador ao estágio escolhido (conectado, seleção de personagem ou em jogo, com o DBSrv imitado) e manda até 16 pacotes no `ProcessClientMessage`.
+Dois alvos em Rust seguro (`services/tmfuzz`), executados diretamente contra o `PacketFramer` e o `TmWorld` de produção:
+- `sock`: bytes crus e fluxos fragmentados no `PacketFramer`;
+- `client`: o `TmWorld` inteiro (`services/tmsrv`) com a árvore real montada de `data/`. Cada entrada leva um jogador ao estágio escolhido (conectado, seleção de personagem ou em jogo, com respostas sintéticas do DBSrv) e manda até 16 pacotes em `dispatch_client_packet`.
 
 ```bash
-cmake -S . -B build/fuzz -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DDERUST_BUILD_FUZZERS=ON \
-  -DCMAKE_CXX_FLAGS="-fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer" \
-  -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
-cmake --build build/fuzz --parallel --target fuzz_sock_read fuzz_client_message
-python3 tools/fuzz_tmsrv.py build/fuzz --regress                    # entradas de regressão
-python3 tools/fuzz_tmsrv.py build/fuzz --time 3600 --work build/fz  # rodada longa
+cargo build --manifest-path services/Cargo.toml --locked --release -p tmfuzz
+python3 tools/fuzz_tmsrv.py --regress                         # entradas de regressão
+python3 tools/fuzz_tmsrv.py --time 3600 --work build/fz       # rodada longa
 ```
 
 Os resultados de `tools/fuzz_tmsrv.py`:

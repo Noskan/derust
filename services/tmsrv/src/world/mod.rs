@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use chrono::{Datelike, Local, Timelike};
+use chrono::{Datelike, Timelike};
 use dbsrv_core::guild::GuildInfo;
 use dbsrv_core::prng::W2Rng;
 use tmsrv_core::dispatch::BroadcastSoA;
@@ -209,7 +209,7 @@ impl TmWorld {
     /// Updates monotonic clock, local calendar, and shared subsystem scalar copies.
     pub fn refresh_clock(&mut self, sink: &LiveSink) {
         let tick = sink.tick_ms();
-        let now = Local::now();
+        let now = sink.wall_datetime();
         let epoch = now.timestamp();
         let tz_offset = i64::from(now.offset().local_minus_utc());
         self.world_state.current_time = tick;
