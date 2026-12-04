@@ -1,32 +1,13 @@
 name: Load bots (short run)
 
-# docs/TESTES.md, B4: a rodada curta dos bots de carga (tests/loadbot, tools/load_bots.py). A pilha
-# inteira (Postgres, w2db, DBSrv e TMSrv em Rust, e loadbot com ASan/UBSan), 30 bots por 10 minutos e as conferências
-# da aprovação: alertas da produção num Prometheus local, erros do ASan/UBSan, recusas fora das
-# corridas, o histórico dos itens contra os inventários e o que cada bot viu contra o banco.
-#   - todo dia, depois da varredura, e quando a branch mexe nos bots;
+# docs/TESTES.md, B4: a rodada curta dos bots de carga (services/loadbot, tools/load_bots.py). A pilha
+# inteira (Postgres, w2db, DBSrv, TMSrv e loadbot em Rust seguro), 30 bots por 10 minutos e as
+# conferências da aprovação: alertas da produção num Prometheus local, recusas fora das corridas,
+# o histórico dos itens contra os inventários e o que cada bot viu contra o banco.
+#   - roda todo dia (schedule) e sob demanda (workflow_dispatch);
+#   - o selftest do loadbot (`cargo test -p loadbot`) roda em todo PR no workflow build.yml;
 #   - a aprovação (100 bots por 4 horas) e a rampa rodam na máquina de desenvolvimento.
 on:
-  push:
-    branches:
-      - main
-      - "refactor/**"
-      - "fix/**"
-      - "test/**"
-      - "port/**"
-      - "tools/**"
-      - "feat/**"
-    paths:
-      - "tests/loadbot/**"
-      - "tools/load_bots.py"
-      - ".github/workflows/loadbots.yml"
-  pull_request:
-    branches:
-      - main
-    paths:
-      - "tests/loadbot/**"
-      - "tools/load_bots.py"
-      - ".github/workflows/loadbots.yml"
   schedule:
     - cron: "47 6 * * *"  # 03:47 em Brasília, depois da varredura
   workflow_dispatch:
@@ -38,7 +19,7 @@ env:
 
 jobs:
   loadbots:
-    name: 30 bots × 10 min (DBSrv + TMSrv Rust, loadbot ASan/UBSan, w2db)
+    name: 30 bots × 10 min (DBSrv + TMSrv + loadbot Rust, w2db)
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
@@ -62,11 +43,11 @@ jobs:
           workspaces: services
           key: loadbots
 
-      - name: Build w2db, Rust DBSrv, and Rust TMSrv (Release)
+      - name: Build w2db, Rust DBSrv, Rust TMSrv, and Rust loadbot (Release)
         working-directory: services
         env:
           SQLX_OFFLINE: "true"
-        run: cargo build --locked --release -p w2db -p dbsrv -p tmsrv
+        run: cargo build --locked --release -p w2db -p dbsrv -p tmsrv -p loadbot
 
       - name: Check the Rust DBSrv and TMSrv binaries
         run: |
@@ -83,22 +64,18 @@ jobs:
           echo "$PROMETHEUS_SHA256  $RUNNER_TEMP/$f" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP"
 
-      - name: Build loadbot with ASan/UBSan
+      - name: Build server game-tree and run Rust loadbot self-test
         run: |
-          cmake -S . -B "$RUNNER_TEMP/loadbots" -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer" \
-            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
-          cmake --build "$RUNNER_TEMP/loadbots" --parallel 4 --target loadbot
-
-      - name: Bot self-test (world, plans and accounts)
-        run: |
-          "$RUNNER_TEMP/loadbots/tests/loadbot/loadbot" selftest --tree "$RUNNER_TEMP/loadbots/game-tree"
+          PYTHONUTF8=1 python3 tools/global_server_data.py build data/w2pp data/global "$RUNNER_TEMP/game-tree" \
+            --ip 127.0.0.1 --no-binaries --user derust
+          services/target/release/loadbot selftest --tree "$RUNNER_TEMP/game-tree"
 
       - name: Run 30 bots for 10 minutes
         run: |
-          python3 tools/load_bots.py --build "$RUNNER_TEMP/loadbots" --bots 30 --minutes 10 \
+          python3 tools/load_bots.py --tree "$RUNNER_TEMP/game-tree" --bots 30 --minutes 10 \
             --dbsrv services/target/release/DBSrv \
             --tmsrv services/target/release/TMSrv \
+            --loadbot services/target/release/loadbot \
             --w2db services/target/release/w2db \
             --prometheus "$RUNNER_TEMP/prometheus-$PROMETHEUS_VERSION.linux-amd64/prometheus" \
             --work "$RUNNER_TEMP/loadbots-run"

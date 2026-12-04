@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Bots de carga da B4 (docs/TESTES.md): a pilha inteira do zero, os bots do tests/loadbot e as
+"""Bots de carga da B4 (docs/TESTES.md): a pilha inteira do zero, os bots do services/loadbot e as
 conferências da aprovação.
 
 Sobe, num diretório de trabalho:
   - a árvore do jogo (tools/global_server_data.py, com DropItem 1, como o server_boot_smoke);
   - um Postgres próprio e o `w2db serve` (W2Db do server_boot_smoke);
   - as contas dos bots, inventadas (`loadbot prepare` e `w2db import`): LB00000, LB00001...;
-  - DBSrv e TMSrv do build dado (o ASan para a aprovação, o Release para a rampa);
+  - DBSrv e TMSrv em Rust (services/target/release[-pgo]);
   - um Prometheus (a versão da produção) com as regras de deploy/prometheus/rules/derust.yml, sem
     as de backup e de máquina, lendo os .prom dos servidores e o /metrics do w2db;
 e roda o `loadbot run`. No fim: logout de todos, saveall, encerramento limpo e as conferências:
@@ -19,8 +19,8 @@ e roda o `loadbot run`. No fim: logout de todos, saveall, encerramento limpo e a
 
 Uso:
   tools/load_bots.py --bots 30 --minutes 10                       # rodada curta (CI)
-  tools/load_bots.py --bots 100 --minutes 240                     # aprovação (build/linux-asan)
-  tools/load_bots.py --ramp --build build/linux --bots 1000       # teto: +100 bots até o TickLento
+  tools/load_bots.py --bots 100 --minutes 240                     # aprovação
+  tools/load_bots.py --ramp --bots 1000                           # teto: +100 bots até o TickLento
 
 Sai com 0 se tudo passou. O relatório fica em <trabalho>/relatorio.md (e relatorio.json).
 """
@@ -347,11 +347,13 @@ def sanitizer_errors(paths):
 def main():
     sys.stdout.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--build", default=str(ROOT / "build" / "linux-asan"),
-                    help="build CMake com loadbot e game-tree (padrão: build/linux-asan)")
+    ap.add_argument("--build",
+                    help="opcional: diretório de build CMake com game-tree pré-montada")
+    ap.add_argument("--tree",
+                    help="opcional: diretório game-tree para o loadbot (padrão: a árvore montada em <trabalho>/tree)")
     ap.add_argument("--dbsrv", help="binário do DBSrv (padrão: Rust em services/target/release[-pgo])")
     ap.add_argument("--tmsrv", help="binário do TMSrv (padrão: Rust em services/target/release[-pgo])")
-    ap.add_argument("--loadbot", help="o binário do loadbot (padrão: o do --build)")
+    ap.add_argument("--loadbot", help="binário do loadbot (padrão: Rust em services/target/release[-pgo])")
     ap.add_argument("--bots", type=int, default=30)
     ap.add_argument("--minutes", type=float, default=10)
     ap.add_argument("--seed", type=int, default=1)
@@ -368,25 +370,26 @@ def main():
     if yaml is None:
         raise SystemExit("falta o PyYAML (python3-yaml)")
 
-    def default_rust_server(exe: str) -> Path:
+    def default_rust_bin(exe: str) -> Path:
         for profile in ("release-pgo", "release", "debug"):
             cand = ROOT / "services" / "target" / profile / exe
             if cand.is_file():
                 return cand
         return ROOT / "services" / "target" / "release" / exe
 
-    build = Path(args.build).resolve()
-    dbsrv = Path(args.dbsrv).resolve() if args.dbsrv else default_rust_server("DBSrv")
-    tmsrv = Path(args.tmsrv).resolve() if args.tmsrv else default_rust_server("TMSrv")
-    loadbot = Path(args.loadbot).resolve() if args.loadbot else build / "tests" / "loadbot" / "loadbot"
-    game_tree = build / "game-tree"
+    build = Path(args.build).resolve() if args.build else None
+    dbsrv = Path(args.dbsrv).resolve() if args.dbsrv else default_rust_bin("DBSrv")
+    tmsrv = Path(args.tmsrv).resolve() if args.tmsrv else default_rust_bin("TMSrv")
+    loadbot = Path(args.loadbot).resolve() if args.loadbot else default_rust_bin("loadbot")
+    game_tree = Path(args.tree).resolve() if args.tree else (build / "game-tree" if build else None)
     w2db_exe, prom_exe = Path(args.w2db).resolve(), Path(args.prometheus).expanduser()
     for p in (dbsrv, tmsrv, loadbot, w2db_exe, prom_exe):
         if not p.is_file():
             raise SystemExit(f"falta {p}")
-    if not (game_tree / "TMSRV" / "Run").is_dir():
-        raise SystemExit(f"falta {game_tree} (cmake --build {build} --target game_tree)")
-    asan = "-fsanitize" in (build / "CMakeCache.txt").read_text(errors="replace")
+    if game_tree is not None and not (game_tree / "TMSRV" / "Run").is_dir():
+        raise SystemExit(f"falta {game_tree} (monte com tools/global_server_data.py build)")
+    cmake_cache = build / "CMakeCache.txt" if build else None
+    asan = bool(cmake_cache and cmake_cache.is_file() and "-fsanitize" in cmake_cache.read_text(errors="replace"))
     if args.ramp and asan:
         print("aviso: a rampa mede o teto; com ASan o servidor é bem mais lento que o da produção")
 
@@ -407,12 +410,14 @@ def main():
     if args.ramp:
         duration = (args.bots // max(args.ramp_step, 1) + 1) * args.ramp_interval
 
-    # Os servidores: a árvore com os binários do build.
+    # Os servidores: a árvore com os binários em Rust.
     exe_dir = work / "bin"
     exe_dir.mkdir()
     shutil.copy(dbsrv, exe_dir / "DBSrv")
     shutil.copy(tmsrv, exe_dir / "TMSrv")
     db_dir, tm_dir, _ = smoke.build_tree(work / "tree", exe_dir)
+    if game_tree is None:
+        game_tree = work / "tree"
     os.environ["ASAN_OPTIONS"] = "detect_leaks=1:halt_on_error=1:print_summary=1"
     os.environ["UBSAN_OPTIONS"] = "print_stacktrace=1:halt_on_error=1"
 
@@ -422,8 +427,11 @@ def main():
     exporter = Exporter(host.metrics_dir)
     db = prom = bots_proc = None
     servers = []
-    problems, info = [], {"bots": args.bots, "minutos": args.minutes, "semente": args.seed, "build": str(build),
-                          "dbsrv": str(dbsrv), "tmsrv": str(tmsrv), "asan": asan, "rampa": args.ramp}
+    problems, info = [], {"bots": args.bots, "minutos": args.minutes, "semente": args.seed,
+                          "dbsrv": str(dbsrv), "tmsrv": str(tmsrv), "loadbot": str(loadbot),
+                          "asan": asan, "rampa": args.ramp}
+    if build is not None:
+        info["build"] = str(build)
     t_start = time.time()
     try:
         db = smoke.W2Db(work / "w2db", w2db_exe, smoke.find_pg_bin(args.pg_bin))
@@ -594,8 +602,8 @@ def finish(work, problems, info):
     info["problemas"] = problems
     (work / "relatorio.json").write_text(json.dumps(info, indent=2, ensure_ascii=False))
     lines = [f"# Rodada de carga ({time.strftime('%Y-%m-%d %H:%M')})", ""]
-    for k in ("bots", "minutos", "duracao_s", "semente", "build", "dbsrv", "tmsrv", "asan", "rampa", "teto_online",
-              "online_max", "tick_max_ms", "alertas", "memoria_TMSrv", "memoria_DBSrv", "memoria_w2db",
+    for k in ("bots", "minutos", "duracao_s", "semente", "build", "dbsrv", "tmsrv", "loadbot", "asan", "rampa",
+              "teto_online", "online_max", "tick_max_ms", "alertas", "memoria_TMSrv", "memoria_DBSrv", "memoria_w2db",
               "bots_com_inventario_final"):
         if k in info:
             lines.append(f"- **{k}:** {info[k]}")

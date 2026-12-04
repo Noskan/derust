@@ -119,8 +119,8 @@ set(TMSRV_SOURCES
   handlers/world/_MSG_ReqTeleport.cpp
 )
 
-# Biblioteca OBJECT legada: usada apenas por tests/loadbot, tests/scenario e tests/fuzz.
-# O executável TMSrv de produção é compilado em Rust (services/tmsrv).
+# Biblioteca OBJECT legada: usada apenas por tests/scenario e tests/fuzz.
+# O executável TMSrv de produção e os bots de carga (loadbot) são compilados em Rust (services/).
 add_library(tmsrv_core OBJECT ${TMSRV_SOURCES})
 
 target_include_directories(tmsrv_core
