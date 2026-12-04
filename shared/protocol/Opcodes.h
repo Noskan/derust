@@ -111,6 +111,7 @@ constexpr auto MSG_CombineItemTiny_Opcode = 0x3C0;	// servidor: _MSG_CombineItem
 constexpr auto MSG_UseItem2_Opcode = 0x3C9;	// só o cliente
 constexpr auto MSG_InviteGuild_Opcode = 0x3D5;	// servidor: _MSG_InviteGuild
 constexpr auto MSG_RepurchaseItems_Opcode = 0x3E8;	// só o cliente
+constexpr auto MSG_QolLootFilter_Opcode = 0x3F1;	// servidor: _MSG_QolLootFilter (QoL Hub bidirecional)
 constexpr auto MSG_DBCNFServerChange_Opcode = 0x52A;	// servidor: _MSG_DBCNFServerChange
 constexpr auto MSG_AirMove_Start_Opcode = 0xAD9;	// só o cliente
 constexpr auto MSG_Encode_Opcode = 0xBFF;	// só o cliente

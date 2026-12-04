@@ -32,7 +32,7 @@ pub const fn client_message_min_size(opcode: u16) -> usize {
         0x0367 => 168,                                    // _MSG_Attack
         0x039D => 72,                                     // _MSG_AttackOne
         0x039E => 80,                                     // _MSG_AttackTwo
-        0x0270 => 28,                                     // _MSG_GetItem
+        0x0270 | 0x03F1 => 28,                            // _MSG_GetItem / _MSG_QolLootFilter
         0x0373 | 0x0398 => 36,                            // _MSG_UseItem / _MSG_ReqBuy
         0x0397 => 196,                                    // _MSG_SendAutoTrade
         0x0379 | 0x02E5 => 24,                            // _MSG_Buy / _MSG_SplitItem

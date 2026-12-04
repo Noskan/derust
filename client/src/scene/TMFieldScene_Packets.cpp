@@ -100,6 +100,10 @@ int TMFieldScene::OnPacketEvent(unsigned int dwCode, char* buf)
 		return OnPacketCNFCharacterLogin(reinterpret_cast<MSG_CNFCharacterLogin*>(pStd));
 	case MSG_RepurchaseItems_Opcode:
 		return OnPacketUndoSellItem(reinterpret_cast<MSG_RepurchaseItems*>(pStd));
+	case MSG_QolLootFilter_Opcode:
+		if (pStd->Size >= sizeof(MSG_QolLootFilter))
+			m_QolHub.OnPacketLootFilter(reinterpret_cast<const MSG_QolLootFilter*>(pStd));
+		return 1;
 	case MSG_ItemSold_Opcode:
 		return OnPacketItemSold(reinterpret_cast<MSG_STANDARDPARM2*>(pStd));
 	case MSG_UpdateCargoCoin_Opcode:
