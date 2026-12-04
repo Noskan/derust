@@ -119,7 +119,8 @@ set(TMSRV_SOURCES
   handlers/world/_MSG_ReqTeleport.cpp
 )
 
-# Tudo menos o main: os alvos de fuzzing (tests/fuzz) ligam a mesma biblioteca.
+# Biblioteca OBJECT legada: usada apenas por tests/loadbot, tests/scenario e tests/fuzz.
+# O executável TMSrv de produção é compilado em Rust (services/tmsrv).
 add_library(tmsrv_core OBJECT ${TMSRV_SOURCES})
 
 target_include_directories(tmsrv_core
@@ -129,14 +130,4 @@ target_include_directories(tmsrv_core
 
 target_link_libraries(tmsrv_core PUBLIC w2pp_common)
 
-# Ganchos de teste do tools/server_boot_smoke.py (hoje só o /w2dupe, que força uma duplicação numa
-# troca para o teste do w2db). Nunca na produção.
-option(DERUST_TEST_HOOKS "TMSrv com os ganchos de teste do smoke (/w2dupe)" OFF)
-if(DERUST_TEST_HOOKS)
-  target_compile_definitions(tmsrv_core PUBLIC W2_TEST_HOOKS)
-endif()
-
-add_executable(TMSrv core/Main.cpp)
-target_link_libraries(TMSrv PRIVATE tmsrv_core)
-
-source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${TMSRV_SOURCES} core/Main.cpp)
+source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${TMSRV_SOURCES})

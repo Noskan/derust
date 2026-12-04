@@ -49,7 +49,20 @@ WRITE_DIRS = {
     "DBSRV/Run": ["Log", "DayLog", "capsule"] + [f"account/{i}" for i in INITIALS] + [f"char/{i}" for i in INITIALS],
     "TMSRV/Run": ["Log", "chat_log", "item_log", "npc"],
 }
-SERVER_DIR = {"server/dbsrv": ["DBSRV/Run"], "server/tmsrv": ["TMSRV/Run"], "server/common": ["DBSRV/Run", "TMSRV/Run"]}
+SERVER_DIR = {"server/tmsrv": ["TMSRV/Run"], "server/common": ["DBSRV/Run", "TMSRV/Run"]}
+
+# Arquivos lidos/gravados diretamente pelos daemons Rust (services/dbsrv e services/tmsrv) que
+# não aparecem mais nas bibliotecas C++ legadas de server/.
+RUST_EXPECTED_FILES = {
+    "Common/GuildInfo": "services/dbsrv/src/runtime/config.rs",
+    "Common/Ranking.txt": "services/dbsrv/src/runtime/config.rs",
+    "Common/status": "services/dbsrv/src/runtime/server.rs",
+    "DBSRV/Run/Config.txt": "services/dbsrv/src/runtime/config.rs",
+    "DBSRV/Run/Trans.txt": "services/dbsrv/src/runtime/config.rs",
+    "DBSRV/Run/redirect.txt": "services/dbsrv/src/runtime/config.rs",
+    "DBSRV/Run/w2db.txt": "services/dbsrv/src/runtime/config.rs",
+    "TMSRV/Run/localip.txt": "services/tmsrv/src/runtime/config.rs",
+}
 
 # Literais de caminho nas fontes: argumentos de fopen/_open e de BASE_ReadItemListFile, e as
 # constantes `... = "../..."` / `... = "./..."` (CReadFiles::*_PATH) e strcpy(x, "./...").
@@ -63,7 +76,7 @@ PATH_RX = [
 
 def expected_files():
     """{caminho relativo ao destino: [fontes que o abrem]} para os arquivos que o código lê ou grava."""
-    out = {}
+    out = {rel: {src} for rel, src in RUST_EXPECTED_FILES.items()}
     for mod, run_dirs in SERVER_DIR.items():
         for src in sorted((ROOT / mod).rglob("*.cpp")):
             text = src.read_text("utf-8", errors="replace")
@@ -363,8 +376,8 @@ def write_units(dest, user, w2db=False, metrics=None, pg_user="postgres", w2gm=F
     return paths
 
 
-def resolve_server_binary(exe, sub, bin_dir=None, explicit=None):
-    """Encontra o binário de servidor pedido (explicit > bin_dir > padrão do repositório)."""
+def resolve_server_binary(exe, sub=None, bin_dir=None, explicit=None):
+    """Encontra o binário de servidor pedido (explicit > bin_dir > padrão Rust do repositório)."""
     hint = f"--bin, --{exe.lower()} ou --no-binaries"
     if explicit:
         p = Path(explicit).resolve()
@@ -373,24 +386,16 @@ def resolve_server_binary(exe, sub, bin_dir=None, explicit=None):
         return p
     if bin_dir:
         bins = Path(bin_dir).resolve()
-        src = next((p for p in (bins / exe, bins / sub / exe) if p.is_file()), None)
+        probes = [bins / exe] + ([bins / sub / exe] if sub else [])
+        src = next((p for p in probes if p.is_file()), None)
         if not src:
             raise FileNotFoundError(f"não achei {exe} em {bins} (use {hint})")
         return src
-    if exe == "DBSrv":
-        candidates = (
-            ROOT / "services/target/release-pgo/DBSrv",
-            ROOT / "services/target/release/DBSrv",
-            ROOT / "build/linux/DBSrv",
-            ROOT / "build/linux/server/dbsrv/DBSrv",
-        )
-    else:
-        candidates = (
-            ROOT / "services/target/release-pgo/TMSrv",
-            ROOT / "services/target/release/TMSrv",
-            ROOT / "build/linux/TMSrv",
-            ROOT / "build/linux/server/tmsrv/TMSrv",
-        )
+    candidates = (
+        ROOT / "services/target/release-pgo" / exe,
+        ROOT / "services/target/release" / exe,
+        ROOT / "services/target/debug" / exe,
+    )
     src = next((p for p in candidates if p.is_file()), None)
     if not src:
         joined = ", ".join(str(c) for c in candidates)
@@ -401,8 +406,7 @@ def resolve_server_binary(exe, sub, bin_dir=None, explicit=None):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("dest", help="raiz da árvore (Common, DBSRV/Run, TMSRV/Run)")
-    ap.add_argument("--bin", help="diretório com DBSrv e TMSrv (padrão: Rust em services/target/release[-pgo], "
-                    "com fallback em build/linux)")
+    ap.add_argument("--bin", help="diretório com DBSrv e TMSrv (padrão: Rust em services/target/release[-pgo])")
     ap.add_argument("--dbsrv", metavar="BIN",
                     help="binário do DBSrv (sobrepõe --bin e o padrão do repositório)")
     ap.add_argument("--tmsrv", metavar="BIN",
@@ -452,10 +456,10 @@ def main():
             print(f"w2gm: {args.w2gm} -> {dest / 'W2GM/w2gm'}")
 
         if not args.no_binaries:
-            for exe, sub, run in (("DBSrv", "server/dbsrv", "DBSRV/Run"), ("TMSrv", "server/tmsrv", "TMSRV/Run")):
+            for exe, run in (("DBSrv", "DBSRV/Run"), ("TMSrv", "TMSRV/Run")):
                 try:
                     src = resolve_server_binary(
-                        exe, sub, bin_dir=args.bin, explicit=(args.dbsrv if exe == "DBSrv" else args.tmsrv)
+                        exe, bin_dir=args.bin, explicit=(args.dbsrv if exe == "DBSrv" else args.tmsrv)
                     )
                 except FileNotFoundError as e:
                     sys.exit(str(e))

@@ -451,10 +451,10 @@ def build(w2pp_dir, global_dir, dest_dir, ips, bin_dir=None, no_binaries=False, 
     tm = dst / "TMSRV/Run"
 
     if not no_binaries:
-        for exe, sub, run in (("DBSrv", "server/dbsrv", db), ("TMSrv", "server/tmsrv", tm)):
+        for exe, run in (("DBSrv", db), ("TMSrv", tm)):
             try:
                 src_bin = LD.resolve_server_binary(
-                    exe, sub, bin_dir=bin_dir, explicit=(dbsrv_bin if exe == "DBSrv" else tmsrv_bin)
+                    exe, bin_dir=bin_dir, explicit=(dbsrv_bin if exe == "DBSrv" else tmsrv_bin)
                 )
             except FileNotFoundError as e:
                 raise ValueError(str(e)) from e
@@ -470,7 +470,7 @@ def build(w2pp_dir, global_dir, dest_dir, ips, bin_dir=None, no_binaries=False, 
     (tm / "localip.txt").write_text(ip_list[0] + "\n", encoding="ascii")
 
     # Tabelas ItemList e SkillData do Global -> CSV do servidor + ItemEffect.h
-    effects_h = ROOT / "server/common/ItemEffect.h"
+    effects_h = ROOT / "shared/protocol/ItemEffect.h"
     shutil.copy2(effects_h, common / "ItemEffect.h")
     shutil.copy2(effects_h, tm / "ItemEffect.h")
 

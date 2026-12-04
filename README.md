@@ -4,14 +4,17 @@ Monorepo unificando o servidor (**W2PP**) e o cliente (**TMProject**) do *With Y
 
 ## Estrutura do Projeto
 
-- [`server/`](server/README.md) — Servidor C++ importado de [Noskan/W2PP](https://github.com/Noskan/W2PP), organizado em módulos:
-  - `server/common/` (`w2pp_common`) — Tipos base, pacotes, socket (`Basedef`, `CPSock`, `ItemEffect`), trava de layout ABI e o que é do Linux: laço de eventos (`EventLoop`) e arquivos (`System`). Ver [`docs/LINUX.md`](docs/LINUX.md).
-  - `server/dbsrv/` (`DBSrv`) — Servidor de banco de dados em arquivos (`core/`, `persistence/`, `net/`).
-  - `server/tmsrv/` (`TMSrv`) — Game server (`core/`, `entities/`, `net/`, `systems/`, `handlers/{account,combat,items,combine,trade,social,world}/`).
-  - `server/tools/client_patch/` (`ClientPatch_v7662`) — DLL opcional de patch para cliente v7662 (`-DW2PP_BUILD_CLIENT_PATCH=ON`).
-- `shared/protocol/` (`w2_shared`) — Cabeçalhos com a mesma definição nos dois lados (`GameStructs.h`: `STRUCT_ITEM`, `STRUCT_SCORE`, `STRUCT_MOB`, `STRUCT_SELCHAR`, `STRUCT_AFFECT`, `STRUCT_SPELL`, `STRUCT_ITEMLIST` e as tabelas menores); `Opcodes.h`: os opcodes entre cliente e TMSrv com os nomes do cliente, incluídos pelo `common/Basedef.h` do servidor e do cliente.
+- `services/` — Servidores e utilitários em Rust (`#![forbid(unsafe_code)]` em `dbsrv*` e `tmsrv*`):
+  - `services/dbsrv-core/` + `services/dbsrv/` (`DBSrv`) — Servidor de banco de dados em Rust (gRPC para `w2db`, flat-file legado e métricas Prometheus).
+  - `services/tmsrv-core/` + `services/tmsrv/` (`TMSrv`) — Game server completo em Rust (26 slices migrados + daemon assíncrono).
+  - `services/w2db/` (`w2db`) — Serviço de persistência PostgreSQL via gRPC em Unix socket. Ver [`docs/W2DB.md`](docs/W2DB.md).
+  - `services/w2gm/` (`w2gm`) — Painel web de GM e bot Discord. Ver [`docs/GM.md`](docs/GM.md).
+  - `services/launcher/` (`Launcher.exe`) — Atualizador Win32 do cliente. Ver [`docs/LAUNCHER.md`](docs/LAUNCHER.md).
+- [`server/`](server/README.md) — Bibliotecas C++ legadas (`server/common/`, `server/tmsrv/` como `tmsrv_core`) mantidas temporariamente no Linux apenas para os harnesses de teste (`tests/loadbot`, `tests/scenario`, `tests/fuzz`); não gera mais executáveis de servidor (`server/dbsrv/` e `TMSrv` C++ já foram descomissionados).
+- `shared/protocol/` (`w2_shared`) — Cabeçalhos compartilhados (`GameStructs.h`, `Opcodes.h`, `ItemEffect.h`, `Language.h` e `account_layout.txt`).
 - [`client/`](client/README.md) — Cliente C++ DirectX 9 importado de [Noskan/tm-project](https://github.com/Noskan/tm-project), organizado em:
   - `client/src/` (`TMProject`) — `core/`, `common/`, `net/`, `crypto/` (`tm_crypto`), `render/`, `audio/`, `ui/`, `scene/`, `world/`, `entities/`, `skills/`, `effects/`, `gameplay/` e `resources/`.
+  - `client/patch/` (`ClientPatch_v7662`) — DLL opcional de patch para cliente v7662 (`-DW2PP_BUILD_CLIENT_PATCH=ON`).
   - `client/third_party/directx/` (`tm_directx`) — Headers e bibliotecas do DirectX 9 SDK.
   - `client/docs/` — Documentação auxiliar do cliente.
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Mapa completo de módulos, diagrama de dependências, travas de ABI, regras de fronteira e roteiro da Fase 2.
@@ -44,14 +47,16 @@ ctest --test-dir build/win32-msvc -C Debug --output-on-failure
 
 ## Build (Linux x86_64, servidores)
 
-O DBSrv e o TMSrv compilam e rodam só no Linux. O cliente fica só no Windows. Detalhes, o laço de eventos que fez o papel da janela e o que muda para operar estão em [`docs/LINUX.md`](docs/LINUX.md).
+Os servidores de produção (`DBSrv`, `TMSrv`, `w2db`, `w2gm`) rodam em Rust no Linux; o cliente fica só no Windows. Detalhes de operação estão em [`docs/LINUX.md`](docs/LINUX.md).
 
 ```bash
-cmake -S . -B build/linux -DCMAKE_BUILD_TYPE=Release
-cmake --build build/linux --parallel
+# Servidores de produção (Rust)
+cargo build --manifest-path services/Cargo.toml --locked --release -p dbsrv --bin DBSrv -p tmsrv --bin TMSrv -p w2db
+python3 tools/linux_deploy.py /srv/w2 --w2db services/target/release/w2db   # árvore da produção e unidades do systemd
+
+# Suíte de testes C++ legados (loadbot, scenario_tests, w2pp_*_tests)
+python3 tools/linux_warning_check.py --build-dir build/linux   # compila e confere avisos do gcc com a linha de base
 ctest --test-dir build/linux --output-on-failure
-python3 tools/linux_warning_check.py --build-dir build/linux   # avisos do gcc com linha de base
-python3 tools/linux_deploy.py /srv/w2 --bin build/linux        # árvore da produção e unidades do systemd
 ```
 
 Dados do jogo: [`tools/w2_bin_csv.py`](tools/w2_bin_csv.py) converte os `.bin` do cliente nos `.csv` que o servidor lê. Depois de escrever o csv, o script o relê imitando o leitor do servidor e lista campo a campo o que o servidor leria diferente do binário (por exemplo um nome com espaço, um efeito sem nome no `ItemEffect.h` ou o `ForceDamage` da skill, que o csv não tem). O teste de jogo confere essa imitação contra o `ItemList.bin` que o próprio servidor grava. Também aceita os arquivos do WYD Global atual (itens de 172 bytes, skills de 104), detectados pelo tamanho, e os leva ao layout do servidor com um resumo do que não cabe.
@@ -72,8 +77,8 @@ Checagem cruzada do cliente com mingw-w64 i686 no Linux. Ela compila todas as TU
 ```bash
 sudo apt install g++-mingw-w64-i686 wine xvfb   # wine32 para os testes e o LoginClient; xvfb para o teste de partida
 python3 tools/mingw_check.py --keep build/mingw
-# teste de partida: servidores do build Linux e o LoginClient.exe no mesmo diretório
-mkdir -p build/bin && cp build/linux/server/dbsrv/DBSrv build/linux/server/tmsrv/TMSrv build/mingw/LoginClient.exe build/bin/
+# teste de partida: servidores Rust e o LoginClient.exe no mesmo diretório
+mkdir -p build/bin && cp services/target/release/DBSrv services/target/release/TMSrv build/mingw/LoginClient.exe build/bin/
 python3 tools/server_boot_smoke.py build/bin --require-login
 python3 tools/mingw_check.py --update-warning-baseline   # após remover ou justificar avisos
 ```
@@ -102,4 +107,4 @@ Bugs latentes do código legado encontrados por essas ferramentas, os mantidos p
 ## Histórico e Licença
 
 - O histórico completo de commits foi preservado via `git mv` (use `git log --follow -- <arquivo>`).
-- Ambos os projetos originais são licenciados sob **GNU GPL v3** (veja [`server/license.txt`](server/license.txt)).
+- Ambos os projetos originais são licenciados sob **GNU GPL v3** (veja [`LICENSE`](LICENSE)).

@@ -207,8 +207,8 @@ fn characterization_case_combat_formulas_matches_golden_hash() {
         let _ = fs::remove_dir_all(&tree);
     }
 
-    let hdr = fs::read_to_string(repo_root().join("server").join("common").join("ItemEffect.h"))
-        .expect("read server/common/ItemEffect.h");
+    let hdr = fs::read_to_string(repo_root().join("shared").join("protocol").join("ItemEffect.h"))
+        .expect("read shared/protocol/ItemEffect.h");
     let effects = EffectTable::parse_header(&hdr);
     assert_eq!(effects.name_of(EF_DAMAGE as usize), Some("EF_DAMAGE"));
     assert_eq!(effects.name_of(EF_AC as usize), Some("EF_AC"));
@@ -274,8 +274,8 @@ fn load_slice2_game_data() -> (ItemList, Vec<i16>, SpellTable, Vec<Mob>) {
     let (tree, should_clean) = get_or_build_game_tree();
     let (spells, mobs) = load_game_tree(&tree);
     let common = tree.join("Common");
-    let hdr = fs::read_to_string(repo_root().join("server").join("common").join("ItemEffect.h"))
-        .expect("read server/common/ItemEffect.h");
+    let hdr = fs::read_to_string(repo_root().join("shared").join("protocol").join("ItemEffect.h"))
+        .expect("read shared/protocol/ItemEffect.h");
     let effects = EffectTable::parse_header(&hdr);
     let items = ItemList::load_common_dir(&common, &effects).expect("load ItemList");
     let pop = items.populated_indices();

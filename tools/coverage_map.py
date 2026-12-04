@@ -45,7 +45,7 @@ ROOT = Path(__file__).resolve().parent.parent
 TMSRV = ROOT / "server" / "tmsrv"
 DISPATCH = TMSRV / "net" / "ProcessClientMessage.cpp"
 DB_DISPATCH = TMSRV / "net" / "ProcessDBMessage.cpp"
-LANGUAGE = TMSRV / "core" / "Language.h"
+LANGUAGE = ROOT / "shared" / "protocol" / "Language.h"
 LINE_DIRS = ["server/tmsrv/core", "server/tmsrv/entities", "server/tmsrv/handlers", "server/tmsrv/net",
              "server/tmsrv/systems", "server/common"]
 

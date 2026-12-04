@@ -11,5 +11,9 @@ target_sources(w2_shared
   INTERFACE
     FILE_SET HEADERS
     BASE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}
-    FILES protocol/GameStructs.h
+    FILES
+      protocol/GameStructs.h
+      protocol/Opcodes.h
+      protocol/ItemEffect.h
+      protocol/Language.h
 )
