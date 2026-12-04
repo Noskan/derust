@@ -9,7 +9,7 @@ cliente (tools/global_client_data.py build). Acusa o que o jogo só descobriria 
                  ou um rosto sem EF_CLASS;
   npcgen-name    um Leader/Follower do NPCGener.txt sem arquivo em npc/: o ReadMob falha e o grupo
                  não nasce;
-  language       uma mensagem `_NN_*` ou `_SN_*` de server/tmsrv/core/Language.h que falta no Language.txt,
+  language       uma mensagem `_NN_*` ou `_SN_*` de shared/protocol/Language.h que falta no Language.txt,
                  vazia ou com outro nome no índice: o jogador vê o texto errado ou nada;
   itemlist-sync  um item com nome diferente (ou que só existe de um lado) entre o itemlist.csv do
                  servidor e o ItemList.bin da camada do cliente: o cliente mostra outro item;
@@ -40,7 +40,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import w2_bin_csv as W  # noqa: E402
 
 KNOWN = ROOT / "tools" / "data_lint_known.txt"
-LANGUAGE_H = ROOT / "server" / "tmsrv" / "core" / "Language.h"
+LANGUAGE_H = ROOT / "shared" / "protocol" / "Language.h"
 SIZEOF_STRUCT_MOB = 1024
 EQUIP_OFF, CARRY_OFF = 140, 268  # STRUCT_MOB (server/common/ProtocolLayoutCheck.cpp)
 MAX_EQUIP, MAX_CARRY = 16, 64

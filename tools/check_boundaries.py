@@ -59,9 +59,6 @@ def check_repo() -> list[str]:
                 elif rel.startswith("server/common/"):
                     if top_mod in {"dbsrv", "tmsrv", "tools"}:
                         errors.append(f"{rel}:{line_no}: server/common nao pode depender de {top_mod}/: \"{inc}\"")
-                elif rel.startswith("server/dbsrv/"):
-                    if top_mod == "tmsrv":
-                        errors.append(f"{rel}:{line_no}: server/dbsrv nao pode depender de tmsrv/: \"{inc}\"")
                 elif rel.startswith("server/tmsrv/"):
                     if top_mod == "dbsrv":
                         errors.append(f"{rel}:{line_no}: server/tmsrv nao pode depender de dbsrv/: \"{inc}\"")

@@ -85,7 +85,7 @@ jobs:
 
       - name: Build loadbot with ASan/UBSan
         run: |
-          cmake -S . -B "$RUNNER_TEMP/loadbots" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDERUST_W2DB=OFF \
+          cmake -S . -B "$RUNNER_TEMP/loadbots" -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer" \
             -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
           cmake --build "$RUNNER_TEMP/loadbots" --parallel 4 --target loadbot

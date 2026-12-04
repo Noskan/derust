@@ -348,9 +348,9 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--build", default=str(ROOT / "build" / "linux-asan"),
-                    help="build CMake com loadbot, game-tree e os fallbacks em C++ (padrão: build/linux-asan)")
-    ap.add_argument("--dbsrv", help="binário do DBSrv (padrão: services/target/release/DBSrv, ou o do --build se ausente)")
-    ap.add_argument("--tmsrv", help="binário do TMSrv (padrão: services/target/release/TMSrv, ou o do --build se ausente)")
+                    help="build CMake com loadbot e game-tree (padrão: build/linux-asan)")
+    ap.add_argument("--dbsrv", help="binário do DBSrv (padrão: Rust em services/target/release[-pgo])")
+    ap.add_argument("--tmsrv", help="binário do TMSrv (padrão: Rust em services/target/release[-pgo])")
     ap.add_argument("--loadbot", help="o binário do loadbot (padrão: o do --build)")
     ap.add_argument("--bots", type=int, default=30)
     ap.add_argument("--minutes", type=float, default=10)
@@ -368,17 +368,16 @@ def main():
     if yaml is None:
         raise SystemExit("falta o PyYAML (python3-yaml)")
 
+    def default_rust_server(exe: str) -> Path:
+        for profile in ("release-pgo", "release", "debug"):
+            cand = ROOT / "services" / "target" / profile / exe
+            if cand.is_file():
+                return cand
+        return ROOT / "services" / "target" / "release" / exe
+
     build = Path(args.build).resolve()
-    if args.dbsrv:
-        dbsrv = Path(args.dbsrv).resolve()
-    else:
-        rust_dbsrv = ROOT / "services" / "target" / "release" / "DBSrv"
-        dbsrv = rust_dbsrv if rust_dbsrv.is_file() else build / "server" / "dbsrv" / "DBSrv"
-    if args.tmsrv:
-        tmsrv = Path(args.tmsrv).resolve()
-    else:
-        rust_tmsrv = ROOT / "services" / "target" / "release" / "TMSrv"
-        tmsrv = rust_tmsrv if rust_tmsrv.is_file() else build / "server" / "tmsrv" / "TMSrv"
+    dbsrv = Path(args.dbsrv).resolve() if args.dbsrv else default_rust_server("DBSrv")
+    tmsrv = Path(args.tmsrv).resolve() if args.tmsrv else default_rust_server("TMSrv")
     loadbot = Path(args.loadbot).resolve() if args.loadbot else build / "tests" / "loadbot" / "loadbot"
     game_tree = build / "game-tree"
     w2db_exe, prom_exe = Path(args.w2db).resolve(), Path(args.prometheus).expanduser()

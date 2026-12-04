@@ -10,7 +10,7 @@ else()
   set(_derust_server_default ON)
   set(_derust_client_default OFF)
 endif()
-option(DERUST_BUILD_SERVER "Build W2PP server targets (DBSrv, TMSrv; Linux only)" ${_derust_server_default})
+option(DERUST_BUILD_SERVER "Build legacy C++ server libraries (w2pp_common, tmsrv_core) for loadbot/scenario/fuzz tests; production DBSrv/TMSrv are Rust in services/" ${_derust_server_default})
 option(DERUST_BUILD_CLIENT "Build TMProject client target" ${_derust_client_default})
 option(W2PP_BUILD_CLIENT_PATCH "Build legacy ClientPatch_v7662 DLL" OFF)
 option(DERUST_BUILD_TESTS "Build unit tests (CTest)" ON)
@@ -35,7 +35,7 @@ endif()
 
 # DLL do cliente (patch do v7662): não depende dos servidores.
 if(W2PP_BUILD_CLIENT_PATCH)
-  add_subdirectory(server/tools/client_patch)
+  add_subdirectory(client/patch)
 endif()
 
 if(DERUST_BUILD_TESTS AND (DERUST_BUILD_SERVER OR DERUST_BUILD_CLIENT))

@@ -21,7 +21,7 @@ finais da skill. O resumo do que ficou de fora sai no relatório.
 
 Os nomes de efeito do itemlist.csv vêm do ItemEffect.h que o servidor lê em tempo de execução
 (`#define EF_NOME valor`, lido como em BASE_InitializeEffectName). O padrão é o do repositório,
-server/common/ItemEffect.h; passe --effects com o da sua árvore se for outro.
+shared/protocol/ItemEffect.h; passe --effects com o da sua árvore se for outro.
 
 Conferência: depois de escrever o csv, o script o relê imitando o leitor do servidor (o mesmo
 sscanf, a troca de vírgula por espaço, o corte de nome e o /4 do AffectTime) e compara campo a
@@ -515,7 +515,7 @@ def convert_itemlist(bin_path, out, extra=None, effects_path=None, quiet=False):
         applied, rest = apply_extra(raw, extra, rec)
         log.append(f"ExtraItem.bin: {applied} item(ns) aplicado(s) por cima do ItemList"
                    + (f" ({rest} byte(s) no fim ignorados)" if rest else ""))
-    effects, notes = read_effect_names(effects_path or ROOT / "server/common/ItemEffect.h")
+    effects, notes = read_effect_names(effects_path or ROOT / "shared/protocol/ItemEffect.h")
     log += notes
     if layout == "global":
         lost = {}
@@ -617,7 +617,7 @@ def csv_lines(path):
 def selftest():
     """Confere o conversor com o ItemList, o extraitem e o SkillData reais de data/global. Os casos
     que o csv não representa saem de um registro real alterado, como entradas inválidas."""
-    effects, _ = read_effect_names(ROOT / "server/common/ItemEffect.h")
+    effects, _ = read_effect_names(ROOT / "shared/protocol/ItemEffect.h")
     itemlist, extra, skills = (DATA_GLOBAL / n for n in ("ItemList.bin", "extraitem.bin", "SkillData.bin"))
     problems = []
     with tempfile.TemporaryDirectory() as tmp:
@@ -726,7 +726,7 @@ def main():
     g = a.add_mutually_exclusive_group()
     g.add_argument("--extra", help="ExtraItem.bin (padrão: o que estiver ao lado do ItemList.bin)")
     g.add_argument("--no-extra", action="store_true", help="não aplica o ExtraItem.bin")
-    a.add_argument("--effects", help="ItemEffect.h (padrão: server/common/ItemEffect.h)")
+    a.add_argument("--effects", help="ItemEffect.h (padrão: shared/protocol/ItemEffect.h)")
     s = sub.add_parser("skilldata", help="SkillData.bin -> SkillData.csv")
     s.add_argument("bin")
     s.add_argument("-o", "--output", required=True)
