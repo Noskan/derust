@@ -300,7 +300,10 @@ void CSoundManager::SetSoundVolumeByIndex(int nIndex, int nVolume)
 		int nBufferCount = m_stSoundDataList[nIndex].pSoundData->GetBufferCount();
 
 		for (int j = 0; j < nBufferCount; ++j)
-			m_stSoundDataList[nIndex].pSoundData->GetBuffer(j)->SetVolume(nVolume);
+		{
+			if (auto pBuf = m_stSoundDataList[nIndex].pSoundData->GetBuffer(j))
+				pBuf->SetVolume(nVolume);
+		}
 	}
 }
 
@@ -321,7 +324,10 @@ void CSoundManager::SetSoundVolume(int nVolume)
 			int nBufferCount = m_stSoundDataList[i].pSoundData->GetBufferCount();
 
 			for (int j = 0; j < nBufferCount; ++j)
-				m_stSoundDataList[i].pSoundData->GetBuffer(j)->SetVolume(m_nSoundVolume);
+			{
+				if (auto pBuf = m_stSoundDataList[i].pSoundData->GetBuffer(j))
+					pBuf->SetVolume(m_nSoundVolume);
+			}
 		}
 	}
 }

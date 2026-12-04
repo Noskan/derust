@@ -142,39 +142,39 @@ int TMScene::OnPacketEvent(unsigned int dwCode, char* pSBuffer)
 				auto pMessageChat = reinterpret_cast<MSG_MessageChat*>(pStd);
 				if (!pMessageChat->String[0])
 				{
-					char szStr[128]{};
+					char szFormatted[128]{};
 					char szParse[6][128]{};
 					int Param = 0;
-					strcpy(szStr, &pMessageChat->String[4]);
+					strcpy(szFormatted, &pMessageChat->String[4]);
 
 					for (int k = 0; k < 128; ++k)
 					{
-						if (szStr[k] == ',')
+						if (szFormatted[k] == ',')
 						{
-							szStr[k] = ' ';
+							szFormatted[k] = ' ';
 							++Param;
 						}
-						if (!szStr[k])
+						if (!szFormatted[k])
 							break;
 					}
 
-					sscanf(szStr, "%s %s %s %s %s %s", szParse[0], szParse[1], szParse[2], szParse[3], szParse[4], szParse[5]);
+					sscanf(szFormatted, "%s %s %s %s %s %s", szParse[0], szParse[1], szParse[2], szParse[3], szParse[4], szParse[5]);
 
 
 					int index = *reinterpret_cast<short*>(&pMessageChat->String[2]) + 1000;
 
-					memset(szStr, 0, sizeof(szStr));
-					sprintf(szStr, g_pMessageStringTable[index], szParse[0], szParse[1], szParse[2], szParse[3], szParse[4], szParse[5]);
+					memset(szFormatted, 0, sizeof(szFormatted));
+					sprintf(szFormatted, g_pMessageStringTable[index], szParse[0], szParse[1], szParse[2], szParse[3], szParse[4], szParse[5]);
 
 					char buffer[4]{};
 
-					if (strlen(szStr) < 1)
-						strcpy(szStr, _itoa(*reinterpret_cast<short*>(&pMessageChat->String[2]), buffer, 10));
+					if (strlen(szFormatted) < 1)
+						strcpy(szFormatted, _itoa(*reinterpret_cast<short*>(&pMessageChat->String[2]), buffer, 10));
 
 					if (index == 465 || index == 466 || index == 485 || index == 484)
-						m_pMessagePanel->SetMessage(szStr, 600000);
+						m_pMessagePanel->SetMessage(szFormatted, 600000);
 					else
-						m_pMessagePanel->SetMessage(szStr, 4000);
+						m_pMessagePanel->SetMessage(szFormatted, 4000);
 
 					m_pMessagePanel->SetVisible(1, 1);
 				}

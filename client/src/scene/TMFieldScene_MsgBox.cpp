@@ -457,9 +457,9 @@ int TMFieldScene::OnMsgBoxEvent(unsigned int idwControlID, unsigned int idwEvent
 	break;
 	case 84:
 	{
-		unsigned int dwServerTime = g_pTimerManager->GetServerTime();
+		unsigned int dwNowTime = g_pTimerManager->GetServerTime();
 
-		if ((dwServerTime - m_dwOldAttackTime) < 1000)
+		if ((dwNowTime - m_dwOldAttackTime) < 1000)
 			return 1;
 
 		int nSkill = 83 - 24 * g_pObjectManager->m_stMobData.Class;
@@ -483,8 +483,8 @@ int TMFieldScene::OnMsgBoxEvent(unsigned int idwControlID, unsigned int idwEvent
 			stAttack.SkillParm = 0;
 			stAttack.Motion = -1;
 			SendOneMessage((char*)&stAttack, sizeof(stAttack));
-			m_dwOldAttackTime = dwServerTime;
-			m_dwSkillLastTime[83] = dwServerTime;
+			m_dwOldAttackTime = dwNowTime;
+			m_dwSkillLastTime[83] = dwNowTime;
 
 			MSG_Sell stSell{};
 

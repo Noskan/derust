@@ -2666,7 +2666,7 @@ void BASE_GetHitPosition(int sx, int sy, int* tx, int* ty, char* pHeight, int MH
 int BASE_Get3DTo2DPos(float fX, float fY, float fZ, int* pX, int* pY);
 int BASE_GetDoubleCritical(STRUCT_MOB* mob, unsigned short* sProgress, unsigned short* cProgress, char* bDoubleCritical);
 void BASE_GetHitPosition2(int sx, int sy, int* tx, int* ty, char* pHeight, int MH);
-void BASE_SetBit(char* byte, int pos);
+void BASE_SetBit(char* pByte, int pos);
 int BASE_UpdateItem2(int maskidx, int CurrentState, int NextState, int xx, int yy, char* pHeight, int rotate, int height);
 int BASE_GetMeshIndex(short sIndex);
 bool BASE_CanRefine(STRUCT_ITEM* item);

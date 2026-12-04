@@ -159,10 +159,10 @@ int TMShade::SetPosition(TMVector2 vecPosition)
                         pNeighbor = pGround->m_pDownGround;
                     if (pNeighbor)
                     {
-                        int nResX = x + nX - (pNeighbor->m_vecOffsetIndex.x << 6);
-                        int nResY = y + nY - (pNeighbor->m_vecOffsetIndex.y << 6);
-                        if (nResX >= 0 && nResX < 64 && nResY >= 0 && nResY < 64)
-                            m_pVertex[x + y * (m_nGridNum + 1)].position.y = ((float)pNeighbor->m_TileMapData[nResX + (nResY << 6)].cHeight * 0.1f) + 0.05f;
+                        int nNeighborX = x + nX - (pNeighbor->m_vecOffsetIndex.x << 6);
+                        int nNeighborY = y + nY - (pNeighbor->m_vecOffsetIndex.y << 6);
+                        if (nNeighborX >= 0 && nNeighborX < 64 && nNeighborY >= 0 && nNeighborY < 64)
+                            m_pVertex[x + y * (m_nGridNum + 1)].position.y = ((float)pNeighbor->m_TileMapData[nNeighborX + (nNeighborY << 6)].cHeight * 0.1f) + 0.05f;
                     }
                 }
                 if (g_pCurrentScene->m_eSceneType == ESCENE_TYPE::ESCENE_SELCHAR && m_efAlphaType == EEFFECT_ALPHATYPE::EF_BRIGHT)

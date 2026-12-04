@@ -1657,7 +1657,7 @@ int TMFieldScene::AirMove_ShowUI(bool bShow)
 		sprintf(strAirMovePlaceName[3], g_pMessageStringTable[212]);
 		sprintf(strAirMovePlaceName[4], g_pMessageStringTable[218]);
 
-		for (int i = 0; i < 5; ++i)
+		for (i = 0; i < 5; ++i)
 		{
 			while (1)
 			{
@@ -1730,7 +1730,6 @@ int TMFieldScene::AirMove_ShowUI(bool bShow)
 		auto pSystemPanel = m_pSystemPanel;
 		auto pGambleStore = m_pGambleStore;
 		auto pServerPanel = m_pServerPanel;
-		auto pPotalPanel = m_pPotalPanel;
 		if (g_bActiveWB == 1)
 		{
 			g_pApp->SwitchWebBrowserState(0);

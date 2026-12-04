@@ -213,21 +213,21 @@ int TMButterFly::FrameMove(unsigned int dwServerTime)
 			break;
 			case 3:
 			{
-				float fProgress = static_cast<float>((dwServerTime - m_dwStartTime) % 7000) / 7000.0f;
+				float fCycleProgress = static_cast<float>((dwServerTime - m_dwStartTime) % 7000) / 7000.0f;
 				float fDir = 1.0f;
 
-				if (fProgress < 0.0099999998f && !(rand() % 2))
+				if (fCycleProgress < 0.0099999998f && !(rand() % 2))
 					fDir = -1.0f;
 
-				float fSin = sinf(((fDir * fProgress) * 2.0f) * D3DXToRadian(180));
-				float fCos = cosf(((fDir * fProgress) * 2.0f) * D3DXToRadian(180));
+				float fSin = sinf(((fDir * fCycleProgress) * 2.0f) * D3DXToRadian(180));
+				float fCos = cosf(((fDir * fCycleProgress) * 2.0f) * D3DXToRadian(180));
 
 				float vecPositionY = 0.0f;
 				if (m_pOwner)
 				{
 					m_fHeight = fCos * m_fParticleV + m_pOwner->m_fHeight + 2.0f;
-					m_vecPosition.x = fProgress * fCos * m_fParticleH * 0.5f + m_pOwner->m_vecPosition.x;
-					vecPositionY = fProgress * fSin * m_fParticleH * 0.5f + m_pOwner->m_vecPosition.y;
+					m_vecPosition.x = fCycleProgress * fCos * m_fParticleH * 0.5f + m_pOwner->m_vecPosition.x;
+					vecPositionY = fCycleProgress * fSin * m_fParticleH * 0.5f + m_pOwner->m_vecPosition.y;
 				}
 				else
 				{

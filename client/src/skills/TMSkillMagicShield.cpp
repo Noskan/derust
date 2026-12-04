@@ -370,7 +370,7 @@ int TMSkillMagicShield::FrameMove(unsigned int dwServerTime)
 
 			auto nCount = vDesc.Size / sizeof(RDLVERTEX);
 
-			for (size_t i = 0; i < nCount; ++i)
+			for (size_t v = 0; v < nCount; ++v)
 			{
 				if (m_nType == 4)
 				{
@@ -379,7 +379,7 @@ int TMSkillMagicShield::FrameMove(unsigned int dwServerTime)
 					auto dwG = static_cast<unsigned int>(static_cast<float>(m_dwG) * fDif) << 8;
 					auto dwB = static_cast<unsigned int>(static_cast<float>(m_dwB) * fDif);
 
-					pVertex[i].diffuse = dwB | dwG | dwR | dwA;
+					pVertex[v].diffuse = dwB | dwG | dwR | dwA;
 				}
 				else
 				{
@@ -387,7 +387,7 @@ int TMSkillMagicShield::FrameMove(unsigned int dwServerTime)
 					auto dwG = static_cast<unsigned int>(static_cast<float>(m_dwG) * fDif) << 8;
 					auto dwB = static_cast<unsigned int>(static_cast<float>(m_dwB) * fDif);
 
-					pVertex[i].diffuse = dwB | dwG | dwR;
+					pVertex[v].diffuse = dwB | dwG | dwR;
 				}
 			}
 

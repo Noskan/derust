@@ -36,7 +36,9 @@ constexpr auto MAX_COMMON_MESH = 4096;
 constexpr auto MAX_SKIN_MESH_LIST = 1024;
 constexpr auto MAX_BONE_ANIMATION_LIST = 100;
 
-constexpr auto MAX_ANI_CLASS = 6;
+// Alinhado a g_MobAniTable[60]: o carregador grava indices 7 e 28 e os efeitos
+// indexam por m_nSkinMeshType (ate 59).
+constexpr auto MAX_ANI_CLASS = 60;
 constexpr auto MAX_ANI_TYPE = 60;
 constexpr auto MAX_ANI_MOTION = 56;
 

@@ -799,8 +799,8 @@ bool TMFieldScene::AutoSkillUse_AreaCenterOnTarget(TMHuman*& pOver, char& cSkill
 		if (!pOver)
 			{ nReturnValue = 0; return true; }
 
-		int nSX = (int)pOver->m_vecPosition.x;
-		int nSY = (int)pOver->m_vecPosition.y;
+		int nTargetX = (int)pOver->m_vecPosition.x;
+		int nTargetY = (int)pOver->m_vecPosition.y;
 		if (pOver->m_nClass == 56 && !pOver->m_stLookInfo.FaceMesh)
 		{
 			int nDTX = (int)m_pMyHuman->m_vecPosition.x;
@@ -818,10 +818,12 @@ bool TMFieldScene::AutoSkillUse_AreaCenterOnTarget(TMHuman*& pOver, char& cSkill
 				- 12;
 			if (nDistanceFromMe < 1)
 			{
-				nSX = (int)pOver->m_vecPosition.x;
-				nSY = (int)pOver->m_vecPosition.y;
+				nTargetX = (int)pOver->m_vecPosition.x;
+				nTargetY = (int)pOver->m_vecPosition.y;
 			}
 		}
+		(void)nTargetX;
+		(void)nTargetY;
 	}
 	return false;
 }
@@ -998,14 +1000,14 @@ bool TMFieldScene::AutoSkillUse_Skill29Party(unsigned int& dwServerTime, int& nS
 
 				int nMaxIndex = 0;
 
-				for (int nIndex = 0; nIndex < nIndexCount; ++nIndex)
+				for (int nSortIndex = 0; nSortIndex < nIndexCount; ++nSortIndex)
 				{
-					nMaxIndex = nIndex;
+					nMaxIndex = nSortIndex;
 
 					stIDDis stMax{};
-					stMax.dwID = stPartys[nIndex].dwID;
-					stMax.nLen = stPartys[nIndex].nLen;
-					for (int j = nIndex + 1; j < nIndexCount; ++j)
+					stMax.dwID = stPartys[nSortIndex].dwID;
+					stMax.nLen = stPartys[nSortIndex].nLen;
+					for (int j = nSortIndex + 1; j < nIndexCount; ++j)
 					{
 						if (stMax.nLen > stPartys[j].nLen)
 						{
@@ -1015,10 +1017,10 @@ bool TMFieldScene::AutoSkillUse_Skill29Party(unsigned int& dwServerTime, int& nS
 						}
 					}
 
-					stPartys[nMaxIndex].dwID = stPartys[nIndex].dwID;
-					stPartys[nMaxIndex].nLen = stPartys[nIndex].nLen;
-					stPartys[nIndex].dwID = stMax.dwID;
-					stPartys[nIndex].nLen = stMax.nLen;
+					stPartys[nMaxIndex].dwID = stPartys[nSortIndex].dwID;
+					stPartys[nMaxIndex].nLen = stPartys[nSortIndex].nLen;
+					stPartys[nSortIndex].dwID = stMax.dwID;
+					stPartys[nSortIndex].nLen = stMax.nLen;
 				}
 				int nTargetI = 0;
 				for (nIndex = 0; nIndex < nIndexCount && g_pSpell[(unsigned char)cSkillIndex].MaxTarget > nTargetI && nTargetI < 13; ++nIndex)

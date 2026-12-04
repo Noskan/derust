@@ -588,19 +588,26 @@ D3DCOLORVALUE TMGround::GetColor(TMVector2 vecPosition)
         dwColor[2] = m_TileMapData[nX + ((nY + 1) << 6)].dwColor;
         dwColor[3] = m_TileMapData[nX + ((nY + 1) << 6) + 1].dwColor;
     }
-    else if (nX == 63)
+    else if (nX == 63 && nY >= 0 && nY < 63)
     {
         dwColor[0] = m_TileMapData[(nY << 6) + 63].dwColor;
         dwColor[1] = m_TileMapData[(nY << 6) + 63].dwColor;
         dwColor[2] = m_TileMapData[((nY + 1) << 6) + 63].dwColor;
         dwColor[3] = m_TileMapData[((nY + 1) << 6) + 63].dwColor;
     }
-    else if (nX == 63)
+    else if (nY == 63 && nX >= 0 && nX < 63)
     {
         dwColor[0] = m_TileMapData[nX + 4032].dwColor;
         dwColor[1] = m_TileMapData[nX + 4033].dwColor;
         dwColor[2] = m_TileMapData[nX + 4032].dwColor;
         dwColor[3] = m_TileMapData[nX + 4033].dwColor;
+    }
+    else if (nX == 63 && nY == 63)
+    {
+        dwColor[0] = m_TileMapData[4095].dwColor;
+        dwColor[1] = m_TileMapData[4095].dwColor;
+        dwColor[2] = m_TileMapData[4095].dwColor;
+        dwColor[3] = m_TileMapData[4095].dwColor;
     }
 
     D3DCOLORVALUE color[4]{};

@@ -1187,10 +1187,6 @@ HRESULT NewApp::MsgProc(HWND hWnd, DWORD uMsg, DWORD wParam, int lParam)
 		{
 			ShowWindow(hWnd, 3);
 		}
-		else if (!g_bEndGame && m_pRenderDevice != nullptr && m_bwFullScreen == 1)
-		{
-			CloseWindow(hWnd);
-		}
 		else
 		{
 			if (m_pEventTranslator)

@@ -1,25 +1,2 @@
 # Avisos do i686-w64-mingw32-g++ 14 acompanhados por tools/mingw_check.py: <quantidade> <tipo> <arquivo>.
 # Regrave com: python3 tools/mingw_check.py --update-warning-baseline
-2 shadow client/src/audio/DirShow.cpp
-1 shadow client/src/common/BaseWorld.cpp
-1 shadow client/src/effects/TMEffectSpark.cpp
-1 shadow client/src/entities/TMButterFly.cpp
-2 shadow client/src/entities/TMHuman_Packets.cpp
-2 shadow client/src/entities/TMShade.cpp
-1 array-bounds client/src/render/MeshManager.cpp
-1 shadow client/src/render/TMSkinMesh.cpp
-3 shadow client/src/scene/TMFieldScene.cpp
-3 shadow client/src/scene/TMFieldScene_AutoSkill.cpp
-3 shadow client/src/scene/TMFieldScene_Combat.cpp
-3 shadow client/src/scene/TMFieldScene_Input.cpp
-1 shadow client/src/scene/TMFieldScene_MsgBox.cpp
-4 shadow client/src/scene/TMFieldScene_PacketAttack.cpp
-2 shadow client/src/scene/TMFieldScene_Panels.cpp
-1 shadow client/src/scene/TMObjectContainer.cpp
-1 shadow client/src/scene/TMScene_Packets.cpp
-1 shadow client/src/skills/TMSkillMagicShield.cpp
-1 shadow client/src/ui/SControl_List.cpp
-3 shadow client/src/ui/SControl_Text.cpp
-2 shadow client/src/ui/SGrid_Input.cpp
-1 shadow client/src/ui/SGrid_Tooltip.cpp
-4 shadow client/src/world/TMGround_Render.cpp

@@ -428,7 +428,6 @@ HRESULT TMSkinMesh::RestoreDeviceObjects()
 void TMSkinMesh::FrameMove(unsigned int dwServerTime)
 {
 	dwServerTime = m_dwStartTime + g_pTimerManager->GetServerTime();
-	unsigned int dwOffset = 0;
 	dwServerTime -= m_dwStartOffset;
 
 	if (m_dwFPS == 0)

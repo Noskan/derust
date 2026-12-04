@@ -205,8 +205,6 @@ else
 
 	if (bFind || pAttack->SkillIndex > 55 && pAttack->SkillIndex > 63)
 	{
-		TMVector2 vecAttackerPos{ (float)pAttack->PosX + 0.5f, (float)pAttack->PosY + 0.5f };
-
 		MSG_STANDARDPARM stParm{};
 		stParm.Header.ID = g_pObjectManager->m_dwCharID;
 		stParm.Header.Type = MSG_REQMobByID_Opcode;
@@ -1450,12 +1448,9 @@ void TMFieldScene::PacketAttack_Class56Sparks(MSG_Attack*& pAttack, TMHuman*& pA
 		auto pMultiTarget = g_pObjectManager->GetHumanByID(pAttack->Dam[i].TargetID);
 		if (pMultiTarget)
 		{
-			TMVector3 vecStart = pAttacker->m_vecTempPos[i % 2 + 1];
-			TMVector3 vecTarget = TMVector3(pMultiTarget->m_vecPosition.x,
-				pMultiTarget->m_fHeight + 1.0f,
-				pMultiTarget->m_vecPosition.y);
+			TMVector3 vecSparkStart = pAttacker->m_vecTempPos[i % 2 + 1];
 
-			auto pEffectSpark = new TMEffectSpark(vecStart,
+			auto pEffectSpark = new TMEffectSpark(vecSparkStart,
 				pMultiTarget,
 				TMVector3(0.0f, 0.0f, 0.0f),
 				0xFFFF0000,
@@ -1720,9 +1715,9 @@ bool TMFieldScene::PacketAttack_ApplyDirectTargets(MSG_Attack*& pAttack, TMHuman
 				auto pPartyList = m_pPartyList;
 				if (pPartyList)
 				{
-					for (int i = 0; i < pPartyList->m_nNumItem; i++)
+					for (int nPartyIdx = 0; nPartyIdx < pPartyList->m_nNumItem; nPartyIdx++)
 					{
-						auto pPartyItem = (SListBoxPartyItem*)pPartyList->m_pItemList[i];
+						auto pPartyItem = (SListBoxPartyItem*)pPartyList->m_pItemList[nPartyIdx];
 						if (pPartyItem->m_dwCharID == pTargetHuman->m_dwID)
 						{
 							pPartyItem->m_pHpProgress->SetMaxProgress(pTargetHuman->m_stScore.MaxHp);

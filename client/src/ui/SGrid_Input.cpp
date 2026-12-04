@@ -49,7 +49,6 @@ int SGridControl::OnMouseEvent(unsigned int dwFlags, unsigned int wParam, int nX
 			nItemPos = BASE_GetItemAbility(&item, 17);
 		}
 
-		bool bClick = true;
 		if (g_pCursor->GetStyle() == ECursorStyle::TMC_CURSOR_HAND && bPtInRect)
 		{
 			if (g_pTimerManager->GetServerTime() < m_dwLastBuyTime + 500)
@@ -323,7 +322,7 @@ int SGridControl::OnMouseEvent(unsigned int dwFlags, unsigned int wParam, int nX
 
 					if (sDestType)
 					{
-						int page = m_dwControlID - 67072;
+						page = m_dwControlID - 67072;
 						if (page == 2 && g_pObjectManager->m_stMobData.Carry[60].sIndex != 3467)
 							return 0;
 						if (page == 3 && g_pObjectManager->m_stMobData.Carry[61].sIndex != 3467)

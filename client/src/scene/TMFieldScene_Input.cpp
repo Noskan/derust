@@ -1383,28 +1383,28 @@ char TMFieldScene::UseQuickSloat(char key)
 		SAFE_DELETE(pPickedItem);
 
 		g_pCursor->DetachItem();
-		bool bFind = false;
+		bool bHasAnother = false;
 		for (int i = 0; i < 4; ++i)
 		{
-			auto pGridInv = m_pGridInvList[i];
+			auto pCheckGridInv = m_pGridInvList[i];
 			for (int l = 0; l < 3; ++l)
 			{
 				for (int m = 0; m < 5; ++m)
 				{
-					auto pItem = pGridInv->GetItem(m, l);
-					if (pItem && pItem->m_pItem->sIndex == pItemFind->m_pItem->sIndex)
+					auto pCheckItem = pCheckGridInv->GetItem(m, l);
+					if (pCheckItem && pCheckItem->m_pItem->sIndex == pItemFind->m_pItem->sIndex)
 					{
-						bFind = true;
+						bHasAnother = true;
 						break;
 					}
 				}
-				if (bFind == true)
+				if (bHasAnother == true)
 					break;
 			}
-			if (bFind == true)
+			if (bHasAnother == true)
 				break;
 		}
-		if (!bFind)
+		if (!bHasAnother)
 		{
 			auto pReturnItem = pGridSloat->PickupItem(0, 0);
 			SAFE_DELETE(pReturnItem);

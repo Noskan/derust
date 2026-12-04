@@ -465,14 +465,7 @@ int TMArrow::FrameMove(unsigned int dwServerTime)
     IsVisible();
 
     float fProgress = 0.0f;
-    if (m_nType == 151 || m_nType == 152 || m_nType == 153 || m_nType == 10000 || m_nType == 10001 || m_nType == 10002)
-    {
-        if (m_dwStartTime <= dwServerTime)
-            fProgress = (float)((int)(dwServerTime - m_dwStartTime)) / (float)(m_dwLifeTime);
-        else
-            fProgress = 0.0f;
-    }
-    else if (m_dwStartTime <= dwServerTime)
+    if (m_dwStartTime <= dwServerTime)
         fProgress = (float)((int)(dwServerTime - m_dwStartTime)) / (float)(m_dwLifeTime);
     else
         fProgress = 0.0f;

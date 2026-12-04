@@ -281,7 +281,9 @@ int MeshManager::InitBoneAnimation()
 			else if (nCount == 5)
 			{
 				int nArrayIndex = m_stValidAniList[5][nFI].nI + 1;
-				MeshManager::m_sAnimationArray[4][nArrayIndex / 100 + 59][nArrayIndex % 100 - 1] = dwFileIndex;
+				int nWeapon = nArrayIndex / 100 - 1;
+				int nAnimation = nArrayIndex % 100 - 1;
+				MeshManager::m_sAnimationArray[5][nWeapon][nAnimation] = dwFileIndex;
 				if (nArrayIndex == 111)
 				{
 					for (int nAniTypeNum = 1; nAniTypeNum < MAX_ANI_TYPE; ++nAniTypeNum)
@@ -294,7 +296,9 @@ int MeshManager::InitBoneAnimation()
 			else if (nCount == 3)
 			{
 				int nArrayIndex = m_stValidAniList[3][nFI].nI + 1;
-				MeshManager::m_sAnimationArray[2][nArrayIndex / 100 + 59][nArrayIndex % 100 - 1] = dwFileIndex;
+				int nWeapon = nArrayIndex / 100 - 1;
+				int nAnimation = nArrayIndex % 100 - 1;
+				MeshManager::m_sAnimationArray[3][nWeapon][nAnimation] = dwFileIndex;
 				if (nArrayIndex == 108)
 				{
 					for (int nAniTypeNum = 1; nAniTypeNum < MAX_ANI_TYPE; ++nAniTypeNum)
