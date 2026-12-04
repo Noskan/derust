@@ -4,7 +4,7 @@ use tmsrv_core::metrics::TmMetricId;
 use tmsrv_core::systems::client_message::process_client_message;
 use tmsrv_core::systems::imple_admin_lo::process_imple;
 use tmsrv_core::systems::item_combine::{do_item_level, set_circlet_sub_god};
-use tmsrv_core::systems::item_spawn::{create_item, process_decay_item, put_item};
+use tmsrv_core::systems::item_spawn::{create_item, process_decay_item, put_item, update_world_item};
 use tmsrv_core::systems::runtime_state::LogChannel;
 use tmsrv_core::systems::session_core::add_crack_error;
 use tmsrv_core::systems::session_lifecycle::{
@@ -106,7 +106,27 @@ fn handle_action(world: &mut TmWorld, sink: &mut LiveSink, act: DeferredAction) 
         } => {
             let _ = world.with_item_spawn_ctx(|c| create_item(c, sink, x, y, &item, rotate, create));
         }
-        DeferredAction::UpdateWorldItem { .. } => {}
+        DeferredAction::UpdateWorldItem {
+            gate,
+            prev_state,
+            state,
+        } => {
+            if gate < world.ground_items.len() {
+                if let Some(prev) = prev_state {
+                    world.ground_items[gate].state = prev;
+                }
+                let mut h = 0;
+                let _ = update_world_item(
+                    &mut world.ground_items,
+                    &mut world.heights,
+                    &world.item_list,
+                    sink,
+                    gate,
+                    state,
+                    &mut h,
+                );
+            }
+        }
         DeferredAction::DoItemLevel { conn } => world.with_item_spawn_ctx(|c| do_item_level(c, sink, conn)),
         DeferredAction::SetCircletSubGod { conn } => world.with_item_spawn_ctx(|c| set_circlet_sub_god(c, sink, conn)),
         DeferredAction::ProcessImple { conn, level, cmd } => {

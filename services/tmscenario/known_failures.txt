@@ -1,8 +1,8 @@
-# Falhas aceitas das varreduras (scenario_tests --sweep, docs/TESTES.md T3).
+# Falhas aceitas das varreduras (tmscenario --sweep, docs/TESTES.md T3).
 #
 # Uma por linha: `<varredura>/<caso>  motivo`. Caso novo que falha quebra o CI; caso daqui que
 # deixa de falhar também (tire a linha). A lista só cresce com decisão, e o motivo diz qual.
-# `scenario_tests <árvore> --sweep --failures ARQ` grava as falhas da rodada neste formato.
+# `tmscenario <árvore> --sweep --failures ARQ` grava as falhas da rodada neste formato.
 
 # --- quests: o mesmo papel em vários NPCs (a resposta igual é a esperada) ---
 quests/BlackOracle~BlueOracle~RedOracle  os três Oráculos são o mesmo NPC de combinação de almas (Merchant 78), em lugares diferentes

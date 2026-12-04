@@ -188,7 +188,7 @@ pub fn encode_action(id: i16, tick: u32, pos_x: i16, pos_y: i16, target_x: i16, 
     write_header(&mut b, 52, OP_ACTION, id, tick);
     b[12..14].copy_from_slice(&pos_x.to_le_bytes());
     b[14..16].copy_from_slice(&pos_y.to_le_bytes());
-    b[16..20].copy_from_slice(&speed.to_le_bytes());
+    b[20..24].copy_from_slice(&speed.to_le_bytes());
     b[48..50].copy_from_slice(&target_x.to_le_bytes());
     b[50..52].copy_from_slice(&target_y.to_le_bytes());
     b

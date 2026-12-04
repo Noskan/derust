@@ -55,6 +55,11 @@ impl ScenarioEnv {
     }
 
     #[must_use]
+    pub fn all_packets(&self, id: usize, opcode: i16) -> Vec<&Packet> {
+        self.inbox(id).iter().filter(|p| p.opcode() == opcode).collect()
+    }
+
+    #[must_use]
     pub fn texts(&self, id: usize) -> Vec<String> {
         let mut out = Vec::new();
         for p in self.inbox(id) {

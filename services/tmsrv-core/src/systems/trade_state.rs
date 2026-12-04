@@ -4,7 +4,7 @@ use dbsrv_core::protocol::ITEM_SIZE;
 use dbsrv_core::protocol::account_codec::decode_item;
 use dbsrv_core::protocol::types::Item;
 
-use crate::dispatch::unicast::send_client_message;
+use crate::dispatch::unicast::send_client_lang;
 use crate::items::date::ItemDate;
 use crate::packets::trade_wire::MSG_TRADE_SIZE;
 use crate::packets::{copy_cstr_prefix, wr_i16};
@@ -218,17 +218,7 @@ pub fn remove_trade_full(ctx: &mut TradeContext<'_, '_, '_>, sink: &mut dyn Trad
 
 #[inline]
 pub(crate) fn send_lang_msg(ctx: &mut TradeContext<'_, '_, '_>, sink: &mut dyn TradeHandlerSink, conn: usize, id: i32) {
-    if conn == 0 || conn >= MAX_USER || conn >= ctx.sess.world.users.len() {
-        return;
-    }
-    if let Some(raw) = ctx.sess.world.lang.get_raw(id) {
-        let mut buf = [0u8; 128];
-        let n = raw.len().min(buf.len());
-        buf[..n].copy_from_slice(&raw[..n]);
-        ctx.sess
-            .world
-            .with_dispatch(|w| send_client_message(w, sink, conn, &buf[..n]));
-    }
+    ctx.sess.world.with_dispatch(|w| send_client_lang(w, sink, conn, id));
 }
 
 #[inline]

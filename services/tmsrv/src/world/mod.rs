@@ -53,6 +53,7 @@ use tmsrv_core::world::terrain::{AttributeMap, HeightMap};
 use crate::sink::LiveSink;
 
 /// Authoritative live world state for the `TMSrv` daemon.
+#[derive(Clone)]
 pub struct TmWorld {
     pub mobs: Vec<ServerMob>,
     pub users: Vec<UserSessionView>,

@@ -149,10 +149,21 @@ impl QuestsRateConfig {
 }
 
 impl CompRateConfig {
-    /// Parses `CompRate.txt` raw bytes (`CReadFiles::ReadCompRate`).
+    /// Applies `CompRate.txt` entries onto `self`, matching both category (`s1`) and key (`s2`)
+    /// case-insensitively while preserving default rates for any keys not present in `raw`.
+    pub fn apply_bytes(&mut self, raw: &[u8]) {
+        self.apply_bytes_inner(raw, true);
+    }
+
+    /// Parses `CompRate.txt` raw bytes (`CReadFiles::ReadCompRate`, strict `s2` case from zero).
     #[must_use]
     pub fn from_bytes(raw: &[u8]) -> Self {
         let mut cfg = Self::default();
+        cfg.apply_bytes_inner(raw, false);
+        cfg
+    }
+
+    fn apply_bytes_inner(&mut self, raw: &[u8], fold_key: bool) {
         for raw_line in raw.split(|&b| b == b'\n') {
             let line = trim_c_eol(raw_line);
             let (s1, r1) = next_ws_token(line);
@@ -162,58 +173,64 @@ impl CompRateConfig {
             if s1.is_empty() || !(0..=100).contains(&v3) {
                 continue;
             }
+            let s2_up;
+            let k2: &[u8] = if fold_key {
+                s2_up = s2.to_ascii_uppercase();
+                s2_up.as_slice()
+            } else {
+                s2
+            };
             match s1.to_ascii_uppercase().as_slice() {
-                b"EHRE" => match s2 {
-                    b"PACOTE_ORI" => cfg.ehre_rate[1] = v3,
-                    b"MISTERIOSA" => cfg.ehre_rate[2] = v3,
-                    b"ESPIRITUAL" => cfg.ehre_rate[3] = v3,
-                    b"AMUNRA" => cfg.ehre_rate[4] = v3,
-                    b"TRAJE_MONTARIA" => cfg.ehre_rate[6] = v3,
-                    b"RETIRAR_TRAJE_MONTARIA" => cfg.ehre_rate[7] = v3,
-                    b"SOUL" => cfg.ehre_rate[8] = v3,
+                b"EHRE" => match k2 {
+                    b"PACOTE_ORI" => self.ehre_rate[1] = v3,
+                    b"MISTERIOSA" => self.ehre_rate[2] = v3,
+                    b"ESPIRITUAL" => self.ehre_rate[3] = v3,
+                    b"AMUNRA" => self.ehre_rate[4] = v3,
+                    b"TRAJE_MONTARIA" => self.ehre_rate[6] = v3,
+                    b"RETIRAR_TRAJE_MONTARIA" => self.ehre_rate[7] = v3,
+                    b"SOUL" => self.ehre_rate[8] = v3,
                     _ => {}
                 },
-                b"TINY" if s2 == b"CHANCEBASE" => cfg.tiny_base = v3,
-                b"SHANY" if s2 == b"CHANCEBASE" => cfg.shany_base = v3,
-                b"AILYN" if s2 == b"CHANCEBASE" => cfg.ailyn_base = v3,
-                b"AGATHA" if s2 == b"CHANCEBASE" => cfg.agatha_base = v3,
-                b"COMPOSITOR" => match s2 {
-                    b"ITEM_+7" => cfg.anct_chance[0] = v3,
-                    b"ITEM_+8" => cfg.anct_chance[1] = v3,
-                    b"ITEM_+9" => cfg.anct_chance[2] = v3,
+                b"TINY" if k2 == b"CHANCEBASE" => self.tiny_base = v3,
+                b"SHANY" if k2 == b"CHANCEBASE" => self.shany_base = v3,
+                b"AILYN" if k2 == b"CHANCEBASE" => self.ailyn_base = v3,
+                b"AGATHA" if k2 == b"CHANCEBASE" => self.agatha_base = v3,
+                b"COMPOSITOR" => match k2 {
+                    b"ITEM_+7" => self.anct_chance[0] = v3,
+                    b"ITEM_+8" => self.anct_chance[1] = v3,
+                    b"ITEM_+9" => self.anct_chance[2] = v3,
                     _ => {}
                 },
-                b"ODIN" => match s2 {
-                    b"ITEM_CELESTIAL" => cfg.odin_rate[1] = v3,
-                    b"ITEM_12_SECRETA" => cfg.item_sanc_rate_12[0] = v3,
-                    b"ITEM_12_REF_0" => cfg.item_sanc_rate_12[1] = v3,
-                    b"ITEM_12_REF_1" => cfg.item_sanc_rate_12[2] = v3,
-                    b"ITEM_12_REF_2" => cfg.item_sanc_rate_12[3] = v3,
-                    b"ITEM_12_REF_3" => cfg.item_sanc_rate_12[4] = v3,
-                    b"ITEM_12_REF_4" => cfg.item_sanc_rate_12[5] = v3,
-                    b"ITEM_12_REF_5" => cfg.item_sanc_rate_12[6] = v3,
-                    b"ITEM_12_REF_6" => cfg.item_sanc_rate_12[7] = v3,
-                    b"ITEM_12_REF_7" => cfg.item_sanc_rate_12[8] = v3,
-                    b"ITEM_12_REF_8" => cfg.item_sanc_rate_12[9] = v3,
-                    b"ITEM_12_REF_9" => cfg.item_sanc_rate_12[10] = v3,
-                    b"ITEM_12_MINUS_12" => cfg.item_sanc_rate_12_minus[0] = v3,
-                    b"ITEM_12_MINUS_13" => cfg.item_sanc_rate_12_minus[1] = v3,
-                    b"ITEM_12_MINUS_14" => cfg.item_sanc_rate_12_minus[2] = v3,
-                    b"ITEM_12_MINUS_15" => cfg.item_sanc_rate_12_minus[3] = v3,
-                    b"PISTA" => cfg.odin_rate[3] = v3,
-                    b"DESTRAVE_LV40" => cfg.odin_rate[4] = v3,
-                    b"PEDRA_DA_FURIA" => cfg.odin_rate[5] = v3,
-                    b"SECRETA_AGUA" => cfg.odin_rate[6] = v3,
-                    b"SECRETA_TERRA" => cfg.odin_rate[7] = v3,
-                    b"SECRETA_SOL" => cfg.odin_rate[8] = v3,
-                    b"SECRETA_VENTO" => cfg.odin_rate[9] = v3,
-                    b"SEMENTE_CRISTAL" => cfg.odin_rate[10] = v3,
-                    b"CAPA_CELESTIAL" => cfg.odin_rate[11] = v3,
+                b"ODIN" => match k2 {
+                    b"ITEM_CELESTIAL" => self.odin_rate[1] = v3,
+                    b"ITEM_12_SECRETA" => self.item_sanc_rate_12[0] = v3,
+                    b"ITEM_12_REF_0" => self.item_sanc_rate_12[1] = v3,
+                    b"ITEM_12_REF_1" => self.item_sanc_rate_12[2] = v3,
+                    b"ITEM_12_REF_2" => self.item_sanc_rate_12[3] = v3,
+                    b"ITEM_12_REF_3" => self.item_sanc_rate_12[4] = v3,
+                    b"ITEM_12_REF_4" => self.item_sanc_rate_12[5] = v3,
+                    b"ITEM_12_REF_5" => self.item_sanc_rate_12[6] = v3,
+                    b"ITEM_12_REF_6" => self.item_sanc_rate_12[7] = v3,
+                    b"ITEM_12_REF_7" => self.item_sanc_rate_12[8] = v3,
+                    b"ITEM_12_REF_8" => self.item_sanc_rate_12[9] = v3,
+                    b"ITEM_12_REF_9" => self.item_sanc_rate_12[10] = v3,
+                    b"ITEM_12_MINUS_12" => self.item_sanc_rate_12_minus[0] = v3,
+                    b"ITEM_12_MINUS_13" => self.item_sanc_rate_12_minus[1] = v3,
+                    b"ITEM_12_MINUS_14" => self.item_sanc_rate_12_minus[2] = v3,
+                    b"ITEM_12_MINUS_15" => self.item_sanc_rate_12_minus[3] = v3,
+                    b"PISTA" => self.odin_rate[3] = v3,
+                    b"DESTRAVE_LV40" => self.odin_rate[4] = v3,
+                    b"PEDRA_DA_FURIA" => self.odin_rate[5] = v3,
+                    b"SECRETA_AGUA" => self.odin_rate[6] = v3,
+                    b"SECRETA_TERRA" => self.odin_rate[7] = v3,
+                    b"SECRETA_SOL" => self.odin_rate[8] = v3,
+                    b"SECRETA_VENTO" => self.odin_rate[9] = v3,
+                    b"SEMENTE_CRISTAL" => self.odin_rate[10] = v3,
+                    b"CAPA_CELESTIAL" => self.odin_rate[11] = v3,
                     _ => {}
                 },
                 _ => {}
             }
         }
-        cfg
     }
 }

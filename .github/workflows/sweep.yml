@@ -2,7 +2,7 @@ name: Sweep (game data against the TMSrv)
 
 # docs/TESTES.md, T3: cada loja, quest, monstro, nível, skill, item, receita, refino e ponto do mapa
 # de data/ contra o TMSrv de produção em Rust seguro (services/tmscenario).
-#   - reprova com caso novo que falhou, com queda e com caso de tests/scenario/known_failures.txt
+#   - reprova com caso novo que falhou, com queda e com caso de services/tmscenario/known_failures.txt
 #     que passou a funcionar (a lista encolhe junto com as correções);
 #   - roda inteira em cada push e PR (~1 min em Rust Release) e todo dia:
 #     algumas regras dependem da data (itens com prazo, quests de sábado e de domingo, a noite).
@@ -60,7 +60,7 @@ jobs:
           set -o pipefail
           services/target/release/tmscenario "$RUNNER_TEMP/game-tree" \
             --mixlist "$RUNNER_TEMP/client-mixlist/Mixlist.bin" --sweep -j 4 \
-            --known tests/scenario/known_failures.txt --failures "$RUNNER_TEMP/sweep-failures.txt" \
+            --known services/tmscenario/known_failures.txt --failures "$RUNNER_TEMP/sweep-failures.txt" \
             | tee "$RUNNER_TEMP/sweep.log"
 
       - name: Summary

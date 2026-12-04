@@ -32,6 +32,20 @@ pub fn send_client_message(world: &mut DispatchWorld<'_>, sink: &mut dyn Dispatc
     let _ = sink.send_message(conn, &buf, false);
 }
 
+/// Sends a `Language.txt` panel toast by ID, recording its exact ID in `TmRejects`
+/// (matching C++ `Rejects.cpp` pointer-identity check before text fallback).
+pub fn send_client_lang(world: &mut DispatchWorld<'_>, sink: &mut dyn DispatchSink, conn: usize, msg_id: i32) {
+    if conn == 0 || conn >= MAX_USER || conn >= world.users.len() {
+        return;
+    }
+    let Some(raw) = world.lang.get_raw(msg_id) else {
+        return;
+    };
+    world.rejects.record_scoped_lang_id(conn, msg_id);
+    let buf = encode_message_panel(MSG_MESSAGE_PANEL_OPCODE, 0, world.current_time, raw);
+    let _ = sink.send_message(conn, &buf, false);
+}
+
 /// Sends legacy message box packet (`SendFunc.cpp::SendClientMessageOk`).
 pub fn send_client_message_ok(
     world: &DispatchWorld<'_>,

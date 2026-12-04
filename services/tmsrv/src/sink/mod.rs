@@ -155,6 +155,7 @@ pub enum DeferredAction {
     },
     UpdateWorldItem {
         gate: usize,
+        prev_state: Option<i32>,
         state: i32,
     },
     DoItemLevel {
@@ -230,6 +231,7 @@ pub enum DeferredAction {
 }
 
 /// Sink collecting outbox packets, logs, metrics, and deferred re-entrant actions during `tmsrv-core` calls.
+#[derive(Clone)]
 pub struct LiveSink {
     pub client_outbox: Vec<ClientOutMsg>,
     pub db_outbox: Vec<Vec<u8>>,

@@ -1,33 +1,20 @@
 #!/usr/bin/env python3
-"""Mede o que os cenários do TMSrv (tests/scenario) alcançam do servidor, com o llvm-cov.
+"""Mede o que os cenários do TMSrv (services/tmscenario) alcançam do servidor Rust, com o llvm-cov.
 
-Roda o scenario_tests de um build com cobertura do clang (-fprofile-instr-generate
--fcoverage-mapping), junta o perfil de cada cenário (o executor grava um scenario-<nome>.profraw
-por cenário, sem a carga do mundo) e responde:
+Roda o binário tmscenario compilado com cobertura do rustc (RUSTFLAGS="-C instrument-coverage"),
+junta o perfil gravado em LLVM_PROFILE_FILE e responde:
 
-  handlers   cada Exec_MSG_* do ProcessClientMessage: quantas vezes um cenário entrou nele e a
-             fração das linhas dele que rodaram, por grupo (server/tmsrv/handlers/<grupo>);
-  dbsrv      cada `case _MSG_*` do ProcessDBMessage (as respostas do DBSrv) que rodou;
-  mensagens  cada mensagem `_NN_*` do Language.h usada no código: alcançada quando alguma linha
-             que a usa rodou (a linha rodar não garante que a mensagem saiu: é o limite da medida);
-  linhas     a cobertura de linhas por diretório de server/tmsrv e server/common.
+  handlers   cada exec_msg_* despachado por ProcessClientMessage (client_message.rs e
+             dispatch_ext.rs): quantas vezes os cenários entraram nele e a fração das linhas
+             dele que rodaram, por grupo;
+  dbsrv      cada braço MSG_*_OPCODE do ProcessDBMessage (db_message.rs e db_message_player.rs);
+  mensagens  cada mensagem `_NN_*` do Language.h usada no código Rust (NN_*): alcançada quando
+             alguma linha de uso rodou;
+  linhas     a cobertura de linhas por diretório de services/tmsrv-core/src e services/tmsrv/src.
 
-Entrar num handler não é testá-lo: a saída de T2 (docs/TESTES.md) pede um cenário que confira a
-resposta. O mapa mostra onde ainda não há cenário nenhum.
-
-Uso: python3 tools/coverage_map.py <build> [--tree <árvore>] [--work DIR] [--summary ARQ]
-       [--json ARQ] [--min-handlers N] [--llvm-version N] [--no-run]
+Uso: python3 tools/coverage_map.py <tmscenario> [--tree <árvore>] [--work DIR] [--jobs N]
+       [--summary ARQ] [--json ARQ] [--min-handlers N] [--llvm-version N] [--no-run]
      python3 tools/coverage_map.py selftest
-
-  <build>         o diretório do build com cobertura (tem tests/scenario/scenario_tests)
-  --tree          a árvore do servidor (padrão: <build>/game-tree)
-  --work          onde ficam os perfis (padrão: <build>/coverage)
-  --summary       acrescenta o relatório em Markdown a ARQ (no CI, $GITHUB_STEP_SUMMARY);
-                  sem ele, o relatório sai na saída padrão
-  --json          grava o mapa em JSON
-  --min-handlers  falha (saída 1) com menos de N handlers alcançados: a catraca do CI
-  --llvm-version  usa llvm-profdata-N e llvm-cov-N (a versão do clang do build)
-  --no-run        não roda os cenários; usa os perfis que já estão em --work
 """
 
 import argparse
@@ -42,12 +29,27 @@ from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-TMSRV = ROOT / "server" / "tmsrv"
-DISPATCH = TMSRV / "net" / "ProcessClientMessage.cpp"
-DB_DISPATCH = TMSRV / "net" / "ProcessDBMessage.cpp"
+TMSRV_CORE = ROOT / "services" / "tmsrv-core" / "src"
+TMSRV_BIN = ROOT / "services" / "tmsrv" / "src"
+CLIENT_DISPATCH = TMSRV_CORE / "systems" / "client_message.rs"
+DELEGATED_DISPATCH = TMSRV_BIN / "world" / "dispatch_ext.rs"
+DB_DISPATCH_FILES = [
+    TMSRV_CORE / "systems" / "db_message.rs",
+    TMSRV_CORE / "systems" / "db_message_player.rs",
+]
 LANGUAGE = ROOT / "shared" / "protocol" / "Language.h"
-LINE_DIRS = ["server/tmsrv/core", "server/tmsrv/entities", "server/tmsrv/handlers", "server/tmsrv/net",
-             "server/tmsrv/systems", "server/common"]
+LINE_DIRS = [
+    "services/tmsrv-core/src/systems",
+    "services/tmsrv-core/src/dispatch",
+    "services/tmsrv-core/src/items",
+    "services/tmsrv-core/src/combat",
+    "services/tmsrv-core/src/combine",
+    "services/tmsrv-core/src/entities",
+    "services/tmsrv-core/src/loaders",
+    "services/tmsrv-core/src/world",
+    "services/tmsrv/src/world",
+    "services/tmsrv/src/sink",
+]
 
 
 # --- lcov ------------------------------------------------------------------------------------
@@ -80,9 +82,13 @@ def parse_lcov(text):
     return files
 
 
+def is_closure_symbol(name):
+    """Detecta closures mangled do rustc (v0 `_RNC...` ou legacy `{{closure}}`)."""
+    return name.startswith("_RNC") or "closure" in name
+
+
 def line_count(cov, line):
-    """A contagem da linha, ou da linha instrumentada anterior mais próxima (comandos que
-    continuam em outra linha); None quando o arquivo não tem linha instrumentada antes."""
+    """Contagem da linha, ou da linha instrumentada anterior mais próxima (até 6 linhas)."""
     lines = cov["lines"]
     for ln in range(line, max(0, line - 6), -1):
         if ln in lines:
@@ -90,84 +96,223 @@ def line_count(cov, line):
     return None
 
 
+def line_count_forward(cov, line, max_ahead=6):
+    """Contagem da primeira linha instrumentada a partir de `line` (braços multi-linha de match)."""
+    lines = cov["lines"]
+    for ln in range(line, line + max_ahead + 1):
+        if ln in lines:
+            return lines[ln]
+    return line_count(cov, line)
+
+
 def function_span(cov, def_line):
-    """(contagem de entradas, linhas da função) da função definida em def_line: a FN do lcov fica
-    na linha da chave, logo depois da assinatura; a função vai até a próxima FN do arquivo."""
-    fns = cov["fns"]
-    for i, (ln, _name, count) in enumerate(fns):
-        if def_line <= ln <= def_line + 3:
-            end = fns[i + 1][0] if i + 1 < len(fns) else 1 << 30
+    """(contagem de entradas, linhas da função) da função definida em def_line.
+
+    No LCOV do rustc, a FN da função fica na própria linha do `pub fn` (ou até 3 linhas abaixo em
+    assinaturas multi-linha), e closures internos geram FNs `_RNC...` dentro do mesmo corpo; o fim
+    da função é a próxima FN que não é closure.
+    """
+    top_fns = [(ln, name, count) for ln, name, count in cov["fns"] if not is_closure_symbol(name)]
+    for i, (ln, _name, count) in enumerate(top_fns):
+        if def_line - 1 <= ln <= def_line + 3:
+            end = top_fns[i + 1][0] if i + 1 < len(top_fns) else 1 << 30
             lines = {k: v for k, v in cov["lines"].items() if ln <= k < end}
             return count, lines
     return None, {}
 
 
-# --- o código do servidor ----------------------------------------------------------------------
+# --- o código Rust do servidor ---------------------------------------------------------------
 
 def strip_comments(src):
-    """Tira os comentários /* */ e // preservando as quebras de linha (os números de linha)."""
+    """Tira comentários /* */ e // preservando os números de linha."""
     src = re.sub(r"/\*.*?\*/", lambda m: "\n" * m.group(0).count("\n"), src, flags=re.S)
     return re.sub(r"//[^\n]*", "", src)
 
 
-def dispatch_table(path=DISPATCH):
-    """[(handler, [tipos de mensagem], linha do primeiro case)] na ordem do switch do
-    ProcessClientMessage: os `case _MSG_X:` seguidos da chamada Exec_MSG_Y(...)."""
+def strip_use_statements(src):
+    """Remove blocos `use ...;` preservando quebras de linha (evita contar imports como usos)."""
+    return re.sub(r"(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+[^;]*;",
+                  lambda m: "\n" * m.group(0).count("\n"), src)
+
+
+def _extract_match_dispatch(path, fn_name):
+    """Extrai [(handler, [opcodes], linha)] de um `match ... { ... }` dentro de `fn_name`."""
+    text = strip_comments(path.read_text(encoding="utf-8", errors="replace"))
+    lines = text.splitlines()
+    # Mapa auxiliar de funções privadas no mesmo arquivo que chamam exatamente um exec_msg_*.
+    helpers = {}
+    cur_helper = None
+    for line in lines:
+        mh = re.match(r"\s*fn\s+(\w+)\s*\(", line)
+        if mh:
+            cur_helper = mh.group(1)
+            helpers.setdefault(cur_helper, [])
+        elif cur_helper:
+            for call in re.findall(r"\b(exec_msg_\w+)\s*\(", line):
+                if call not in helpers[cur_helper]:
+                    helpers[cur_helper].append(call)
+
     out = []
-    pending = []
-    in_switch = False
-    for no, line in enumerate(strip_comments(path.read_text(encoding="utf-8", errors="replace")).splitlines(), 1):
-        if re.match(r"\s*void\s+ProcessClientMessage\s*\(", line):
-            in_switch = True
-        if not in_switch:
+    in_fn = False
+    in_match = False
+    depth = 0
+    arm_msgs = []
+    arm_line = 0
+    arm_text = []
+
+    def flush_arm():
+        nonlocal arm_msgs, arm_line, arm_text
+        if not arm_msgs:
+            return
+        body = "\n".join(arm_text)
+        calls = re.findall(r"\b(exec_msg_\w+)\s*\(", body)
+        if not calls:
+            for hname, hcalls in helpers.items():
+                if hcalls and re.search(rf"\b{re.escape(hname)}\s*\(", body):
+                    calls = list(hcalls)
+                    break
+        if calls:
+            out.append((calls[0], list(arm_msgs), arm_line))
+        arm_msgs = []
+        arm_line = 0
+        arm_text = []
+
+    for no, line in enumerate(lines, 1):
+        if not in_fn:
+            if re.search(rf"\bfn\s+{re.escape(fn_name)}\s*\(", line):
+                in_fn = True
             continue
-        for msg in re.findall(r"case\s+(_MSG_\w+)\s*:", line):
-            pending.append((msg, no))
-        call = re.search(r"\b(Exec_MSG_\w+)\s*\(", line)
-        if call and pending:
-            out.append((call.group(1), [m for m, _ in pending], pending[0][1]))
-            pending = []
-        elif re.search(r"\bbreak\s*;|\breturn\b", line) and not call:
-            pending = []
+        if not in_match:
+            if re.search(r"\bmatch\s+", line) and "{" in line:
+                in_match = True
+                depth = line.count("{") - line.count("}")
+            continue
+
+        if depth == 1:
+            if "=>" in line:
+                lhs, rhs = line.split("=>", 1)
+                msgs = re.findall(r"\b(MSG_\w+_OPCODE)\b", lhs)
+                if msgs:
+                    flush_arm()
+                    arm_msgs = msgs
+                    arm_line = no
+                    arm_text = [rhs]
+                elif arm_msgs:
+                    arm_text.append(line)
+            else:
+                lhs_msgs = re.findall(r"\b(MSG_\w+_OPCODE)\b", line)
+                if lhs_msgs and not arm_msgs:
+                    arm_msgs = lhs_msgs
+                    arm_line = no
+                elif arm_msgs:
+                    arm_text.append(line)
+        elif depth > 1 and arm_msgs:
+            arm_text.append(line)
+
+        depth += line.count("{") - line.count("}")
+        if depth == 1 and arm_msgs and (line.rstrip().endswith(",") or line.rstrip().endswith("}")):
+            flush_arm()
+        if depth <= 0:
+            flush_arm()
+            break
+
     return out
 
 
-def handler_definitions(root=TMSRV):
-    """{Exec_MSG_X: (arquivo, linha da definição)} nos .cpp de server/tmsrv."""
+def dispatch_table():
+    """[(handler, [opcodes], linha)] na ordem de process_client_message + dispatch_delegated_opcode."""
+    return (
+        _extract_match_dispatch(CLIENT_DISPATCH, "process_client_message")
+        + _extract_match_dispatch(DELEGATED_DISPATCH, "dispatch_delegated_opcode")
+    )
+
+
+def handler_group(path):
+    """Agrupa o arquivo Rust do handler pelo domínio funcional (account, combat, combine, ...)."""
+    stem = path.stem
+    if stem in ("client_account", "client_login"):
+        return "account"
+    if stem in ("client_action", "client_combat_misc", "attack"):
+        return "combat"
+    if stem.startswith("combine_"):
+        return "combine"
+    if stem.startswith("item_") or stem.startswith("use_item_"):
+        return "items"
+    if stem.startswith("social_") or stem.startswith("whisper_"):
+        return "social"
+    if stem.startswith("trade_"):
+        return "trade"
+    if stem.startswith("quest_") or stem.startswith("world_"):
+        return "world"
+    return "outros"
+
+
+def handler_definitions(root=TMSRV_CORE / "systems"):
+    """{exec_msg_*: (arquivo, linha da definição)} em services/tmsrv-core/src/systems/*.rs."""
     defs = {}
-    for path in sorted(root.rglob("*.cpp")):
+    for path in sorted(root.rglob("*.rs")):
         text = strip_comments(path.read_text(encoding="utf-8", errors="replace"))
         for no, line in enumerate(text.splitlines(), 1):
-            m = re.match(r"\s*void\s+(Exec_MSG_\w+)\s*\(", line)
-            if m and not line.rstrip().endswith(";"):
+            m = re.match(r"\s*pub(?:\([^)]*\))?\s+fn\s+(exec_msg_\w+)\s*\(", line)
+            if m:
                 defs.setdefault(m.group(1), (path, no))
     return defs
 
 
-def db_cases(path=DB_DISPATCH):
-    """{tipo: [linhas]} dos `case _MSG_*:` do ProcessDBMessage (um tipo pode ter mais de um case)."""
-    text = strip_comments(path.read_text(encoding="utf-8", errors="replace"))
+def db_cases(paths=DB_DISPATCH_FILES):
+    """{MSG_*_OPCODE: [(arquivo, linha_do_corpo)]} dos braços do ProcessDBMessage."""
     cases = defaultdict(list)
-    for no, line in enumerate(text.splitlines(), 1):
-        for m in re.findall(r"case\s+(_MSG_\w+)\s*:", line):
-            cases[m].append(no)
+    for path in paths:
+        lines = strip_comments(path.read_text(encoding="utf-8", errors="replace")).splitlines()
+        in_match = False
+        depth = 0
+        pending = []
+        for no, line in enumerate(lines, 1):
+            if not in_match:
+                if re.search(r"\bmatch\s+opcode\b", line) and "{" in line:
+                    in_match = True
+                    depth = line.count("{") - line.count("}")
+                continue
+            if depth == 1:
+                if "=>" in line:
+                    lhs, rhs = line.split("=>", 1)
+                    ops = pending + re.findall(r"\b(MSG_\w+_OPCODE)\b", lhs)
+                    pending = []
+                    if ops:
+                        body_no = no
+                        if rhs.strip() in ("", "{"):
+                            body_no = no + 1
+                        for op in ops:
+                            cases[op].append((path, body_no))
+                else:
+                    ops = re.findall(r"\b(MSG_\w+_OPCODE)\b", line)
+                    if ops and not re.search(r"\blet\b|\bif\b|\bsink\b", line):
+                        pending.extend(ops)
+            depth += line.count("{") - line.count("}")
+            if depth <= 0:
+                in_match = False
+                pending = []
     return dict(cases)
 
 
-def message_sites(roots=(TMSRV, ROOT / "server" / "common")):
-    """{_NN_X: [(arquivo, linha)]} dos usos das mensagens no código (fora o Language.h)."""
+def message_sites(roots=(TMSRV_CORE, TMSRV_BIN)):
+    """({_NN_X}, {_NN_X: [(arquivo, linha)]}) dos usos de NN_* no código Rust."""
     known = set(re.findall(r"#define\s+(_NN_\w+)\s", LANGUAGE.read_text(encoding="utf-8", errors="replace")))
+    norm_to_c = {name.lstrip("_").upper(): name for name in known}
     sites = defaultdict(list)
     for root in roots:
-        for path in sorted(root.rglob("*.cpp")):
-            # core/Rejects.cpp lista as mensagens (nomes e as que não são recusa) como dado, sem usar.
-            if path.name == "Rejects.cpp":
+        for path in sorted(root.rglob("*.rs")):
+            rel = path.relative_to(ROOT).as_posix()
+            if "/metrics/" in rel or path.name.startswith("workload_"):
                 continue
-            text = strip_comments(path.read_text(encoding="utf-8", errors="replace"))
+            text = strip_use_statements(strip_comments(path.read_text(encoding="utf-8", errors="replace")))
             for no, line in enumerate(text.splitlines(), 1):
-                for name in re.findall(r"\b(_NN_\w+)\b", line):
-                    if name in known:
-                        sites[name].append((path, no))
+                if re.match(r"\s*(?:pub(?:\([^)]*\))?\s+)?const\s+NN_", line):
+                    continue
+                for rust_name in re.findall(r"\b(NN_[A-Z0-9_]+)\b", line):
+                    c_name = norm_to_c.get(rust_name)
+                    if c_name:
+                        sites[c_name].append((path, no))
     return known, sites
 
 
@@ -181,11 +326,17 @@ def build_map(cov_files):
     handlers = []
     for name, msgs, _ in dispatch_table():
         path, def_line = defs.get(name, (None, None))
-        entry = {"handler": name, "messages": msgs, "file": str(path.relative_to(ROOT)) if path else None,
-                 "group": path.parent.name if path and path.parent.parent.name == "handlers" else "outros",
-                 "calls": 0, "lines": 0, "lines_hit": 0}
+        entry = {
+            "handler": name,
+            "messages": msgs,
+            "file": str(path.relative_to(ROOT)) if path else None,
+            "group": handler_group(path) if path else "outros",
+            "calls": 0,
+            "lines": 0,
+            "lines_hit": 0,
+        }
         cov = cov_of(path) if path else None
-        if cov:
+        if cov and def_line is not None:
             count, lines = function_span(cov, def_line)
             entry["calls"] = count or 0
             entry["lines"] = len(lines)
@@ -193,9 +344,13 @@ def build_map(cov_files):
         handlers.append(entry)
 
     db = []
-    cov = cov_of(DB_DISPATCH)
-    for msg, lines in db_cases().items():
-        db.append({"message": msg, "lines": lines, "count": sum((line_count(cov, no) or 0) for no in lines) if cov else 0})
+    for msg, locs in db_cases().items():
+        total = 0
+        for path, no in locs:
+            cov = cov_of(path)
+            if cov:
+                total += line_count_forward(cov, no) or 0
+        db.append({"message": msg, "lines": [no for _, no in locs], "count": total})
 
     known, sites = message_sites()
     messages = []
@@ -222,39 +377,90 @@ def pct(a, b):
     return f"{100.0 * a / b:.0f}%" if b else "—"
 
 
+def short_handler_name(name):
+    for prefix in ("exec_msg_", "Exec_MSG_"):
+        if name.startswith(prefix):
+            return name[len(prefix):]
+    return name
+
+
 def render_markdown(m):
     hs = m["handlers"]
     reached = [h for h in hs if h["calls"] > 0]
     used = [x for x in m["messages"] if x["sites"]]
     used_hit = [x for x in used if x["count"] > 0]
     db_hit = [x for x in m["dbsrv"] if x["count"] > 0]
-    out = ["## Cobertura dos cenários do TMSrv (tests/scenario)", "",
-           f"- handlers do cliente alcançados: **{len(reached)} de {len(hs)}** ({pct(len(reached), len(hs))})",
-           f"- respostas do DBSrv alcançadas: **{len(db_hit)} de {len(m['dbsrv'])}**",
-           f"- mensagens `_NN_*` alcançadas: **{len(used_hit)} de {len(used)}** usadas no código "
-           f"({len(m['messages']) - len(used)} do Language.h sem uso)", "",
-           "| grupo | handlers | alcançados (entradas, linhas) | sem cenário |", "|---|---|---|---|"]
+    out = [
+        "## Cobertura dos cenários do TMSrv (Rust, tmscenario)",
+        "",
+        f"- handlers do cliente alcançados: **{len(reached)} de {len(hs)}** ({pct(len(reached), len(hs))})",
+        f"- respostas do DBSrv alcançadas: **{len(db_hit)} de {len(m['dbsrv'])}**",
+        f"- mensagens `_NN_*` alcançadas: **{len(used_hit)} de {len(used)}** usadas no código "
+        f"({len(m['messages']) - len(used)} do Language.h sem uso)",
+        "",
+        "| grupo | handlers | alcançados (entradas, linhas) | sem cenário |",
+        "|---|---|---|---|",
+    ]
     groups = defaultdict(list)
     for h in hs:
         groups[h["group"]].append(h)
     for g in sorted(groups):
         items = groups[g]
-        hit = [f"{h['handler'][9:]} ({h['calls']}×, {pct(h['lines_hit'], h['lines'])})" for h in items if h["calls"] > 0]
-        miss = [h["handler"][9:] for h in items if h["calls"] == 0]
-        out.append(f"| {g} | {sum(1 for h in items if h['calls'] > 0)}/{len(items)} | {', '.join(hit) or '—'} | {', '.join(miss) or '—'} |")
+        hit = [
+            f"{short_handler_name(h['handler'])} ({h['calls']}×, {pct(h['lines_hit'], h['lines'])})"
+            for h in items
+            if h["calls"] > 0
+        ]
+        miss = [short_handler_name(h["handler"]) for h in items if h["calls"] == 0]
+        out.append(
+            f"| {g} | {sum(1 for h in items if h['calls'] > 0)}/{len(items)} "
+            f"| {', '.join(hit) or '—'} | {', '.join(miss) or '—'} |"
+        )
     out += ["", "| diretório | linhas |", "|---|---|"]
     for d in m["line_dirs"]:
         out.append(f"| {d['dir']} | {d['lines_hit']} de {d['lines']} ({pct(d['lines_hit'], d['lines'])}) |")
-    out += ["", "<details><summary>Respostas do DBSrv</summary>", "",
-            "Alcançadas: " + (", ".join(f"`{x['message']}`" for x in db_hit) or "—"), "",
-            "Sem cenário: " + (", ".join(f"`{x['message']}`" for x in m["dbsrv"] if not x["count"]) or "—"),
-            "", "</details>", "",
-            "<details><summary>Mensagens _NN_* alcançadas</summary>", "",
-            ", ".join(f"`{x['message']}`" for x in used_hit) or "—", "", "</details>", ""]
+    out += [
+        "",
+        "<details><summary>Respostas do DBSrv</summary>",
+        "",
+        "Alcançadas: " + (", ".join(f"`{x['message']}`" for x in db_hit) or "—"),
+        "",
+        "Sem cenário: " + (", ".join(f"`{x['message']}`" for x in m["dbsrv"] if not x["count"]) or "—"),
+        "",
+        "</details>",
+        "",
+        "<details><summary>Mensagens _NN_* alcançadas</summary>",
+        "",
+        ", ".join(f"`{x['message']}`" for x in used_hit) or "—",
+        "",
+        "</details>",
+        "",
+    ]
     return "\n".join(out)
 
 
 # --- llvm --------------------------------------------------------------------------------------
+
+def rust_llvm_tool(name):
+    """Localiza `llvm-cov` / `llvm-profdata` do componente `llvm-tools-preview` da toolchain ativa."""
+    rustc = shutil.which("rustc")
+    if not rustc:
+        return None
+    try:
+        sysroot = subprocess.run([rustc, "--print", "sysroot"], check=True, capture_output=True, text=True).stdout.strip()
+        vv = subprocess.run([rustc, "-vV"], check=True, capture_output=True, text=True).stdout
+        m = re.search(r"^host:\s*(\S+)", vv, re.M)
+        if not m:
+            return None
+        cand = Path(sysroot) / "lib" / "rustlib" / m.group(1) / "bin" / name
+        if cand.is_file():
+            return str(cand)
+    except OSError:
+        return None
+    except subprocess.CalledProcessError:
+        return None
+    return None
+
 
 def llvm_tool(name, version):
     if version:
@@ -262,42 +468,79 @@ def llvm_tool(name, version):
         if not exe:
             sys.exit(f"{name}-{version} não encontrado no PATH")
         return exe
+    bundled = rust_llvm_tool(name)
+    if bundled:
+        return bundled
     exe = shutil.which(name)
     if exe:
         return exe
-    found = sorted((int(p.name.rsplit("-", 1)[1]), str(p)) for d in os.environ.get("PATH", "").split(os.pathsep)
-                   if os.path.isdir(d) for p in Path(d).glob(f"{name}-*") if p.name.rsplit("-", 1)[1].isdigit())
+    found = sorted(
+        (int(p.name.rsplit("-", 1)[1]), str(p))
+        for d in os.environ.get("PATH", "").split(os.pathsep)
+        if os.path.isdir(d)
+        for p in Path(d).glob(f"{name}-*")
+        if p.name.rsplit("-", 1)[1].isdigit()
+    )
     if not found:
-        sys.exit(f"{name} não encontrado no PATH (use --llvm-version)")
+        sys.exit(f"{name} não encontrado (instale rustup component add llvm-tools-preview ou passe --llvm-version)")
     return found[-1][1]
 
 
+def resolve_tmscenario_exe(target_arg):
+    p = Path(target_arg).resolve()
+    if p.is_file():
+        return p
+    for cand in (p / "tmscenario", p / "release" / "tmscenario", p / "debug" / "tmscenario"):
+        if cand.is_file():
+            return cand
+    sys.exit(f"binário tmscenario não encontrado em {p}")
+
+
 def run(args):
-    build = Path(args.build).resolve()
-    exe = build / "tests" / "scenario" / "scenario_tests"
-    if not exe.exists():
-        sys.exit(f"{exe} não existe (o build com cobertura tem o alvo scenario_tests?)")
-    tree = Path(args.tree).resolve() if args.tree else build / "game-tree"
-    work = Path(args.work).resolve() if args.work else build / "coverage"
+    exe = resolve_tmscenario_exe(args.target)
+    tree = Path(args.tree).resolve() if args.tree else (ROOT / "build" / "linux" / "game-tree")
+    work = Path(args.work).resolve() if args.work else (exe.parent / "coverage")
     status = 0
+    scenario_count = 0
     if not args.no_run:
         if work.exists():
             for f in work.glob("*.prof*"):
                 f.unlink()
         work.mkdir(parents=True, exist_ok=True)
-        env = dict(os.environ, LLVM_PROFILE_FILE=str(work / "runner-%p.profraw"))
+        env = dict(os.environ, LLVM_PROFILE_FILE=str(work / "scenario-%p-%m.profraw"))
         print(f"rodando os cenários com perfil em {work}", flush=True)
-        status = subprocess.run([str(exe), str(tree)], env=env).returncode
+        proc = subprocess.run([str(exe), str(tree), "-j", str(args.jobs)], env=env, capture_output=True, text=True)
+        if proc.stdout:
+            sys.stdout.write(proc.stdout)
+        if proc.stderr:
+            sys.stderr.write(proc.stderr)
+        status = proc.returncode
+        ms = re.search(r"(\d+)\s+de\s+(\d+)\s+cenário\(s\)", proc.stdout or "")
+        if ms:
+            scenario_count = int(ms.group(2))
     profiles = sorted(work.glob("scenario-*.profraw"))
     if not profiles:
-        sys.exit(f"nenhum scenario-*.profraw em {work} (o build tem -fprofile-instr-generate?)")
+        sys.exit(f"nenhum scenario-*.profraw em {work} (o tmscenario foi compilado com -C instrument-coverage?)")
     profdata = work / "scenarios.profdata"
-    subprocess.run([llvm_tool("llvm-profdata", args.llvm_version), "merge", "-sparse", "-o", str(profdata),
-                    *map(str, profiles)], check=True)
-    lcov = subprocess.run([llvm_tool("llvm-cov", args.llvm_version), "export", "-format=lcov",
-                           f"-instr-profile={profdata}", str(exe)], check=True, capture_output=True, text=True).stdout
+    subprocess.run(
+        [llvm_tool("llvm-profdata", args.llvm_version), "merge", "-sparse", "-o", str(profdata), *map(str, profiles)],
+        check=True,
+    )
+    lcov = subprocess.run(
+        [
+            llvm_tool("llvm-cov", args.llvm_version),
+            "export",
+            "-format=lcov",
+            f"-instr-profile={profdata}",
+            "--ignore-filename-regex=\\.cargo|/rustc/|services/tmscenario/",
+            str(exe),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
     m = build_map(parse_lcov(lcov))
-    m["scenarios"] = len(profiles)
+    m["scenarios"] = scenario_count or len(profiles)
     md = render_markdown(m)
     if args.summary:
         with open(args.summary, "a", encoding="utf-8") as f:
@@ -307,9 +550,9 @@ def run(args):
     if args.json:
         Path(args.json).write_text(json.dumps(m, indent=1, ensure_ascii=False), encoding="utf-8")
     reached = sum(1 for h in m["handlers"] if h["calls"] > 0)
-    print(f"{len(profiles)} cenário(s); {reached} de {len(m['handlers'])} handlers alcançados", file=sys.stderr)
+    print(f"{m['scenarios']} cenário(s); {reached} de {len(m['handlers'])} handlers alcançados", file=sys.stderr)
     if status:
-        print(f"o scenario_tests saiu com {status}", file=sys.stderr)
+        print(f"o tmscenario saiu com {status}", file=sys.stderr)
         return 1
     if args.min_handlers and reached < args.min_handlers:
         print(f"menos handlers alcançados que o mínimo ({reached} < {args.min_handlers})", file=sys.stderr)
@@ -320,40 +563,64 @@ def run(args):
 # --- selftest ----------------------------------------------------------------------------------
 
 def selftest():
-    # O despacho e as definições do código de hoje: cada handler chamado existe, e a extração não
-    # perde handlers (um handler novo entra no mapa sem mexer aqui).
     table = dispatch_table()
     defs = handler_definitions()
-    called = set(re.findall(r"\b(Exec_MSG_\w+)\s*\(", strip_comments(DISPATCH.read_text(encoding="utf-8", errors="replace"))))
+    called = set()
+    for p in (CLIENT_DISPATCH, DELEGATED_DISPATCH):
+        called.update(re.findall(r"\b(exec_msg_\w+)\s*\(", strip_comments(p.read_text(encoding="utf-8", errors="replace"))))
     assert {h for h, _, _ in table} == called, sorted(called - {h for h, _, _ in table})
     missing = [h for h, _, _ in table if h not in defs]
     assert not missing, f"handlers sem definição: {missing}"
     assert all(msgs for _, msgs, _ in table)
-    assert len(db_cases()) > 10
+    assert len(table) >= 60, f"esperado >= 60 handlers, achei {len(table)}"
+    dbs = db_cases()
+    assert len(dbs) > 20, len(dbs)
     known, sites = message_sites()
-    assert len(known) > 300 and len(sites) > 100, (len(known), len(sites))
+    assert len(known) > 300 and len(sites) > 80, (len(known), len(sites))
 
-    # O lcov: as FN na linha da chave, a função até a próxima FN, linhas de continuação.
     with tempfile.TemporaryDirectory() as tmp:
-        src = Path(tmp) / "a.cpp"
-        lcov = (f"SF:{src}\nFN:2,_Z1fv\nFN:9,_Z1gv\nFNDA:3,_Z1fv\nFNDA:0,_Z1gv\n"
-                "DA:2,3\nDA:3,3\nDA:4,0\nDA:9,0\nDA:10,0\nend_of_record\n")
+        src = Path(tmp) / "a.rs"
+        lcov = (
+            f"SF:{src}\n"
+            "FN:2,_RNvNt1f\n"
+            "FN:4,_RNCNvNt1f0B7_\n"
+            "FN:9,_RNvNt1g\n"
+            "FNDA:3,_RNvNt1f\n"
+            "FNDA:3,_RNCNvNt1f0B7_\n"
+            "FNDA:0,_RNvNt1g\n"
+            "DA:2,3\nDA:3,3\nDA:4,3\nDA:5,0\nDA:9,0\nDA:10,0\nend_of_record\n"
+        )
         files = parse_lcov(lcov)
         cov = files[os.path.normpath(str(src))]
-        count, lines = function_span(cov, 1)
-        assert count == 3 and lines == {2: 3, 3: 3, 4: 0}, (count, lines)
-        assert function_span(cov, 8)[0] == 0
+        count, lines = function_span(cov, 2)
+        assert count == 3 and lines == {2: 3, 3: 3, 4: 3, 5: 0}, (count, lines)
+        assert function_span(cov, 9)[0] == 0
         assert function_span(cov, 20)[0] is None
-        assert line_count(cov, 5) == 0 and line_count(cov, 3) == 3 and line_count(cov, 1) is None
+        assert line_count(cov, 6) == 0 and line_count(cov, 3) == 3 and line_count(cov, 1) is None
 
-    md = render_markdown({"handlers": [{"handler": "Exec_MSG_Teste", "messages": ["_MSG_Teste"], "file": "x", "group": "g",
-                                        "calls": 2, "lines": 4, "lines_hit": 3}],
-                          "dbsrv": [{"message": "_MSG_DBX", "lines": [1], "count": 0}],
-                          "messages": [{"message": "_NN_X", "sites": 1, "count": 1}],
-                          "line_dirs": [{"dir": "d", "lines": 0, "lines_hit": 0}]})
-    assert "**1 de 1**" in md and "Teste (2×, 75%)" in md, md
-    print(f"coverage_map selftest ok: {len(table)} handlers, {len(db_cases())} respostas do DBSrv, "
-          f"{len(sites)} de {len(known)} mensagens usadas no código")
+    md = render_markdown(
+        {
+            "handlers": [
+                {
+                    "handler": "exec_msg_teste",
+                    "messages": ["MSG_TESTE_OPCODE"],
+                    "file": "x",
+                    "group": "g",
+                    "calls": 2,
+                    "lines": 4,
+                    "lines_hit": 3,
+                }
+            ],
+            "dbsrv": [{"message": "MSG_DBX_OPCODE", "lines": [1], "count": 0}],
+            "messages": [{"message": "_NN_X", "sites": 1, "count": 1}],
+            "line_dirs": [{"dir": "d", "lines": 0, "lines_hit": 0}],
+        }
+    )
+    assert "**1 de 1**" in md and "teste (2×, 75%)" in md, md
+    print(
+        f"coverage_map selftest ok: {len(table)} handlers, {len(dbs)} respostas do DBSrv, "
+        f"{len(sites)} de {len(known)} mensagens usadas no código"
+    )
     return 0
 
 
@@ -361,9 +628,10 @@ def main():
     if len(sys.argv) == 2 and sys.argv[1] == "selftest":
         return selftest()
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("build", help="build com cobertura do clang (tem tests/scenario/scenario_tests)")
-    ap.add_argument("--tree", help="árvore do servidor (padrão: <build>/game-tree)")
-    ap.add_argument("--work", help="diretório dos perfis (padrão: <build>/coverage)")
+    ap.add_argument("target", help="binário tmscenario (ou diretório contendo tmscenario) compilado com cobertura")
+    ap.add_argument("--tree", help="árvore do servidor (padrão: build/linux/game-tree)")
+    ap.add_argument("--work", help="diretório dos perfis (padrão: <target>/coverage)")
+    ap.add_argument("-j", "--jobs", type=int, default=4, help="cenários em paralelo (padrão: 4)")
     ap.add_argument("--summary", help="acrescenta o relatório em Markdown a este arquivo")
     ap.add_argument("--json", help="grava o mapa em JSON")
     ap.add_argument("--min-handlers", type=int, default=0, help="mínimo de handlers alcançados")

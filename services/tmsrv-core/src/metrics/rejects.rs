@@ -142,6 +142,19 @@ impl TmRejects {
         self.record_motivo(opcode, raw_motivo);
     }
 
+    /// Records a language-table refusal message by exact `Language.txt` ID inside matching scope.
+    pub fn record_scoped_lang_id(&mut self, conn: usize, msg_id: i32) {
+        let Some((sc_conn, opcode)) = self.active_scope else {
+            return;
+        };
+        if self.scope_counted || conn != sc_conn {
+            return;
+        }
+        if self.record_message_id(opcode, msg_id) {
+            self.scope_counted = true;
+        }
+    }
+
     /// Records a language-table refusal message sent to `conn` if inside matching scope (`TmRejectMessage`).
     pub fn record_scoped_lang_bytes(
         &mut self,

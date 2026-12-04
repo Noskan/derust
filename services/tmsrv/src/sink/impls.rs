@@ -126,10 +126,25 @@ impl WorldEventSink for LiveSink {
         if gate >= ground_items.len() {
             return 0;
         }
+        let cur = ground_items[gate].state;
+        let grid_charge = ground_items[gate].grid_charge;
+        let rotate = ground_items[gate].rotate;
+        let valid_delta = (cur == 1 && (state == 2 || state == 3)) || (state == 1 && (cur == 2 || cur == 3));
+        if !valid_delta
+            || grid_charge < 0
+            || (grid_charge as usize) >= tmsrv_core::tables::MAX_GROUNDMASK
+            || !(0..4).contains(&rotate)
+        {
+            return 0;
+        }
         ground_items[gate].state = state;
         ground_items[gate].delay = 0;
         *out_height = ground_items[gate].height;
-        self.actions.push_back(DeferredAction::UpdateWorldItem { gate, state });
+        self.actions.push_back(DeferredAction::UpdateWorldItem {
+            gate,
+            prev_state: Some(cur),
+            state,
+        });
         1
     }
 

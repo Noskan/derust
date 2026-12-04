@@ -3,7 +3,7 @@
 use dbsrv_core::protocol::types::Item;
 
 use crate::dispatch::DispatchWorld;
-use crate::dispatch::unicast::send_client_message;
+use crate::dispatch::unicast::{send_client_lang, send_client_message};
 use crate::entities::{ServerMob, UserSessionView};
 use crate::loaders::language::LangArg;
 use crate::loaders::runtime_files::MobMercEntry;
@@ -274,17 +274,9 @@ pub(crate) fn send_lang_msg(
     conn: usize,
     msg_id: i32,
 ) {
-    if conn == 0 || conn >= MAX_USER || conn >= ctx.sess.world.users.len() {
-        return;
-    }
-    if let Some(raw) = ctx.sess.world.lang.get_raw(msg_id) {
-        let mut buf = [0u8; 128];
-        let n = raw.len().min(buf.len());
-        buf[..n].copy_from_slice(&raw[..n]);
-        ctx.sess
-            .world
-            .with_dispatch(|w| send_client_message(w, sink, conn, &buf[..n]));
-    }
+    ctx.sess
+        .world
+        .with_dispatch(|w| send_client_lang(w, sink, conn, msg_id));
 }
 
 #[inline]

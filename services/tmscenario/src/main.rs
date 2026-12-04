@@ -1,4 +1,4 @@
-//! CLI entrypoint for `tmscenario` (`scenario_tests` drop-in replacement for sweeps in Safe Rust).
+//! CLI entrypoint for `tmscenario` (`scenario_tests` drop-in replacement in Safe Rust).
 #![forbid(unsafe_code)]
 
 use std::env;
@@ -6,18 +6,25 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::thread;
 
-use tmscenario::runner::{RunnerConfig, run_sweeps};
+use tmscenario::runner::{RunnerConfig, run_scenarios, run_sweeps};
 
 fn main() -> ExitCode {
     match parse_args(env::args().skip(1).collect()) {
-        Ok(Some(cfg)) => match run_sweeps(&cfg) {
-            Ok(true) => ExitCode::SUCCESS,
-            Ok(false) => ExitCode::FAILURE,
-            Err(msg) => {
-                eprintln!("tmscenario: {msg}");
-                ExitCode::from(2)
+        Ok(Some(cfg)) => {
+            let res = if cfg.sweep {
+                run_sweeps(&cfg)
+            } else {
+                run_scenarios(&cfg)
+            };
+            match res {
+                Ok(true) => ExitCode::SUCCESS,
+                Ok(false) => ExitCode::FAILURE,
+                Err(msg) => {
+                    eprintln!("tmscenario: {msg}");
+                    ExitCode::from(2)
+                }
             }
-        },
+        }
         Ok(None) => ExitCode::SUCCESS,
         Err(msg) => {
             eprintln!("tmscenario: {msg}");
@@ -39,6 +46,7 @@ fn parse_args(args: Vec<String>) -> Result<Option<RunnerConfig>, String> {
     let mut jobs = default_jobs;
     let mut verbose = false;
     let mut list_only = false;
+    let mut sweep = false;
     let mut known_path: Option<PathBuf> = None;
     let mut failures_path: Option<PathBuf> = None;
 
@@ -58,7 +66,8 @@ fn parse_args(args: Vec<String>) -> Result<Option<RunnerConfig>, String> {
             }
             "-v" => verbose = true,
             "--list" => list_only = true,
-            "--keep" | "--sweep" => {}
+            "--keep" => {}
+            "--sweep" => sweep = true,
             "--known" => known_path = Some(PathBuf::from(next(&mut i)?)),
             "--failures" => failures_path = Some(PathBuf::from(next(&mut i)?)),
             "--mixlist" => mixlist = Some(PathBuf::from(next(&mut i)?)),
@@ -82,6 +91,7 @@ fn parse_args(args: Vec<String>) -> Result<Option<RunnerConfig>, String> {
             jobs,
             verbose,
             list_only: true,
+            sweep,
             known_path,
             failures_path,
         }));
@@ -99,6 +109,7 @@ fn parse_args(args: Vec<String>) -> Result<Option<RunnerConfig>, String> {
         jobs,
         verbose,
         list_only: false,
+        sweep,
         known_path,
         failures_path,
     }))

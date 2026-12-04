@@ -108,13 +108,14 @@ pub struct PlayerRef {
 }
 
 /// Per-player inbound packet queue.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct PlayerInbox {
     pub account: String,
     pub packets: Vec<Packet>,
 }
 
 /// Complete isolated world + fake `DBSrv` + virtual clock environment for a scenario or sweep.
+#[derive(Clone)]
 pub struct ScenarioEnv {
     pub tree: PathBuf,
     pub mixlist_path: Option<PathBuf>,
@@ -124,7 +125,7 @@ pub struct ScenarioEnv {
     pub inboxes: BTreeMap<usize, PlayerInbox>,
     pub db_requests: Vec<Packet>,
     pub report: RunReport,
-    now_ms: u64,
+    pub now_ms: u64,
     wall_rem_ms: u64,
     next_sec: u64,
     next_min: u64,
@@ -180,12 +181,25 @@ impl ScenarioEnv {
         env.db_requests.clear();
         env.sink.logs.clear();
 
+        env.seed_from_name(seed_name);
+        Ok(env)
+    }
+
+    /// Clones a pre-warmed base environment and seeds its PRNG deterministically from `seed_name`.
+    #[must_use]
+    pub fn clone_with_seed(&self, seed_name: &str) -> Self {
+        let mut env = self.clone();
+        env.seed_from_name(seed_name);
+        env
+    }
+
+    /// Seeds both `TmWorld` and `LiveSink` using FNV-1a hash of `seed_name`.
+    pub fn seed_from_name(&mut self, seed_name: &str) {
         let mut h = 2_166_136_261u32;
         for &b in seed_name.as_bytes() {
             h = (h ^ u32::from(b)).wrapping_mul(16_777_619);
         }
-        env.seed(h);
-        Ok(env)
+        self.seed(h);
     }
 
     /// Sets deterministic PRNG seed on both `TmWorld` and `LiveSink`.
@@ -226,6 +240,36 @@ impl ScenarioEnv {
 
     pub fn fail(&mut self, msg: impl Into<String>) {
         self.report.failures.push(msg.into());
+    }
+
+    pub fn check(&mut self, cond: bool, msg: impl FnOnce() -> String) {
+        if !cond {
+            self.fail(msg());
+        }
+    }
+
+    pub fn check_eq<T: PartialEq + std::fmt::Debug>(&mut self, got: T, want: T, label: &str) {
+        if got != want {
+            self.fail(format!("{label}: got {got:?}, expected {want:?}"));
+        }
+    }
+
+    #[must_use]
+    pub fn count_db(&self, opcode: i16) -> usize {
+        self.db_requests.iter().filter(|r| r.opcode() == opcode).count()
+    }
+
+    /// Steps in 1-second increments up to `max_ms` until `done(self)` returns `true`.
+    pub fn step_until<F: Fn(&Self) -> bool>(&mut self, max_ms: u64, done: F) -> bool {
+        let mut t = 0u64;
+        while t < max_ms {
+            if done(self) {
+                return true;
+            }
+            self.step(1_000);
+            t += 1_000;
+        }
+        done(self)
     }
 
     pub fn note(&mut self, msg: impl Into<String>) {

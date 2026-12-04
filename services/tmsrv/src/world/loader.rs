@@ -110,7 +110,10 @@ fn reboot_load_opts(world: &mut TmWorld, sink: &mut LiveSink, read_only: bool) -
     }
     if let Some(init_raw) = read_common_or_local(&run_dir, "InitItem.csv") {
         world.sec_timer.init_items = parse_init_item_csv(&init_raw);
-        world.sec_timer.dw_init_item = world.sec_timer.init_items.len();
+        let n = world.sec_timer.init_items.len();
+        world.sec_timer.dw_init_item = n;
+        world.item_handlers.item_spawn.dw_init_item = n as i32;
+        world.item_handlers.item_spawn.item_count = (n as i32 + 1).max(100);
     }
     if let Some(lvl_raw) = read_common_or_local(&run_dir, "LevelItem.txt") {
         world.runtime.level_items = RuntimeLevelItemTable::from_bytes(&lvl_raw);
