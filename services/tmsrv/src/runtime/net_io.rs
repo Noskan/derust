@@ -3,8 +3,8 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
-use dbsrv_core::protocol::INITCODE;
 use dbsrv_core::protocol::framer::PacketFramer;
+use dbsrv_core::protocol::{INITCODE, MAX_SEND_BUFFER_SIZE};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::OwnedWriteHalf;
 use tokio::net::{TcpListener, TcpStream};
@@ -56,8 +56,7 @@ pub async fn connect_dbsrv(
 
     let (db_tx, mut db_rx) = mpsc::unbounded_channel::<DbWriteCmd>();
     tokio::spawn(async move {
-        let mut framer = PacketFramer::new();
-        framer.set_max_send_buffer(4 * 1024 * 1024);
+        let mut framer = PacketFramer::with_capacities(0, 64 * 1024, MAX_SEND_BUFFER_SIZE);
         let mut seq = 0u8;
         while let Some(cmd) = db_rx.recv().await {
             match cmd {
@@ -81,7 +80,7 @@ pub async fn connect_dbsrv(
     });
 
     tokio::spawn(async move {
-        let mut framer = PacketFramer::new();
+        let mut framer = PacketFramer::with_capacities(128 * 1024, 0, 0);
         framer.mark_initialized();
         let mut buf = [0u8; 8192];
         loop {
@@ -146,8 +145,7 @@ pub fn spawn_client_accept_loop(listener: TcpListener, ev_tx: mpsc::UnboundedSen
             }
             let (mut rd, mut wr) = stream.into_split();
             tokio::spawn(async move {
-                let mut framer = PacketFramer::new();
-                framer.set_max_send_buffer(256 * 1024);
+                let mut framer = PacketFramer::with_capacities(0, 8 * 1024, 256 * 1024);
                 let mut seq = 0u8;
                 while let Some(mut pkt) = out_rx.recv().await {
                     seq = seq.wrapping_add(1);
@@ -162,8 +160,8 @@ pub fn spawn_client_accept_loop(listener: TcpListener, ev_tx: mpsc::UnboundedSen
             });
             let ev_rx_tx = ev_tx.clone();
             tokio::spawn(async move {
-                let mut framer = PacketFramer::new();
-                let mut buf = [0u8; 8192];
+                let mut framer = PacketFramer::with_capacities(32 * 1024, 0, 0);
+                let mut buf = [0u8; 4096];
                 loop {
                     match rd.read(&mut buf).await {
                         Ok(0) | Err(_) => break,
@@ -219,9 +217,9 @@ fn packet_tick_or(pkt: &[u8], fallback: u32) -> u32 {
 
 async fn flush_framer(wr: &mut OwnedWriteHalf, framer: &mut PacketFramer) -> std::io::Result<()> {
     while !framer.pending_send().is_empty() {
-        let chunk = framer.pending_send().to_vec();
-        wr.write_all(&chunk).await?;
-        framer.consume_send(chunk.len());
+        let len = framer.pending_send().len();
+        wr.write_all(framer.pending_send()).await?;
+        framer.consume_send(len);
     }
     wr.flush().await
 }

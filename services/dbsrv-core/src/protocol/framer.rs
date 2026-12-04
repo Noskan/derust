@@ -58,15 +58,24 @@ impl PacketFramer {
     /// Creates a new stream framer initialized with default `128 KiB` send/recv capacities.
     #[must_use]
     pub fn new() -> Self {
+        Self::with_capacities(RECV_BUFFER_SIZE, SEND_BUFFER_SIZE, SEND_BUFFER_SIZE)
+    }
+
+    /// Creates a stream framer with custom initial receive/send capacities and growable send cap.
+    ///
+    /// Useful for split reader/writer tasks where one direction's buffer is unused (`0` bytes).
+    #[must_use]
+    pub fn with_capacities(recv_cap: usize, send_cap: usize, max_send_cap: usize) -> Self {
+        let clamped_max = max_send_cap.min(MAX_SEND_BUFFER_SIZE).max(send_cap);
         Self {
             init_done: false,
-            recv_buf: vec![0u8; RECV_BUFFER_SIZE],
+            recv_buf: vec![0u8; recv_cap],
             recv_pos: 0,
             recv_proc: 0,
-            send_buf: vec![0u8; SEND_BUFFER_SIZE],
+            send_buf: vec![0u8; send_cap],
             send_pos: 0,
             sent_pos: 0,
-            max_send_capacity: SEND_BUFFER_SIZE,
+            max_send_capacity: clamped_max,
             msg_buf: [0u8; MAX_MESSAGE_SIZE],
         }
     }
