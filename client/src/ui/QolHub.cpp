@@ -17,44 +17,34 @@
 
 namespace
 {
-	// Paleta medieval-escura harmonizada com o HUD classico do WYD.
-	constexpr unsigned int COL_BG_WINDOW = 0xEA10141E;
-	constexpr unsigned int COL_BG_HEADER = 0xF2171D2C;
-	constexpr unsigned int COL_BG_SUBBAR = 0xDD141926;
-	constexpr unsigned int COL_BG_CARD = 0xD8151B28;
-	constexpr unsigned int COL_BORDER_GOLD = 0xCCB8943A;
-	constexpr unsigned int COL_BORDER_SUBTLE = 0x8835415C;
+	// TextureSet indices nativos do cliente (UITextureSetList.txt, negativos para RenderRectTex com alpha):
+	//  -444: UI/CommonBox.wyt     (492x420, janela padrao com banner de titulo, faixa de abas e botao inferior)
+	//  -558: NUI/popup.wyt        (255x63,  moldura bronze interna `newUI_emptyPanel`)
+	//  -543: NUI/main.wyt         (58x18,   botao bronze em relevo `char_message_check`)
+	//  -237: UI/character2.wyt    (19x17,   botao fechar [X] nativo `close_btn2` com 5 estados)
+	constexpr int TEX_COMMON_BOX = -444;
+	constexpr int TEX_DETAIL_FRAME = -558;
+	constexpr int TEX_BRONZE_BTN = -543;
+	constexpr int TEX_CLOSE_BTN = -237;
 
-	constexpr unsigned int COL_BTN_NORMAL = 0xCC1C2334;
-	constexpr unsigned int COL_BTN_HOVER = 0xEE2B3650;
-	constexpr unsigned int COL_BTN_PRESSED = 0xFF212B42;
-	constexpr unsigned int COL_BTN_SELECTED = 0xEE2D3B59;
-	constexpr unsigned int COL_BTN_DISABLED = 0x9920242E;
+	// Camadas dedicadas de overlay (sempre acima de HUD/HP/montaria/nomes em 0..29 e abaixo de tooltips 38 / cursor 39).
+	// O botao no HUD fica em 30..31 para nao se sobrepor a janela do Hub (32..35) caso o jogador a arraste para o canto.
+	constexpr int LAYER_HUD_BG = UI_LAYER_NORMAL_MAX + 1;       // 30
+	constexpr int LAYER_HUD_TEXT = UI_LAYER_NORMAL_MAX + 2;     // 31
+	constexpr int LAYER_HUB_BG = UI_LAYER_OVERLAY_BASE;         // 32
+	constexpr int LAYER_HUB_CARD = UI_LAYER_OVERLAY_BASE + 1;   // 33
+	constexpr int LAYER_HUB_CTRL = UI_LAYER_OVERLAY_BASE + 2;   // 34
+	constexpr int LAYER_HUB_TEXT = UI_LAYER_OVERLAY_BASE + 3;   // 35
 
-	constexpr unsigned int COL_ROW_EVEN = 0xAA171D2B;
-	constexpr unsigned int COL_ROW_ODD = 0xAA131824;
-	constexpr unsigned int COL_ROW_HOVER = 0xDD253048;
-	constexpr unsigned int COL_ROW_SELECTED = 0xEE2F3F61;
-
-	constexpr unsigned int COL_CTA_NORMAL = 0xEE1F6E4A;
-	constexpr unsigned int COL_CTA_HOVER = 0xFF288B5D;
-	constexpr unsigned int COL_CTA_PRESSED = 0xFF19583B;
-	constexpr unsigned int COL_CTA_DISABLED = 0xBB2C313D;
-
-	constexpr unsigned int COL_CLOSE_NORMAL = 0xCC7A2323;
-	constexpr unsigned int COL_CLOSE_HOVER = 0xEEB33232;
-	constexpr unsigned int COL_CLOSE_PRESSED = 0xFF5C1919;
-
-	constexpr unsigned int COL_HUD_NORMAL = 0xCC161C2A;
-	constexpr unsigned int COL_HUD_HOVER = 0xEE26324B;
-	constexpr unsigned int COL_HUD_OPEN = 0xEE3B3318;
-
-	constexpr unsigned int COL_TXT_GOLD = 0xFFFFD86B;
-	constexpr unsigned int COL_TXT_WHITE = 0xFFF2F5FA;
-	constexpr unsigned int COL_TXT_MUTED = 0xFFA4B0C6;
+	// Cores de texto de alto contraste harmonizadas com o bronze/pedra do CommonBox.wyt.
+	constexpr unsigned int COL_TXT_GOLD = 0xFFFFE082;
+	constexpr unsigned int COL_TXT_WHITE = 0xFFF5EFE2;
+	constexpr unsigned int COL_TXT_CREAM = 0xFFE2D4BC;
+	constexpr unsigned int COL_TXT_MUTED = 0xFFB8AA94;
+	constexpr unsigned int COL_TXT_DISABLED = 0xFF8C8274;
 	constexpr unsigned int COL_TXT_OK = 0xFF7BE88C;
 	constexpr unsigned int COL_TXT_ERR = 0xFFFF7A7A;
-	constexpr unsigned int COL_TXT_INFO = 0xFF8CC8FF;
+	constexpr unsigned int COL_TXT_INFO = 0xFFAAD4FF;
 
 	constexpr QolTpDestination kDestinations[] = {
 		// --- Cidades (1..6) ---
@@ -74,15 +64,15 @@ namespace
 		// --- Quests: Entrada / NPC (10..16) ---
 		{ 10, QolTpCategory::Quest, "Coveiro (Lv 40-115)", 2371, 2099, 1, false, "NPC",
 		  "Leva ate o NPC Coveiro.", "Requer Vela do Coveiro e nivel", "40 a 115 (Mortal/Arch)." },
-		{ 11, QolTpCategory::Quest, "Jardim de Deus (Lv 116-190)", 2221, 1714, 1, false, "NPC",
+		{ 11, QolTpCategory::Quest, "Jardim de Deus (116-190)", 2221, 1714, 1, false, "NPC",
 		  "Leva ate o NPC Jardineiro.", "Requer Colheita do Jardineiro", "e nivel 116 a 190." },
-		{ 12, QolTpCategory::Quest, "Kaizen / Cav. Negro (191-265)", 454, 3908, 1, false, "NPC",
+		{ 12, QolTpCategory::Quest, "Kaizen / Cav. Negro", 454, 3908, 1, false, "NPC",
 		  "Leva ate a Patrulha na Dungeon.", "Requer Cura do Batedor e nivel", "191 a 265 (Mortal/Arch)." },
-		{ 13, QolTpCategory::Quest, "Hidra Imortal (Lv 266-320)", 668, 3766, 1, false, "NPC",
+		{ 13, QolTpCategory::Quest, "Hidra Imortal (266-320)", 668, 3766, 1, false, "NPC",
 		  "Leva ate a Patrulha da Hidra.", "Requer Mana do Batedor e nivel", "266 a 320 (Mortal/Arch)." },
-		{ 14, QolTpCategory::Quest, "Elfos / Infelicidade (321-350)", 1305, 4036, 1, false, "NPC",
+		{ 14, QolTpCategory::Quest, "Elfos / Infelicidade", 1305, 4036, 1, false, "NPC",
 		  "Leva ate o Guarda no Submundo.", "Requer Emblema do Guarda e", "nivel 321 a 350." },
-		{ 15, QolTpCategory::Quest, "Lider Aprendiz (Formatura)", 1705, 1726, 1, false, "NPC",
+		{ 15, QolTpCategory::Quest, "Lider Aprendiz", 1705, 1726, 1, false, "NPC",
 		  "Leva ao NPC Lider Aprendiz.", "Quest de formatura e capa de", "aprendiz no Reino." },
 		{ 16, QolTpCategory::Quest, "Mestre Haby (Armia)", 2148, 2070, 1, false, "NPC",
 		  "Leva ao NPC Mestre Haby.", "Quest de reset de pontos e", "suporte de progressao." },
@@ -94,29 +84,29 @@ namespace
 		  "Campo leste de Armia.", "Spot classico de Meio-Orcs", "fora da zona de Torre." },
 		{ 22, QolTpCategory::Farm, "Ciclopes (Azran)", 2241, 1474, 60, false, "Lv 60+",
 		  "Planicie de Azran.", "Ciclopes Sangrentos para", "up intermediario e gold." },
-		{ 23, QolTpCategory::Farm, "Dungeon 1 (Cav. Caveira)", 724, 3781, 100, false, "Lv 100+",
+		{ 23, QolTpCategory::Farm, "Dungeon 1 (Caveiras)", 724, 3781, 100, false, "Lv 100+",
 		  "Primeiro andar da Dungeon.", "Cavaleiros Caveira e Golems", "para farm consistente." },
-		{ 24, QolTpCategory::Farm, "Dungeon 2 (Golem de Fogo)", 959, 3813, 150, false, "Lv 150+",
+		{ 24, QolTpCategory::Farm, "Dungeon 2 (Golem Fogo)", 959, 3813, 150, false, "Lv 150+",
 		  "Segundo andar da Dungeon.", "Golems de Fogo e caminho para", "Dragon Lich." },
 		{ 25, QolTpCategory::Farm, "Submundo 1 (Aquagolem)", 1333, 3994, 200, false, "Lv 200+",
 		  "Primeiro andar do Submundo.", "Aquagolems e Cavaleiros", "Elfos Negros." },
-		{ 26, QolTpCategory::Farm, "Submundo 2 (Morlock/Gorgon)", 1437, 3741, 250, false, "Lv 250+",
+		{ 26, QolTpCategory::Farm, "Submundo 2 (Morlock)", 1437, 3741, 250, false, "Lv 250+",
 		  "Segundo andar do Submundo.", "Demo Gorgon e Morlocks para", "up avancado Mortal." },
 		{ 27, QolTpCategory::Farm, "Deserto Kult (Tauron)", 1543, 1726, 280, false, "Lv 280+",
 		  "Deserto de Kult.", "Taurons e Aranhas Inferno", "com bom drop de farm." },
 		{ 28, QolTpCategory::Farm, "Kefra (Cropper / Lich)", 2367, 4024, 320, false, "Lv 320+",
 		  "Territorio de Kefra.", "Horizon Cropper, Lich e", "Aranhas Douradas." },
-		{ 29, QolTpCategory::Farm, "Gelo (Kalintz / Valquiria)", 3639, 2877, 350, false, "Lv 350+",
+		{ 29, QolTpCategory::Farm, "Gelo (Kalintz / Valq.)", 3639, 2877, 350, false, "Lv 350+",
 		  "Campos de Nippleheim.", "Homem/Mulher Kalintz e", "Valquirias (endgame)." },
 
 		// --- Bosses & Eventos (30..34) ---
-		{ 30, QolTpCategory::BossEvent, "Reino (Akelonia / Hekalotia)", 1702, 1726, 1, true, "Cla",
+		{ 30, QolTpCategory::BossEvent, "Reino (Cla)", 1702, 1726, 1, true, "Cla",
 		  "Teleporta para seu Reino.", "Red (1690,1618), Blue", "(1690,1842) ou area neutra." },
-		{ 31, QolTpCategory::BossEvent, "Hall do Kefra (Sobrevivente)", 2370, 3890, 300, false, "Lv 300+",
+		{ 31, QolTpCategory::BossEvent, "Hall do Kefra (NPC)", 2370, 3890, 300, false, "Lv 300+",
 		  "Leva ate o NPC Sobrevivente.", "Ponto de acesso ao Hall", "do Boss Kefra." },
-		{ 32, QolTpCategory::BossEvent, "Pista de Runas (NPC Uxmal)", 3293, 1695, 200, false, "Lv 200+",
+		{ 32, QolTpCategory::BossEvent, "Pista de Runas (Uxmal)", 3293, 1695, 200, false, "Lv 200+",
 		  "Leva ate o NPC Uxmal.", "Entrada da Pista de Runas", "(mantem regras e runas)." },
-		{ 33, QolTpCategory::BossEvent, "Altar de Odin (Alq. Odin)", 3237, 1693, 200, false, "Lv 200+",
+		{ 33, QolTpCategory::BossEvent, "Altar de Odin", 3237, 1693, 200, false, "Lv 200+",
 		  "Leva ao Alquimista Odin.", "Composicoes avancadas e", "acesso a Urnammu." },
 		{ 34, QolTpCategory::BossEvent, "Castelo Zakum (Entrada)", 2244, 1276, 100, false, "Lv 100+",
 		  "Leva ao NPC Leaky Zakum.", "Entrada para o desafio do", "Castelo Zakum." },
@@ -130,23 +120,11 @@ namespace
 	};
 
 	constexpr const char* kCategoryFullNames[static_cast<int>(QolTpCategory::Count)] = {
-		"Categoria: Cidade",
-		"Categoria: Quest (NPC / Entrada)",
-		"Categoria: Area de Farm",
-		"Categoria: Boss / Evento",
+		"Cidade",
+		"Quest (NPC / Entrada)",
+		"Area de Farm",
+		"Boss / Evento",
 	};
-
-	void SetSafeText(SText* pText, const char* szSrc)
-	{
-		if (!pText)
-			return;
-		char buf[128]{};
-		if (szSrc && szSrc[0])
-			std::snprintf(buf, sizeof(buf), "%s", szSrc);
-		else
-			buf[0] = '\0';
-		pText->SetText(buf, 0);
-	}
 
 	float ComputeHubScale()
 	{
@@ -155,67 +133,105 @@ namespace
 		float fScaleW = static_cast<float>(g_pDevice->m_dwScreenWidth) / 1024.0f;
 		float fScaleH = static_cast<float>(g_pDevice->m_dwScreenHeight) / 768.0f;
 		float fScale = (fScaleW < fScaleH) ? fScaleW : fScaleH;
-		if (fScale < 0.88f)
-			fScale = 0.88f;
+		if (fScale < 0.92f)
+			fScale = 0.92f;
 		if (fScale > 1.32f)
 			fScale = 1.32f;
 		return fScale;
 	}
-
-	SPanel* CreateSolidPanel(float x, float y, float w, float h, unsigned int color)
-	{
-		auto* p = new SPanel(-2, 0.0f, 0.0f, 1.0f, 1.0f, color, RENDERCTRLTYPE::RENDER_IMAGE_STRETCH);
-		p->SetRealPos(x, y);
-		p->SetRealSize(w, h);
-		p->m_bSelectEnable = 0;
-		return p;
-	}
-
-	SText* CreateLabel(float x, float y, float w, float h, const char* text, unsigned int color, unsigned int align)
-	{
-		char buf[128]{};
-		if (text && text[0])
-			std::snprintf(buf, sizeof(buf), "%s", text);
-		auto* p = new SText(-2, buf, color, 0.0f, 0.0f, 1.0f, 1.0f, 0, 0, SText::TEXT_TYPE_SHADOW, align);
-		p->SetRealPos(x, y);
-		p->SetRealSize(w, h);
-		p->m_bSelectEnable = 0;
-		return p;
-	}
-
-	void AddBorder(SPanel* parent, float w, float h, unsigned int color)
-	{
-		parent->AddChild(CreateSolidPanel(0.0f, 0.0f, w, 1.0f, color));
-		parent->AddChild(CreateSolidPanel(0.0f, h - 1.0f, w, 1.0f, color));
-		parent->AddChild(CreateSolidPanel(0.0f, 0.0f, 1.0f, h, color));
-		parent->AddChild(CreateSolidPanel(w - 1.0f, 0.0f, 1.0f, h, color));
-	}
 }
 
-/// Botao customizado do Hub de QoL:
-/// - Evita o washout `0x01010101` de `SButton::Update` em botoes com texto embutido.
-/// - Suporta paleta completa (normal/hover/pressed/selected/disabled), clique rapido e duplo clique.
-class QolButton : public SButton
+/// Painel texturizado nativo que sempre renderiza numa camada fixa de overlay (`32..35`).
+class QolLayeredPanel : public SPanel
 {
 public:
-	QolButton(
+	QolLayeredPanel(int texSetIdx, float x, float y, float w, float h, unsigned int color, int fixedLayer)
+		: SPanel(texSetIdx, 0.0f, 0.0f, 1.0f, 1.0f, color, RENDERCTRLTYPE::RENDER_IMAGE_STRETCH)
+		, m_nFixedLayer(fixedLayer)
+	{
+		SetRealPos(x, y);
+		SetRealSize(w, h);
+	}
+
+	void FrameMove2(stGeomList* pDrawList, TMVector2 ivParentPos, int /*inParentLayer*/, int nFlag) override
+	{
+		SPanel::FrameMove2(pDrawList, ivParentPos, m_nFixedLayer, nFlag);
+	}
+
+private:
+	int m_nFixedLayer;
+};
+
+/// Texto com camada fixa de overlay e cor direta (sem o escurecimento de `m_nBright > 58`).
+class QolLayeredText : public SText
+{
+public:
+	QolLayeredText(float x, float y, float w, float h, const char* text, unsigned int color, unsigned int align, int fixedLayer)
+		: SText(-2, "", color, 0.0f, 0.0f, 1.0f, 1.0f, 0, 0, SText::TEXT_TYPE_SHADOW, align)
+		, m_nFixedLayer(fixedLayer)
+	{
+		SetRealPos(x, y);
+		SetRealSize(w, h);
+		m_bSelectEnable = 0;
+		SetDirectText(text, color);
+	}
+
+	void SetDirectText(const char* szSrc, unsigned int color)
+	{
+		char buf[128]{};
+		if (szSrc && szSrc[0])
+			std::snprintf(buf, sizeof(buf), "%s", szSrc);
+		const bool colorChanged = (m_GCText.dwColor != color);
+		m_GCText.dwColor = color;
+		m_Font.m_dwColor = color;
+		SetText(buf, 0);
+		if (colorChanged)
+			m_Font.SetText(m_GCText.strString, color, 0);
+	}
+
+	void SetDirectColor(unsigned int color)
+	{
+		m_GCText.dwColor = color;
+		m_Font.m_dwColor = color;
+		m_Font.SetText(m_GCText.strString, color, 0);
+	}
+
+	void FrameMove2(stGeomList* pDrawList, TMVector2 ivParentPos, int /*inParentLayer*/, int nFlag) override
+	{
+		SText::FrameMove2(pDrawList, ivParentPos, m_nFixedLayer, nFlag);
+	}
+
+private:
+	int m_nFixedLayer;
+};
+
+/// Botao usando sprites nativos `.wyt` (`RenderRectTex` via `texSetIdx < -2`) em camada fixa.
+class QolNativeButton : public SButton
+{
+public:
+	QolNativeButton(
 		unsigned int ctrlId,
+		int texSetIdx,
 		float x,
 		float y,
 		float w,
 		float h,
-		unsigned int normalCol,
-		unsigned int hoverCol,
-		unsigned int pressedCol,
-		unsigned int selectedCol,
-		unsigned int disabledCol,
+		int fixedLayer,
+		unsigned int normalAlphaColor,
+		unsigned int hoverAlphaColor,
+		unsigned int pressedAlphaColor,
+		unsigned int selectedAlphaColor,
+		unsigned int disabledAlphaColor,
+		bool multiFrameSprite = false,
 		bool allowDoubleClick = false)
-		: SButton(-2, 0.0f, 0.0f, 1.0f, 1.0f, normalCol, 1, nullptr)
-		, m_dwNormalColor(normalCol)
-		, m_dwHoverColor(hoverCol)
-		, m_dwPressedColor(pressedCol)
-		, m_dwSelectedColor(selectedCol)
-		, m_dwDisabledColor(disabledCol)
+		: SButton(texSetIdx, 0.0f, 0.0f, 1.0f, 1.0f, normalAlphaColor, 1, nullptr)
+		, m_nFixedLayer(fixedLayer)
+		, m_dwNormalColor(normalAlphaColor)
+		, m_dwHoverColor(hoverAlphaColor)
+		, m_dwPressedColor(pressedAlphaColor)
+		, m_dwSelectedColor(selectedAlphaColor)
+		, m_dwDisabledColor(disabledAlphaColor)
+		, m_bMultiFrameSprite(multiFrameSprite)
 		, m_bAllowDoubleClick(allowDoubleClick)
 	{
 		SetControlID(ctrlId);
@@ -225,28 +241,38 @@ public:
 		Update();
 	}
 
-	void SetColors(unsigned int normalCol, unsigned int hoverCol, unsigned int pressedCol, unsigned int selectedCol, unsigned int disabledCol)
+	void FrameMove2(stGeomList* pDrawList, TMVector2 ivParentPos, int /*inParentLayer*/, int nFlag) override
 	{
-		m_dwNormalColor = normalCol;
-		m_dwHoverColor = hoverCol;
-		m_dwPressedColor = pressedCol;
-		m_dwSelectedColor = selectedCol;
-		m_dwDisabledColor = disabledCol;
-		Update();
+		SPanel::FrameMove2(pDrawList, ivParentPos, m_nFixedLayer, nFlag);
 	}
 
 	void Update() override
 	{
 		if (m_bEnable == 0)
+		{
+			m_GCPanel.nTextureIndex = m_bMultiFrameSprite ? 4 : 0;
 			m_GCPanel.dwColor = m_dwDisabledColor;
+		}
 		else if (m_bPressed == 1 && m_bOver == 1)
+		{
+			m_GCPanel.nTextureIndex = m_bMultiFrameSprite ? 2 : 0;
 			m_GCPanel.dwColor = m_dwPressedColor;
+		}
 		else if (m_bSelected == 1)
+		{
+			m_GCPanel.nTextureIndex = m_bMultiFrameSprite ? 1 : 0;
 			m_GCPanel.dwColor = m_dwSelectedColor;
+		}
 		else if (m_bOver == 1)
+		{
+			m_GCPanel.nTextureIndex = m_bMultiFrameSprite ? 1 : 0;
 			m_GCPanel.dwColor = m_dwHoverColor;
+		}
 		else
+		{
+			m_GCPanel.nTextureIndex = 0;
 			m_GCPanel.dwColor = m_dwNormalColor;
+		}
 	}
 
 	int OnMouseEvent(unsigned int dwFlags, unsigned int /*wParam*/, int nX, int nY) override
@@ -312,11 +338,13 @@ public:
 	}
 
 private:
+	int m_nFixedLayer;
 	unsigned int m_dwNormalColor;
 	unsigned int m_dwHoverColor;
 	unsigned int m_dwPressedColor;
 	unsigned int m_dwSelectedColor;
 	unsigned int m_dwDisabledColor;
+	bool m_bMultiFrameSprite;
 	bool m_bAllowDoubleClick;
 };
 
@@ -327,7 +355,6 @@ QolHub::QolHub()
 	, m_pRootPanel(nullptr)
 	, m_pCloseBtn(nullptr)
 	, m_pPlayerBadge(nullptr)
-	, m_pHubTabTeleport(nullptr)
 	, m_pDetailTitle(nullptr)
 	, m_pDetailCategory(nullptr)
 	, m_pDetailCoords(nullptr)
@@ -342,7 +369,7 @@ QolHub::QolHub()
 	, m_bInitialized(false)
 {
 	std::memset(m_pCatBtns, 0, sizeof(m_pCatBtns));
-	std::memset(m_pCatUnderline, 0, sizeof(m_pCatUnderline));
+	std::memset(m_pCatLabels, 0, sizeof(m_pCatLabels));
 	std::memset(m_pRowBtns, 0, sizeof(m_pRowBtns));
 	std::memset(m_pRowNameTexts, 0, sizeof(m_pRowNameTexts));
 	std::memset(m_pRowBadgeTexts, 0, sizeof(m_pRowBadgeTexts));
@@ -357,9 +384,8 @@ void QolHub::Reset()
 	m_pRootPanel = nullptr;
 	m_pCloseBtn = nullptr;
 	m_pPlayerBadge = nullptr;
-	m_pHubTabTeleport = nullptr;
 	std::memset(m_pCatBtns, 0, sizeof(m_pCatBtns));
-	std::memset(m_pCatUnderline, 0, sizeof(m_pCatUnderline));
+	std::memset(m_pCatLabels, 0, sizeof(m_pCatLabels));
 	std::memset(m_pRowBtns, 0, sizeof(m_pRowBtns));
 	std::memset(m_pRowNameTexts, 0, sizeof(m_pRowNameTexts));
 	std::memset(m_pRowBadgeTexts, 0, sizeof(m_pRowBadgeTexts));
@@ -387,8 +413,8 @@ void QolHub::Init(SControlContainer* pContainer)
 	const float screenW = static_cast<float>(g_pDevice->m_dwScreenWidth);
 	const float screenH = static_cast<float>(g_pDevice->m_dwScreenHeight);
 
-	// 1. Botao compacto no HUD (canto superior direito, a esquerda do minimapa).
-	const float hudW = 84.0f * s;
+	// 1. Botao compacto no HUD (sprite bronze nativo NUI/main.wyt Set 543, ao lado do minimapa).
+	const float hudW = 80.0f * s;
 	const float hudH = 22.0f * s;
 	const float minimapReserve = BASE_ScreenResize(146.0f);
 	float hudX = screenW - minimapReserve - hudW - 8.0f * s;
@@ -396,188 +422,175 @@ void QolHub::Init(SControlContainer* pContainer)
 		hudX = 8.0f;
 	const float hudY = 8.0f * s;
 
-	m_pHudBtn = new QolButton(
-		CTRL_HUD_BTN, hudX, hudY, hudW, hudH,
-		COL_HUD_NORMAL, COL_HUD_HOVER, COL_BTN_PRESSED, COL_HUD_OPEN, COL_BTN_DISABLED);
+	m_pHudBtn = new QolNativeButton(
+		CTRL_HUD_BTN, TEX_BRONZE_BTN, hudX, hudY, hudW, hudH, LAYER_HUD_BG,
+		0xE8FFFFFF, 0xFFFFFFFF, 0xCCFFFFFF, 0xFFFFFFFF, 0x77FFFFFF);
 	m_pHudBtn->SetEventListener(pContainer);
-	AddBorder(m_pHudBtn, hudW, hudH, COL_BORDER_GOLD);
-	m_pHudBtnLabel = CreateLabel(0.0f, 0.0f, hudW, hudH, "QoL [F5]", COL_TXT_GOLD, SText::TEXT_ALIGN_CENTER);
+	m_pHudBtnLabel = new QolLayeredText(0.0f, 0.0f, hudW, hudH, "QoL [F5]", COL_TXT_GOLD, SText::TEXT_ALIGN_CENTER, LAYER_HUD_TEXT);
 	m_pHudBtn->AddChild(m_pHudBtnLabel);
 	pContainer->AddItem(m_pHudBtn);
 
-	// 2. Janela principal do Hub (centralizada e arrastavel pela barra de titulo).
-	const float winW = 560.0f * s;
-	const float winH = 416.0f * s;
+	// 2. Janela principal nativa (`UI/CommonBox.wyt`, proporcao original 492x420).
+	// Todos os elementos filhos ficam diretamente em `m_pRootPanel` (hierarquia plana = +1 layer apenas),
+	// e cada grupo usa camada fixa (`32` fundo -> `33` card -> `34` botoes -> `35` textos).
+	const float winW = 492.0f * s;
+	const float winH = 420.0f * s;
 	const float winX = (screenW - winW) * 0.5f;
 	const float winY = (screenH - winH) * 0.5f;
 
-	m_pRootPanel = new SPanel(-2, 0.0f, 0.0f, 1.0f, 1.0f, COL_BG_WINDOW, RENDERCTRLTYPE::RENDER_IMAGE_STRETCH);
+	m_pRootPanel = new QolLayeredPanel(TEX_COMMON_BOX, winX, winY, winW, winH, 0xFFFFFFFF, LAYER_HUB_BG);
 	m_pRootPanel->SetControlID(CTRL_ROOT_PANEL);
-	m_pRootPanel->SetRealPos(winX, winY);
-	m_pRootPanel->SetRealSize(winW, winH);
 	m_pRootPanel->m_bSelectEnable = 1;
 	m_pRootPanel->m_bPickable = 1;
-	AddBorder(m_pRootPanel, winW, winH, COL_BORDER_GOLD);
 
-	// Barra de titulo (32px).
-	const float headerH = 32.0f * s;
-	m_pRootPanel->AddChild(CreateSolidPanel(1.0f, 1.0f, winW - 2.0f, headerH, COL_BG_HEADER));
-	m_pRootPanel->AddChild(CreateSolidPanel(1.0f, headerH, winW - 2.0f, 1.0f, COL_BORDER_GOLD));
-	m_pRootPanel->AddChild(CreateLabel(12.0f * s, 2.0f * s, 260.0f * s, headerH - 2.0f * s,
-		"CENTRAL DE QUALIDADE DE VIDA", COL_TXT_GOLD, SText::TEXT_ALIGN_NOMARGINE));
+	// Titulo centralizado dentro do banner bronze superior de `CommonBox.wyt` (x=140..352, y=2..24).
+	m_pRootPanel->AddChild(new QolLayeredText(
+		140.0f * s, 2.0f * s, 212.0f * s, 22.0f * s,
+		"CENTRAL DE TELEPORTE", COL_TXT_GOLD, SText::TEXT_ALIGN_CENTER, LAYER_HUB_TEXT));
 
-	m_pPlayerBadge = CreateLabel(winW - 246.0f * s, 2.0f * s, 206.0f * s, headerH - 2.0f * s,
-		"Lv. 1 | X:0 Y:0", COL_TXT_MUTED, SText::TEXT_ALIGN_RIGHT);
+	// Badge do jogador a esquerda do banner.
+	m_pPlayerBadge = new QolLayeredText(
+		12.0f * s, 6.0f * s, 126.0f * s, 18.0f * s,
+		"Lv.1  0,0", COL_TXT_CREAM, SText::TEXT_ALIGN_NOMARGINE, LAYER_HUB_TEXT);
 	m_pRootPanel->AddChild(m_pPlayerBadge);
 
-	const float closeSize = 22.0f * s;
-	m_pCloseBtn = new QolButton(
-		CTRL_CLOSE_BTN, winW - closeSize - 6.0f * s, 5.0f * s, closeSize, closeSize,
-		COL_CLOSE_NORMAL, COL_CLOSE_HOVER, COL_CLOSE_PRESSED, COL_CLOSE_HOVER, COL_BTN_DISABLED);
+	// Botao fechar [X] nativo (`UI/character2.wyt` Set 237, 19x17) no canto superior direito.
+	m_pCloseBtn = new QolNativeButton(
+		CTRL_CLOSE_BTN, TEX_CLOSE_BTN, 462.0f * s, 6.0f * s, 19.0f * s, 17.0f * s, LAYER_HUB_CTRL,
+		0xFFFFFFFF, 0xFFFFFFFF, 0xDDFFFFFF, 0xFFFFFFFF, 0x77FFFFFF, true, false);
 	m_pCloseBtn->SetEventListener(pContainer);
-	m_pCloseBtn->AddChild(CreateLabel(0.0f, 0.0f, closeSize, closeSize, "X", COL_TXT_WHITE, SText::TEXT_ALIGN_CENTER));
 	m_pRootPanel->AddChild(m_pCloseBtn);
 
-	// Faixa de modulos do Hub (extensivel para futuras telas de QoL).
-	const float hubBarY = headerH + 1.0f;
-	const float hubBarH = 28.0f * s;
-	m_pRootPanel->AddChild(CreateSolidPanel(1.0f, hubBarY, winW - 2.0f, hubBarH, COL_BG_SUBBAR));
-	m_pRootPanel->AddChild(CreateSolidPanel(1.0f, hubBarY + hubBarH, winW - 2.0f, 1.0f, COL_BORDER_SUBTLE));
-
-	const float hubTabW = 110.0f * s;
-	m_pHubTabTeleport = new QolButton(
-		CTRL_HUB_TAB_BASE, 10.0f * s, hubBarY + 3.0f * s, hubTabW, hubBarH - 6.0f * s,
-		COL_BTN_NORMAL, COL_BTN_HOVER, COL_BTN_PRESSED, COL_BTN_SELECTED, COL_BTN_DISABLED);
-	m_pHubTabTeleport->SetEventListener(pContainer);
-	m_pHubTabTeleport->SetSelected(1);
-	m_pHubTabTeleport->AddChild(CreateLabel(0.0f, 0.0f, hubTabW, hubBarH - 6.0f * s,
-		"Teleporte", COL_TXT_GOLD, SText::TEXT_ALIGN_CENTER));
-	m_pRootPanel->AddChild(m_pHubTabTeleport);
-
-	m_pRootPanel->AddChild(CreateLabel(
-		132.0f * s, hubBarY + 2.0f * s, winW - 144.0f * s, hubBarH - 4.0f * s,
-		"Hub QoL  |  Proximos modulos: Quests, Eventos, Drops", COL_TXT_MUTED, SText::TEXT_ALIGN_NOMARGINE));
-
-	// Abas de categoria do Teleporte (4 colunas).
-	const float pad = 12.0f * s;
-	const float catY = hubBarY + hubBarH + 9.0f * s;
-	const float catH = 25.0f * s;
+	// 4 abas de categoria encaixadas na faixa superior nativa de `CommonBox.wyt` (y=28..47).
+	const float catW = 112.0f * s;
+	const float catH = 19.0f * s;
 	const float catGap = 6.0f * s;
-	const float catW = (winW - pad * 2.0f - catGap * 3.0f) / 4.0f;
+	const float catStartX = 13.0f * s;
+	const float catY = 28.0f * s;
 
 	for (int i = 0; i < static_cast<int>(QolTpCategory::Count); ++i)
 	{
-		const float cx = pad + static_cast<float>(i) * (catW + catGap);
-		auto* pBtn = new QolButton(
-			CTRL_TP_CAT_BASE + static_cast<unsigned int>(i), cx, catY, catW, catH,
-			COL_BTN_NORMAL, COL_BTN_HOVER, COL_BTN_PRESSED, COL_BTN_SELECTED, COL_BTN_DISABLED);
+		const float cx = catStartX + static_cast<float>(i) * (catW + catGap);
+		auto* pBtn = new QolNativeButton(
+			CTRL_TP_CAT_BASE + static_cast<unsigned int>(i), TEX_BRONZE_BTN,
+			cx, catY, catW, catH, LAYER_HUB_CTRL,
+			0x78FFFFFF, 0xCCFFFFFF, 0xEEFFFFFF, 0xFFFFFFFF, 0x55FFFFFF);
 		pBtn->SetEventListener(pContainer);
-		pBtn->AddChild(CreateLabel(0.0f, 0.0f, catW, catH, kCategoryLabels[i], COL_TXT_WHITE, SText::TEXT_ALIGN_CENTER));
-
-		auto* pLine = CreateSolidPanel(0.0f, catH - 2.0f, catW, 2.0f, COL_BORDER_GOLD);
-		pLine->SetVisible(0);
-		pBtn->AddChild(pLine);
-
 		m_pRootPanel->AddChild(pBtn);
 		m_pCatBtns[i] = pBtn;
-		m_pCatUnderline[i] = pLine;
+
+		auto* pLbl = new QolLayeredText(cx, catY, catW, catH, kCategoryLabels[i], COL_TXT_CREAM, SText::TEXT_ALIGN_CENTER, LAYER_HUB_TEXT);
+		m_pRootPanel->AddChild(pLbl);
+		m_pCatLabels[i] = pLbl;
 	}
 
-	// Corpo em 2 colunas: lista de destinos (esquerda) + card de detalhes (direita).
-	const float bodyY = catY + catH + 10.0f * s;
-	const float footerH = 24.0f * s;
-	const float bodyH = winH - bodyY - footerH - 8.0f * s;
+	// Coluna esquerda: lista de ate 10 destinos sobre o fundo texturizado do `CommonBox.wyt`.
+	const float listX = 14.0f * s;
+	const float listY = 56.0f * s;
+	const float listW = 264.0f * s;
+	const float rowStep = 32.0f * s;
+	const float rowH = 28.0f * s;
 
-	const float listW = 310.0f * s;
-	const float colGap = 10.0f * s;
-	const float detailX = pad + listW + colGap;
-	const float detailW = winW - detailX - pad;
-
-	auto* pListBg = CreateSolidPanel(pad, bodyY, listW, bodyH, COL_BG_CARD);
-	AddBorder(pListBg, listW, bodyH, COL_BORDER_SUBTLE);
-	m_pRootPanel->AddChild(pListBg);
-
-	const float rowH = (bodyH - 8.0f * s) / static_cast<float>(MAX_VISIBLE_ROWS);
 	for (int i = 0; i < MAX_VISIBLE_ROWS; ++i)
 	{
-		const float ry = bodyY + 4.0f * s + static_cast<float>(i) * rowH;
-		const unsigned int rowCol = (i % 2 == 0) ? COL_ROW_EVEN : COL_ROW_ODD;
-		auto* pRow = new QolButton(
-			CTRL_TP_ROW_BASE + static_cast<unsigned int>(i),
-			pad + 4.0f * s, ry, listW - 8.0f * s, rowH - 2.0f,
-			rowCol, COL_ROW_HOVER, COL_BTN_PRESSED, COL_ROW_SELECTED, COL_BTN_DISABLED, true);
+		const float ry = listY + static_cast<float>(i) * rowStep;
+		auto* pRow = new QolNativeButton(
+			CTRL_TP_ROW_BASE + static_cast<unsigned int>(i), TEX_BRONZE_BTN,
+			listX, ry, listW, rowH, LAYER_HUB_CTRL,
+			0x28FFFFFF, 0xAAFFFFFF, 0xCCFFFFFF, 0xFFFFFFFF, 0x20FFFFFF, false, true);
 		pRow->SetEventListener(pContainer);
-
-		auto* pName = CreateLabel(6.0f * s, 0.0f, listW - 86.0f * s, rowH - 2.0f,
-			"", COL_TXT_WHITE, SText::TEXT_ALIGN_NOMARGINE);
-		auto* pBadge = CreateLabel(listW - 82.0f * s, 0.0f, 70.0f * s, rowH - 2.0f,
-			"", COL_TXT_OK, SText::TEXT_ALIGN_RIGHT);
-		pRow->AddChild(pName);
-		pRow->AddChild(pBadge);
-
 		m_pRootPanel->AddChild(pRow);
 		m_pRowBtns[i] = pRow;
+
+		auto* pName = new QolLayeredText(
+			listX + 8.0f * s, ry, 196.0f * s, rowH, "", COL_TXT_WHITE, SText::TEXT_ALIGN_NOMARGINE, LAYER_HUB_TEXT);
+		auto* pBadge = new QolLayeredText(
+			listX + 206.0f * s, ry, 52.0f * s, rowH, "", COL_TXT_OK, SText::TEXT_ALIGN_RIGHT, LAYER_HUB_TEXT);
+		m_pRootPanel->AddChild(pName);
+		m_pRootPanel->AddChild(pBadge);
 		m_pRowNameTexts[i] = pName;
 		m_pRowBadgeTexts[i] = pBadge;
 	}
 
-	// Card de detalhes a direita.
-	auto* pDetailCard = CreateSolidPanel(detailX, bodyY, detailW, bodyH, COL_BG_CARD);
-	AddBorder(pDetailCard, detailW, bodyH, COL_BORDER_SUBTLE);
-	m_pRootPanel->AddChild(pDetailCard);
+	// Coluna direita: 3 cards bronze nativos (`NUI/popup.wyt` Set 558, proporcao natural sem distorcer bordas).
+	const float cardX = 286.0f * s;
+	const float cardY = 56.0f * s;
+	const float cardW = 192.0f * s;
+	const float cardGap = 8.0f * s;
+	const float topCardH = 88.0f * s;
+	const float midCardY = cardY + topCardH + cardGap;
+	const float midCardH = 126.0f * s;
+	const float botCardY = midCardY + midCardH + cardGap;
+	const float botCardH = 88.0f * s;
 
-	const float dPad = 10.0f * s;
-	const float dInnerW = detailW - dPad * 2.0f;
-	float curY = bodyY + 10.0f * s;
+	auto* pTopCard = new QolLayeredPanel(TEX_DETAIL_FRAME, cardX, cardY, cardW, topCardH, 0xFFFFFFFF, LAYER_HUB_CARD);
+	pTopCard->m_bSelectEnable = 0;
+	m_pRootPanel->AddChild(pTopCard);
 
-	m_pDetailTitle = CreateLabel(detailX + dPad, curY, dInnerW, 22.0f * s, "", COL_TXT_GOLD, SText::TEXT_ALIGN_NOMARGINE);
+	auto* pMidCard = new QolLayeredPanel(TEX_DETAIL_FRAME, cardX, midCardY, cardW, midCardH, 0xFFFFFFFF, LAYER_HUB_CARD);
+	pMidCard->m_bSelectEnable = 0;
+	m_pRootPanel->AddChild(pMidCard);
+
+	auto* pBotCard = new QolLayeredPanel(TEX_DETAIL_FRAME, cardX, botCardY, cardW, botCardH, 0xFFFFFFFF, LAYER_HUB_CARD);
+	pBotCard->m_bSelectEnable = 0;
+	m_pRootPanel->AddChild(pBotCard);
+
+	const float dx = cardX + 12.0f * s;
+	const float dw = cardW - 24.0f * s;
+
+	m_pDetailTitle = new QolLayeredText(dx, cardY + 12.0f * s, dw, 22.0f * s, "", COL_TXT_GOLD, SText::TEXT_ALIGN_CENTER, LAYER_HUB_TEXT);
+	m_pDetailCategory = new QolLayeredText(dx, cardY + 38.0f * s, dw, 18.0f * s, "", COL_TXT_INFO, SText::TEXT_ALIGN_CENTER, LAYER_HUB_TEXT);
+	m_pDetailCoords = new QolLayeredText(dx, cardY + 60.0f * s, dw, 18.0f * s, "", COL_TXT_CREAM, SText::TEXT_ALIGN_CENTER, LAYER_HUB_TEXT);
 	m_pRootPanel->AddChild(m_pDetailTitle);
-	curY += 24.0f * s;
-
-	m_pRootPanel->AddChild(CreateSolidPanel(detailX + dPad, curY, dInnerW, 1.0f, COL_BORDER_SUBTLE));
-	curY += 8.0f * s;
-
-	m_pDetailCategory = CreateLabel(detailX + dPad, curY, dInnerW, 18.0f * s, "", COL_TXT_INFO, SText::TEXT_ALIGN_NOMARGINE);
 	m_pRootPanel->AddChild(m_pDetailCategory);
-	curY += 20.0f * s;
-
-	m_pDetailCoords = CreateLabel(detailX + dPad, curY, dInnerW, 18.0f * s, "", COL_TXT_MUTED, SText::TEXT_ALIGN_NOMARGINE);
 	m_pRootPanel->AddChild(m_pDetailCoords);
-	curY += 20.0f * s;
 
-	m_pDetailReq = CreateLabel(detailX + dPad, curY, dInnerW, 18.0f * s, "", COL_TXT_OK, SText::TEXT_ALIGN_NOMARGINE);
+	m_pDetailReq = new QolLayeredText(dx, midCardY + 12.0f * s, dw, 20.0f * s, "", COL_TXT_OK, SText::TEXT_ALIGN_CENTER, LAYER_HUB_TEXT);
 	m_pRootPanel->AddChild(m_pDetailReq);
-	curY += 24.0f * s;
 
 	for (int i = 0; i < 3; ++i)
 	{
-		m_pDetailDesc[i] = CreateLabel(detailX + dPad, curY, dInnerW, 17.0f * s, "", COL_TXT_WHITE, SText::TEXT_ALIGN_NOMARGINE);
+		m_pDetailDesc[i] = new QolLayeredText(
+			dx, midCardY + (42.0f + static_cast<float>(i) * 22.0f) * s, dw, 20.0f * s,
+			"", COL_TXT_WHITE, SText::TEXT_ALIGN_NOMARGINE, LAYER_HUB_TEXT);
 		m_pRootPanel->AddChild(m_pDetailDesc[i]);
-		curY += 18.0f * s;
 	}
 
-	const float ctaH = 30.0f * s;
-	const float ctaY = bodyY + bodyH - ctaH - 10.0f * s;
-	m_pDetailStatus = CreateLabel(detailX + dPad, ctaY - 22.0f * s, dInnerW, 18.0f * s,
-		"Pronto para teleportar", COL_TXT_OK, SText::TEXT_ALIGN_CENTER);
+	m_pDetailStatus = new QolLayeredText(
+		dx, botCardY + 14.0f * s, dw, 20.0f * s,
+		"Pronto para teleportar", COL_TXT_OK, SText::TEXT_ALIGN_CENTER, LAYER_HUB_TEXT);
 	m_pRootPanel->AddChild(m_pDetailStatus);
 
-	m_pTeleportBtn = new QolButton(
-		CTRL_TP_ACTION_BTN, detailX + dPad, ctaY, dInnerW, ctaH,
-		COL_CTA_NORMAL, COL_CTA_HOVER, COL_CTA_PRESSED, COL_CTA_HOVER, COL_CTA_DISABLED);
+	m_pRootPanel->AddChild(new QolLayeredText(
+		dx, botCardY + 40.0f * s, dw, 18.0f * s,
+		"Duplo clique teleporta", COL_TXT_MUTED, SText::TEXT_ALIGN_CENTER, LAYER_HUB_TEXT));
+	m_pRootPanel->AddChild(new QolLayeredText(
+		dx, botCardY + 60.0f * s, dw, 18.0f * s,
+		"[F5] / [ESC] fechar", COL_TXT_MUTED, SText::TEXT_ALIGN_CENTER, LAYER_HUB_TEXT));
+
+	// Botao principal `TELEPORTAR` alinhado exatamente sobre o botao bronze inferior do `CommonBox.wyt` (x=185..307, y=389..411).
+	const float ctaX = 185.0f * s;
+	const float ctaY = 389.0f * s;
+	const float ctaW = 122.0f * s;
+	const float ctaH = 22.0f * s;
+
+	m_pTeleportBtn = new QolNativeButton(
+		CTRL_TP_ACTION_BTN, TEX_BRONZE_BTN, ctaX, ctaY, ctaW, ctaH, LAYER_HUB_CTRL,
+		0xE0FFFFFF, 0xFFFFFFFF, 0xBBFFFFFF, 0xFFFFFFFF, 0x55FFFFFF);
 	m_pTeleportBtn->SetEventListener(pContainer);
-	AddBorder(m_pTeleportBtn, dInnerW, ctaH, COL_BORDER_GOLD);
-	m_pTeleportBtnLabel = CreateLabel(0.0f, 0.0f, dInnerW, ctaH, "TELEPORTAR", COL_TXT_WHITE, SText::TEXT_ALIGN_CENTER);
-	m_pTeleportBtn->AddChild(m_pTeleportBtnLabel);
 	m_pRootPanel->AddChild(m_pTeleportBtn);
 
-	// Rodape de atalhos.
-	const float footY = winH - footerH;
-	m_pRootPanel->AddChild(CreateSolidPanel(1.0f, footY, winW - 2.0f, 1.0f, COL_BORDER_SUBTLE));
-	m_pRootPanel->AddChild(CreateLabel(
-		10.0f * s, footY + 2.0f * s, winW - 20.0f * s, footerH - 3.0f * s,
-		"[F5] Abrir/Fechar   |   [ESC] Fechar   |   Duplo clique teleporta   |   Arraste pelo topo",
-		COL_TXT_MUTED, SText::TEXT_ALIGN_CENTER));
+	m_pTeleportBtnLabel = new QolLayeredText(
+		ctaX, ctaY, ctaW, ctaH, "TELEPORTAR", COL_TXT_GOLD, SText::TEXT_ALIGN_CENTER, LAYER_HUB_TEXT);
+	m_pRootPanel->AddChild(m_pTeleportBtnLabel);
+
+	// Rodape lateral (discreto, na faixa inferior nativa de `CommonBox.wyt`).
+	m_pRootPanel->AddChild(new QolLayeredText(
+		16.0f * s, 391.0f * s, 160.0f * s, 18.0f * s,
+		"Hub QoL  |  Teleporte", COL_TXT_MUTED, SText::TEXT_ALIGN_NOMARGINE, LAYER_HUB_TEXT));
+	m_pRootPanel->AddChild(new QolLayeredText(
+		314.0f * s, 391.0f * s, 162.0f * s, 18.0f * s,
+		"Arraste pelo topo", COL_TXT_MUTED, SText::TEXT_ALIGN_RIGHT, LAYER_HUB_TEXT));
 
 	m_pRootPanel->SetVisible(0);
 	pContainer->AddItem(m_pRootPanel);
@@ -629,11 +642,6 @@ int QolHub::OnControlEvent(unsigned int idwControlID, unsigned int idwEvent)
 	if (idwControlID == CTRL_CLOSE_BTN)
 	{
 		SetVisible(0);
-		return 1;
-	}
-
-	if (idwControlID == CTRL_HUB_TAB_BASE)
-	{
 		return 1;
 	}
 
@@ -692,8 +700,8 @@ void QolHub::SelectCategory(QolTpCategory category)
 			m_pCatBtns[i]->SetSelected(active ? 1 : 0);
 			m_pCatBtns[i]->Update();
 		}
-		if (m_pCatUnderline[i])
-			m_pCatUnderline[i]->SetVisible(active ? 1 : 0);
+		if (m_pCatLabels[i])
+			m_pCatLabels[i]->SetDirectColor(active ? COL_TXT_GOLD : COL_TXT_CREAM);
 	}
 
 	unsigned int dwNow = g_pTimerManager ? g_pTimerManager->GetServerTime() : 0;
@@ -716,7 +724,6 @@ void QolHub::RefreshAll(unsigned int dwServerTime)
 	if (!m_bInitialized)
 		return;
 
-	// Atualiza badge do jogador no cabecalho.
 	if (m_pPlayerBadge)
 	{
 		int lvl = GetPlayerDisplayLevel();
@@ -733,10 +740,10 @@ void QolHub::RefreshAll(unsigned int dwServerTime)
 		}
 		char badgeBuf[64]{};
 		if (IsPlayerEvolved())
-			std::snprintf(badgeBuf, sizeof(badgeBuf), "Lv.%d [Arch+] | %d,%d", lvl, px, py);
+			std::snprintf(badgeBuf, sizeof(badgeBuf), "Lv.%d+ %d,%d", lvl, px, py);
 		else
-			std::snprintf(badgeBuf, sizeof(badgeBuf), "Lv.%d | %d,%d", lvl, px, py);
-		SetSafeText(m_pPlayerBadge, badgeBuf);
+			std::snprintf(badgeBuf, sizeof(badgeBuf), "Lv.%d  %d,%d", lvl, px, py);
+		m_pPlayerBadge->SetDirectText(badgeBuf, COL_TXT_CREAM);
 	}
 
 	const int count = GetCategoryCount(m_eActiveCategory);
@@ -748,28 +755,30 @@ void QolHub::RefreshAll(unsigned int dwServerTime)
 
 	for (int i = 0; i < MAX_VISIBLE_ROWS; ++i)
 	{
-		if (!m_pRowBtns[i])
-			continue;
-
 		const QolTpDestination* dest = GetCategoryDestination(m_eActiveCategory, i);
-		if (!dest)
+		const bool visible = (dest != nullptr);
+		if (m_pRowBtns[i])
 		{
-			m_pRowBtns[i]->SetVisible(0);
-			continue;
+			m_pRowBtns[i]->SetVisible(visible ? 1 : 0);
+			if (visible)
+			{
+				m_pRowBtns[i]->SetSelected((i == m_nSelectedRow) ? 1 : 0);
+				m_pRowBtns[i]->Update();
+			}
 		}
+		if (m_pRowNameTexts[i])
+			m_pRowNameTexts[i]->SetVisible(visible ? 1 : 0);
+		if (m_pRowBadgeTexts[i])
+			m_pRowBadgeTexts[i]->SetVisible(visible ? 1 : 0);
 
-		m_pRowBtns[i]->SetVisible(1);
-		m_pRowBtns[i]->SetSelected((i == m_nSelectedRow) ? 1 : 0);
-		m_pRowBtns[i]->Update();
-
-		SetSafeText(m_pRowNameTexts[i], dest->name);
-		SetSafeText(m_pRowBadgeTexts[i], dest->badge);
+		if (!visible)
+			continue;
 
 		const bool meetsLevel = evolved || playerLvl >= dest->minLevel;
 		if (m_pRowNameTexts[i])
-			m_pRowNameTexts[i]->SetTextColor((i == m_nSelectedRow) ? COL_TXT_GOLD : COL_TXT_WHITE);
+			m_pRowNameTexts[i]->SetDirectText(dest->name, (i == m_nSelectedRow) ? COL_TXT_GOLD : COL_TXT_WHITE);
 		if (m_pRowBadgeTexts[i])
-			m_pRowBadgeTexts[i]->SetTextColor(meetsLevel ? COL_TXT_OK : COL_TXT_ERR);
+			m_pRowBadgeTexts[i]->SetDirectText(dest->badge, meetsLevel ? COL_TXT_OK : COL_TXT_ERR);
 	}
 
 	RefreshDetails(dwServerTime);
@@ -781,35 +790,39 @@ void QolHub::RefreshDetails(unsigned int dwServerTime)
 	if (!dest)
 		return;
 
-	SetSafeText(m_pDetailTitle, dest->name);
-	SetSafeText(m_pDetailCategory, kCategoryFullNames[static_cast<int>(dest->category)]);
+	if (m_pDetailTitle)
+		m_pDetailTitle->SetDirectText(dest->name, COL_TXT_GOLD);
+	if (m_pDetailCategory)
+		m_pDetailCategory->SetDirectText(kCategoryFullNames[static_cast<int>(dest->category)], COL_TXT_INFO);
 
 	char coordBuf[64]{};
 	if (dest->dynamicKingdom)
-		std::snprintf(coordBuf, sizeof(coordBuf), "Destino: Dinamico pelo Cla");
+		std::snprintf(coordBuf, sizeof(coordBuf), "Destino: Dinamico (Cla)");
 	else
-		std::snprintf(coordBuf, sizeof(coordBuf), "Coordenadas: X:%d  Y:%d", dest->x, dest->y);
-	SetSafeText(m_pDetailCoords, coordBuf);
+		std::snprintf(coordBuf, sizeof(coordBuf), "Coords: X:%d  Y:%d", dest->x, dest->y);
+	if (m_pDetailCoords)
+		m_pDetailCoords->SetDirectText(coordBuf, COL_TXT_CREAM);
 
 	char reqBuf[64]{};
 	const bool meetsLevel = IsPlayerEvolved() || GetPlayerDisplayLevel() >= dest->minLevel;
 	if (dest->minLevel <= 1)
 		std::snprintf(reqBuf, sizeof(reqBuf), "Requisito: Livre (0 gold)");
 	else
-		std::snprintf(reqBuf, sizeof(reqBuf), "Requisito: Lv %d+ (ou Arch+)", dest->minLevel);
-	SetSafeText(m_pDetailReq, reqBuf);
+		std::snprintf(reqBuf, sizeof(reqBuf), "Requisito: Lv %d+ / Arch+", dest->minLevel);
 	if (m_pDetailReq)
-		m_pDetailReq->SetTextColor(meetsLevel ? COL_TXT_OK : COL_TXT_ERR);
+		m_pDetailReq->SetDirectText(reqBuf, meetsLevel ? COL_TXT_OK : COL_TXT_ERR);
 
-	SetSafeText(m_pDetailDesc[0], dest->descLine1);
-	SetSafeText(m_pDetailDesc[1], dest->descLine2);
-	SetSafeText(m_pDetailDesc[2], dest->descLine3);
+	if (m_pDetailDesc[0])
+		m_pDetailDesc[0]->SetDirectText(dest->descLine1, COL_TXT_WHITE);
+	if (m_pDetailDesc[1])
+		m_pDetailDesc[1]->SetDirectText(dest->descLine2, COL_TXT_WHITE);
+	if (m_pDetailDesc[2])
+		m_pDetailDesc[2]->SetDirectText(dest->descLine3, COL_TXT_WHITE);
 
 	char statusBuf[64]{};
 	const bool canTp = CanTeleportTo(dest, dwServerTime, statusBuf, sizeof(statusBuf));
-	SetSafeText(m_pDetailStatus, statusBuf);
 	if (m_pDetailStatus)
-		m_pDetailStatus->SetTextColor(canTp ? COL_TXT_OK : COL_TXT_ERR);
+		m_pDetailStatus->SetDirectText(statusBuf, canTp ? COL_TXT_OK : COL_TXT_ERR);
 
 	if (m_pTeleportBtn)
 	{
@@ -817,7 +830,7 @@ void QolHub::RefreshDetails(unsigned int dwServerTime)
 		m_pTeleportBtn->Update();
 	}
 	if (m_pTeleportBtnLabel)
-		m_pTeleportBtnLabel->SetTextColor(canTp ? COL_TXT_WHITE : COL_TXT_MUTED);
+		m_pTeleportBtnLabel->SetDirectColor(canTp ? COL_TXT_GOLD : COL_TXT_DISABLED);
 }
 
 void QolHub::SendTeleportForSelection(unsigned int dwServerTime)
