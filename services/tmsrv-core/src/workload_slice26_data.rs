@@ -17,13 +17,24 @@ pub struct Slice26GameData {
 }
 
 impl Slice26GameData {
-    /// Loads `gameconfig.txt`, `LevelItem.txt`, and `serverlist.bin` from `<tree>/TMSRV/Run`.
+    /// Loads `gameconfig.txt`, `LevelItem.txt`, and `serverlist.bin` (falling back to
+    /// `Common/serverlist.txt` on freshly built game-trees) from `<tree>`.
     pub fn load_game_tree(tree_path: &Path) -> io::Result<Self> {
         let run = tree_path.join("TMSRV").join("Run");
         let gameconfig = fs::read(run.join("gameconfig.txt"))?;
         let level_item = fs::read(run.join("LevelItem.txt"))?;
-        let server_list_bin = fs::read(run.join("serverlist.bin"))?;
-        let base_server_list = ServerListTable::decode_bin(&server_list_bin);
+        let (server_list_bin, base_server_list) = match fs::read(run.join("serverlist.bin")) {
+            Ok(bin) => {
+                let parsed = ServerListTable::decode_bin(&bin);
+                (bin, parsed)
+            }
+            Err(_) => {
+                let txt = fs::read(tree_path.join("Common").join("serverlist.txt"))?;
+                let parsed = ServerListTable::from_txt_bytes(&txt);
+                let bin = parsed.encode_bin();
+                (bin, parsed)
+            }
+        };
         let mut group0_ip = [0u8; 64];
         if let Some(ip) = base_server_list.get(0, 1) {
             let n = ip.len().min(63);

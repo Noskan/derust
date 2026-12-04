@@ -720,4 +720,25 @@ fn slice26_real_game_tree_workload_scalar_matches_soa() {
     let (d_soa, c_soa) = run_workload_slice26(&data, 8, 2, true);
     assert_eq!(d_scalar, d_soa);
     assert_eq!(c_scalar, c_soa);
+
+    // Also verify fresh game-tree layout where only Common/serverlist.txt exists (no serverlist.bin).
+    let tmp = std::env::temp_dir().join(format!("slice26_txt_fallback_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(tmp.join("TMSRV/Run")).unwrap();
+    std::fs::create_dir_all(tmp.join("Common")).unwrap();
+    std::fs::copy(
+        tree.join("TMSRV/Run/gameconfig.txt"),
+        tmp.join("TMSRV/Run/gameconfig.txt"),
+    )
+    .unwrap();
+    std::fs::copy(
+        tree.join("TMSRV/Run/LevelItem.txt"),
+        tmp.join("TMSRV/Run/LevelItem.txt"),
+    )
+    .unwrap();
+    std::fs::copy(tree.join("Common/serverlist.txt"), tmp.join("Common/serverlist.txt")).unwrap();
+    let txt_data = Slice26GameData::load_game_tree(&tmp).expect("load Slice 26 fallback serverlist.txt");
+    let (_, c_txt) = run_workload_slice26(&txt_data, 2, 1, true);
+    assert_ne!(c_txt, 0);
+    let _ = std::fs::remove_dir_all(&tmp);
 }
