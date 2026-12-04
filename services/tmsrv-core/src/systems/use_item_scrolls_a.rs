@@ -4,7 +4,7 @@ use dbsrv_core::protocol::types::{Item, ItemEffect};
 
 use crate::dispatch::unicast::{send_client_signal_parm, send_emotion};
 use crate::items::get_item_guild;
-use crate::items::sanc::get_growth_rate;
+use crate::items::sanc::get_growth_rate_with;
 use crate::packets::send_packets::encode_message_db_record;
 use crate::packets::use_item_wire::{
     MSG_GUILD_BOARD_OPCODE, MSG_SOUND_EFFECT_OPCODE, MsgUseItemWire, NN_CANT_UPGRADE_MORE, NN_CANT_USE_THAT_HERE,
@@ -253,7 +253,7 @@ pub(crate) fn handle_amago(
         return true;
     }
     if (2360..2390).contains(&dest.index) {
-        let rate = get_growth_rate(&dest);
+        let rate = get_growth_rate_with(&dest, &ctx.cfg.sanc_rate);
         let rnd = i32::from(ctx.sess.world.rng.next_u16() % 101);
         if rnd > rate {
             fail_emotion(ctx, sink, conn);

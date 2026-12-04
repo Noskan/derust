@@ -3,7 +3,6 @@
 use std::net::Ipv4Addr;
 use std::time::Instant;
 
-use chrono::{Datelike, Timelike};
 use tmsrv_core::entities::UserSessionView;
 use tmsrv_core::metrics::TmMetricId;
 use tmsrv_core::systems::client_message::process_client_message;
@@ -21,16 +20,16 @@ use super::{TmWorld, actions};
 use crate::sink::{LiveSink, cstr_slice};
 
 fn current_sec_timer_time(sink: &LiveSink) -> SecTimerTime {
-    let now = sink.wall_datetime();
+    let now = sink.wall_clock_parts();
     SecTimerTime {
-        year: now.year(),
-        month: now.month() as i32,
-        mday: now.day() as i32,
-        wday: now.weekday().num_days_from_sunday() as i32,
-        hour: now.hour() as i32,
-        min: now.minute() as i32,
-        sec: now.second() as i32,
-        epoch_secs: now.timestamp(),
+        year: now.year,
+        month: now.month,
+        mday: now.mday,
+        wday: now.wday,
+        hour: now.hour,
+        min: now.min,
+        sec: now.sec,
+        epoch_secs: now.epoch_secs,
     }
 }
 

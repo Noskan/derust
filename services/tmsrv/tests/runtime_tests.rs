@@ -330,3 +330,61 @@ fn sec_counter_sync_and_saving4quit_slot_isolation() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn boot_parity_g_week_sanc_rate_and_scheduled_spawns() {
+    use dbsrv_core::protocol::types::{Item, ItemEffect};
+    use tmsrv::world::dispatch::tick_min;
+    use tmsrv_core::items::sanc::get_success_rate_with;
+    use tmsrv_core::tables::effects::EF_SANC;
+    use tmsrv_core::tables::{MAX_MOB, MAX_USER, MOB_EMPTY};
+
+    let root = temp_tree("boot_parity");
+    let tm_run = root.join("TMSRV/Run");
+    let (mut world, mut sink) = boot_from_dir(tm_run, Instant::now()).expect("boot");
+
+    // Server.cpp:287 keeps g_Week = 0 independent of WeekMode so guild medals remain movable.
+    assert_eq!(world.trade.cfg.g_week, 0);
+    world.sync_shared_scalars();
+    assert_eq!(world.trade.cfg.g_week, 0);
+
+    // Settings/SancRate.txt must override hardcoded SANC_RATE (PL +9 is 5%, not default 60%).
+    assert_eq!(world.use_item_cfg.sanc_rate[1][9], 5);
+    assert_eq!(world.use_item_cfg.sanc_rate[0][5], 30);
+    let plus8 = Item {
+        index: 801,
+        effects: [
+            ItemEffect {
+                effect: EF_SANC,
+                value: 8,
+            },
+            ItemEffect::default(),
+            ItemEffect::default(),
+        ],
+    };
+    assert_eq!(get_success_rate_with(&plus8, 1, &world.use_item_cfg.sanc_rate), 5);
+
+    // Server.cpp::Reboot does not pre-spawn NPCGener mobs; ProcessMinTimer spawns scheduled ones.
+    let active_at_boot = (MAX_USER..MAX_MOB).filter(|&i| world.mobs[i].mode != MOB_EMPTY).count();
+    assert_eq!(active_at_boot, 0, "boot must not pre-spawn NPCGener mobs");
+
+    tick_min(&mut world, &mut sink);
+    let active_after_min = (MAX_USER..MAX_MOB).filter(|&i| world.mobs[i].mode != MOB_EMPTY).count();
+    assert!(
+        active_after_min > 0,
+        "first ProcessMinTimer must spawn MinuteGenerate=1 mobs"
+    );
+    for i in MAX_USER..MAX_MOB {
+        if world.mobs[i].mode != MOB_EMPTY {
+            let g = world.mobs[i].generate_index as usize;
+            if g < world.sec_timer.npc_gen.len() {
+                assert!(
+                    world.sec_timer.npc_gen[g].minute_generate > 0,
+                    "event-only generator {g} must not spawn during min_timer"
+                );
+            }
+        }
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}

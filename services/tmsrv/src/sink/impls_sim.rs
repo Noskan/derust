@@ -51,6 +51,9 @@ impl SocialHandlerSink for LiveSink {
 
 impl WhisperSink for LiveSink {
     fn on_append_guild_file(&mut self, group: i32, server: i32, counter: i32, name: &[u8]) -> bool {
+        if self.read_only {
+            return true;
+        }
         let gname = String::from_utf8_lossy(cstr_slice(name)).into_owned();
         let path = self.run_dir.join("../../Common/Guilds.txt");
         if let Some(parent) = path.parent() {

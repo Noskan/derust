@@ -261,6 +261,7 @@ pub fn load_read_files(world: &mut TmWorld, _sink: &mut LiveSink) {
     }
     if let Some(raw) = read_common_or_local(&world.run_dir, "Settings/SancRate.txt") {
         let sanc = SancRateConfig::from_bytes(&raw);
+        world.use_item_cfg.sanc_rate = sanc.sanc_rate;
         world.use_item_cfg.sanc_grade = sanc.sanc_grade;
     }
     if let Some(raw) = read_common_or_local(&world.run_dir, "Settings/QuestsRate.txt") {

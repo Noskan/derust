@@ -331,6 +331,9 @@ impl SecTimerSink for LiveSink {
         if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
             return false;
         }
+        if self.read_only {
+            return true;
+        }
         let dir = self.run_dir.join("npc");
         let _ = fs::create_dir_all(&dir);
         let mut bytes = [0u8; dbsrv_core::protocol::MOB_SIZE];

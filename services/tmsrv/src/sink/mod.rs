@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use chrono::{DateTime, Local, TimeZone};
+use chrono::{DateTime, Datelike, Local, Timelike, Utc};
 use dbsrv_core::prng::W2Rng;
 use dbsrv_core::protocol::account_types::Mob;
 use dbsrv_core::protocol::types::Item;
@@ -241,6 +241,7 @@ pub struct LiveSink {
     pub start_instant: Instant,
     pub virtual_tick_ms: Option<u32>,
     pub virtual_wall_secs: Option<i64>,
+    pub read_only: bool,
     pub quit_requested: Option<i32>,
     pub npc_template_cache: HashMap<String, Mob>,
     pub active_user_socks: [bool; MAX_USER],
@@ -264,6 +265,7 @@ impl LiveSink {
             start_instant,
             virtual_tick_ms: None,
             virtual_wall_secs: None,
+            read_only: false,
             quit_requested: None,
             npc_template_cache: HashMap::with_capacity(256),
             active_user_socks: [false; MAX_USER],
@@ -295,10 +297,41 @@ impl LiveSink {
 
     /// Current local wall-clock datetime, respecting `virtual_wall_secs` when deterministic mode is active.
     #[must_use]
-    pub fn wall_datetime(&self) -> DateTime<Local> {
-        self.virtual_wall_secs
-            .and_then(|secs| Local.timestamp_opt(secs, 0).single())
-            .unwrap_or_else(Local::now)
+    pub fn wall_clock_parts(&self) -> WallClockParts {
+        if let Some(secs) = self.virtual_wall_secs
+            && let Some(dt) = DateTime::<Utc>::from_timestamp(secs, 0)
+        {
+            return WallClockParts {
+                year: dt.year(),
+                month: dt.month() as i32,
+                mday: dt.day() as i32,
+                wday: dt.weekday().num_days_from_sunday() as i32,
+                hour: dt.hour() as i32,
+                min: dt.minute() as i32,
+                sec: dt.second() as i32,
+                epoch_secs: secs,
+                tz_offset_secs: 0,
+            };
+        }
+        let now = Local::now();
+        WallClockParts {
+            year: now.year(),
+            month: now.month() as i32,
+            mday: now.day() as i32,
+            wday: now.weekday().num_days_from_sunday() as i32,
+            hour: now.hour() as i32,
+            min: now.minute() as i32,
+            sec: now.second() as i32,
+            epoch_secs: now.timestamp(),
+            tz_offset_secs: i64::from(now.offset().local_minus_utc()),
+        }
+    }
+
+    /// Advances the virtual wall clock by `delta_secs` seconds (no-op if not in virtual mode).
+    pub fn advance_virtual_wall_secs(&mut self, delta_secs: i64) {
+        if let Some(ref mut secs) = self.virtual_wall_secs {
+            *secs += delta_secs;
+        }
     }
 
     /// Queues a formatted log entry for flushing to disk by the runtime loop.
@@ -310,6 +343,20 @@ impl LiveSink {
             ip,
         });
     }
+}
+
+/// Broken-down wall-clock date/time used uniformly by `TmWorld` and simulation timers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WallClockParts {
+    pub year: i32,
+    pub month: i32,
+    pub mday: i32,
+    pub wday: i32,
+    pub hour: i32,
+    pub min: i32,
+    pub sec: i32,
+    pub epoch_secs: i64,
+    pub tz_offset_secs: i64,
 }
 
 /// Returns bytes before the first NUL byte (`0`).
