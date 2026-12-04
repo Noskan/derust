@@ -114,6 +114,7 @@ pub const fn is_delegated_client_opcode(opcode: u16) -> bool {
             || x == (225 | FLAG_CLIENT2GAME)                      // _MSG_CombineItemAlquimia
             || x == (228 | FLAG_CLIENT2GAME)                      // _MSG_DeleteItem
             || x == (229 | FLAG_CLIENT2GAME)                      // _MSG_SplitItem
+            || x == (240 | FLAG_CLIENT2GAME)                      // _MSG_QolTeleport
             || x == (14 | FLAG_CLIENT2GAME | FLAG_DB2GAME | FLAG_GAME2DB) // _MSG_War
             || x == (18 | FLAG_CLIENT2GAME | FLAG_DB2GAME | FLAG_GAME2DB) // _MSG_GuildAlly
     )

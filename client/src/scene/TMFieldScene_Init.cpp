@@ -497,6 +497,7 @@ TMFieldScene::TMFieldScene()
 
 TMFieldScene::~TMFieldScene()
 {
+	m_QolHub.Reset();
 	g_nTempArray[1] = 0;
 	g_nTempArray[2] = 0;
 
@@ -2102,6 +2103,8 @@ int TMFieldScene::InitializeScene()
 
 	if (m_pDailyQuestButton)
 		m_pDailyQuestButton->SetVisible(0);
+
+	m_QolHub.Init(m_pControlContainer);
 
 	LOG_WRITELOG(">> Init Field Scene::End\r\n");
 	g_bEffectFirst = 1;

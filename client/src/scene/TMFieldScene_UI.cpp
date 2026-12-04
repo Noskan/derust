@@ -95,6 +95,8 @@ int TMFieldScene::OnControlEvent(unsigned int idwControlID, unsigned int idwEven
 	}
 	else if (idwControlID == E_CHAT && idwEvent == 8)
 		return 1;
+	if (m_QolHub.OnControlEvent(idwControlID, idwEvent))
+		return 1;
 	if (idwControlID == TMB_HELLSTORE_OK)
 	{
 		if (!m_pMessageBox->IsVisible())

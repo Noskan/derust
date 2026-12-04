@@ -45,6 +45,7 @@ use tmsrv_core::systems::item_buy::exec_msg_buy;
 use tmsrv_core::systems::item_pickup::exec_msg_get_item;
 use tmsrv_core::systems::item_sell::exec_msg_sell;
 use tmsrv_core::systems::item_world::{exec_msg_drop_item, exec_msg_update_item};
+use tmsrv_core::systems::qol_teleport::{MSG_QOL_TELEPORT_OPCODE, exec_msg_qol_teleport};
 use tmsrv_core::systems::quest_ext_state::exec_msg_quest_ext;
 use tmsrv_core::systems::social_chat::exec_msg_message_chat;
 use tmsrv_core::systems::social_guild::{
@@ -84,6 +85,10 @@ pub fn dispatch_delegated_opcode(world: &mut TmWorld, sink: &mut LiveSink, opcod
         MSG_NO_VIEW_MOB_OPCODE => world.with_quest_ext_ctx(|c| exec_msg_no_view_mob(c.wq, sink, conn, raw)),
         MSG_REQ_RANKING_OPCODE => world.with_quest_ext_ctx(|c| exec_msg_req_ranking(c.wq, sink, conn, raw)),
         MSG_REQ_TELEPORT_OPCODE => world.with_quest_ext_ctx(|c| exec_msg_req_teleport(c.wq, sink, conn)),
+        MSG_QOL_TELEPORT_OPCODE => {
+            let g_torre_state = world.war_tower.gtorre_state;
+            world.with_quest_ext_ctx(|c| exec_msg_qol_teleport(c.wq, sink, conn, raw, g_torre_state));
+        }
         MSG_CHANGE_CITY_OPCODE => world.with_quest_ext_ctx(|c| exec_msg_change_city(c.wq, sink, conn)),
         MSG_QUEST_OPCODE => world.with_quest_ext_ctx(|c| exec_msg_quest_ext(c, sink, conn, raw)),
         MSG_USE_ITEM_OPCODE => world.with_use_item_ctx(|c| exec_msg_use_item(c, sink, conn, raw)),
