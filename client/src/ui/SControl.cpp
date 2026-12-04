@@ -358,7 +358,7 @@ void SPanel::SetVisible(int bVisible)
 	if (m_bVisible == 0 && g_pCurrentScene != nullptr && g_pCurrentScene->m_pControlContainer != nullptr)
 	{
 		if (g_pCurrentScene->m_pControlContainer->m_pPickedControl == this)
-			g_pCurrentScene->m_pControlContainer = nullptr;
+			g_pCurrentScene->m_pControlContainer->m_pPickedControl = nullptr;
 	}
 }
 

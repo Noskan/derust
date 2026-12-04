@@ -85,6 +85,7 @@ int TMFieldScene::FrameMove(unsigned int dwServerTime)
 
 	AirMove_Main(dwServerTime);
 	Affect_Main(dwServerTime);
+	m_QolHub.UpdatePeriodic(dwServerTime);
 
 	if ((m_pGround->m_vecOffsetIndex.x != 8 || m_pGround->m_vecOffsetIndex.y != 15) && 
 		(m_pGround->m_vecOffsetIndex.x != 8 || m_pGround->m_vecOffsetIndex.y != 16) && 

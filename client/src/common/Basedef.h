@@ -62,6 +62,13 @@ struct MSG_STANDARDPARM3
 	int Parm3;
 };
 
+struct MSG_QolTeleport
+{
+	MSG_STANDARD Header;
+	unsigned short DestId;
+	unsigned short Reserved;
+};
+
 #include "protocol/Opcodes.h"	// MSG_X_Opcode (os mesmos valores do servidor)
 #include "protocol/GameStructs.h"	// STRUCT_ITEM, STRUCT_SCORE, STRUCT_MOB, STRUCT_SELCHAR, STRUCT_ITEMLIST e outras (iguais nos dois lados)
 

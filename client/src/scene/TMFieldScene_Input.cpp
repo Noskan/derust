@@ -322,6 +322,15 @@ int TMFieldScene::OnKeyDownEvent(unsigned int iKeyCode)
 		Bag_View();
 	}
 
+	if (iKeyCode == VK_F5)
+	{
+		if (!m_pEditChat || !m_pEditChat->IsFocused())
+		{
+			m_QolHub.Toggle();
+			return 1;
+		}
+	}
+
 	if (iKeyCode == VK_F11)
 	{
 		if (dwServerTime < m_dwKeyTime + 500 || m_bAirMove == 1)
@@ -1159,6 +1168,10 @@ void TMFieldScene::OnESC()
 	if (g_bActiveWB == 1)
 	{
 		g_pApp->SwitchWebBrowserState(0);
+	}
+	else if (m_QolHub.IsVisible() == 1)
+	{
+		m_QolHub.SetVisible(0);
 	}
 	else if (m_pAutoTrade && m_pAutoTrade->IsVisible() == 1)
 	{

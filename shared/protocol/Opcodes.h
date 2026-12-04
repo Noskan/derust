@@ -52,6 +52,7 @@ constexpr auto MSG_RequestCapsuleInfo_Opcode = 0x2CD;	// servidor: _MSG_CapsuleI
 constexpr auto MSG_CombineItemExtracao_Opcode = 0x2D4;	// servidor: _MSG_CombineItemExtracao
 constexpr auto MSG_DeleteItem_Opcode = 0x2E4;	// servidor: _MSG_DeleteItem
 constexpr auto MSG_SplitItem_Opcode = 0x2E5;	// servidor: _MSG_SplitItem
+constexpr auto MSG_QolTeleport_Opcode = 0x2F0;	// servidor: _MSG_QolTeleport (QoL Hub)
 constexpr auto MSG_MessageChat_Opcode = 0x333;	// servidor: _MSG_MessageChat
 constexpr auto MSG_MessageWhisper_Opcode = 0x334;	// servidor: _MSG_MessageWhisper
 constexpr auto MSG_UpdateScore_Opcode = 0x336;	// servidor: _MSG_UpdateScore

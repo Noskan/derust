@@ -5,6 +5,7 @@
 #include "entities/TMHuman.h"
 #include "gameplay/MrItemMix.h"
 #include "gameplay/Mission.h"
+#include "ui/QolHub.h"
 #include "common/Structures.h"
 
 class SGridControlItem;
@@ -965,6 +966,7 @@ public:
 	STRUCT_REPURCHASEITEM m_stRepurcharse[10];
 	int m_bIsUndoShoplist;
 	unsigned short m_sShopTarget;
+	QolHub m_QolHub;
 
 public:
 	static RECT m_rectWarning[7];

@@ -52,6 +52,8 @@ pub struct UserSessionExt {
     pub test_keep_trade: i32,
     pub bug_reported: i32,
     pub last_bug_tick: u32,
+    pub last_qol_tp_tick: Option<u32>,
+    pub last_combat_time: Option<u32>,
 }
 
 impl Default for UserSessionExt {
@@ -101,6 +103,8 @@ impl Default for UserSessionExt {
             test_keep_trade: 0,
             bug_reported: 0,
             last_bug_tick: 0,
+            last_qol_tp_tick: None,
+            last_combat_time: None,
         }
     }
 }

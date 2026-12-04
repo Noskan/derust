@@ -203,6 +203,8 @@ pub(crate) fn handle_db_cnf_character_login(
         ext.last_attack = 0;
         ext.last_attack_tick = SKIPCHECKTICK;
         ext.last_illusion_tick = SKIPCHECKTICK;
+        ext.last_qol_tp_tick = None;
+        ext.last_combat_time = None;
         ext.ranking_target = 0;
         ext.ranking_type = 0;
         ext.unk_2708 = 0;

@@ -25,17 +25,18 @@ pub const fn client_message_min_size(opcode: u16) -> usize {
         0x0FDE | 0x03AB | 0x0378 | 0x0272 => 32,          // AccountSecure / AcceptParty / ShortSkill / DropItem
         0x036A | 0x028F | 0x0376 | 0x0374 | 0x028B | 0x0277 | 0x037A | 0x039F | 0x02E4 | 0x03D5 | 0x02D4 | 0x0E12
         | 0x0E0E => 20, // 20-byte fixed structs
-        0x0369 | 0x028C | 0x028E | 0x0290 | 0x027B | 0x0388 | 0x0387 | 0x037E | 0x0291 | 0x0399 | 0x039A | 0x02CD => 16, // MSG_STANDARDPARM / REQShopList
-        0x037F => 44,          // _MSG_SendReqParty
-        0x0334 => 160,         // _MSG_MessageWhisper
-        0x0367 => 168,         // _MSG_Attack
-        0x039D => 72,          // _MSG_AttackOne
-        0x039E => 80,          // _MSG_AttackTwo
-        0x0270 => 28,          // _MSG_GetItem
-        0x0373 | 0x0398 => 36, // _MSG_UseItem / _MSG_ReqBuy
-        0x0397 => 196,         // _MSG_SendAutoTrade
-        0x0379 | 0x02E5 => 24, // _MSG_Buy / _MSG_SplitItem
-        0x0383 => 156,         // _MSG_Trade
+        0x0369 | 0x028C | 0x028E | 0x0290 | 0x02F0 | 0x027B | 0x0388 | 0x0387 | 0x037E | 0x0291 | 0x0399 | 0x039A
+        | 0x02CD => 16, // MSG_STANDARDPARM / REQShopList / MSG_QolTeleport
+        0x037F => 44,                                     // _MSG_SendReqParty
+        0x0334 => 160,                                    // _MSG_MessageWhisper
+        0x0367 => 168,                                    // _MSG_Attack
+        0x039D => 72,                                     // _MSG_AttackOne
+        0x039E => 80,                                     // _MSG_AttackTwo
+        0x0270 => 28,                                     // _MSG_GetItem
+        0x0373 | 0x0398 => 36,                            // _MSG_UseItem / _MSG_ReqBuy
+        0x0397 => 196,                                    // _MSG_SendAutoTrade
+        0x0379 | 0x02E5 => 24,                            // _MSG_Buy / _MSG_SplitItem
+        0x0383 => 156,                                    // _MSG_Trade
         0x03A6 | 0x02D3 | 0x03C0 | 0x02C4 | 0x03B5 | 0x03BA | 0x02D2 | 0x02E2 | 0x02C3 | 0x02E1 => 84, // _MSG_CombineItem*
         _ => 12,
     }

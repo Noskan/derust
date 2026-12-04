@@ -160,6 +160,7 @@ set(TMPROJECT_SOURCES
   src/skills/TMSkillSpeedUp.cpp
   src/skills/TMSkillThunderBolt.cpp
   src/skills/TMSkillTownPortal.cpp
+  src/ui/QolHub.cpp
   src/ui/SControl.cpp
   src/ui/SControl_Buttons.cpp
   src/ui/SControl_List.cpp

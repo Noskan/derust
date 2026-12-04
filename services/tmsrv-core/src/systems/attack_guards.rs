@@ -71,6 +71,7 @@ pub(crate) fn precheck_timing_and_skill(
             return None;
         }
         ctx.sess.session.ext[conn].last_attack_tick = client_tick as i32;
+        ctx.sess.session.ext[conn].last_combat_time = Some(now);
     }
 
     let skill_num = i32::from(pkt.skill_index);
