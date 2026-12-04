@@ -70,6 +70,9 @@ jobs:
         with:
           path: ~/apt-archives
           key: apt-mingw-wine32-xvfb-${{ runner.os }}-ubuntu24.04-v3
+          restore-keys: |
+            apt-mingw-wine32-xvfb-grpc-${{ runner.os }}-ubuntu24.04-v2
+            apt-mingw-wine32-xvfb-
 
       - name: Install mingw-w64, wine32 and xvfb
         timeout-minutes: 25
