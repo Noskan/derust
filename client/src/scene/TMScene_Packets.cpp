@@ -119,15 +119,16 @@ int TMScene::OnPacketEvent(unsigned int dwCode, char* pSBuffer)
 				if (!pMessageChat->String[0])
 				{
 					char str[128]{};
-					char num[5]{};
-
-					int index = *reinterpret_cast<short*>(&pMessageChat->String[2]) + 1000;
-					g_pMessageStringTable[index][127] = 0;
-					g_pMessageStringTable[index][126] = 0;
-
-					strcpy(str, g_pMessageStringTable[index]);
+					short sId = *reinterpret_cast<short*>(&pMessageChat->String[2]);
+					int index = static_cast<int>(sId) + 1000;
+					if (index >= 0 && index < MAX_STRING)
+					{
+						g_pMessageStringTable[index][127] = 0;
+						g_pMessageStringTable[index][126] = 0;
+						snprintf(str, sizeof(str), "%s", g_pMessageStringTable[index]);
+					}
 					if (strlen(str) < 1)
-						strcpy(str, _itoa(*reinterpret_cast<short*>(&pMessageChat->String[2]), num, 10));
+						snprintf(str, sizeof(str), "%d", static_cast<int>(sId));
 
 					if (index == 465 || index == 466 || index == 485 || index == 484)
 						m_pMessagePanel->SetMessage(str, 600000);
@@ -145,7 +146,8 @@ int TMScene::OnPacketEvent(unsigned int dwCode, char* pSBuffer)
 					char szFormatted[128]{};
 					char szParse[6][128]{};
 					int Param = 0;
-					strcpy(szFormatted, &pMessageChat->String[4]);
+					snprintf(szFormatted, sizeof(szFormatted), "%.*s",
+						static_cast<int>(sizeof(pMessageChat->String) - 4), &pMessageChat->String[4]);
 
 					for (int k = 0; k < 128; ++k)
 					{
@@ -158,18 +160,17 @@ int TMScene::OnPacketEvent(unsigned int dwCode, char* pSBuffer)
 							break;
 					}
 
-					sscanf(szFormatted, "%s %s %s %s %s %s", szParse[0], szParse[1], szParse[2], szParse[3], szParse[4], szParse[5]);
+					sscanf(szFormatted, "%127s %127s %127s %127s %127s %127s", szParse[0], szParse[1], szParse[2], szParse[3], szParse[4], szParse[5]);
 
-
-					int index = *reinterpret_cast<short*>(&pMessageChat->String[2]) + 1000;
+					short sId = *reinterpret_cast<short*>(&pMessageChat->String[2]);
+					int index = static_cast<int>(sId) + 1000;
 
 					memset(szFormatted, 0, sizeof(szFormatted));
-					sprintf(szFormatted, g_pMessageStringTable[index], szParse[0], szParse[1], szParse[2], szParse[3], szParse[4], szParse[5]);
-
-					char buffer[4]{};
+					if (index >= 0 && index < MAX_STRING)
+						snprintf(szFormatted, sizeof(szFormatted), g_pMessageStringTable[index], szParse[0], szParse[1], szParse[2], szParse[3], szParse[4], szParse[5]);
 
 					if (strlen(szFormatted) < 1)
-						strcpy(szFormatted, _itoa(*reinterpret_cast<short*>(&pMessageChat->String[2]), buffer, 10));
+						snprintf(szFormatted, sizeof(szFormatted), "%d", static_cast<int>(sId));
 
 					if (index == 465 || index == 466 || index == 485 || index == 484)
 						m_pMessagePanel->SetMessage(szFormatted, 600000);

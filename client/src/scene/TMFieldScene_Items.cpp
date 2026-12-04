@@ -790,7 +790,7 @@ void TMFieldScene::SendCapsuleItem()
 	m_stCapsuleItem.GridX = (int)vec.x;
 	m_stCapsuleItem.GridY = (int)vec.y;
 
-	sprintf(m_stCapsuleItem.NewMobname, pEditID->GetText());
+	snprintf(m_stCapsuleItem.NewMobname, sizeof(m_stCapsuleItem.NewMobname), "%s", pEditID->GetText());
 	SendOneMessage((char*)&m_stCapsuleItem, sizeof(m_stCapsuleItem));
 
 	m_dwUseItemTime = dwServerTime;

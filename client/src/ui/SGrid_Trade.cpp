@@ -619,7 +619,9 @@ int SGridControl::SellItem(int nCellX, int nCellY, unsigned int dwFlags, unsigne
 		SGridControl::m_pSellItem = g_pCursor->m_pAttachedItem;
 
 		char szMessage[128]{};
-		sprintf(szMessage, g_pItemList[SGridControl::m_pSellItem->m_pItem->sIndex].Name);
+		int itemIdx = SGridControl::m_pSellItem->m_pItem->sIndex;
+		if (itemIdx >= 0 && itemIdx < MAX_ITEMLIST)
+			snprintf(szMessage, sizeof(szMessage), "%s", g_pItemList[itemIdx].Name);
 		pScene->m_pMessageBox->SetMessage(szMessage, 740, g_pMessageStringTable[18]);
 		pScene->m_pMessageBox->SetVisible(1);
 		g_pCursor->m_pAttachedItem = 0;

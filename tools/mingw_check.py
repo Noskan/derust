@@ -37,6 +37,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 CXX = "i686-w64-mingw32-g++"
 AR = "i686-w64-mingw32-ar"
+WINDRES = "i686-w64-mingw32-windres"
 KNOWN = ROOT / "tools" / "mingw_known_failures.txt"
 
 
@@ -82,7 +83,7 @@ COMMON_FLAGS = [
 
 # Módulo -> (diretórios de include, flags extras, objetos entram no link?)
 MODULES = {
-    "client/src": (["shared", "client/src"], ["-D_MBCS"], False),
+    "client/src": (["shared", "client/src"], ["-D_MBCS"], True),
     "tests/tmproject_characterization_tests.cpp": (["shared", "client/src"], ["-D_MBCS"], True),
     "tools/login_client": (["shared", "client/src"], ["-D_MBCS"], True),
 }
@@ -268,8 +269,30 @@ def main():
 
     status |= check_warnings(all_warns, args.update_warning_baseline)
 
-    # Link: os testes do cliente e o LoginClient.exe.
+    # Link: o cliente completo (TMProject.exe), os testes do cliente e o LoginClient.exe.
     objs = lambda mod: [str(o) for r, (ok, _, o) in sorted(results.items()) if ok and o and r.startswith(mod + "/")]
+    if all(results[r][0] for r in results if r.startswith("client/src/")):
+        client_objs = objs("client/src")
+        rc_path = ROOT / "client" / "src" / "resources" / "TMProject.rc"
+        if rc_path.exists() and shutil.which(WINDRES):
+            res_obj = work / "TMProject.res.o"
+            if run([WINDRES, f"-I{ROOT / 'client/src'}", f"-I{ROOT / 'client/src/resources'}",
+                    f"-I{shim_dir}", str(rc_path), "-O", "coff", "-o", str(res_obj)]).returncode:
+                print("::error::falha ao compilar TMProject.rc com windres")
+                status = 1
+            else:
+                client_objs.append(str(res_obj))
+        if run([CXX, "-mwindows", "-municode", "-static", "-Wl,--dynamicbase,--nxcompat",
+                *client_objs, "-o", work / "TMProject.exe",
+                "-ld3d9", "-ld3dx9", "-ldinput8", "-ldsound", "-ldxguid", "-lwininet",
+                "-lws2_32", "-limm32", "-lwinmm", "-liphlpapi", "-lstrmiids",
+                "-lole32", "-luuid", "-lgdi32", "-luser32", "-lcomctl32"]).returncode:
+            print("::error::falha ao linkar TMProject.exe")
+            status = 1
+    else:
+        print("::error::client/src com falha de compilacao; link do TMProject.exe ignorado")
+        status = 1
+
     linked = ("tests/", "tools/login_client/")
     if all(results[r][0] for r in results if r.startswith(linked) or r in LOGIN_CLIENT_SOURCES):
         login = objs("tools/login_client") + [str(results[r][2]) for r in LOGIN_CLIENT_SOURCES]

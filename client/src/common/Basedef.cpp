@@ -135,16 +135,13 @@ int BASE_ReadItemList()
 
     int tsum{};
 
-    fread(g_pItemList, size, 1u, fp);
-    fread(&tsum, 4u, 1u, fp);
-    fclose(fp);
-
-    int sum = BASE_GetSum2((char*)g_pItemList, size); // Not being used...
-
-#if !defined _DEBUG
-    if (tsum != 0x1343B16)
+    if (fread(g_pItemList, size, 1u, fp) != 1u)
+    {
+        fclose(fp);
         return 0;
-#endif
+    }
+    (void)fread(&tsum, 4u, 1u, fp);
+    fclose(fp);
 
     for (int i = 0; i < size; ++i)
         temp[i] ^= 0x5A;
@@ -179,18 +176,6 @@ int BASE_ReadItemList()
         }
 
         _close(Handle);
-
-        for (int j = 0; j < size; ++j)
-            temp[j] ^= 0x5A;
-
-        sum = BASE_GetSum2((char*)g_pItemList, size); // Not being used...
-
-#if !defined _DEBUG
-        if (tsum != 0x1343B16)
-            return 0;
-#endif
-        for (int j = 0; j < size; ++j)
-            temp[j] ^= 0x5A;
     }
     return 1;
 }
@@ -678,10 +663,14 @@ char* BASE_TransCurse(char* sz)
                 continue;
 
             char szNext[128]{};
-            memcpy(szNext, sz, szDest - sz);
-            strcat(szNext, g_pCurseList.pCurseList[i].szTrans);
-            strcat(szNext, &szDest[nOriLen]);
-            sprintf(sz, szNext);
+            size_t prefixLen = static_cast<size_t>(szDest - sz);
+            if (prefixLen >= sizeof(szNext))
+                prefixLen = sizeof(szNext) - 1;
+            snprintf(szNext, sizeof(szNext), "%.*s%s%s",
+                static_cast<int>(prefixLen), sz,
+                g_pCurseList.pCurseList[i].szTrans,
+                &szDest[nOriLen]);
+            strcpy(sz, szNext);
             bFind = true;
             break;
         }

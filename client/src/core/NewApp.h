@@ -77,6 +77,3 @@ public:
 };
 
 void InitServerName2();
-#ifdef _DEBUG
-void CreateConsole();
-#endif

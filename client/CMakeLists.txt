@@ -231,7 +231,7 @@ target_link_libraries(TMProject
     tm_directx
     tm_crypto
     wininet
-    wsock32
+    ws2_32
     imm32
     winmm
     iphlpapi
@@ -240,7 +240,8 @@ target_link_libraries(TMProject
 
 target_link_options(TMProject
   PRIVATE
-    $<$<CXX_COMPILER_ID:MSVC>:/SAFESEH:NO>
+    $<$<CXX_COMPILER_ID:MSVC>:/SAFESEH:NO /RELEASE /PDBALTPATH:%_PDB%>
+    $<$<AND:$<CXX_COMPILER_ID:MSVC>,$<CONFIG:Release>>:/OPT:REF /OPT:ICF>
 )
 
 source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR}/src FILES ${TMPROJECT_SOURCES})

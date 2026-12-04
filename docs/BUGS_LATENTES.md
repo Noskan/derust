@@ -39,42 +39,6 @@ todo monstro e NPC (só `pMob[MAX_USER]`, o primeiro, passa), enquanto `SetTick`
 recusa o mercador. Trocar para `&&` passaria a aplicar buffs e debuffs em monstros, o que muda o
 combate; fica como decisão separada.
 
-### Cor das malhas 737..739 na interface (não corrigido)
-
-`RenderDevice_Geom.cpp:582` grava `pVertex[i].diffuse = ipControl->n3DObjIndex - 2964`, um
-número pequeno negativo no lugar de uma cor, ao lado de um `dwColor[3]` que não é usado. É o
-mesmo desenho do `TMItem::Render` corrigido abaixo, onde a intenção (`dwColor[índice - 737]`)
-fica clara. Aqui não há leitura fora dos limites, e a cor exibida hoje é determinística; corrigir
-muda o visual no inventário, então fica como decisão separada.
-
-### Rodapé do `ItemList.bin` gravado pelo servidor (não corrigido)
-
-O `BASE_ReadItemList` do cliente em Release só aceita o `ItemList.bin` cujos 4 últimos bytes
-valem `0x1343B16`. O `BASE_WriteItemList` do servidor, que regrava o `Common/ItemList.bin` a
-partir do `itemlist.csv` em todo boot, põe ali um `W2Rand()`. O checksum de verdade vai para o
-`../ItemCSum.h`. Por isso um `ItemList.bin` gerado pelo servidor não serve para o cliente sem
-corrigir o rodapé. O `tools/w2_bin_csv.py` mostra o rodapé que encontra. Corrigir significa
-decidir qual lado está certo: o cliente reconstruído pode ter trocado o checksum calculado
-(`sum`, hoje "Not being used") pelo rodapé lido. Essa decisão fica para quando houver um patch de
-cliente gerado a partir do servidor.
-
-Evidência posterior: o `ItemList.bin` e o `SkillData.bin` oficiais do WYD Global (patch 749)
-têm rodapé `0x4823` e `0x29`. São o segundo e o primeiro valor do `rand()` do MSVC com a semente
-padrão, o mesmo que o servidor grava. Então a ferramenta oficial também põe um `rand()` ali. Isso
-reforça que a checagem contra `0x1343B16` do cliente reconstruído não é a regra original, mas o
-Global é de uma versão mais nova que a do cliente-alvo, então a evidência não é conclusiva.
-
-### Conferência do `cdata.bin` que nunca passa (não corrigido)
-
-O construtor de `TMGround` (`client/src/world/TMGround.cpp`) soma o `cdata.bin` num `int` e, na
-cena de campo, compara com `5855606140`, constante maior que 32 bits: a comparação nunca é
-igual e, se valesse, mostraria "DataFile Error" e fecharia o cliente. Hoje ela não dispara porque
-a conferência só roda no primeiro `TMGround` criado (`m_bFirst`), e as cenas de seleção de
-servidor e de personagem criam um antes do campo. A constante provavelmente perdeu os bits altos
-(ou ganhou) na reconstrução; o valor de 32 bits original não é conhecido, e o `cdata.bin`
-regenerado pela `tools/global_client_data.py` não teria a soma do original de qualquer jeito.
-Fica registrado para quem mudar a ordem das cenas.
-
 ## Corrigidos
 
 | Onde | Defeito | Correção |
@@ -159,6 +123,11 @@ Fica registrado para quem mudar a ordem das cenas.
 | `client/src/entities/TMHuman_FrameMove.cpp`, `FrameMove_RouteArrival` | Inversão de De Morgan (`m_eMotion != WALK \|\| m_eMotion != RUN \|\| (< 4 && > 9)`) sempre verdadeira ao andar, reiniciando `SetAnimation` a cada quadro e interrompendo animações de ataque 4..9 (`-Wlogical-op`) | `m_eMotion != WALK && m_eMotion != RUN && ((int)m_eMotion < 4 \|\| (int)m_eMotion > 9)`. **Muda o comportamento**: evita reiniciar a animação de corrida/ataque durante o deslocamento |
 | `client/src/render/TMFont3.cpp`, `Render` | `szText[i] == '1' && (m_nType != 5 \|\| m_nType != 6)` era sempre verdadeira para o dígito `'1'`, deslocando-o mesmo nos tipos 5 e 6 tratados à parte 20 linhas acima (`-Wlogical-op`) | `m_nType != 5 && m_nType != 6`, como na linha 239 |
 | `client/src/scene/TMFieldScene_AutoSkill.cpp` e `TMFieldScene_Combat.cpp`, filtro de alvos/mercadores e `GetWeaponDamage` | `m_dwID <= 0 && m_dwID >= 1000` (impossível) desativava a recusa de skills não agressivas em monstros no `SkillUse` e de skills em NPCs mercadores no `SkillUse`/`AutoSkillUse`; em `GetWeaponDamage`, `(idx >= 0 \|\| idx < 6500)` era sempre verdadeiro (`-Wlogical-op`) | Usa `m_dwID <= 0 \|\| m_dwID >= 1000` (como em `AutoSkillUse:217` e `Combat:934`) e `idx >= 0 && idx < MAX_ITEMLIST` antes de ler `g_pItemList[idx]` |
+| `client/src/render/RenderDevice_Geom.cpp`, malhas 737..739 na interface | Gravava `pVertex[i].diffuse = ipControl->n3DObjIndex - 2964` em vez de usar `dwColor[3]` (laranja, azul, verde) e não conferia `pMesh->m_pVB` | Usa `dwColor[ipControl->n3DObjIndex - 737]` (igual ao `TMItem::Render` no chão) com guarda `pMesh && pMesh->m_pVB`. **Muda o visual** no inventário |
+| `client/src/common/Basedef.cpp`, `BASE_ReadItemList` | Em Release, recusava qualquer `ItemList.bin` cujo rodapé de 4 bytes (`W2Rand()` no servidor e no Global) não fosse o valor fixo `0x1343B16`, e não conferia `fread` truncado | Valida `fread(g_pItemList, size, 1u, fp) == 1u` e remove a checagem fixa contra `0x1343B16`, igualando Debug e Release |
+| `client/src/world/TMGround.cpp`, `cdata.bin` | Comparava a soma 32 bits `int nCDataCheckSum` com a constante 64 bits `5855606140` (nunca igual; derrubava o cliente se a primeira cena fosse o campo) | Valida a leitura completa de `m_nCheckSum` (`fread == 1`) e remove a comparação impossível contra `5855606140` |
+| `client/src/scene/TMFieldScene_MsgBox.cpp`, `Guildmark_Download` | `char strURL[64]` sofria estouro com `strcpy`/`strcat` de URL longa, fechava `m_hHttpFile` duas vezes (`InternetCloseHandle`) e usava user-agent `"MS"` | Aumenta `strURL` para `256` com `snprintf`, remove o double-close, valida `dwBytesRead <= sizeof(strMarkBuffer)` e usa `"DerustClient/1.0"` |
+| `client/src/common/Basedef.cpp` (`BASE_CheckCurse`), `TMFieldScene_PacketItems.cpp`, `TMFieldScene_Packets.cpp`, `TMScene_Packets.cpp`, `TMFieldScene_Controls.cpp`, `TMFieldScene_Init.cpp`, `TMFieldScene_Items.cpp`, `SGrid_Trade.cpp` | `sprintf(dst, text)` usava strings de rede/jogadores (título de loja, nome de líder/invocador, chat filtrado por `BASE_CheckCurse`, nome de cápsula) como string de formato; `0x105`/`0x106`/`OnPacketMessageChat_Index` indexavam `g_pMessageStringTable[id + 1000]` sem limite e escreviam `_itoa` de `short` em `char[4]`/`char[5]` | Troca para `snprintf(..., "%s", ...)` / `"%.*s"`, valida `0 <= index < MAX_STRING` e `0 <= itemIdx < MAX_ITEMLIST` e substitui `_itoa` por `snprintf(..., "%d", ...)` |
 
 As correções das funções `BASE_*` só mudam o resultado para entradas fora do domínio do jogo
 (a única correção com efeito visível com dados válidos é a cor do `TMItem::Render`): os hashes de

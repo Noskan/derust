@@ -586,7 +586,7 @@ void RenderDevice::RenderGeomControl(GeomControl* ipControl)
 				float fScale = 1.0f / RenderDevice::m_fWidthRatio;
 				TMMesh* pMesh = g_pMeshManager->GetCommonMesh(ipControl->n3DObjIndex, 1, 3_min);
 
-				if (pMesh)
+				if (pMesh && pMesh->m_pVB)
 				{
 					D3DVERTEXBUFFER_DESC vDesc;
 					if (SUCCEEDED(pMesh->m_pVB->GetDesc(&vDesc)))
@@ -596,7 +596,7 @@ void RenderDevice::RenderGeomControl(GeomControl* ipControl)
 
 						int nCount = vDesc.Size / 24;
 						for (int i = 0; i < nCount; ++i)
-							pVertex[i].diffuse = ipControl->n3DObjIndex - 2964;
+							pVertex[i].diffuse = dwColor[ipControl->n3DObjIndex - 737];
 
 						pMesh->m_pVB->Unlock();
 

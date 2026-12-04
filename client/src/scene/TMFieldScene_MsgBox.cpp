@@ -682,27 +682,29 @@ DWORD WINAPI Guildmark_Download(void* pArg)
 	pFScene->m_dwLastGetGuildmarkTime = timeGetTime();
 
 	char strMarkBuffer[632]{};
-	char strURL[64]{};
+	char strURL[256]{};
 
-	strcpy(strURL, g_pMessageStringTable[377]);
-	strcat(strURL, pMark->strMarkFileName);
+	snprintf(strURL, sizeof(strURL), "%s%s", g_pMessageStringTable[377], pMark->strMarkFileName);
 
 	if (!pFScene->m_hInternetSession)
 	{
-		pFScene->m_hInternetSession = InternetOpen("MS", 0, 0, 0, 0);
+		pFScene->m_hInternetSession = InternetOpen("DerustClient/1.0", 0, 0, 0, 0);
 		if (!pFScene->m_hInternetSession)
 			return 0;
 	}
 
 	auto m_hHttpFile = InternetOpenUrl(pFScene->m_hInternetSession, strURL, 0, 0, 0x4000000, 0);
-	
+
 	DWORD dwBytesRead = 0;
 	if (m_hHttpFile)
 	{
 		char szData[1024]{};
-		InternetReadFile(m_hHttpFile, szData, 632, &dwBytesRead);
-		memcpy(strMarkBuffer, szData, dwBytesRead);
+		if (InternetReadFile(m_hHttpFile, szData, sizeof(strMarkBuffer), &dwBytesRead) && dwBytesRead <= sizeof(strMarkBuffer))
+		{
+			memcpy(strMarkBuffer, szData, dwBytesRead);
+		}
 		InternetCloseHandle(m_hHttpFile);
+		m_hHttpFile = nullptr;
 
 		int bIsCorrectBMP = pFScene->Guildmark_IsCorrectBMP(strMarkBuffer);
 		if (bIsCorrectBMP == 1 && g_pTextureManager->LoadGuildTexture(pMark->nMarkIndex, strMarkBuffer) == 1)
@@ -716,11 +718,8 @@ DWORD WINAPI Guildmark_Download(void* pArg)
 				pMark->pGuildMark->m_GCPanel.nMarkLayout = 2;
 			else
 				pMark->pGuildMark->m_GCPanel.nMarkLayout = 3;
-		}		
+		}
 	}
-
-	if(m_hHttpFile != nullptr)
-		InternetCloseHandle(m_hHttpFile);
 
 	return 1;
 }
