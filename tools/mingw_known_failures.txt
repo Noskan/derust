@@ -1,9 +1,2 @@
 # TUs que hoje só compilam no MSVC (usado por tools/mingw_check.py).
 # Remova a linha assim que a TU passar a compilar no mingw (a checagem avisa).
-
-# APIs do DirectX SDK legado (client/third_party/directx) ausentes/diferentes nos
-# headers do mingw-w64: D3DXMATRIXA16, D3D9b_SDK_VERSION e a assinatura antiga de
-# ID3DXSprite::Begin()/Draw().
-client/src/render/CMesh.cpp
-client/src/render/D3DDevice.cpp
-client/src/render/RenderDevice_Rect.cpp

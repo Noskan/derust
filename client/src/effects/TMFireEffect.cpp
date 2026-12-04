@@ -20,7 +20,7 @@ TMFireEffect::TMFireEffect(TMVector3 vecStart, TMObject* pTarget, int nTextureIn
 
         D3DXVECTOR3 vec{ m_vecDistance.x, m_vecDistance.y, m_vecDistance.z };
         D3DXVec3Normalize(&vec, &vec);
-        m_vecDistance = *reinterpret_cast<TMVector3*>(&vec);
+        m_vecDistance = TMVector3(vec.x, vec.y, vec.z);
         m_dwLifeTime = (unsigned int)((m_fLen * 1000.0f) - 10.0f);
         m_dwCreateTime = g_pTimerManager->GetServerTime();
         if (m_dwLifeTime > 2500)

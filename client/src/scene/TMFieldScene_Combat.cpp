@@ -292,7 +292,7 @@ int TMFieldScene::SkillUse(int nX, int nY, D3DXVECTOR3 vec, unsigned int dwServe
 	}
 	if (!g_pSpell[(unsigned char)cSkillIndex].Aggressive)
 	{
-		if (pOver->m_dwID <= 0 && pOver->m_dwID >= 1000 && !pOver->m_bParty && !pOver->m_cSummons)
+		if (pOver->m_dwID <= 0 || (pOver->m_dwID >= 1000 && !pOver->m_bParty && !pOver->m_cSummons))
 			return 1;
 	}
 	if (pOver
@@ -311,7 +311,7 @@ int TMFieldScene::SkillUse(int nX, int nY, D3DXVECTOR3 vec, unsigned int dwServe
 			return 1;
 	}
 
-	if (pOver->m_dwID <= 0 && pOver->m_dwID >= 1000 && !pOver->m_bParty && !pOver->m_cSummons && pOver->IsMerchant()
+	if (((pOver->m_dwID <= 0 || pOver->m_dwID >= 1000) && !pOver->m_bParty && !pOver->m_cSummons && pOver->IsMerchant())
 		|| pOver->m_TradeDesc[0]
 		|| dwServerTime <= m_dwOldAttackTime + 1000)
 	{
@@ -2633,9 +2633,9 @@ int TMFieldScene::GetWeaponDamage()
 		nWeaponDamage = w1 + w2 / 3;
 
 	int idx1 = pMobData->Equip[6].sIndex;
-	int nPos1 = g_pItemList[idx1].nPos;
+	int nPos1 = (idx1 >= 0 && idx1 < MAX_ITEMLIST) ? g_pItemList[idx1].nPos : 0;
 
-	if ((idx1 >= 0 || idx1 < 6500) && (nPos1 == 64 || nPos1 == 192) && t1 != 44 && t2 != 47 && BASE_GetItemSanc(&pMobData->Equip[6]) >= 9)
+	if (idx1 >= 0 && idx1 < MAX_ITEMLIST && (nPos1 == 64 || nPos1 == 192) && t1 != 44 && t2 != 47 && BASE_GetItemSanc(&pMobData->Equip[6]) >= 9)
 	{
 		int nu = g_pItemList[idx1].nUnique;
 		if (nu != 47 && nu != 44)
@@ -2643,8 +2643,8 @@ int TMFieldScene::GetWeaponDamage()
 	}
 
 	int idx2 = pMobData->Equip[7].sIndex;
-	int nPos2 = g_pItemList[idx2].nPos;
-	if ((idx2 >= 0 || idx2 < 6500) && (nPos2 == 64 || nPos2 == 192) && t1 != 44 && t2 != 47 && BASE_GetItemSanc(&pMobData->Equip[7]) >= 9)
+	int nPos2 = (idx2 >= 0 && idx2 < MAX_ITEMLIST) ? g_pItemList[idx2].nPos : 0;
+	if (idx2 >= 0 && idx2 < MAX_ITEMLIST && (nPos2 == 64 || nPos2 == 192) && t1 != 44 && t2 != 47 && BASE_GetItemSanc(&pMobData->Equip[7]) >= 9)
 	{
 		int nu = g_pItemList[idx2].nUnique;
 		if (nu != 47 && nu != 44)

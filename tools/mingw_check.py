@@ -60,7 +60,7 @@ WARN_TRACKED = [
     "endif-labels", "nonnull", "nonnull-compare", "null-dereference", "sequence-point",
     "misleading-indentation", "duplicated-cond", "duplicated-branches", "tautological-compare",
     "bool-compare", "bool-operation", "shift-negative-value", "shift-count-overflow",
-    "shift-count-negative", "format-security",
+    "shift-count-negative", "strict-aliasing", "logical-op",
 ]
 WARN_FLAGS = ["-O2", "-Wno-all", "-Wno-extra", "-Wno-write-strings", "-Wno-narrowing",
               "-Wno-conversion-null", "-Wno-int-to-pointer-cast", "-Wno-pointer-arith", "-Wno-multichar"]

@@ -50,6 +50,9 @@ int D3DDevice::Initialize(HWND hWnd)
 	HRESULT hr;
 
 	// Create the Direct3D object
+#ifndef D3D9b_SDK_VERSION
+#define D3D9b_SDK_VERSION D3D_SDK_VERSION
+#endif
 	m_pD3D = Direct3DCreate9(D3D9b_SDK_VERSION);
 	if (m_pD3D == NULL)
 		return DisplayErrorMsg(D3DAPPERR_NODIRECT3D, MSGERR_APPMUSTEXIT);

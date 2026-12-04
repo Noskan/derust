@@ -954,10 +954,15 @@ int RenderDevice::SetRenderStateBlock(int nIndex)
 		float fstart = (float)(m_fFogStart + g_pApp->m_pObjectManager->m_pCamera->m_fSightLength) - 8.0f;
 		float fend = (float)(m_fFogEnd + g_pApp->m_pObjectManager->m_pCamera->m_fSightLength) - 15.0f;
 
+		DWORD dwFogStart = 0;
+		DWORD dwFogEnd = 0;
+		memcpy(&dwFogStart, &fstart, sizeof(dwFogStart));
+		memcpy(&dwFogEnd, &fend, sizeof(dwFogEnd));
+
 		SetRenderState(D3DRS_FOGCOLOR, m_dwClearColor);
 		SetRenderState(D3DRS_FOGVERTEXMODE, 3);
-		SetRenderState(D3DRS_FOGSTART, *(DWORD*)(&fstart));
-		SetRenderState(D3DRS_FOGEND, *(DWORD*)(&fend));
+		SetRenderState(D3DRS_FOGSTART, dwFogStart);
+		SetRenderState(D3DRS_FOGEND, dwFogEnd);
 		SetRenderState(D3DRS_DIFFUSEMATERIALSOURCE, 1);
 		SetRenderState(D3DRS_SPECULARMATERIALSOURCE, 2);
 		SetRenderState(D3DRS_DIFFUSEMATERIALSOURCE, 1);

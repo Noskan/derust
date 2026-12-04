@@ -256,7 +256,7 @@ int TMFont3::Render()
 
 						unsigned int dwColorValue = (unsigned int)((float)(1.0f - m_fVisualProgress) * 255.0f) << 24;
 
-						if (szText[i] == '1' && (m_nType != 5 || m_nType != 6))
+						if (szText[i] == '1' && m_nType != 5 && m_nType != 6)
 							g_pDevice->RenderRectTexDamage(
 								fStartX,
 								fStartY,

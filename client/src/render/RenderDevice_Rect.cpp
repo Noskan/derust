@@ -34,10 +34,19 @@ void RenderDevice::RenderRect(float iStartX, float iStartY, float iCX, float iCY
 	D3DXVECTOR2 scaleVec(fScaleX, fScaleY);
 	
 	if (pTexture != nullptr && m_pSprite != nullptr)
-	{		
+	{
+#ifdef D3DXSPRITE_ALPHABLEND
+		D3DXMATRIX matTransform;
+		D3DXMatrixTransformation2D(&matTransform, nullptr, 0.0f, &scaleVec, &rotCenter, 0.0f, &destPoint);
+		m_pSprite->Begin(D3DXSPRITE_ALPHABLEND);
+		m_pSprite->SetTransform(&matTransform);
+		m_pSprite->Draw(pTexture, &srcRect, nullptr, nullptr, 0xFFFFFFFF);
+		m_pSprite->End();
+#else
 		m_pSprite->Begin();
 		m_pSprite->Draw(pTexture, &srcRect, &scaleVec, &rotCenter, 0, &destPoint, 0xFFFFFFFF);
 		m_pSprite->End();
+#endif
 	}
 }
 
@@ -901,8 +910,17 @@ void RenderDevice::RenderRectRot(float iStartX, float iStartY, float iCX, float 
 
 	if (pTexture != nullptr && m_pSprite != nullptr)
 	{
+#ifdef D3DXSPRITE_ALPHABLEND
+		D3DXMATRIX matTransform;
+		D3DXMatrixTransformation2D(&matTransform, nullptr, 0.0f, &scaleVec, &rotCenter, -fAngle, &destPoint);
+		m_pSprite->Begin(D3DXSPRITE_ALPHABLEND);
+		m_pSprite->SetTransform(&matTransform);
+		m_pSprite->Draw(pTexture, &srcRect, nullptr, nullptr, 0xFFFFFFFF);
+		m_pSprite->End();
+#else
 		m_pSprite->Begin();
 		m_pSprite->Draw(pTexture, &srcRect, &scaleVec, &rotCenter, -fAngle, &destPoint, 0xFFFFFFFF);
 		m_pSprite->End();
+#endif
 	}
 }
