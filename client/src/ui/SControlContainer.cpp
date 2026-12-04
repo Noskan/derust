@@ -280,7 +280,8 @@ int SControlContainer::FrameMove(unsigned int dwServerTime)
 				{
 					vParentPos.x += pCurrentControl->m_nPosX;
 					vParentPos.y += pCurrentControl->m_nPosY;
-					++vControlLayer;
+					if (vControlLayer < UI_LAYER_NORMAL_MAX)
+						++vControlLayer;
 
 					pCurrentControl = static_cast<SControl*>(pCurrentControl->m_pDown);
 					continue;
@@ -305,7 +306,7 @@ int SControlContainer::FrameMove(unsigned int dwServerTime)
 	} while (pCurrentControl != pRootControl && pCurrentControl != nullptr);
 
 	if (m_pCursor->m_bVisible)
-		m_pCursor->FrameMove2(m_pDrawControl, vParentPos, 29, 0);
+		m_pCursor->FrameMove2(m_pDrawControl, vParentPos, UI_LAYER_CURSOR, 0);
 
 	return 1;
 }

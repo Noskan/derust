@@ -4,7 +4,11 @@
 #include "core/EventTranslator.h"
 #include "render/GeomObject.h"
 
-constexpr auto MAX_DRAW_CONTROL = 30;
+constexpr auto MAX_DRAW_CONTROL = 40;
+constexpr int UI_LAYER_NORMAL_MAX = 29;
+constexpr int UI_LAYER_OVERLAY_BASE = 32;
+constexpr int UI_LAYER_TOOLTIP = 38;
+constexpr int UI_LAYER_CURSOR = 39;
 
 class SControl;
 class TMScene;

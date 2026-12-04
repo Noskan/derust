@@ -3,9 +3,9 @@
 #include <cstddef>
 
 class SControlContainer;
-class SPanel;
-class SText;
-class QolButton;
+class QolLayeredPanel;
+class QolLayeredText;
+class QolNativeButton;
 
 /// Categorias da Central de Teleporte (espelham `services/tmsrv-core/src/systems/qol_teleport.rs`).
 enum class QolTpCategory : int
@@ -33,19 +33,18 @@ struct QolTpDestination
 	const char* descLine3;
 };
 
-/// Hub unificado de Qualidade de Vida (QoL) do cliente.
+/// Hub unificado de Qualidade de Vida (QoL) do cliente usando os paineis e botoes nativos do jogo.
 ///
-/// - Botao compacto no HUD (`QoL [F5]`) + atalho de teclado `F5` (e `ESC` para fechar).
-/// - Estrutura em abas de modulo no topo (com `Teleporte` ativo e espaco pronto para futuras
-///   telas de QoL: Quests, Eventos, Droplist) e sub-abas por categoria de destino.
-/// - Todos os controles sao registrados no `SControlContainer` da cena (que detem o ciclo de vida).
+/// - Janela principal: `UI/CommonBox.wyt` (Set 444), card interno `NUI/popup.wyt` (Set 558),
+///   botoes/abas `NUI/main.wyt` (Set 543) e botao fechar `UI/character2.wyt` (Set 237).
+/// - Renderiza nas camadas dedicadas `UI_LAYER_OVERLAY_BASE..+3` (sempre acima de HP/montaria/nomes
+///   e abaixo de tooltips/cursor).
 class QolHub
 {
 public:
 	static constexpr unsigned int CTRL_HUD_BTN = 95000;
 	static constexpr unsigned int CTRL_ROOT_PANEL = 95001;
 	static constexpr unsigned int CTRL_CLOSE_BTN = 95002;
-	static constexpr unsigned int CTRL_HUB_TAB_BASE = 95010;
 	static constexpr unsigned int CTRL_TP_CAT_BASE = 95020;
 	static constexpr unsigned int CTRL_TP_ROW_BASE = 95030;
 	static constexpr unsigned int CTRL_TP_ACTION_BTN = 95045;
@@ -55,7 +54,7 @@ public:
 
 	QolHub();
 
-	/// Cria os controles programaticamente e registra no `SControlContainer`.
+	/// Cria os controles com os paineis nativos do jogo e registra no `SControlContainer`.
 	void Init(SControlContainer* pContainer);
 
 	/// Limpa referencias nao-proprietarias (a destruicao dos controles pertence ao container).
@@ -86,29 +85,28 @@ private:
 	bool CanTeleportTo(const QolTpDestination* dest, unsigned int dwServerTime, char* outReason, size_t outReasonLen) const;
 
 	SControlContainer* m_pContainer;
-	QolButton* m_pHudBtn;
-	SText* m_pHudBtnLabel;
+	QolNativeButton* m_pHudBtn;
+	QolLayeredText* m_pHudBtnLabel;
 
-	SPanel* m_pRootPanel;
-	QolButton* m_pCloseBtn;
-	SText* m_pPlayerBadge;
+	QolLayeredPanel* m_pRootPanel;
+	QolNativeButton* m_pCloseBtn;
+	QolLayeredText* m_pPlayerBadge;
 
-	QolButton* m_pHubTabTeleport;
-	QolButton* m_pCatBtns[static_cast<int>(QolTpCategory::Count)];
-	SPanel* m_pCatUnderline[static_cast<int>(QolTpCategory::Count)];
+	QolNativeButton* m_pCatBtns[static_cast<int>(QolTpCategory::Count)];
+	QolLayeredText* m_pCatLabels[static_cast<int>(QolTpCategory::Count)];
 
-	QolButton* m_pRowBtns[MAX_VISIBLE_ROWS];
-	SText* m_pRowNameTexts[MAX_VISIBLE_ROWS];
-	SText* m_pRowBadgeTexts[MAX_VISIBLE_ROWS];
+	QolNativeButton* m_pRowBtns[MAX_VISIBLE_ROWS];
+	QolLayeredText* m_pRowNameTexts[MAX_VISIBLE_ROWS];
+	QolLayeredText* m_pRowBadgeTexts[MAX_VISIBLE_ROWS];
 
-	SText* m_pDetailTitle;
-	SText* m_pDetailCategory;
-	SText* m_pDetailCoords;
-	SText* m_pDetailReq;
-	SText* m_pDetailDesc[3];
-	SText* m_pDetailStatus;
-	QolButton* m_pTeleportBtn;
-	SText* m_pTeleportBtnLabel;
+	QolLayeredText* m_pDetailTitle;
+	QolLayeredText* m_pDetailCategory;
+	QolLayeredText* m_pDetailCoords;
+	QolLayeredText* m_pDetailReq;
+	QolLayeredText* m_pDetailDesc[3];
+	QolLayeredText* m_pDetailStatus;
+	QolNativeButton* m_pTeleportBtn;
+	QolLayeredText* m_pTeleportBtnLabel;
 
 	QolTpCategory m_eActiveCategory;
 	int m_nSelectedRow;

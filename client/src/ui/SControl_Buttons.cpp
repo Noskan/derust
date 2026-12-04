@@ -187,7 +187,7 @@ void SButton::FrameMove2(stGeomList* pDrawList, TMVector2 ivParentPos, int inPar
 		if (((ivParentPos.x + m_pAltText->m_nPosX) + m_pAltText->m_nWidth) > (float)g_pDevice->m_dwScreenWidth)
 			ivParentPos.x = ((float)g_pDevice->m_dwScreenWidth - (m_pAltText->m_nPosX * 2.0f)) - m_pAltText->m_nWidth;
 		
-		m_pAltText->FrameMove2(pDrawList, ivParentPos, 28, nFlag);
+		m_pAltText->FrameMove2(pDrawList, ivParentPos, UI_LAYER_TOOLTIP, nFlag);
 	}
 }
 
