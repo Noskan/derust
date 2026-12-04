@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.24)
 # deploy, e os testes de caracterização rodam na saída deles. Refeitos quando data/ ou um gerador
 # mudam.
 # Os geradores rodam com PYTHONUTF8=1: no Windows o console é cp1252 e eles imprimem em UTF-8.
-if(DERUST_BUILD_SERVER OR DERUST_BUILD_CLIENT)
+if(DERUST_BUILD_CLIENT)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   set(_gen_deps
     ${CMAKE_SOURCE_DIR}/data/MANIFEST
@@ -44,36 +44,6 @@ if(DERUST_BUILD_SERVER OR DERUST_BUILD_CLIENT)
     VERBATIM
   )
   add_custom_target(client_mixlist ALL DEPENDS "${DERUST_CLIENT_MIXLIST}")
-endif()
-
-# Testes das regras do servidor (w2pp_common).
-if(DERUST_BUILD_SERVER)
-  add_executable(w2pp_common_tests
-    w2pp_common_tests.cpp
-  )
-
-  target_link_libraries(w2pp_common_tests PRIVATE w2pp_common)
-
-  add_test(NAME w2pp_common_tests COMMAND w2pp_common_tests)
-
-  # Testes de caracterização das funções BASE_* nas tabelas e nos mobs reais (hashes em kExpected).
-  add_executable(w2pp_characterization_tests
-    w2pp_characterization_tests.cpp
-  )
-
-  target_link_libraries(w2pp_characterization_tests PRIVATE w2pp_common)
-  add_dependencies(w2pp_characterization_tests game_tree)
-
-  add_test(NAME w2pp_characterization_tests COMMAND w2pp_characterization_tests "${DERUST_GAME_TREE}")
-
-  # Layout do arquivo de conta, referência do codec do w2db (services/w2db/src/legacy.rs).
-  add_executable(account_layout_dump
-    account_layout_dump.cpp
-  )
-
-  target_link_libraries(account_layout_dump PRIVATE w2pp_common)
-
-  add_test(NAME account_layout COMMAND account_layout_dump ${CMAKE_SOURCE_DIR}/shared/protocol/account_layout.txt)
 endif()
 
 # Testes de caracterização das funções BASE_* do cliente (TMProject). Compila só o que esses

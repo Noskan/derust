@@ -4,15 +4,15 @@ Monorepo unificando o servidor (**W2PP**) e o cliente (**TMProject**) do *With Y
 
 ## Estrutura do Projeto
 
-- `services/` — Servidores e utilitários em Rust (`#![forbid(unsafe_code)]` em `dbsrv*`, `tmsrv*`, `loadbot` e `tmfuzz`):
+- `services/` — Servidores, suítes de teste e utilitários em Rust (`#![forbid(unsafe_code)]` em `dbsrv*`, `tmsrv*`, `loadbot`, `tmfuzz` e `tmscenario`):
   - `services/dbsrv-core/` + `services/dbsrv/` (`DBSrv`) — Servidor de banco de dados em Rust (gRPC para `w2db`, flat-file legado e métricas Prometheus).
   - `services/tmsrv-core/` + `services/tmsrv/` (`TMSrv`) — Game server completo em Rust (26 slices migrados + daemon assíncrono).
+  - `services/tmscenario/` (`tmscenario`) — 82 cenários funcionais + 9 varreduras de dados (~27.350 casos) contra o `TMSrv` de produção em Rust (`coverage_map.py` mede cobertura `llvm-cov` de 60/60 handlers).
   - `services/loadbot/` (`loadbot`) — Bots de carga da B4 em Rust seguro (`selftest`, `plan`, `prepare`, `run` via `tools/load_bots.py`).
   - `services/tmfuzz/` (`tmfuzz`) — Fuzzing em Rust seguro do `PacketFramer` e do `TmWorld` real (`tools/fuzz_tmsrv.py`).
   - `services/w2db/` (`w2db`) — Serviço de persistência PostgreSQL via gRPC em Unix socket. Ver [`docs/W2DB.md`](docs/W2DB.md).
   - `services/w2gm/` (`w2gm`) — Painel web de GM e bot Discord. Ver [`docs/GM.md`](docs/GM.md).
   - `services/launcher/` (`Launcher.exe`) — Atualizador Win32 do cliente. Ver [`docs/LAUNCHER.md`](docs/LAUNCHER.md).
-- [`server/`](server/README.md) — Bibliotecas C++ legadas (`server/common/`, `server/tmsrv/` como `tmsrv_core`) mantidas temporariamente no Linux apenas para o harness de cenários (`tests/scenario`); não gera mais executáveis de servidor (`server/dbsrv/`, `TMSrv` C++, `tests/loadbot/` e `tests/fuzz/` C++ já foram descomissionados).
 - `shared/protocol/` (`w2_shared`) — Cabeçalhos compartilhados (`GameStructs.h`, `Opcodes.h`, `ItemEffect.h`, `Language.h` e `account_layout.txt`).
 - [`client/`](client/README.md) — Cliente C++ DirectX 9 importado de [Noskan/tm-project](https://github.com/Noskan/tm-project), organizado em:
   - `client/src/` (`TMProject`) — `core/`, `common/`, `net/`, `crypto/` (`tm_crypto`), `render/`, `audio/`, `ui/`, `scene/`, `world/`, `entities/`, `skills/`, `effects/`, `gameplay/` e `resources/`.
@@ -26,7 +26,7 @@ Monorepo unificando o servidor (**W2PP**) e o cliente (**TMProject**) do *With Y
 - [`docs/LAUNCHER.md`](docs/LAUNCHER.md) — Launcher do cliente (`services/launcher`): atualização da pasta dos jogadores pelo manifest publicado na VPS, sem reenviar o `.zip`.
 - [`docs/TESTES.md`](docs/TESTES.md) — Plano de testes do jogo todo com os dados reais: harness de cenários, varredura dos dados, recusas na produção e bots de carga.
 - [`tools/check_boundaries.py`](tools/check_boundaries.py) — Verificador automático de fronteiras de dependência entre módulos.
-- [`tests/`](tests/CMakeLists.txt) — Suíte de testes unitários CTest (`w2pp_common_tests`) para funções puras e layout binário do servidor.
+- [`tests/`](tests/CMakeLists.txt) — Suíte de caracterização CTest do cliente Win32 (`tmproject_characterization_tests`).
 
 ## Build do cliente (Windows Win32 / MSVC)
 
@@ -52,13 +52,10 @@ ctest --test-dir build/win32-msvc -C Debug --output-on-failure
 Os servidores de produção (`DBSrv`, `TMSrv`, `w2db`, `w2gm`) rodam em Rust no Linux; o cliente fica só no Windows. Detalhes de operação estão em [`docs/LINUX.md`](docs/LINUX.md).
 
 ```bash
-# Servidores de produção (Rust)
+# Servidores de produção e suíte completa de testes (Rust)
 cargo build --manifest-path services/Cargo.toml --locked --release -p dbsrv --bin DBSrv -p tmsrv --bin TMSrv -p w2db
+cargo test --manifest-path services/Cargo.toml --locked
 python3 tools/linux_deploy.py /srv/w2 --w2db services/target/release/w2db   # árvore da produção e unidades do systemd
-
-# Suíte de testes C++ legados (w2pp_*_tests, account_layout)
-python3 tools/linux_warning_check.py --build-dir build/linux   # compila e confere avisos do gcc com a linha de base
-ctest --test-dir build/linux --output-on-failure
 ```
 
 Dados do jogo: [`tools/w2_bin_csv.py`](tools/w2_bin_csv.py) converte os `.bin` do cliente nos `.csv` que o servidor lê. Depois de escrever o csv, o script o relê imitando o leitor do servidor e lista campo a campo o que o servidor leria diferente do binário (por exemplo um nome com espaço, um efeito sem nome no `ItemEffect.h` ou o `ForceDamage` da skill, que o csv não tem). O teste de jogo confere essa imitação contra o `ItemList.bin` que o próprio servidor grava. Também aceita os arquivos do WYD Global atual (itens de 172 bytes, skills de 104), detectados pelo tamanho, e os leva ao layout do servidor com um resumo do que não cabe.
@@ -85,10 +82,9 @@ python3 tools/server_boot_smoke.py build/bin --require-login
 python3 tools/mingw_check.py --update-warning-baseline   # após remover ou justificar avisos
 ```
 
-Testes (CTest no Linux para os do servidor e no MSVC para o do cliente, que roda também no wine pelo `mingw_check`):
-- [`w2pp_common_tests`](tests/w2pp_common_tests.cpp): casos unitários e travas de ABI.
-- [`w2pp_characterization_tests`](tests/w2pp_characterization_tests.cpp): hashes de referência de ~40 funções `BASE_*` com as tabelas e os mobs reais (a árvore que o CMake monta de `data/` com o `global_server_data.py`): cada item do ItemList, cada skill e cada mob como entrada. Após uma mudança **intencional** de regra ou dos dados, regrave com `w2pp_characterization_tests <árvore> --print`.
-- [`tmproject_characterization_tests`](tests/tmproject_characterization_tests.cpp): o mesmo para ~55 funções `BASE_*` do cliente (`client/src/common`), com as tabelas lidas pelos leitores do cliente na camada do `global_client_data.py`. Regrave com `tmproject_characterization_tests <camada> <data/global> <árvore> --print`.
+Testes (Cargo no Linux para os servidores e CTest/wine para o cliente):
+- `cargo test --manifest-path services/Cargo.toml --locked`: suítes unitárias, de caracterização (`services/tmsrv-core/tests/characterization_tests.rs`), layout binário (`shared/protocol/account_layout.txt` em `dbsrv-core` e `w2db`), propriedades (`proptest`) e E2E dos servidores Rust.
+- [`tmproject_characterization_tests`](tests/tmproject_characterization_tests.cpp): hashes de referência para ~55 funções `BASE_*` do cliente (`client/src/common`), com as tabelas lidas pelos leitores do cliente na camada do `global_client_data.py`. Regrave com `tmproject_characterization_tests <camada> <data/global> <árvore> --print`.
 - Cenários do TMSrv ([`tmscenario`](services/tmscenario)): 82 cenários funcionais do TMSrv de produção em Rust (`tmsrv::world::TmWorld`) no mundo real (contas, combate, itens, composição, troca, social, mundo, sistemas e recusas), com relógio virtual e sorteio fixo, conferindo os pacotes que o cliente recebe; `cargo run --release --manifest-path services/Cargo.toml -p tmscenario -- <árvore> [filtro] [-v]`. O [`coverage_map.py`](tools/coverage_map.py) mede com `RUSTFLAGS="-C instrument-coverage"` e `llvm-cov` os 60 handlers alcançados por grupo (`python3 tools/coverage_map.py <tmscenario> --tree <árvore>`).
 - Varredura dos dados ([`tmscenario`](services/tmscenario)): `cargo run --release --manifest-path services/Cargo.toml -p tmscenario -- <árvore> --sweep --known services/tmscenario/known_failures.txt` confere cada loja, quest, monstro, nível, skill, item, receita, taxa de refino e ponto do mapa de `data/` contra o TMSrv de produção em Rust (`tmsrv::world::TmWorld`); caso novo que falha reprova, e o [`sweep.yml`](.github/workflows/sweep.yml) roda em cada push/PR e todo dia.
 - [`data_lint.py`](tools/data_lint.py): a coerência dos dados na saída dos geradores (itens usados que não existem, nomes do NPCGener sem arquivo, mensagens do Language.txt, ItemList do cliente e do servidor, formatos da camada). Roda no CI e no fim do `global_server_data.py build`; as falhas conhecidas ficam em `tools/data_lint_known.txt`.
