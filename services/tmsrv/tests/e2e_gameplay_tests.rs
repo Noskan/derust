@@ -4,12 +4,14 @@ use std::collections::VecDeque;
 use std::fs;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dbsrv::runtime::config::{load_base_mobs, read_config};
 use dbsrv::state::DbServerState;
 use dbsrv::state::world_handlers::{dispatch_tmsrv_packet, on_tmsrv_accepted};
 use dbsrv::storage::{MemoryStore, StorageBackend};
+use dbsrv::wire::account_packets::MsgSaveMob;
 use dbsrv::wire::opcodes as db_ops;
 use dbsrv::wire::{MsgHeader, encode_signal, read_cstr, write_cstr};
 use dbsrv_core::protocol::INITCODE;
@@ -90,7 +92,16 @@ fn setup_e2e_tree(tag: &str) -> PathBuf {
     root
 }
 
+type HandoffLog = Arc<Mutex<Vec<(String, i32)>>>;
+
 async fn start_loopback_dbsrv(db_run: &Path) -> (u16, oneshot::Sender<()>) {
+    start_loopback_dbsrv_with_observer(db_run, None).await
+}
+
+async fn start_loopback_dbsrv_with_observer(
+    db_run: &Path,
+    handoff_log: Option<HandoffLog>,
+) -> (u16, oneshot::Sender<()>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let base_mobs = load_base_mobs(db_run).expect("BaseMob");
@@ -150,6 +161,14 @@ async fn start_loopback_dbsrv(db_run: &Path) -> (u16, oneshot::Sender<()>) {
                     }
                     while let Ok(Some((_, raw))) = rx_framer.pop_message() {
                         let msg = raw.to_vec();
+                        if let Some(obs) = &handoff_log
+                            && let Ok(hdr) = MsgHeader::decode(&msg)
+                            && (hdr.kind == db_ops::DB_SAVE_MOB || hdr.kind == db_ops::DB_SAVING_QUIT)
+                            && let Ok(sm) = MsgSaveMob::decode(&msg)
+                        {
+                            let acc = read_cstr(&sm.account_name).to_owned();
+                            obs.lock().unwrap().push((acc, sm.handoff_count));
+                        }
                         if let Ok(hdr) = MsgHeader::decode(&msg)
                             && hdr.kind == db_ops::DB_ACCOUNT_LOGIN
                             && msg.len() >= 44
@@ -831,6 +850,239 @@ async fn e2e_loginclient_flow_banned_control_and_metrics() {
         !prom.contains("sem_handler"),
         "unexpected sem_handler in w2_tmsrv.prom:\n{prom}"
     );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn e2e_w2dupe_hook_gating_and_handoff_wire() {
+    let root = setup_e2e_tree("w2dupe");
+    let db_run = root.join("DBSRV/Run");
+    let tm_run = root.join("TMSRV/Run");
+    let metrics_dir = root.join("metrics");
+    let handoffs: HandoffLog = Arc::new(Mutex::new(Vec::new()));
+
+    let (db_port, db_stop) = start_loopback_dbsrv_with_observer(&db_run, Some(Arc::clone(&handoffs))).await;
+    let (ready_tx, ready_rx) = oneshot::channel();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    let cfg = DaemonConfig {
+        run_dir: tm_run.clone(),
+        metrics_dir: Some(metrics_dir.clone()),
+    };
+    let opts = DaemonOptions {
+        bind_ip: Some(Ipv4Addr::LOCALHOST),
+        game_port: Some(0),
+        db_override: Some(("127.0.0.1".into(), db_port)),
+        ready_tx: Some(ready_tx),
+        shutdown_rx: Some(shutdown_rx),
+    };
+    let daemon_task = tokio::spawn(run_daemon_with_options(cfg, opts));
+    let tm_port = tokio::time::timeout(Duration::from_secs(10), ready_rx)
+        .await
+        .expect("ready timeout")
+        .expect("ready recv");
+
+    let mut ca = TestClient::connect(tm_port).await;
+    let (_, _, mob_a) = login_and_enter(&mut ca, "ALICE1", "DupeA", 1, false).await;
+    let aid = ca.client_id;
+    let mut cb = TestClient::connect(tm_port).await;
+    let (_, _, _) = login_and_enter(&mut cb, "BOB002", "DupeB", 2, false).await;
+    let bid = cb.client_id;
+
+    let potion = mob_a.carry[1];
+    assert_eq!(potion.index, 400, "expected Healing_Potion(S) in Carry[1]");
+
+    // Send /w2dupe whisper and verify feature-gated response.
+    ca.send(&pkt_whisper(aid, "w2dupe", "", ca.tick)).await;
+    let hook_reply = ca
+        .wait_matching(MSG_MESSAGE_PANEL_OPCODE, 600, |p| read_cstr(&p[12..140]) == "w2dupe")
+        .await;
+    if cfg!(feature = "test-hooks") {
+        assert!(
+            hook_reply.is_some(),
+            "/w2dupe must reply 'w2dupe' with --features test-hooks"
+        );
+    } else {
+        assert!(
+            hook_reply.is_none(),
+            "/w2dupe must be disabled without --features test-hooks"
+        );
+    }
+
+    // One-way trade: Alice gives Carry[1] potion to Bob (Bob offers nothing).
+    let make_offer =
+        |my_id: u16, opp_id: u16, item_slot: Option<(u8, dbsrv_core::protocol::types::Item)>, check: u8, tick: u32| {
+            let mut buf = vec![0u8; MSG_TRADE_SIZE];
+            write_header(&mut buf, MSG_TRADE_SIZE as u16, MSG_TRADE_OPCODE, my_id as i16, tick);
+            buf[132..147].fill(0xFF);
+            if let Some((slot, it)) = item_slot {
+                encode_item(&it, &mut buf[12..20]);
+                buf[132] = slot;
+            }
+            buf[152] = check;
+            put_u16(&mut buf, 154, opp_id);
+            buf
+        };
+    ca.send(&make_offer(aid, bid, Some((1, potion)), 0, ca.tick)).await;
+    cb.wait_opcode(MSG_TRADE_OPCODE, 2500).await.expect("B trade offer");
+    cb.send(&make_offer(bid, aid, None, 0, cb.tick)).await;
+    ca.wait_opcode(MSG_TRADE_OPCODE, 2500).await.expect("A trade offer");
+    ca.send(&make_offer(aid, bid, Some((1, potion)), 1, ca.tick + 10)).await;
+    cb.wait_opcode(MSG_TRADE_OPCODE, 2500).await.expect("B sees A confirm");
+    cb.send(&make_offer(bid, aid, None, 1, cb.tick + 10)).await;
+
+    let ca_carry = ca.wait_opcode(0x185, 2500).await.expect("A 0x185 post-trade");
+    let cb_carry = cb.wait_opcode(0x185, 2500).await.expect("B 0x185 post-trade");
+    let dec_a: Vec<_> = (0..64)
+        .map(|i| decode_item(&ca_carry[12 + i * 8..20 + i * 8]))
+        .collect();
+    let dec_b: Vec<_> = (0..64)
+        .map(|i| decode_item(&cb_carry[12 + i * 8..20 + i * 8]))
+        .collect();
+    let b_potions = dec_b.iter().filter(|i| i.index == 400).count();
+    let a_has_potion = dec_a.iter().any(|i| i.index == 400);
+    assert!(b_potions >= 2, "Bob must hold his own potion + Alice's traded potion");
+    if cfg!(feature = "test-hooks") {
+        assert!(
+            a_has_potion,
+            "Alice must keep duplicate potion under --features test-hooks"
+        );
+    } else {
+        assert!(
+            !a_has_potion,
+            "Alice must NOT keep duplicate potion without --features test-hooks"
+        );
+    }
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let _ = shutdown_tx.send(());
+    daemon_task.await.unwrap().expect("clean daemon shutdown");
+    let _ = db_stop.send(());
+
+    let seen_handoffs = handoffs.lock().unwrap().clone();
+    assert!(
+        seen_handoffs
+            .iter()
+            .any(|(acc, hc)| acc.eq_ignore_ascii_case("BOB002") && *hc >= 1),
+        "DBSrv must receive STRUCT_ITEMHANDOFF for Bob's traded item, got {seen_handoffs:?}"
+    );
+
+    let log_text: String = fs::read_dir(tm_run.join("Log"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| String::from_utf8_lossy(&fs::read(e.path()).unwrap()).into_owned())
+        .collect();
+    if cfg!(feature = "test-hooks") {
+        assert!(log_text.contains("etc,test hook w2dupe: kept traded items"));
+    } else {
+        assert!(!log_text.contains("test hook w2dupe"));
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn e2e_netguard_bad_frame_short_packet_and_db_disconnect() {
+    let root = setup_e2e_tree("netguard");
+    let db_run = root.join("DBSRV/Run");
+    let tm_run = root.join("TMSRV/Run");
+    let metrics_dir = root.join("metrics");
+
+    let (db_port, db_stop) = start_loopback_dbsrv(&db_run).await;
+    let (ready_tx, ready_rx) = oneshot::channel();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    let cfg = DaemonConfig {
+        run_dir: tm_run.clone(),
+        metrics_dir: Some(metrics_dir.clone()),
+    };
+    let opts = DaemonOptions {
+        bind_ip: Some(Ipv4Addr::LOCALHOST),
+        game_port: Some(0),
+        db_override: Some(("127.0.0.1".into(), db_port)),
+        ready_tx: Some(ready_tx),
+        shutdown_rx: Some(shutdown_rx),
+    };
+    let daemon_task = tokio::spawn(run_daemon_with_options(cfg, opts));
+    let tm_port = tokio::time::timeout(Duration::from_secs(10), ready_rx)
+        .await
+        .expect("ready timeout")
+        .expect("ready recv");
+
+    // 1. NetGuard simultaneous per-IP cap (5 allowed, 6th refused and immediately closed).
+    let mut held = Vec::new();
+    for _ in 0..5 {
+        let s = TcpStream::connect(("127.0.0.1", tm_port)).await.unwrap();
+        held.push(s);
+    }
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let mut sixth = TcpStream::connect(("127.0.0.1", tm_port)).await.unwrap();
+    let mut probe = [0u8; 16];
+    let n = tokio::time::timeout(Duration::from_secs(2), sixth.read(&mut probe))
+        .await
+        .expect("6th conn must close promptly")
+        .unwrap_or(0);
+    assert_eq!(n, 0, "NetGuard must reject 6th simultaneous connection from same IP");
+    drop(sixth);
+    held.clear();
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    // 2. Short packet rejected by process_client_message -> reason="short".
+    let mut short_cli = TestClient::connect(tm_port).await;
+    let mut short_pkt = vec![0u8; MSG_STANDARD_SIZE];
+    write_header(
+        &mut short_pkt,
+        MSG_STANDARD_SIZE as u16,
+        MSG_ACCOUNT_LOGIN_OPCODE,
+        0,
+        100_000,
+    );
+    short_cli.send(&short_pkt).await;
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    drop(short_cli);
+
+    // 3. Corrupted frame rejected by PacketFramer -> reason="read".
+    let mut bad_sock = TcpStream::connect(("127.0.0.1", tm_port)).await.unwrap();
+    bad_sock.write_all(&INITCODE.to_le_bytes()).await.unwrap();
+    let bad_hdr = [4u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    bad_sock.write_all(&bad_hdr).await.unwrap();
+    let _ = bad_sock.flush().await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    drop(bad_sock);
+
+    // 4. DBSrv disconnect -> err wsareaddb + w2_tmsrv_dbsrv_connected 0.
+    let _ = db_stop.send(());
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    let _ = shutdown_tx.send(());
+    daemon_task.await.unwrap().expect("clean daemon shutdown");
+
+    let prom = fs::read_to_string(metrics_dir.join("w2_tmsrv.prom")).unwrap();
+    assert!(
+        prom.contains("w2_tmsrv_connections_refused_total 1"),
+        "expected NetGuard refused connection metric:\n{prom}"
+    );
+    assert!(
+        prom.contains("w2_tmsrv_packets_rejected_total{reason=\"short\"} 1"),
+        "expected short packet reject metric:\n{prom}"
+    );
+    assert!(
+        prom.contains("w2_tmsrv_packets_rejected_total{reason=\"read\"} 1"),
+        "expected bad frame reject metric:\n{prom}"
+    );
+    assert!(
+        prom.contains("w2_tmsrv_dbsrv_connected 0"),
+        "expected w2_tmsrv_dbsrv_connected 0 after DBSrv drop:\n{prom}"
+    );
+
+    let log_text: String = fs::read_dir(tm_run.join("Log"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| String::from_utf8_lossy(&fs::read(e.path()).unwrap()).into_owned())
+        .collect();
+    assert!(log_text.contains("err,netguard refused accept"), "log:\n{log_text}");
+    assert!(log_text.contains("err,packet short"), "log:\n{log_text}");
+    assert!(log_text.contains("err,readmessage bad frame"), "log:\n{log_text}");
+    assert!(log_text.contains("err wsareaddb"), "log:\n{log_text}");
 
     let _ = fs::remove_dir_all(&root);
 }
