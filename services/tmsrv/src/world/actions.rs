@@ -159,7 +159,7 @@ fn handle_action(world: &mut TmWorld, sink: &mut LiveSink, act: DeferredAction) 
             let _ = world.with_session_ctx(|s| add_crack_error(s, sink, conn, val, kind));
         }
         DeferredAction::TmReject { motivo } => {
-            world.rejects.record_motivo(0, &motivo);
+            world.rejects.record_scoped_motivo(&motivo);
         }
         other => actions_sim::handle_sim_action(world, sink, other),
     }

@@ -1,4 +1,4 @@
-//! Core world dispatchers: client accept/disconnect, packet routing, 1s/1m ticks, and save-all.
+//! Core world dispatchers: client accept/disconnect, packet routing, 500ms/12s ticks, and save-all.
 
 use std::net::Ipv4Addr;
 use std::time::Instant;
@@ -118,10 +118,17 @@ pub fn dispatch_client_packet(world: &mut TmWorld, sink: &mut LiveSink, conn: us
         world.last_play_pos[conn] = (world.mobs[conn].target_x, world.mobs[conn].target_y);
     }
     world.client.metrics.add(TmMetricId::Packets, 1.0);
+    let opcode = if raw.len() >= 6 {
+        u16::from_le_bytes([raw[4], raw[5]])
+    } else {
+        0
+    };
+    let saved = world.rejects.push_scope(conn, opcode, !is_server);
     world.with_client_ctx(|ctx| {
         process_client_message(ctx, sink, conn, raw, is_server);
     });
     actions::drain_actions(world, sink);
+    world.rejects.pop_scope(saved);
     world.sync_user_slot(conn);
 }
 
@@ -134,7 +141,7 @@ pub fn dispatch_db_packet(world: &mut TmWorld, sink: &mut LiveSink, raw: &[u8]) 
     actions::drain_actions(world, sink);
 }
 
-/// Runs the 1-second simulation tick, records tick timing metrics, and updates gauges.
+/// Runs the 500ms simulation tick (`TIMER_SEC`), records tick timing metrics, and updates gauges.
 pub fn tick_sec(world: &mut TmWorld, sink: &mut LiveSink) {
     let started = Instant::now();
     world.refresh_clock(sink);
@@ -151,7 +158,7 @@ pub fn tick_sec(world: &mut TmWorld, sink: &mut LiveSink) {
     world.update_metrics_gauges(sink.db_connected);
 }
 
-/// Runs the 1-minute world tick and drains queued deferred actions.
+/// Runs the 12-second world tick (`TIMER_MIN`) and drains queued deferred actions.
 pub fn tick_min(world: &mut TmWorld, sink: &mut LiveSink) {
     world.refresh_clock(sink);
     let now = current_sec_timer_time();

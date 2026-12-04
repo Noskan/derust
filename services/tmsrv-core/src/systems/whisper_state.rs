@@ -67,6 +67,7 @@ pub struct WhisperConfig {
     pub castle_state: i32,
     pub g_torre_state: i32,
     pub num_server_in_group: i32,
+    pub enable_test_hooks: bool,
 }
 
 impl Default for WhisperConfig {
@@ -76,6 +77,7 @@ impl Default for WhisperConfig {
             castle_state: 0,
             g_torre_state: 0,
             num_server_in_group: 4,
+            enable_test_hooks: true,
         }
     }
 }

@@ -346,7 +346,7 @@ pub(crate) fn handle_player_cmd(
             push_b(&mut msg, &mut mp, cstr_bytes(&snd));
             send_msg(ctx, sink, conn, &msg[..mp]);
         }
-        b"w2dupe" => {
+        b"w2dupe" if ctx.state.cfg.enable_test_hooks => {
             ctx.sess.session.ext[conn].test_keep_trade = 1;
             send_msg(ctx, sink, conn, b"w2dupe");
         }

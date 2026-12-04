@@ -548,6 +548,7 @@ fn whisper_spk_tab_bug_pin_cover_all_guards() {
         castle_state: 1,
         g_torre_state: 1,
         num_server_in_group: 4,
+        ..Default::default()
     };
     rig.mob_grid.set(rig.mobs[2].target_x, rig.mobs[2].target_y, 0);
     rig.mobs[2].target_x = 1050;

@@ -96,11 +96,11 @@ pub async fn run_daemon_with_options(cfg: DaemonConfig, opts: DaemonOptions) -> 
 
     let mut client_writers: Vec<ClientWriter> = vec![None; MAX_USER];
     let mut gen_to_slot: HashMap<u64, usize> = HashMap::new();
-    let mut sec_tick = tokio::time::interval(Duration::from_secs(1));
-    let mut min_tick = tokio::time::interval(Duration::from_secs(60));
+    let mut sec_tick = tokio::time::interval(Duration::from_millis(500));
+    let mut min_tick = tokio::time::interval(Duration::from_secs(12));
     sec_tick.tick().await;
     min_tick.tick().await;
-    let mut metrics_counter = 0u32;
+    let mut last_metrics_write = Instant::now();
 
     loop {
         flush_outboxes(&mut world, &mut sink, &mut client_writers, &mut gen_to_slot, &db_tx);
@@ -119,9 +119,8 @@ pub async fn run_daemon_with_options(cfg: DaemonConfig, opts: DaemonOptions) -> 
             }
             _ = sec_tick.tick() => {
                 tick_sec(&mut world, &mut sink);
-                metrics_counter += 1;
-                if metrics_counter >= 15 {
-                    metrics_counter = 0;
+                if last_metrics_write.elapsed() >= Duration::from_secs(15) {
+                    last_metrics_write = Instant::now();
                     write_metrics_file(&mut world, cfg.metrics_dir.as_deref(), unix_now());
                 }
             }

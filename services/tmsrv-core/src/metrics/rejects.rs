@@ -85,6 +85,8 @@ pub struct TmRejects {
     slots: Vec<RejectSlot>,
     index: FastMap<(&'static str, MotivoKey), usize>,
     per_handler: FastMap<&'static str, usize>,
+    active_scope: Option<(usize, u16)>,
+    scope_counted: bool,
 }
 
 impl Default for TmRejects {
@@ -101,6 +103,8 @@ impl TmRejects {
             slots: Vec::with_capacity(W2_REJECT_SLOTS),
             index: FastMap::with_capacity_and_hasher(W2_REJECT_SLOTS, BuildHasherDefault::default()),
             per_handler: FastMap::with_capacity_and_hasher(64, BuildHasherDefault::default()),
+            active_scope: None,
+            scope_counted: false,
         }
     }
 
@@ -109,6 +113,53 @@ impl TmRejects {
         self.slots.clear();
         self.index.clear();
         self.per_handler.clear();
+        self.active_scope = None;
+        self.scope_counted = false;
+    }
+
+    /// Opens a request-scoped rejection tracker matching `TmRejectScope` (`Rejects.cpp:212-225`).
+    pub fn push_scope(&mut self, conn: usize, opcode: u16, is_client: bool) -> (Option<(usize, u16)>, bool) {
+        let saved = (self.active_scope, self.scope_counted);
+        self.active_scope = (is_client && conn > 0 && conn < crate::tables::MAX_USER).then_some((conn, opcode));
+        self.scope_counted = false;
+        saved
+    }
+
+    /// Restores the outer request-scoped rejection tracker (`~TmRejectScope`).
+    pub fn pop_scope(&mut self, saved: (Option<(usize, u16)>, bool)) {
+        (self.active_scope, self.scope_counted) = saved;
+    }
+
+    /// Records at most one named refusal reason inside the active client handler scope (`TmReject`).
+    pub fn record_scoped_motivo(&mut self, raw_motivo: &str) {
+        let Some((_, opcode)) = self.active_scope else {
+            return;
+        };
+        if self.scope_counted {
+            return;
+        }
+        self.scope_counted = true;
+        self.record_motivo(opcode, raw_motivo);
+    }
+
+    /// Records a language-table refusal message sent to `conn` if inside matching scope (`TmRejectMessage`).
+    pub fn record_scoped_lang_bytes(
+        &mut self,
+        conn: usize,
+        msg: &[u8],
+        lang: &crate::loaders::language::LanguageTable,
+    ) {
+        let Some((sc_conn, opcode)) = self.active_scope else {
+            return;
+        };
+        if self.scope_counted || conn != sc_conn {
+            return;
+        }
+        if let Some(id) = lang.find_id(msg)
+            && self.record_message_id(opcode, id)
+        {
+            self.scope_counted = true;
+        }
     }
 
     /// Resolves `handler` label for `opcode` (`"sem_handler"` for unmapped client opcodes).

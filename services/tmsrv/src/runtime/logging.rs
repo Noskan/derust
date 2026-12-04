@@ -1,4 +1,4 @@
-//! Daily log stream writers (`Log`, `ChatLog`, `ItemLog`) and atomic Prometheus metrics exporter.
+//! Daily log stream writers (`Log`, `chat_log`, `item_log`) and atomic Prometheus metrics exporter.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
@@ -13,8 +13,8 @@ use crate::world::TmWorld;
 fn channel_dir(ch: LogChannel) -> &'static str {
     match ch {
         LogChannel::General => "Log",
-        LogChannel::Chat => "ChatLog",
-        LogChannel::Item => "ItemLog",
+        LogChannel::Chat => "chat_log",
+        LogChannel::Item => "item_log",
     }
 }
 
@@ -22,7 +22,7 @@ fn append_record(run_dir: &Path, rec: &LogRecord) {
     let now = Local::now();
     let dir = run_dir.join(channel_dir(rec.channel));
     let _ = fs::create_dir_all(&dir);
-    let file = dir.join(format!("{}.txt", now.format("%Y_%m_%d")));
+    let file = dir.join(format!("TM_{}.txt", now.format("%Y_%m_%d")));
     let Ok(mut fp) = OpenOptions::new().create(true).append(true).open(file) else {
         return;
     };

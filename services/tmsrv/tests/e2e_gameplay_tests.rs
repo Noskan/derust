@@ -807,9 +807,18 @@ async fn e2e_loginclient_flow_banned_control_and_metrics() {
     daemon_task.await.unwrap().expect("clean daemon shutdown");
     let _ = db_stop.send(());
 
-    let log_text: String = fs::read_dir(tm_run.join("Log"))
+    let tm_log_files: Vec<_> = fs::read_dir(tm_run.join("Log"))
         .unwrap()
         .filter_map(|e| e.ok())
+        .collect();
+    assert!(
+        tm_log_files
+            .iter()
+            .any(|e| e.file_name().to_string_lossy().starts_with("TM_")),
+        "expected Log/TM_*.txt log file"
+    );
+    let log_text: String = tm_log_files
+        .into_iter()
         .map(|e| String::from_utf8_lossy(&fs::read(e.path()).unwrap()).into_owned())
         .collect();
     assert!(log_text.contains("sys,start server"));
@@ -818,6 +827,10 @@ async fn e2e_loginclient_flow_banned_control_and_metrics() {
     let prom = fs::read_to_string(metrics_dir.join("w2_tmsrv.prom")).unwrap();
     assert!(prom.contains("w2_tmsrv_bug_reports_total 1"));
     assert!(prom.contains("w2_tmsrv_dbsrv_connected 1"));
+    assert!(
+        !prom.contains("sem_handler"),
+        "unexpected sem_handler in w2_tmsrv.prom:\n{prom}"
+    );
 
     let _ = fs::remove_dir_all(&root);
 }

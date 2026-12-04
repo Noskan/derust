@@ -199,3 +199,67 @@ fn set_req_hp_mp_and_metrics_prom_formatting() {
     let _ = TmWorld::update_metrics_gauges;
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn cutover_bench_logs_rejects_scope_and_test_hooks_gate() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_TMSrv"))
+        .args(["--bench", "1", "1"])
+        .output()
+        .expect("run TMSrv --bench");
+    assert!(out.status.success(), "TMSrv --bench failed: {}", out.status);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("COMBINED "), "stdout: {stdout}");
+    assert!(stdout.contains("TIME_MS "), "stdout: {stdout}");
+
+    let root = temp_tree("cutover_parity");
+    let tm_run = root.join("TMSRV/Run");
+    let (mut world, mut sink) = boot_from_dir(tm_run.clone(), Instant::now()).expect("boot");
+
+    assert_eq!(world.trade.cfg.enable_test_hooks, cfg!(feature = "test-hooks"));
+    assert_eq!(world.whisper.cfg.enable_test_hooks, cfg!(feature = "test-hooks"));
+
+    sink.logs.push(LogRecord {
+        channel: LogChannel::General,
+        msg: "etc,general".into(),
+        tag: "T".into(),
+        ip: 0x0100_007f,
+    });
+    sink.logs.push(LogRecord {
+        channel: LogChannel::Chat,
+        msg: "hello chat".into(),
+        tag: "T".into(),
+        ip: 0x0100_007f,
+    });
+    sink.logs.push(LogRecord {
+        channel: LogChannel::Item,
+        msg: "drop item".into(),
+        tag: "T".into(),
+        ip: 0x0100_007f,
+    });
+    flush_logs(&tm_run, &mut sink.logs);
+    for dir in ["Log", "chat_log", "item_log"] {
+        let has_tm = fs::read_dir(tm_run.join(dir)).unwrap().filter_map(Result::ok).any(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.starts_with("TM_") && name.ends_with(".txt")
+        });
+        assert!(has_tm, "missing {dir}/TM_*.txt");
+    }
+
+    // Outside client scope, or non-refusal panel text: zero rejects recorded.
+    let lang = tmsrv_core::loaders::language::LanguageTable::from_txt_bytes(
+        b"72 _NN_Cant_Drop_Here\tCant drop here.\n176 _NN_Refine_Success\tRefine success!\n",
+    );
+    world.rejects.record_scoped_lang_bytes(1, b"!#11  2", &lang);
+    let saved = world.rejects.push_scope(1, 0x0272, true);
+    world.rejects.record_scoped_lang_bytes(1, b"!#11  2", &lang);
+    world.rejects.record_scoped_lang_bytes(1, b"Refine success!", &lang);
+    assert_eq!(world.rejects.count("DropItem", None), 0);
+    assert_eq!(world.rejects.count("sem_handler", None), 0);
+
+    // Refusal language line inside DropItem scope records DropItem/Cant_Drop_Here once.
+    world.rejects.record_scoped_lang_bytes(1, b"Cant drop here.", &lang);
+    world.rejects.pop_scope(saved);
+    assert_eq!(world.rejects.count("DropItem", Some("Cant_Drop_Here")), 1);
+
+    let _ = fs::remove_dir_all(&root);
+}

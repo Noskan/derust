@@ -97,7 +97,12 @@ pub fn reboot_load(world: &mut TmWorld, sink: &mut LiveSink) -> Result<(), Strin
         world.runtime.level_items = RuntimeLevelItemTable::from_bytes(&lvl_raw);
         world.spawn_level_items = parse_level_item_bytes(&lvl_raw);
     }
-    let summon_dir = common_dir.join("BaseSummon");
+    let local_summon = run_dir.join("BaseSummon");
+    let summon_dir = if local_summon.is_dir() {
+        local_summon
+    } else {
+        common_dir.join("BaseSummon")
+    };
     let (summons, max_hps) = SummonTable::load_from_dir(&summon_dir, Some(&world.english));
     world.summon_table = summons;
     let max_copy = max_hps.min(world.summon_max_hp.len());

@@ -128,6 +128,8 @@ impl TmWorld {
         };
         let mut trade = TradeRuntimeState::default();
         trade.cfg.enable_test_hooks = cfg!(feature = "test-hooks");
+        let mut whisper = WhisperRuntimeState::default();
+        whisper.cfg.enable_test_hooks = cfg!(feature = "test-hooks");
         let use_item_cfg = UseItemConfig {
             enable_quests: true,
             ..Default::default()
@@ -166,7 +168,7 @@ impl TmWorld {
             attack: AttackRuntimeState::default(),
             trade,
             social: SocialRuntimeState::default(),
-            whisper: WhisperRuntimeState::default(),
+            whisper,
             combine: CombineRuntimeState::default(),
             item_handlers: ItemHandlerRuntimeState::default(),
             world_quest: WorldQuestRuntimeState::default(),

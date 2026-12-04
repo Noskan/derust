@@ -27,8 +27,7 @@ pub fn send_client_message(world: &mut DispatchWorld<'_>, sink: &mut dyn Dispatc
     if conn == 0 || conn >= MAX_USER || conn >= world.users.len() {
         return;
     }
-    let text = std::str::from_utf8(msg).unwrap_or("");
-    world.rejects.record_motivo(MSG_MESSAGE_PANEL_OPCODE as u16, text);
+    world.rejects.record_scoped_lang_bytes(conn, msg, world.lang);
     let buf = encode_message_panel(MSG_MESSAGE_PANEL_OPCODE, 0, world.current_time, msg);
     let _ = sink.send_message(conn, &buf, false);
 }

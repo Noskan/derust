@@ -93,6 +93,21 @@ impl LanguageTable {
         (1..MAX_STRING).filter(|&i| self.entries[i][0] != 0).collect()
     }
 
+    /// Finds the first string-table index `1..MAX_STRING` matching exact message bytes (`Rejects.cpp:250-252`).
+    #[must_use]
+    pub fn find_id(&self, msg: &[u8]) -> Option<i32> {
+        if msg.is_empty() {
+            return None;
+        }
+        let first = msg[0];
+        for i in 1..MAX_STRING {
+            if self.entries[i][0] == first && self.get_raw(i as i32) == Some(msg) {
+                return Some(i as i32);
+            }
+        }
+        None
+    }
+
     /// Safely formats message `idx` replacing `%s` / `%d` tokens sequentially (`Basedef.cpp::BASE_GetLanguage`).
     ///
     /// Out-of-bounds indices yield `b"[UNHANDLED]"` identically to legacy C++. Unknown specifiers

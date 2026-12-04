@@ -1,7 +1,7 @@
 name: Load bots (short run)
 
 # docs/TESTES.md, B4: a rodada curta dos bots de carga (tests/loadbot, tools/load_bots.py). A pilha
-# inteira (Postgres, w2db, DBSrv Rust e TMSrv C++ com ASan/UBSan), 30 bots por 10 minutos e as conferências
+# inteira (Postgres, w2db, DBSrv e TMSrv em Rust, e loadbot com ASan/UBSan), 30 bots por 10 minutos e as conferências
 # da aprovação: alertas da produção num Prometheus local, erros do ASan/UBSan, recusas fora das
 # corridas, o histórico dos itens contra os inventários e o que cada bot viu contra o banco.
 #   - todo dia, depois da varredura, e quando a branch mexe nos bots;
@@ -38,7 +38,7 @@ env:
 
 jobs:
   loadbots:
-    name: 30 bots × 10 min (DBSrv Rust, TMSrv ASan/UBSan, w2db)
+    name: 30 bots × 10 min (DBSrv + TMSrv Rust, loadbot ASan/UBSan, w2db)
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
@@ -62,16 +62,18 @@ jobs:
           workspaces: services
           key: loadbots
 
-      - name: Build w2db and Rust DBSrv (Release)
+      - name: Build w2db, Rust DBSrv, and Rust TMSrv (Release)
         working-directory: services
         env:
           SQLX_OFFLINE: "true"
-        run: cargo build --locked --release -p w2db -p dbsrv
+        run: cargo build --locked --release -p w2db -p dbsrv -p tmsrv
 
-      - name: Check the Rust DBSrv binary
+      - name: Check the Rust DBSrv and TMSrv binaries
         run: |
           ! ldd services/target/release/DBSrv | grep -q 'libgrpc++'
+          ! ldd services/target/release/TMSrv | grep -q 'libgrpc++'
           services/target/release/DBSrv --bench 1 1
+          services/target/release/TMSrv --bench 1 1
 
       - name: Download Prometheus
         run: |
@@ -81,12 +83,12 @@ jobs:
           echo "$PROMETHEUS_SHA256  $RUNNER_TEMP/$f" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP"
 
-      - name: Build TMSrv and loadbot with ASan/UBSan
+      - name: Build loadbot with ASan/UBSan
         run: |
           cmake -S . -B "$RUNNER_TEMP/loadbots" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDERUST_W2DB=OFF \
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer" \
             -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
-          cmake --build "$RUNNER_TEMP/loadbots" --parallel 4 --target TMSrv loadbot
+          cmake --build "$RUNNER_TEMP/loadbots" --parallel 4 --target loadbot
 
       - name: Bot self-test (world, plans and accounts)
         run: |
@@ -96,6 +98,7 @@ jobs:
         run: |
           python3 tools/load_bots.py --build "$RUNNER_TEMP/loadbots" --bots 30 --minutes 10 \
             --dbsrv services/target/release/DBSrv \
+            --tmsrv services/target/release/TMSrv \
             --w2db services/target/release/w2db \
             --prometheus "$RUNNER_TEMP/prometheus-$PROMETHEUS_VERSION.linux-amd64/prometheus" \
             --work "$RUNNER_TEMP/loadbots-run"

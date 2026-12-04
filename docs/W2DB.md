@@ -183,7 +183,7 @@ O teste de jogo (`tools/server_boot_smoke.py --w2db services/target/debug/w2db -
 - joga com o `LoginClient`;
 - confere no banco as contas, os personagens e os itens com serial, e a troca de mão dupla pelo serial: a espada criada em cada conta está na outra. Uma espada vai por `contest` e a outra por `remove` e `transfer`.
 
-Com `--forced-dupe`, uma segunda troca é feita com o gancho de teste `/w2dupe`. Esse gancho só existe com `DERUST_TEST_HOOKS=ON` e deixa uma cópia do item com quem deu. O teste exige o `dupe_suspect` no banco e o aviso do DBSrv. O CI roda esse teste com ASan/UBSan.
+Com `--forced-dupe`, uma segunda troca é feita com o gancho de teste `/w2dupe`. Esse gancho só existe no `TMSrv` Rust compilado com `--features test-hooks` (ou no legado C++ com `DERUST_TEST_HOOKS=ON`) e deixa uma cópia do item com quem deu. O teste exige o `dupe_suspect` no banco e o aviso do DBSrv. O CI roda esse teste com o `DBSrv` e o `TMSrv` em Rust isolados pelo systemd.
 
 As consultas são conferidas na compilação contra o esquema. Sem banco, a conferência usa a cópia em `services/.sqlx` (`SQLX_OFFLINE=true`, como no CI). Depois de mudar uma consulta ou uma migração, rode `cargo sqlx prepare --workspace -- --all-targets` e inclua o `.sqlx` no commit.
 
