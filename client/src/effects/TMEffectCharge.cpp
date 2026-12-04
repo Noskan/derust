@@ -15,8 +15,8 @@ TMEffectCharge::TMEffectCharge(TMObject* pParent, int nType, unsigned int dwColo
 
     if (m_pOwner)
         m_vecPosition = { m_pOwner->m_vecPosition.x, m_pOwner->m_fHeight, m_pOwner->m_vecPosition.y };
-    else     
-        m_vecPosition = {};
+    else
+        m_vecPosition = TMVector3(0.0f, 0.0f, 0.0f);
 
     m_nType = nType;
     m_dwStartTime = g_pTimerManager->GetServerTime();

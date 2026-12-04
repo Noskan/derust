@@ -721,7 +721,6 @@ int SGridControl::MouseOver(int nCellX, int nCellY, int bPtInRect)
 					g_pMessageStringTable[124]
 				};
 
-				auto mob = &g_pObjectManager->m_stMobData;
 				sprintf(szDesc, "%s : ", SGridControl::m_szParamString[l]);
 
 				for (int n = 0; n < 4; ++n)

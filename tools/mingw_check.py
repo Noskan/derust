@@ -50,11 +50,19 @@ def gcc_major():
 WARN_BASELINE = ROOT / "tools" / f"mingw_warning_baseline-gcc{gcc_major() if shutil.which(CXX) else 'unknown'}.txt"
 
 # Avisos acompanhados (os demais ficam desligados). -O2 é necessário para os que dependem de
-# análise de fluxo (maybe-uninitialized, array-bounds, stringop-overflow).
-WARN_TRACKED = ["shadow", "uninitialized", "maybe-uninitialized", "array-bounds", "stringop-overflow",
-                "restrict", "sizeof-pointer-memaccess", "memset-elt-size", "memset-transposed-args",
-                "return-type", "delete-incomplete", "overflow"]
-WARN_FLAGS = ["-O2", "-Wno-all", "-Wno-extra", "-Wno-permissive", "-Wno-write-strings", "-Wno-narrowing",
+# análise de fluxo (maybe-uninitialized, array-bounds, stringop-overflow, null-dereference...).
+WARN_TRACKED = [
+    "shadow", "uninitialized", "maybe-uninitialized", "array-bounds", "stringop-overflow",
+    "stringop-overread", "restrict", "sizeof-pointer-memaccess", "sizeof-array-argument",
+    "sizeof-array-div", "sizeof-pointer-div", "memset-elt-size", "memset-transposed-args",
+    "return-type", "return-local-addr", "delete-incomplete", "free-nonheap-object",
+    "use-after-free", "dangling-pointer", "overflow", "div-by-zero", "init-self",
+    "endif-labels", "nonnull", "nonnull-compare", "null-dereference", "sequence-point",
+    "misleading-indentation", "duplicated-cond", "duplicated-branches", "tautological-compare",
+    "bool-compare", "bool-operation", "shift-negative-value", "shift-count-overflow",
+    "shift-count-negative", "format-security",
+]
+WARN_FLAGS = ["-O2", "-Wno-all", "-Wno-extra", "-Wno-write-strings", "-Wno-narrowing",
               "-Wno-conversion-null", "-Wno-int-to-pointer-cast", "-Wno-pointer-arith", "-Wno-multichar"]
 WARN_FLAGS += [f"-W{w}" for w in WARN_TRACKED]
 WARN_RX = re.compile(r"^(?P<path>[^:]+):(?P<line>\d+):(?P<col>\d+): warning: (?P<msg>.*) \[-W(?P<flag>[a-z0-9-]+)(?:=\d*)?\]$")

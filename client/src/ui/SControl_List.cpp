@@ -553,11 +553,11 @@ void SListBox::FrameMove2(stGeomList* pDrawList, TMVector2 ivParentPos, int inPa
 	int bStr = 0;
 	for (int nIndex = 0; nIndex < nCurrentVisibleCount; ++nIndex)
 	{
-		int nFlag = nIndex + m_nStartItemIndex == m_nSelectedItem ? 1 : 0;
+		int nSelectedFlag = nIndex + m_nStartItemIndex == m_nSelectedItem ? 1 : 0;
 		m_pItemList[nIndex + m_nStartItemIndex]->FrameMove2(pDrawList,
 			TMVector2(ivParentPos.x + m_nPosX, ((ivParentPos.y + m_nPosY) + (((float)nIndex * m_nHeight) / (float)m_nVisibleCount))),
 			inParentLayer,
-			m_bSelectEnable & nFlag);
+			m_bSelectEnable & nSelectedFlag);
 
 		if (!bStr)
 		{

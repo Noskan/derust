@@ -709,8 +709,6 @@ D3DXVECTOR3 TMGround::GetPickPos()
 
     if (pCamera->m_fVerticalAngle <= 0.2f && g_pCurrentScene->m_bAutoRun != 1)
     {
-        int vPosInX = 0;
-        int vPosInY = 0;
         D3DXVECTOR3 vTemp;
         D3DXVECTOR3 vPosTransformed;
 

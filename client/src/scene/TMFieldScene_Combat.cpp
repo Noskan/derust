@@ -1408,14 +1408,14 @@ void TMFieldScene::SkillUse_PartyTargets(int& nSpecForce, char& cSkillIndex, MSG
 
 			int nMaxIndex = 0;
 
-			for (int nIndex = 0; nIndex < nIndexCount; ++nIndex)
+			for (int nSortIndex = 0; nSortIndex < nIndexCount; ++nSortIndex)
 			{
-				nMaxIndex = nIndex;
+				nMaxIndex = nSortIndex;
 
 				stIDDis stMax{};
-				stMax.dwID = stPartys[nIndex].dwID;
-				stMax.nLen = stPartys[nIndex].nLen;
-				for (int j = nIndex + 1; j < nIndexCount; ++j)
+				stMax.dwID = stPartys[nSortIndex].dwID;
+				stMax.nLen = stPartys[nSortIndex].nLen;
+				for (int j = nSortIndex + 1; j < nIndexCount; ++j)
 				{
 					if (stMax.nLen > stPartys[j].nLen)
 					{
@@ -1425,10 +1425,10 @@ void TMFieldScene::SkillUse_PartyTargets(int& nSpecForce, char& cSkillIndex, MSG
 					}
 				}
 
-				stPartys[nMaxIndex].dwID = stPartys[nIndex].dwID;
-				stPartys[nMaxIndex].nLen = stPartys[nIndex].nLen;
-				stPartys[nIndex].dwID = stMax.dwID;
-				stPartys[nIndex].nLen = stMax.nLen;
+				stPartys[nMaxIndex].dwID = stPartys[nSortIndex].dwID;
+				stPartys[nMaxIndex].nLen = stPartys[nSortIndex].nLen;
+				stPartys[nSortIndex].dwID = stMax.dwID;
+				stPartys[nSortIndex].nLen = stMax.nLen;
 			}
 			int nTargetI = 0;
 			for (nIndex = 0; nIndex < nIndexCount && g_pSpell[(unsigned char)cSkillIndex].MaxTarget > nTargetI && nTargetI < 13; ++nIndex)
@@ -2207,14 +2207,14 @@ bool TMFieldScene::MobAttack_ApproachTarget(D3DXVECTOR3& vec, unsigned int& dwSe
 		}
 		if (pOver)
 		{
-			int nTX = (int)pOver->m_vecPosition.x;
-			int nTY = (int)pOver->m_vecPosition.y;
-			int nMoveDistance2 = BASE_GetDistance(nMoveSX, nMoveSY, nTX, nTY);
+			int nTargetX = (int)pOver->m_vecPosition.x;
+			int nTargetY = (int)pOver->m_vecPosition.y;
+			int nMoveDistance2 = BASE_GetDistance(nMoveSX, nMoveSY, nTargetX, nTargetY);
 			int PlusX = 1;
 			int PlusY = 1;
-			if (nMoveSX > nTX)
+			if (nMoveSX > nTargetX)
 				PlusX = -1;
-			if (nMoveSY > nTY)
+			if (nMoveSY > nTargetY)
 				PlusY = -1;
 
 			int nBreak = 0;
@@ -2222,11 +2222,11 @@ bool TMFieldScene::MobAttack_ApproachTarget(D3DXVECTOR3& vec, unsigned int& dwSe
 			{
 				if (nBreak > 500)
 					{ nReturnValue = 1; return true; }
-				if (nMoveSX != nTX)
+				if (nMoveSX != nTargetX)
 					nMoveSX += PlusX;
-				if (nMoveSY != nTY)
+				if (nMoveSY != nTargetY)
 					nMoveSY += PlusY;
-				nMoveDistance2 = BASE_GetDistance(nMoveSX, nMoveSY, nTX, nTY);
+				nMoveDistance2 = BASE_GetDistance(nMoveSX, nMoveSY, nTargetX, nTargetY);
 				++nBreak;
 			}
 

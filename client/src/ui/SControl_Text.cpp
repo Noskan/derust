@@ -188,28 +188,28 @@ void SText::SetText(char* istrText, int bCheckZero)
 		memset(m_GCText4.strString, 0, sizeof(m_GCText4.strString));
 
 		int i = 0;
-		int count = 0;
+		int nCommaCount = 0;
 		while (i < nStartPos)
 		{
 			if (istrText[i] == ',')
-				++count;
+				++nCommaCount;
 
 			if (i >= 255)
 				break;
 
-			if (count != 0)
+			if (nCommaCount != 0)
 				m_GCText.strString[i] = ' ';
 			else
 				m_GCText.strString[i] = istrText[i];
-			if (count == 1)
+			if (nCommaCount == 1)
 				m_GCText2.strString[i] = istrText[i];
 			else
 				m_GCText2.strString[i] = ' ';
-			if (count == 2)
+			if (nCommaCount == 2)
 				m_GCText3.strString[i] = istrText[i];
 			else
 				m_GCText3.strString[i] = ' ';
-			if (count <= 2)
+			if (nCommaCount <= 2)
 				m_GCText4.strString[i] = ' ';
 			else
 				m_GCText4.strString[i] = istrText[i];
@@ -636,7 +636,7 @@ int SEditableText::OnCharEvent(char iCharCode, int lParam)
 		if (strlen(m_strComposeText))
 			return 1;
 
-		int nTextLen = strlen(m_strText);
+		nTextLen = strlen(m_strText);
 		if (nTextLen == 0)
 		{
 			if (g_pCurrentScene->GetSceneType() == ESCENE_TYPE::ESCENE_FIELD)
@@ -712,7 +712,7 @@ int SEditableText::OnCharEvent(char iCharCode, int lParam)
 	}
 	else
 	{
-		int nTextLen = strlen(m_strText);
+		nTextLen = strlen(m_strText);
 		if (nTextLen == 0)
 			return 1;
 

@@ -97,8 +97,6 @@ void TMFieldScene::CreateGate(int nZoneIndex, int bInit)
 	if (pOldItem)
 		return;
 
-	int a = nZoneIndex == 53 ? 0 : 0;
-	
 	MSG_CreateItem stCreateItem{};
 	stCreateItem.ItemID = nZoneIndex + 15001;
 	stCreateItem.Item.sIndex = g_pInitItem[nZoneIndex].sIndex;
@@ -111,7 +109,6 @@ void TMFieldScene::CreateGate(int nZoneIndex, int bInit)
 
 	if (BASE_GetItemAbility(&stCreateItem.Item, 34) > 0)
 	{
-		TMGate* pItem = nullptr;
 		if (stCreateItem.Item.sIndex >= 0 && stCreateItem.Item.sIndex <= 6500)
 		{
 			auto pItem = new TMGate();
@@ -485,7 +482,7 @@ int TMFieldScene::Affect_Main(unsigned int dwServerTime)
 	m_pAffectDesc->SetVisible(0);
 	m_pAffectDesc->SetText((char*)"", 0);
 	bool bomb = false;
-	for (int i = 0; i < 32; ++i)
+	for (i = 0; i < 32; ++i)
 	{
 		if ((unsigned char)m_pMyHuman->m_stAffect[i].Type <= 50)
 		{
@@ -598,7 +595,7 @@ int TMFieldScene::Affect_Main(unsigned int dwServerTime)
 
 	if (m_pMyHuman->m_pTitleProgressBar)
 	{
-		for (int i = 0; i < 32; ++i)
+		for (i = 0; i < 32; ++i)
 		{
 			m_pTargetAffectIcon[i]->m_GCPanel.nTextureIndex = -1;
 			index = (int)m_TargetAffect[i] >> 8;

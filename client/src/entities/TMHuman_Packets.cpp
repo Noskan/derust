@@ -197,9 +197,6 @@ int TMHuman::OnPacketMove(MSG_Action* pAction)
     if (strlen(pAction->Route) == 0)
         m_cOnlyMove = 1;
 
-    int tX = 0;
-    int tY = 0;
-
     if (nX == pAction->PosX && nY == pAction->PosY && m_cOnlyMove != 1)
     {
         memcpy(m_cRouteBuffer, pAction->Route, 24);
@@ -802,7 +799,7 @@ int TMHuman::OnPacketRemoveMob(MSG_STANDARD* pStd)
     if (g_pCurrentScene->m_pMyHuman != this)
         DelayDelete();
 
-	return 1;
+    return 1;
 }
 
 int TMHuman::OnPacketSendItem(MSG_STANDARD* pStd)

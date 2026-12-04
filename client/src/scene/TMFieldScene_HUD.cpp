@@ -444,7 +444,7 @@ void TMFieldScene::UpdateScoreUI(unsigned int unFlag)
 			// Skill bar 2
 			for (int i = 0; i < 12; ++i)
 			{
-				if (!m_pSkillSecGrid2)
+				if (!m_pSkillSecGrid2[i])
 					continue;
 
 				if (((1 << i) & pMobData->LearnedSkill[1]) != 1 << i)

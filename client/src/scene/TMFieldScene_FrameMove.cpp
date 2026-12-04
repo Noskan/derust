@@ -295,7 +295,7 @@ int TMFieldScene::FrameMove(unsigned int dwServerTime)
 			m_pPositionText->SetText(szPos, 0);
 
 			char szServer[64]{};
-			int nServerGroupIndex = nServerGroupIndex = g_pObjectManager->m_nServerGroupIndex;
+			int nServerGroupIndex = g_pObjectManager->m_nServerGroupIndex;
 			sprintf(szServer, "%s-%d", g_szServerNameList[nServerGroupIndex], g_pObjectManager->m_nServerIndex);
 			if (m_pMiniMapServerText)
 				m_pMiniMapServerText->SetText(szServer, 0);

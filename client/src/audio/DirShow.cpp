@@ -233,16 +233,16 @@ HRESULT DS_SOUND_CHANNEL::SetPosition(long long pos)
 	return media_seeking ? media_seeking->SetPositions(&pos, 1u, &pos, 0) : E_FAIL;
 }
 
-DS_SOUND_MANAGER::DS_SOUND_MANAGER(int channel_num, int lBGMVolume)
+DS_SOUND_MANAGER::DS_SOUND_MANAGER(int nChannelNum, int lBGMVolume)
 {
 	m_hwndASFPlayer = NULL;
 
 //	int* block = new int[24 * channel_num | -((24 * channel_num >> 32) != 0) + 4];
-	channels = new DS_SOUND_CHANNEL[channel_num];
+	channels = new DS_SOUND_CHANNEL[nChannelNum];
 
-	if (channels && channel_num >= 1)
+	if (channels && nChannelNum >= 1)
 	{
-		this->channel_num = channel_num;
+		this->channel_num = nChannelNum;
 		cur_channel = 1;
 		init_flag = 1;
 		m_lBGMVolume = lBGMVolume;
@@ -262,7 +262,7 @@ DS_SOUND_MANAGER::~DS_SOUND_MANAGER()
 		DeleteFileA(m_szMusicPathOrigin[14]);
 }
 
-void DS_SOUND_MANAGER::InitClass(int channel_num)
+void DS_SOUND_MANAGER::InitClass(int nChannelNum)
 {
 	// not used
 	if (channels)

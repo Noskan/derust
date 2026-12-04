@@ -1,4 +1,4 @@
-﻿#include "core/pch.h"
+#include "core/pch.h"
 #include "common/Basedef.h"
 #include "core/TMGlobal.h"
 #include "core/TMLog.h"
@@ -728,9 +728,9 @@ void BASE_GetHitPosition2(int sx, int sy, int* tx, int* ty, char* pHeight, int M
     }
 }
 
-void BASE_SetBit(char* byte, int pos)
+void BASE_SetBit(char* pByte, int pos)
 {
-    byte[pos / 8] |= 1 << pos % 8;
+    pByte[pos / 8] |= 1 << pos % 8;
 }
 
 int BASE_UpdateItem2(int maskidx, int CurrentState, int NextState, int xx, int yy, char* pHeight, int rotate, int height)

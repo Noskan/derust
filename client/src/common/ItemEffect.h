@@ -156,4 +156,4 @@
 #define EF_MAXCOS				 170	// Fim da faixa de trajes
 
 
-#endif  _ITEMEFFECT_H_
+#endif // _ITEMEFFECT_H_

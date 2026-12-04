@@ -48,12 +48,12 @@ TMEffectSpark::TMEffectSpark(TMVector3 vecStart, TMObject* pTarget, TMVector3 ve
 
 			vecTemp1 = vecTemp2;
 
-			float fProgress = (float)(i + 1) / (float)m_nSparkCount;
+			float fStepProgress = (float)(i + 1) / (float)m_nSparkCount;
 
 			vecTemp2 = TMVector3{ 
-				((1.0f - fProgress) * m_vecStartPos.x) + (m_vecEndPos.x * fProgress),
-				((1.0f - fProgress) * m_vecStartPos.y) + (m_vecEndPos.y * fProgress),
-				((1.0f - fProgress) * m_vecStartPos.z) + (m_vecEndPos.z * fProgress)};
+				((1.0f - fStepProgress) * m_vecStartPos.x) + (m_vecEndPos.x * fStepProgress),
+				((1.0f - fStepProgress) * m_vecStartPos.y) + (m_vecEndPos.y * fStepProgress),
+				((1.0f - fStepProgress) * m_vecStartPos.z) + (m_vecEndPos.z * fStepProgress)};
 
 			g_pCurrentScene->m_pEffectContainer->AddChild(m_pSpark[i]);
 

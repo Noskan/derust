@@ -53,7 +53,6 @@ TMObjectContainer::~TMObjectContainer()
 
 int TMObjectContainer::Load(const char* szFileName)
 {
-	TMVector2 vecPosition;	
 	float m_fOffsetX = 0.0f;
 	float m_fOffsetY = 0.0f;
 	int pos = 0;

@@ -27,9 +27,7 @@ Outros comportamentos do cliente que o teste fixa como estão (não leem fora do
 - **`BASE_CanTrade`**: `OpponentTrade` não é usado (copia de uma lista local vazia).
 - **`BASE_GetAttribute`**: a guarda confere `x <= 4096` duas vezes e nunca `y`. A máscara `& 1023` mantém o índice dentro da tabela.
 
-O único `-Warray-bounds` que sobra é `client/src/render/MeshManager.cpp:329`, índice 7 (e 28)
-em `short [6][60][56]`. Ver abaixo. Os outros avisos acompanhados pelo `mingw_check` são todos
-`-Wshadow` (ocultação de nomes), que não indicam defeito por si.
+O último `-Warray-bounds` (`MeshManager::m_sAnimationArray`) e todos os avisos `-Wshadow` acompanhados pelo `mingw_check` foram zerados (ver abaixo).
 
 Encontrado ao corrigir `CMob::SetSegment` e mantido: a guarda `if (RouteType <= 0 && RouteType > 4)`
 nunca é verdadeira (deveria ser `||`), então o log "Wrong SetSegment" nunca sai. Trocar para `||`
@@ -40,22 +38,6 @@ mantido: a guarda `if (pMob[conn].MOB.Merchant == 1 || conn > MAX_USER)` recusa 
 todo monstro e NPC (só `pMob[MAX_USER]`, o primeiro, passa), enquanto `SetTick` usa `&&` e só
 recusa o mercador. Trocar para `&&` passaria a aplicar buffs e debuffs em monstros, o que muda o
 combate; fica como decisão separada.
-
-### `MeshManager::m_sAnimationArray` menor do que o uso (não corrigido)
-
-`m_sAnimationArray` é declarado com `MAX_ANI_CLASS = 6` classes, mas:
-
-- o carregador (`MeshManager.cpp`, laço sobre o arquivo de animações) **grava** em
-  `m_sAnimationArray[nCount]` com `nCount == 7` ou `28`, que vem do arquivo: são 60×56 `short`
-  gravados além do fim, por cima de outras variáveis globais;
-- os leitores (`TMHuman_Animation.cpp`, `TMHuman_Effects.cpp`) indexam
-  `m_sAnimationArray[m_nSkinMeshType]` sem guarda, e o tipo de malha chega a 20, 21, 28, 29
-  (montarias) e até 59 (`g_MobAniTable[60]`).
-
-O mais provável é que a decompilação tenha errado o tamanho da primeira dimensão. Aumentá-la
-tiraria a escrita fora dos limites, mas muda os índices de animação que os monstros e montarias
-leem hoje (o que está depois do vetor na memória passaria a ser 0). Isso só pode ser validado
-rodando o cliente com os arquivos do jogo, então fica para quando o teste no jogo for possível.
 
 ### Cor das malhas 737..739 na interface (não corrigido)
 
@@ -169,6 +151,11 @@ Fica registrado para quem mudar a ordem das cenas.
 | `client/src/common/Basedef.h` (`STRUCT_RESULT_ITEMLIST`, `STRUCT_NEED_ITEMLIST`), `client/src/gameplay/MrItemMix.cpp` (`BASE_ReadMixList`) | A estrutura reconstruída era de outro formato (100 receitas de 2656 bytes, grade com o item de 14 bytes): no `Mixlist.bin` do Global toda receita depois da primeira era lida deslocada, e o painel mostrava NPCs, resultados e tipos de mensagem errados | O formato do Global (200 receitas de 2664 bytes e 200 grades de 64, item de 8 bytes), com `static_assert` dos deslocamentos. O `BASE_ReadMixList` (`common/Basedef.cpp`) recusa arquivo de outro tamanho. Teste: `CheckMixList` em `tests/tmproject_characterization_tests.cpp` |
 | `client/src/gameplay/MrItemMix.cpp`, painel de composição | Com `Access 0` o `dINDEX` é índice de item (até 13000), e vários pontos liam `stNeed_itemList[dINDEX]` assim mesmo, além do fim da tabela. A lista de resultados não parava nas 24 vagas. A cópia do resultado gravava o `sValue` por último e apagava o par efeito/valor (o `STRUCT_BONUSEFFECT` é uma union) | `NeedAt` devolve uma grade vazia fora da tabela; a lista para em 24; a cópia leva só o par efeito/valor |
 | `client/src/gameplay/MrItemMix.cpp`, `client/src/ui/SGrid_Input.cpp`, escolha da receita | O painel escolhia a receita pelo item de resultado clicado. No `Mixlist.bin` do Global várias receitas do mesmo NPC têm o mesmo resultado (muitas, o 0), e abria sempre a primeira | `SelectResult` escolhe pela vaga clicada. **Muda o comportamento**: cada vaga abre a própria receita |
+| `client/src/render/MeshManager.{h,cpp}`, `m_sAnimationArray` | Declarado com `MAX_ANI_CLASS = 6`, mas `InitBoneAnimation` gravava em `nCount == 7` e `28` (sobrescrevendo `m_aObjectMask` além do fim), os ramos `nCount == 3` e `5` indexavam `[2][...+59]` e `[4][...+59]` (estouro na 2ª dimensão, artefato de decompilação) e os efeitos em `TMHuman_Effects`/`TMHuman_Packets` indexam por `m_nSkinMeshType` (até 59) | `MAX_ANI_CLASS` passa a 60 (alinhado a `g_MobAniTable[60]`), zerado no construtor, e os ramos `nCount == 3` e `5` gravam direto em `[3][nWeapon][nAnimation]` e `[5][nWeapon][nAnimation]` (mesmo endereço linear, sem UB). Zera o último `-Warray-bounds` do `mingw_check` |
+| `client/src/effects/TMEffectCharge.cpp` e `client/src/common/Structures.h` (`TMVector3::operator=`) | `m_vecPosition = {}` sem `m_pOwner` resolvia para a sobrecarga `operator=(TMVector3*)` com ponteiro nulo e desreferenciava `nullptr` (`-Wnull-dereference`) | Inicializa explicitamente com `TMVector3(0.0f, 0.0f, 0.0f)` e protege `if (other)` em `TMVector3::operator=(TMVector3*)` |
+| `client/src/audio/dsutil.cpp`, `SetSoundVolumeByIndex` e `SetSoundVolume` | `GetBuffer(j)->SetVolume(...)` não conferia retorno nulo de `GetBuffer(j)` (`-Wnull-dereference`) | Só chama `SetVolume` quando `GetBuffer(j)` devolve ponteiro válido |
+| `client/src/scene/TMFieldScene_HUD.cpp`, barra de skills 2 | `if (!m_pSkillSecGrid2)` testava o endereço do array (sempre verdadeiro) em vez de `m_pSkillSecGrid2[i]`, podendo desreferenciar slot nulo (`-Waddress`) | Passa a `if (!m_pSkillSecGrid2[i])`, como na barra de skills 1 logo acima |
+| `client/src/world/TMGround.cpp`, `GetColor` | Condição duplicada `else if (nX == 63)` no ramo da borda inferior (`nX + 4032`), deixando a linha `nY == 63` com cor preta, e `(63, 63)` lia `m_TileMapData[4159]` além do fim (`-Wduplicated-cond`) | Separa bordas `nX == 63 && nY < 63`, `nY == 63 && nX < 63` e canto `(63, 63)` (`m_TileMapData[4095]`) |
 
 As correções das funções `BASE_*` só mudam o resultado para entradas fora do domínio do jogo
 (a única correção com efeito visível com dados válidos é a cor do `TMItem::Render`): os hashes de

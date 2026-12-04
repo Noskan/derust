@@ -127,7 +127,8 @@ struct TMVector3
 
 	TMVector3* operator=(TMVector3* other)
 	{
-		*this = *other;
+		if (other)
+			*this = *other;
 		return this;
 	}
 
