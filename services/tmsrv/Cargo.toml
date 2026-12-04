@@ -1,0 +1,32 @@
+[package]
+name = "tmsrv"
+version = "0.1.0"
+description = "100% Safe Rust drop-in TMSrv daemon layered on tmsrv-core"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "tmsrv"
+path = "src/lib.rs"
+
+[[bin]]
+name = "TMSrv"
+path = "src/main.rs"
+
+[features]
+default = []
+test-hooks = []
+
+[dependencies]
+anyhow = "1.0.105"
+bytes = "1.12.2"
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+dbsrv-core = { path = "../dbsrv-core" }
+thiserror = "2.0.21"
+tmsrv-core = { path = "../tmsrv-core" }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "signal", "fs", "time", "io-util", "sync", "process"] }
+tracing = "0.1.44"
+
+[dev-dependencies]
+dbsrv = { path = "../dbsrv" }

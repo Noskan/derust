@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["w2db", "w2gm", "launcher", "dbsrv-core", "dbsrv", "tmsrv-core"]
+members = ["w2db", "w2gm", "launcher", "dbsrv-core", "dbsrv", "tmsrv-core", "tmsrv"]
 
 [workspace.package]
 edition = "2024"
