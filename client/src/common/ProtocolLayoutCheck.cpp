@@ -9,6 +9,8 @@ static_assert(sizeof(MSG_QolTeleport) == 16, "MSG_QolTeleport deve ter 16 bytes 
 static_assert(offsetof(MSG_QolTeleport, DestId) == 12, "MSG_QolTeleport::DestId deve ficar em +12.");
 static_assert(sizeof(MSG_QolLootFilter) == 28, "MSG_QolLootFilter deve ter 28 bytes em Win32.");
 static_assert(offsetof(MSG_QolLootFilter, Enabled) == 12, "MSG_QolLootFilter::Enabled deve ficar em +12.");
+static_assert(offsetof(MSG_QolLootFilter, GradeMask) == 13, "MSG_QolLootFilter::GradeMask deve ficar em +13.");
+static_assert(offsetof(MSG_QolLootFilter, QualityMask) == 14, "MSG_QolLootFilter::QualityMask deve ficar em +14.");
 static_assert(offsetof(MSG_QolLootFilter, CategoryMask) == 16, "MSG_QolLootFilter::CategoryMask deve ficar em +16.");
 static_assert(offsetof(MSG_QolLootFilter, SoldCount) == 20, "MSG_QolLootFilter::SoldCount deve ficar em +20.");
 static_assert(offsetof(MSG_QolLootFilter, GoldEarned) == 24, "MSG_QolLootFilter::GoldEarned deve ficar em +24.");

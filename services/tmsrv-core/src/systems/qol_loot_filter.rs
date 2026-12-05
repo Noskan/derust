@@ -1,23 +1,20 @@
 //! QoL Hub Drop Filter & NPC Auto-Sell (`MSG_QolLootFilter` / opcode `0x03F1`).
 //!
-//! Lets players toggle drop categories and equipment quality thresholds inside the QoL Hub.
-//! Blocked drops from normal mob kills (`process_common_drop_slot`) are automatically converted
-//! into Gold using the canonical NPC sell formula (`item_sell.rs`) without taking inventory space,
+//! Lets players filter mob drops by item category, equipment grade (`A`, `B`, `C`, `D`, `E`, `F`
+//! from `EF_ITEMLEVEL = 1..=6`), and armor quality (`Normal`, `Místico`, `Arcano`, `Lendário`
+//! from `entry.grade = 1..=4`). Blocked drops from normal mob kills (`process_common_drop_slot`)
+//! are automatically converted into Gold using the canonical NPC sell formula (`item_sell.rs`),
 //! while quest items, global event drops, boss/castle keys, and gold bars remain hard-protected.
 
 use dbsrv_core::protocol::types::Item;
 
 use crate::dispatch::DispatchSink;
 use crate::items::ability::get_item_ability;
-use crate::items::sanc::get_item_sanc;
 use crate::items::stack::is_quest_stack_item;
 use crate::packets::write_header;
 use crate::systems::world_quest_state::{WorldQuestContext, WorldQuestSink};
 use crate::tables::db_message_tables::{FLAG_CLIENT2GAME, FLAG_GAME2CLIENT};
-use crate::tables::effects::{
-    EF_AMOUNT, EF_HOUR, EF_HWORDINDEX, EF_ITEMLEVEL, EF_KEYID, EF_LWORDINDEX, EF_MIN, EF_QUEST, EF_SANC, EF_UNIQUE,
-    EF_VOLATILE, EF_WDAY, EF_WMONTH, EF_YEAR,
-};
+use crate::tables::effects::{EF_ITEMLEVEL, EF_KEYID, EF_QUEST, EF_VOLATILE};
 use crate::tables::item_list::{ItemList, ItemListEntry};
 use crate::tables::{MAX_ITEMLIST, MAX_USER, USER_PLAY};
 
@@ -44,12 +41,23 @@ pub const LOOT_CAT_MISC: u16 = 1 << 6;
 /// Valid 7-bit mask with all categories enabled (collect everything).
 pub const LOOT_CAT_ALL: u16 = 0x007F;
 
-/// Equipment quality rule: collect all enabled equipment.
-pub const EQUIP_QUALITY_ALL: u8 = 0;
-/// Equipment quality rule: keep equipment only when it has a real drop bonus or refinement `+1+` (or is rare).
-pub const EQUIP_QUALITY_WITH_BONUS: u8 = 1;
-/// Equipment quality rule: keep equipment only when it qualifies as rare (`EF_ITEMLEVEL >= 5`, `grade >= 4`, or `+7+`).
-pub const EQUIP_QUALITY_RARE_ONLY: u8 = 2;
+/// Equipment Grade bitmask (`EF_ITEMLEVEL`: `1=A .. 6=F`).
+pub const LOOT_GRADE_A: u8 = 1 << 0;
+pub const LOOT_GRADE_B: u8 = 1 << 1;
+pub const LOOT_GRADE_C: u8 = 1 << 2;
+pub const LOOT_GRADE_D: u8 = 1 << 3;
+pub const LOOT_GRADE_E: u8 = 1 << 4;
+pub const LOOT_GRADE_F: u8 = 1 << 5;
+/// All 6 equipment grades (`A` through `F`) enabled.
+pub const LOOT_GRADE_ALL: u8 = 0x3F;
+
+/// Armor Quality bitmask (`entry.grade`: `1=Normal, 2=Mystic, 3=Arcane, 4=Legend`).
+pub const LOOT_QUALITY_NORMAL: u8 = 1 << 0;
+pub const LOOT_QUALITY_MYSTIC: u8 = 1 << 1;
+pub const LOOT_QUALITY_ARCANE: u8 = 1 << 2;
+pub const LOOT_QUALITY_LEGEND: u8 = 1 << 3;
+/// All 4 quality variants enabled.
+pub const LOOT_QUALITY_ALL: u8 = 0x0F;
 
 /// Packet flag bit requesting session counter reset (`sold_count = 0`, `gold_earned = 0`).
 pub const LOOT_FLAG_RESET_STATS: u8 = 1 << 0;
@@ -62,8 +70,10 @@ pub const LOOT_MAX_COIN_CAP: i64 = 2_000_000_000;
 pub struct QolLootFilterState {
     pub enabled: bool,
     pub category_mask: u16,
-    pub equip_quality: u8,
-    pub protect_rare: bool,
+    /// 6-bit bitmask for equipment grades `A..F` (`bit = 1` keeps, `bit = 0` auto-sells).
+    pub grade_mask: u8,
+    /// 4-bit bitmask for quality variants `Normal / Místico / Arcano / Lendário`.
+    pub quality_mask: u8,
     pub sold_count: u32,
     pub gold_earned: u32,
 }
@@ -73,8 +83,8 @@ impl Default for QolLootFilterState {
         Self {
             enabled: false,
             category_mask: LOOT_CAT_ALL,
-            equip_quality: EQUIP_QUALITY_ALL,
-            protect_rare: true,
+            grade_mask: LOOT_GRADE_ALL,
+            quality_mask: LOOT_QUALITY_ALL,
             sold_count: 0,
             gold_earned: 0,
         }
@@ -108,7 +118,7 @@ impl LootCategory {
         }
     }
 
-    /// Returns `true` for equipment categories governed by `equip_quality` and `protect_rare`.
+    /// Returns `true` for equipment categories governed by `grade_mask` and `quality_mask`.
     #[must_use]
     pub const fn is_equipment(self) -> bool {
         matches!(self, Self::Weapons | Self::Armor | Self::Accessories)
@@ -137,8 +147,8 @@ pub enum DropDecision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MsgQolLootFilterWire {
     pub enabled: u8,
-    pub equip_quality: u8,
-    pub protect_rare: u8,
+    pub grade_mask: u8,
+    pub quality_mask: u8,
     pub flags: u8,
     pub category_mask: u16,
     pub sold_count: u32,
@@ -154,8 +164,8 @@ impl MsgQolLootFilterWire {
         }
         Some(Self {
             enabled: raw[12],
-            equip_quality: raw[13],
-            protect_rare: raw[14],
+            grade_mask: raw[13],
+            quality_mask: raw[14],
             flags: raw[15],
             category_mask: u16::from_le_bytes([raw[16], raw[17]]),
             sold_count: u32::from_le_bytes([raw[20], raw[21], raw[22], raw[23]]),
@@ -176,8 +186,8 @@ pub fn encode_qol_loot_filter(conn: usize, tick: u32, state: &QolLootFilterState
         tick,
     );
     buf[12] = u8::from(state.enabled);
-    buf[13] = state.equip_quality.min(EQUIP_QUALITY_RARE_ONLY);
-    buf[14] = u8::from(state.protect_rare);
+    buf[13] = state.grade_mask & LOOT_GRADE_ALL;
+    buf[14] = state.quality_mask & LOOT_QUALITY_ALL;
     buf[15] = 0;
     buf[16..18].copy_from_slice(&(state.category_mask & LOOT_CAT_ALL).to_le_bytes());
     buf[18..20].copy_from_slice(&0u16.to_le_bytes());
@@ -186,42 +196,38 @@ pub fn encode_qol_loot_filter(conn: usize, tick: u32, state: &QolLootFilterState
     buf
 }
 
-/// Returns `true` if `item` carries a real rolled drop bonus or refinement `+1+`.
-///
-/// Ignores dummy `EF_UNIQUE (59)` random seeds written by `set_item_bonus`, stack counts,
-/// quest markers, index bytes, and expiration timestamps.
+/// Maps `EF_ITEMLEVEL` (`1..=6` = `A..F`) to its `LOOT_GRADE_*` bit, or `None` if ungraded.
 #[must_use]
-pub fn has_real_bonus(item: &Item) -> bool {
-    if get_item_sanc(item) > 0 {
-        return true;
+pub fn equipment_grade_bit(item: &Item, item_list: &ItemList) -> Option<u8> {
+    let il = get_item_ability(item, EF_ITEMLEVEL, item_list);
+    if (1..=6).contains(&il) {
+        Some(1u8 << (il - 1))
+    } else {
+        None
     }
-    for ef in &item.effects {
-        let code = ef.effect;
-        if code == 0
-            || code == EF_UNIQUE
-            || code == EF_AMOUNT
-            || code == EF_QUEST
-            || code == EF_HWORDINDEX
-            || code == EF_LWORDINDEX
-            || code == EF_SANC
-            || matches!(code, EF_WDAY | EF_HOUR | EF_MIN | EF_YEAR | EF_WMONTH)
-        {
-            continue;
-        }
-        if ef.value > 0 {
-            return true;
-        }
-    }
-    false
 }
 
-/// Returns `true` for high-tier / Arch / Ancient / Legend / `+7+` equipment.
+/// Maps an item's quality variant (`Normal`, `Místico`, `Arcano`, `Lendário`) to its
+/// `LOOT_QUALITY_*` bit, or `None` if the item does not belong to the Normal/Mystic/Arcane/Legend
+/// variant family (weapons, accessories, Grade E standard sets, and Grade F/Ancient items).
 #[must_use]
-pub fn is_rare_equipment(item: &Item, entry: &ItemListEntry, item_list: &ItemList) -> bool {
-    if entry.grade >= 4 || get_item_sanc(item) >= 7 {
-        return true;
+pub fn equipment_quality_bit(item: &Item, entry: &ItemListEntry, item_list: &ItemList) -> Option<u8> {
+    let il = get_item_ability(item, EF_ITEMLEVEL, item_list);
+    // Only armors of Grades A..D (EF_ITEMLEVEL 1..=4) have the Normal/Mystic/Arcane/Legend variants;
+    // Grade E (EF_ITEMLEVEL 5) has no Mystic/Arcane variants (standard E sets carry grade=1, Legend E carries grade=4).
+    if (1..=4).contains(&il) {
+        match entry.grade {
+            1 => Some(LOOT_QUALITY_NORMAL),
+            2 => Some(LOOT_QUALITY_MYSTIC),
+            3 => Some(LOOT_QUALITY_ARCANE),
+            4 => Some(LOOT_QUALITY_LEGEND),
+            _ => None,
+        }
+    } else if il == 5 && entry.grade == 4 {
+        Some(LOOT_QUALITY_LEGEND)
+    } else {
+        None
     }
-    get_item_ability(item, EF_ITEMLEVEL, item_list) >= 5
 }
 
 /// Classifies a mob drop item into either hard-protected or a toggleable [`LootCategory`].
@@ -235,9 +241,13 @@ pub fn classify_drop(item: &Item, item_list: &ItemList) -> DropClass {
         return DropClass::Protected;
     };
 
-    // Hard protection for quest drops, keys, gold bars, Sephirot/Immortality, and entrance scrolls.
+    // Hard protection for quest drops, keys, Divine Circle pieces, quest ores, Apprentice Emblem,
+    // Sephirot/Immortality, global notice items, gold bars, and entrance scrolls.
     if is_quest_stack_item(idx)
-        || matches!(idx, 451..=479 | 490..=499 | 1760..=1774 | 4010 | 4011 | 4026..=4029)
+        || matches!(
+            idx,
+            447..=479 | 490..=499 | 1753..=1774 | 4010 | 4011 | 4026..=4029 | 4080
+        )
         || item.effects.iter().any(|ef| ef.effect == EF_QUEST)
         || get_item_ability(item, EF_KEYID, item_list) != 0
     {
@@ -319,38 +329,31 @@ pub fn evaluate_drop(filter: &QolLootFilterState, item: &Item, item_list: &ItemL
         return DropDecision::Keep;
     };
 
-    if cat.is_equipment() {
-        let Some(entry) = item_list.get(i32::from(item.index)) else {
-            return DropDecision::Keep;
+    if (filter.category_mask & cat.bit()) == 0 {
+        return DropDecision::AutoSell {
+            gold: compute_auto_sell_price(item, item_list),
         };
-        let rare = is_rare_equipment(item, entry, item_list);
-        if filter.protect_rare && rare {
-            return DropDecision::Keep;
-        }
-        if (filter.category_mask & cat.bit()) == 0 {
+    }
+
+    if cat.is_equipment() {
+        if let Some(gbit) = equipment_grade_bit(item, item_list)
+            && (filter.grade_mask & gbit) == 0
+        {
             return DropDecision::AutoSell {
                 gold: compute_auto_sell_price(item, item_list),
             };
         }
-        let keep = match filter.equip_quality {
-            EQUIP_QUALITY_WITH_BONUS => rare || has_real_bonus(item),
-            EQUIP_QUALITY_RARE_ONLY => rare,
-            _ => true,
-        };
-        if keep {
-            DropDecision::Keep
-        } else {
-            DropDecision::AutoSell {
+        if let Some(entry) = item_list.get(i32::from(item.index))
+            && let Some(qbit) = equipment_quality_bit(item, entry, item_list)
+            && (filter.quality_mask & qbit) == 0
+        {
+            return DropDecision::AutoSell {
                 gold: compute_auto_sell_price(item, item_list),
-            }
-        }
-    } else if (filter.category_mask & cat.bit()) != 0 {
-        DropDecision::Keep
-    } else {
-        DropDecision::AutoSell {
-            gold: compute_auto_sell_price(item, item_list),
+            };
         }
     }
+
+    DropDecision::Keep
 }
 
 /// Handles a client `MSG_QolLootFilter` (`0x03F1`) update request and echoes back authoritative state.
@@ -373,8 +376,8 @@ pub fn exec_msg_qol_loot_filter(
     let state = &mut ctx.sess.world.users[conn].loot_filter;
     state.enabled = pkt.enabled != 0;
     state.category_mask = pkt.category_mask & LOOT_CAT_ALL;
-    state.equip_quality = pkt.equip_quality.min(EQUIP_QUALITY_RARE_ONLY);
-    state.protect_rare = pkt.protect_rare != 0;
+    state.grade_mask = pkt.grade_mask & LOOT_GRADE_ALL;
+    state.quality_mask = pkt.quality_mask & LOOT_QUALITY_ALL;
     if (pkt.flags & LOOT_FLAG_RESET_STATS) != 0 {
         state.sold_count = 0;
         state.gold_earned = 0;
@@ -389,7 +392,6 @@ pub fn exec_msg_qol_loot_filter(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tables::effects::{EF_AC, EF_DAMAGE};
     use dbsrv_core::protocol::types::ItemEffect;
 
     fn build_test_item_list() -> ItemList {
@@ -398,22 +400,33 @@ mod tests {
         csv.push_str("400,Healing_Potion(S),53.0,0.0.0.0.0,0,150,0,0,0,EF_VOLATILE,1\n");
         // 412: Oriharukon Powder (pos=0, price=1000000, EF_VOLATILE=4)
         csv.push_str("412,Oriharukon_Powder,61.0,0.0.0.0.0,0,1000000,0,0,0,EF_VOLATILE,4\n");
+        // 447: Divine Circle Piece (protected quest/craft item)
+        csv.push_str("447,Divine_Circle_Piece,0.0,0.0.0.0.0,0,0,8192,0,0\n");
         // 451: First Gate Key (pos=0, price=0, EF_VOLATILE=3)
         csv.push_str("451,First_Gate_Key,0.0,0.0.0.0.0,0,0,0,0,0,EF_VOLATILE,3\n");
-        // 501: Power Ring (pos=256, price=40000, grade=0, EF_ITEMLEVEL=1)
+        // 501: Power Ring [A] (pos=256, price=40000, grade=0, EF_ITEMLEVEL=1)
         csv.push_str("501,Power_Ring,0.0,0.0.0.0.0,0,40000,256,0,0,EF_ITEMLEVEL,1\n");
-        // 701: Normal Sword (pos=64, price=10000, grade=0, EF_ITEMLEVEL=2)
-        csv.push_str("701,Normal_Sword,0.0,0.0.0.0.0,0,10000,64,0,0,EF_ITEMLEVEL,2\n");
+        // 595: Power Earring [D] (pos=2048, price=60000, grade=0, EF_ITEMLEVEL=4)
+        csv.push_str("595,Power_Earring,0.0,0.0.0.0.0,0,60000,2048,0,0,EF_ITEMLEVEL,4\n");
         // 777: Water Scroll (pos=0, price=300, EF_VOLATILE=21)
         csv.push_str("777,Water_Scroll,0.0,0.0.0.0.0,0,300,0,0,0,EF_VOLATILE,21\n");
-        // 997: Arch Sword (pos=64, price=100000, grade=0, EF_ITEMLEVEL=6)
+        // 801: Club [A] (pos=64, price=10000, grade=0, EF_ITEMLEVEL=1)
+        csv.push_str("801,Club,0.0,0.0.0.0.0,0,10000,64,0,0,EF_ITEMLEVEL,1\n");
+        // 809: Dragon Hammer [D] (pos=64, price=40000, grade=0, EF_ITEMLEVEL=4)
+        csv.push_str("809,Dragon_Hammer,0.0,0.0.0.0.0,0,40000,64,0,0,EF_ITEMLEVEL,4\n");
+        // 811: Balmung Axe [E] (pos=64, price=80000, grade=0, EF_ITEMLEVEL=5)
+        csv.push_str("811,Balmung_Axe,0.0,0.0.0.0.0,0,80000,64,0,0,EF_ITEMLEVEL,5\n");
+        // 997: Heaven Of Shard [F] (pos=64, price=100000, grade=0, EF_ITEMLEVEL=6)
         csv.push_str("997,Heaven_Of_Shard,0.0,0.0.0.0.0,0,100000,64,0,0,EF_ITEMLEVEL,6\n");
-        // 1101: Leather Armor (pos=4, price=32000, grade=1, EF_ITEMLEVEL=1)
-        csv.push_str("1101,Leather_Armor,0.0,0.0.0.0.0,0,32000,4,0,1,EF_ITEMLEVEL,1\n");
+        // 1191..1193 + 2183: Dwarfen Plate [D] Normal / Mystic / Arcane / Legend
+        csv.push_str("1191,Dwarfen_Plate(Normal),0.0,0.0.0.0.0,0,32000,4,0,1,EF_ITEMLEVEL,4\n");
+        csv.push_str("1192,Dwarfen_Plate(Mystic),0.0,0.0.0.0.0,0,32000,4,0,2,EF_ITEMLEVEL,4\n");
+        csv.push_str("1193,Dwarfen_Plate(Arcane),0.0,0.0.0.0.0,0,32000,4,0,3,EF_ITEMLEVEL,4\n");
+        csv.push_str("2183,Dwarfen_Plate(Legend),0.0,0.0.0.0.0,0,40000,4,0,4,EF_ITEMLEVEL,4\n");
+        // 1510: Raven Helmet [E] (standard Grade E armor has grade=1 and no Mystic/Arcane variants)
+        csv.push_str("1510,Raven_Helmet,0.0,0.0.0.0.0,0,60000,2,0,1,EF_ITEMLEVEL,5\n");
         // 2360: Pig Mount (pos=16384, price=30000)
         csv.push_str("2360,Pig,0.0,0.0.0.0.0,0,30000,16384,0,0\n");
-        // 2451: Ancient Weapon (pos=192, price=80000, grade=5)
-        csv.push_str("2451,Club_(Ancient),0.0,0.0.0.0.0,0,80000,192,0,5\n");
         // 4010: Gold Bar 100M (pos=0, price=5000, EF_VOLATILE=185)
         csv.push_str("4010,Silver_Wyden,0.0,0.0.0.0.0,0,5000,0,0,0,EF_VOLATILE,185\n");
         // 4127: Locked Seal (quest stack item)
@@ -429,23 +442,10 @@ mod tests {
         list
     }
 
-    fn mk(idx: i16, e0: (u8, u8), e1: (u8, u8), e2: (u8, u8)) -> Item {
+    fn mk(idx: i16) -> Item {
         Item {
             index: idx,
-            effects: [
-                ItemEffect {
-                    effect: e0.0,
-                    value: e0.1,
-                },
-                ItemEffect {
-                    effect: e1.0,
-                    value: e1.1,
-                },
-                ItemEffect {
-                    effect: e2.0,
-                    value: e2.1,
-                },
-            ],
+            effects: [ItemEffect::default(); 3],
         }
     }
 
@@ -453,9 +453,9 @@ mod tests {
     fn wire_roundtrip_matches_28_byte_layout() {
         let state = QolLootFilterState {
             enabled: true,
-            category_mask: LOOT_CAT_REFINE | LOOT_CAT_MOUNTS,
-            equip_quality: EQUIP_QUALITY_WITH_BONUS,
-            protect_rare: true,
+            category_mask: LOOT_CAT_WEAPONS | LOOT_CAT_ARMOR | LOOT_CAT_REFINE,
+            grade_mask: LOOT_GRADE_D | LOOT_GRADE_E | LOOT_GRADE_F,
+            quality_mask: LOOT_QUALITY_ARCANE | LOOT_QUALITY_LEGEND,
             sold_count: 123,
             gold_earned: 456_789,
         };
@@ -465,9 +465,9 @@ mod tests {
         assert_eq!(i16::from_le_bytes([buf[4], buf[5]]), MSG_QOL_LOOT_FILTER_OPCODE);
         let dec = MsgQolLootFilterWire::decode(&buf).expect("decode");
         assert_eq!(dec.enabled, 1);
-        assert_eq!(dec.equip_quality, EQUIP_QUALITY_WITH_BONUS);
-        assert_eq!(dec.protect_rare, 1);
-        assert_eq!(dec.category_mask, LOOT_CAT_REFINE | LOOT_CAT_MOUNTS);
+        assert_eq!(dec.grade_mask, LOOT_GRADE_D | LOOT_GRADE_E | LOOT_GRADE_F);
+        assert_eq!(dec.quality_mask, LOOT_QUALITY_ARCANE | LOOT_QUALITY_LEGEND);
+        assert_eq!(dec.category_mask, LOOT_CAT_WEAPONS | LOOT_CAT_ARMOR | LOOT_CAT_REFINE);
         assert_eq!(dec.sold_count, 123);
         assert_eq!(dec.gold_earned, 456_789);
     }
@@ -476,142 +476,130 @@ mod tests {
     fn classification_and_hard_protection() {
         let list = build_test_item_list();
         assert_eq!(
-            classify_drop(&mk(701, (0, 0), (0, 0), (0, 0)), &list),
+            classify_drop(&mk(801), &list),
             DropClass::Category(LootCategory::Weapons)
         );
         assert_eq!(
-            classify_drop(&mk(1101, (0, 0), (0, 0), (0, 0)), &list),
+            classify_drop(&mk(1191), &list),
             DropClass::Category(LootCategory::Armor)
         );
         assert_eq!(
-            classify_drop(&mk(501, (0, 0), (0, 0), (0, 0)), &list),
+            classify_drop(&mk(501), &list),
             DropClass::Category(LootCategory::Accessories)
         );
         assert_eq!(
-            classify_drop(&mk(400, (0, 0), (0, 0), (0, 0)), &list),
+            classify_drop(&mk(400), &list),
             DropClass::Category(LootCategory::Potions)
         );
         assert_eq!(
-            classify_drop(&mk(412, (0, 0), (0, 0), (0, 0)), &list),
+            classify_drop(&mk(412), &list),
             DropClass::Category(LootCategory::Refine)
         );
         assert_eq!(
-            classify_drop(&mk(2360, (0, 0), (0, 0), (0, 0)), &list),
+            classify_drop(&mk(2360), &list),
             DropClass::Category(LootCategory::Mounts)
         );
-        assert_eq!(
-            classify_drop(&mk(5502, (0, 0), (0, 0), (0, 0)), &list),
-            DropClass::Category(LootCategory::Misc)
-        );
+        assert_eq!(classify_drop(&mk(5502), &list), DropClass::Category(LootCategory::Misc));
 
-        // Quests, keys, water scroll, gold bars must ALWAYS be hard-protected.
-        for &protected_idx in &[451i16, 777, 4010, 4127] {
+        for &protected_idx in &[447i16, 451, 777, 4010, 4127] {
             assert_eq!(
-                classify_drop(&mk(protected_idx, (0, 0), (0, 0), (0, 0)), &list),
+                classify_drop(&mk(protected_idx), &list),
                 DropClass::Protected,
                 "item {protected_idx} must be protected"
             );
         }
-        // Any item tagged with EF_QUEST is also protected.
-        assert_eq!(
-            classify_drop(&mk(701, (EF_QUEST, 1), (0, 0), (0, 0)), &list),
-            DropClass::Protected
-        );
-    }
-
-    #[test]
-    fn bonus_detection_ignores_dummy_unique_seed() {
-        let dummy = mk(701, (EF_SANC, 0), (EF_UNIQUE, 42), (EF_UNIQUE, 77));
-        assert!(!has_real_bonus(&dummy));
-
-        let with_dmg = mk(701, (EF_SANC, 0), (EF_DAMAGE, 24), (EF_UNIQUE, 12));
-        assert!(has_real_bonus(&with_dmg));
-
-        let refined = mk(701, (EF_SANC, 3), (EF_UNIQUE, 1), (EF_UNIQUE, 2));
-        assert!(has_real_bonus(&refined));
+        let mut quest_tagged = mk(801);
+        quest_tagged.effects[0] = ItemEffect {
+            effect: EF_QUEST,
+            value: 1,
+        };
+        assert_eq!(classify_drop(&quest_tagged, &list), DropClass::Protected);
     }
 
     #[test]
     fn canonical_npc_sell_price_matches_item_sell() {
         let list = build_test_item_list();
-        // Potion (EF_VOLATILE=1) -> 0 gold
-        assert_eq!(compute_auto_sell_price(&mk(400, (0, 0), (0, 0), (0, 0)), &list), 0);
-        // base 10_000 -> /4 = 2_500 (<= 5_000 -> unchanged)
-        assert_eq!(compute_auto_sell_price(&mk(701, (0, 0), (0, 0), (0, 0)), &list), 2_500);
-        // base 32_000 -> /4 = 8_000 (in 5001..=10000 -> 2/3 = 5_333)
-        assert_eq!(compute_auto_sell_price(&mk(1101, (0, 0), (0, 0), (0, 0)), &list), 5_333);
-        // base 100_000 -> /4 = 25_000 (> 10_000 -> /2 = 12_500)
-        assert_eq!(compute_auto_sell_price(&mk(997, (0, 0), (0, 0), (0, 0)), &list), 12_500);
+        assert_eq!(compute_auto_sell_price(&mk(400), &list), 0);
+        assert_eq!(compute_auto_sell_price(&mk(801), &list), 2_500);
+        assert_eq!(compute_auto_sell_price(&mk(1191), &list), 5_333);
+        assert_eq!(compute_auto_sell_price(&mk(997), &list), 12_500);
     }
 
     #[test]
-    fn evaluate_drop_quality_and_rare_protection() {
+    fn grade_and_quality_filtering_matches_wyd_tiers() {
         let list = build_test_item_list();
-        let plain_sword = mk(701, (EF_SANC, 0), (EF_UNIQUE, 9), (EF_UNIQUE, 4));
-        let bonus_sword = mk(701, (EF_SANC, 0), (EF_DAMAGE, 30), (EF_UNIQUE, 4));
-        let arch_sword = mk(997, (EF_SANC, 0), (EF_UNIQUE, 1), (EF_UNIQUE, 2));
-        let anct_club = mk(2451, (EF_SANC, 0), (EF_UNIQUE, 1), (EF_UNIQUE, 2));
-        let plus7_armor = mk(1101, (EF_SANC, 7), (EF_AC, 20), (0, 0));
 
         // Filter disabled -> everything kept.
-        let disabled = QolLootFilterState::default();
-        assert_eq!(evaluate_drop(&disabled, &plain_sword, &list), DropDecision::Keep);
+        assert_eq!(
+            evaluate_drop(&QolLootFilterState::default(), &mk(801), &list),
+            DropDecision::Keep
+        );
 
-        // WithBonus keeps bonus_sword and auto-sells plain_sword.
-        let with_bonus = QolLootFilterState {
+        // Keep Grades D, E, F and only Arcane + Legend qualities for A..D armors.
+        let filter = QolLootFilterState {
             enabled: true,
-            category_mask: LOOT_CAT_ALL,
-            equip_quality: EQUIP_QUALITY_WITH_BONUS,
-            protect_rare: true,
+            category_mask: LOOT_CAT_WEAPONS | LOOT_CAT_ARMOR | LOOT_CAT_ACCESSORIES | LOOT_CAT_REFINE,
+            grade_mask: LOOT_GRADE_D | LOOT_GRADE_E | LOOT_GRADE_F,
+            quality_mask: LOOT_QUALITY_ARCANE | LOOT_QUALITY_LEGEND,
             ..Default::default()
         };
+
+        // Grade A weapon and Grade A ring -> AutoSell!
         assert_eq!(
-            evaluate_drop(&with_bonus, &plain_sword, &list),
+            evaluate_drop(&filter, &mk(801), &list),
             DropDecision::AutoSell { gold: 2_500 }
         );
-        assert_eq!(evaluate_drop(&with_bonus, &bonus_sword, &list), DropDecision::Keep);
-
-        // Weapons & Armor disabled, but protect_rare=true saves Arch/Ancient/+7 items!
-        let farm_clean = QolLootFilterState {
-            enabled: true,
-            category_mask: LOOT_CAT_REFINE | LOOT_CAT_MOUNTS,
-            equip_quality: EQUIP_QUALITY_RARE_ONLY,
-            protect_rare: true,
-            ..Default::default()
-        };
         assert_eq!(
-            evaluate_drop(&farm_clean, &bonus_sword, &list),
-            DropDecision::AutoSell { gold: 2_500 }
-        );
-        assert_eq!(evaluate_drop(&farm_clean, &arch_sword, &list), DropDecision::Keep);
-        assert_eq!(evaluate_drop(&farm_clean, &anct_club, &list), DropDecision::Keep);
-        assert_eq!(evaluate_drop(&farm_clean, &plus7_armor, &list), DropDecision::Keep);
-
-        // With protect_rare=false and Weapons off, even Arch sword is auto-sold.
-        let no_protect = QolLootFilterState {
-            protect_rare: false,
-            ..farm_clean
-        };
-        assert_eq!(
-            evaluate_drop(&no_protect, &arch_sword, &list),
-            DropDecision::AutoSell { gold: 12_500 }
+            evaluate_drop(&filter, &mk(501), &list),
+            DropDecision::AutoSell { gold: 6_666 }
         );
 
-        // Protected quest/gold items are NEVER filtered even when category_mask=0 and protect_rare=false.
+        // Grade D/E/F weapons and Grade D earring -> Keep (weapons/accessories have no Mystic/Arcane tier).
+        assert_eq!(evaluate_drop(&filter, &mk(809), &list), DropDecision::Keep);
+        assert_eq!(evaluate_drop(&filter, &mk(811), &list), DropDecision::Keep);
+        assert_eq!(evaluate_drop(&filter, &mk(997), &list), DropDecision::Keep);
+        assert_eq!(evaluate_drop(&filter, &mk(595), &list), DropDecision::Keep);
+
+        // Grade D Armor: Normal & Mystic -> AutoSell; Arcane & Legend -> Keep!
+        assert_eq!(
+            evaluate_drop(&filter, &mk(1191), &list),
+            DropDecision::AutoSell { gold: 5_333 }
+        );
+        assert_eq!(
+            evaluate_drop(&filter, &mk(1192), &list),
+            DropDecision::AutoSell { gold: 5_333 }
+        );
+        assert_eq!(evaluate_drop(&filter, &mk(1193), &list), DropDecision::Keep);
+        assert_eq!(evaluate_drop(&filter, &mk(2183), &list), DropDecision::Keep);
+
+        // Grade E standard armor (Raven_Helmet, grade=1, no Mystic/Arcane variants) -> Keep because Grade E is enabled!
+        assert_eq!(evaluate_drop(&filter, &mk(1510), &list), DropDecision::Keep);
+
+        // Turning off Grade E sells Grade E armor and Grade E weapon cleanly.
+        let only_f = QolLootFilterState {
+            grade_mask: LOOT_GRADE_F,
+            ..filter
+        };
+        assert_eq!(
+            evaluate_drop(&only_f, &mk(1510), &list),
+            DropDecision::AutoSell { gold: 7_500 }
+        );
+        assert_eq!(
+            evaluate_drop(&only_f, &mk(811), &list),
+            DropDecision::AutoSell { gold: 10_000 }
+        );
+        assert_eq!(evaluate_drop(&only_f, &mk(997), &list), DropDecision::Keep);
+
+        // Protected quest / gold bar items are never filtered even if all masks are 0.
         let block_all = QolLootFilterState {
             enabled: true,
             category_mask: 0,
-            equip_quality: EQUIP_QUALITY_RARE_ONLY,
-            protect_rare: false,
+            grade_mask: 0,
+            quality_mask: 0,
             ..Default::default()
         };
-        assert_eq!(
-            evaluate_drop(&block_all, &mk(4010, (0, 0), (0, 0), (0, 0)), &list),
-            DropDecision::Keep
-        );
-        assert_eq!(
-            evaluate_drop(&block_all, &mk(4127, (0, 0), (0, 0), (0, 0)), &list),
-            DropDecision::Keep
-        );
+        assert_eq!(evaluate_drop(&block_all, &mk(447), &list), DropDecision::Keep);
+        assert_eq!(evaluate_drop(&block_all, &mk(4010), &list), DropDecision::Keep);
+        assert_eq!(evaluate_drop(&block_all, &mk(4127), &list), DropDecision::Keep);
     }
 }
