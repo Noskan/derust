@@ -43,7 +43,7 @@ namespace
 	constexpr unsigned int COL_TXT_MUTED = 0xFFB8AA94;
 	constexpr unsigned int COL_TXT_DISABLED = 0xFF8C8274;
 	constexpr unsigned int COL_TXT_OK = 0xFF7BE88C;
-	constexpr unsigned int COL_TXT_AMBER = 0xFFFFC857;
+	constexpr unsigned int COL_TXT_AMBER = 0xFFFFB74D;
 	constexpr unsigned int COL_TXT_ERR = 0xFFFF7A7A;
 	constexpr unsigned int COL_TXT_INFO = 0xFFAAD4FF;
 
@@ -56,40 +56,59 @@ namespace
 
 	constexpr const char* kLootPresetLabels[QolHub::LOOT_PRESET_COUNT] = {
 		"Coletar Tudo",
-		"Farm Limpo",
-		"So Raros+",
+		"Farm D+ Arc+",
+		"Endgame E/F",
 	};
 
-	struct QolLootRowInfo
+	constexpr const char* kGradeLabels[QolHub::LOOT_GRADE_COUNT] = {
+		"A", "B", "C", "D", "E", "F",
+	};
+
+	constexpr const char* kQualityLabels[QolHub::LOOT_QUALITY_COUNT] = {
+		"Normal", "Mistico", "Arcano", "Lend.",
+	};
+
+	constexpr const char* kQualityShortLabels[QolHub::LOOT_QUALITY_COUNT] = {
+		"Norm", "Mist", "Arc", "Lend",
+	};
+
+	constexpr unsigned int kQualityColors[QolHub::LOOT_QUALITY_COUNT] = {
+		COL_TXT_WHITE,
+		COL_TXT_INFO,
+		COL_TXT_GOLD,
+		COL_TXT_AMBER,
+	};
+
+	struct QolLootHelpInfo
 	{
-		const char* label;
-		const char* subtitle;
+		const char* title;
 		const char* desc1;
 		const char* desc2;
 		const char* desc3;
 	};
 
-	constexpr QolLootRowInfo kLootRows[QolHub::MAX_VISIBLE_ROWS] = {
-		{ "Filtro de Drop", "Chave geral do filtro",
+	// Indice 0..7 = linhas de categoria, 8 = Grades A-F, 9 = Qualidades A-D.
+	constexpr QolLootHelpInfo kLootHelp[10] = {
+		{ "Filtro de Drop",
 		  "Liga ou desliga o filtro de", "drop com auto-venda NPC para", "todos os mobs derrotados." },
-		{ "Armas & Escudos", "Categoria: Equipamento",
-		  "Espadas, arcos, cajados,", "garras, lancas e escudos.", "Bloqueados viram Gold NPC." },
-		{ "Armaduras", "Categoria: Equipamento",
-		  "Elmo, peito, calca, luva e", "bota de todas as classes.", "Bloqueados viram Gold NPC." },
-		{ "Acessorios & Capas", "Categoria: Equipamento",
-		  "Aneis, braceletes, amuletos,", "orbs, brincos, capas e", "medalhas dropadas por mobs." },
-		{ "Pocoes & Racoes", "Categoria: Consumivel",
+		{ "Armas & Escudos",
+		  "Espadas, arcos, cajados,", "garras, lancas e escudos.", "Respeita a Grade A-F abaixo." },
+		{ "Armaduras",
+		  "Elmo, peito, calca, luva e", "bota. Respeita Grade A-F e", "Qualidade (Normal..Lendario)." },
+		{ "Acessorios & Capas",
+		  "Aneis, braceletes, amuletos,", "brincos, orbs e capas.", "Respeita a Grade A-F abaixo." },
+		{ "Pocoes & Racoes",
 		  "Pocoes de HP/MP, antidotos e", "racoes de montaria. Pocoes", "nao geram Gold (apenas limpam)." },
-		{ "Poeiras & Minerios", "Categoria: Refinacao",
+		{ "Poeiras & Minerios",
 		  "Poeira de Ori/Lac, restos,", "safiras, minerios, joias e", "itens de refinacao/composicao." },
-		{ "Montarias & Ovos", "Categoria: Montaria",
+		{ "Montarias & Ovos",
 		  "Ovos, amagos, crias e pocoes", "de crescimento/vida de", "montaria dropados em campo." },
-		{ "Livros & Outros", "Categoria: Diversos",
+		{ "Livros & Outros",
 		  "Livros de skill, pergaminhos", "comuns e demais drops fora", "das categorias protegidas." },
-		{ "Qualidade Equips", "Regra de Equipamentos",
-		  "TODOS: pega qualquer equip.", "SO C/ ADD: exige adicional/+1.", "SO RAROS+: Arch/Anct/E/+7." },
-		{ "Proteger Raros/Arch", "Trava de Seguranca",
-		  "Quando ATIVO, nunca vende", "equips Arch, Anct, Classe E", "ou +7+ mesmo desligados." },
+		{ "Grades (A - F)",
+		  "Clique em [A]..[F] para ligar", "ou vender cada Grade de", "Armas, Armaduras e Acessorios." },
+		{ "Qualidade (A - D)",
+		  "Filtra armaduras Normal,", "Mistico, Arcano e Lendario.", "Armas e sets E/F seguem Grade." },
 	};
 
 	constexpr QolTpDestination kDestinations[] = {
@@ -217,14 +236,62 @@ namespace
 		}
 	}
 
-	const char* EquipQualityShortLabel(unsigned char quality)
+	void FormatGradeSummary(unsigned char gradeMask, char* outBuf, size_t outLen)
 	{
-		switch (quality)
+		if ((gradeMask & QolHub::LOOT_GRADE_ALL) == QolHub::LOOT_GRADE_ALL)
 		{
-		case QolHub::EQUIP_QUALITY_WITH_BONUS: return "SO C/ ADD";
-		case QolHub::EQUIP_QUALITY_RARE_ONLY: return "SO RAROS+";
-		default: return "TODOS";
+			std::snprintf(outBuf, outLen, "Grades: Todas (A-F)");
+			return;
 		}
+		if ((gradeMask & QolHub::LOOT_GRADE_ALL) == 0)
+		{
+			std::snprintf(outBuf, outLen, "Grades: Nenhuma");
+			return;
+		}
+		char list[32]{};
+		size_t pos = 0;
+		for (int i = 0; i < QolHub::LOOT_GRADE_COUNT; ++i)
+		{
+			if ((gradeMask & (1u << i)) != 0)
+			{
+				if (pos > 0 && pos + 1 < sizeof(list))
+					list[pos++] = ' ';
+				if (pos + 1 < sizeof(list))
+					list[pos++] = static_cast<char>('A' + i);
+			}
+		}
+		list[pos] = '\0';
+		std::snprintf(outBuf, outLen, "Grades: %s", list);
+	}
+
+	void FormatQualitySummary(unsigned char qualityMask, char* outBuf, size_t outLen)
+	{
+		if ((qualityMask & QolHub::LOOT_QUALITY_ALL) == QolHub::LOOT_QUALITY_ALL)
+		{
+			std::snprintf(outBuf, outLen, "Qual: Todas");
+			return;
+		}
+		if ((qualityMask & QolHub::LOOT_QUALITY_ALL) == 0)
+		{
+			std::snprintf(outBuf, outLen, "Qual: Nenhuma");
+			return;
+		}
+		char list[48]{};
+		size_t pos = 0;
+		for (int i = 0; i < QolHub::LOOT_QUALITY_COUNT; ++i)
+		{
+			if ((qualityMask & (1u << i)) != 0)
+			{
+				const char* tok = kQualityShortLabels[i];
+				int written = std::snprintf(list + pos, sizeof(list) - pos, "%s%s", (pos > 0) ? "/" : "", tok);
+				if (written > 0)
+				{
+					size_t adv = static_cast<size_t>(written);
+					pos = (pos + adv < sizeof(list)) ? (pos + adv) : (sizeof(list) - 1);
+				}
+			}
+		}
+		std::snprintf(outBuf, outLen, "Qual: %s", list);
 	}
 }
 
@@ -443,6 +510,8 @@ QolHub::QolHub()
 	, m_pTitleText(nullptr)
 	, m_pCloseBtn(nullptr)
 	, m_pPlayerBadge(nullptr)
+	, m_pGradeSectionLabel(nullptr)
+	, m_pQualitySectionLabel(nullptr)
 	, m_pDetailTitle(nullptr)
 	, m_pDetailCategory(nullptr)
 	, m_pDetailCoords(nullptr)
@@ -456,14 +525,14 @@ QolHub::QolHub()
 	, m_eActiveModule(QolHubModule::Teleport)
 	, m_eActiveCategory(QolTpCategory::City)
 	, m_nSelectedRow(0)
-	, m_nLootSelectedRow(0)
+	, m_nLootFocusIdx(8)
 	, m_dwLastTeleportSent(0)
 	, m_dwLastRefreshTick(0)
 	, m_bInitialized(false)
 	, m_bLootEnabled(false)
 	, m_wLootCategoryMask(LOOT_CAT_ALL)
-	, m_cLootEquipQuality(EQUIP_QUALITY_ALL)
-	, m_bLootProtectRare(true)
+	, m_cLootGradeMask(LOOT_GRADE_ALL)
+	, m_cLootQualityMask(LOOT_QUALITY_ALL)
 	, m_dwLootSoldCount(0)
 	, m_dwLootGoldEarned(0)
 	, m_bLootSynced(false)
@@ -478,6 +547,13 @@ QolHub::QolHub()
 	std::memset(m_pRowBtns, 0, sizeof(m_pRowBtns));
 	std::memset(m_pRowNameTexts, 0, sizeof(m_pRowNameTexts));
 	std::memset(m_pRowBadgeTexts, 0, sizeof(m_pRowBadgeTexts));
+	std::memset(m_pLootRowBtns, 0, sizeof(m_pLootRowBtns));
+	std::memset(m_pLootRowNames, 0, sizeof(m_pLootRowNames));
+	std::memset(m_pLootRowBadges, 0, sizeof(m_pLootRowBadges));
+	std::memset(m_pGradeBtns, 0, sizeof(m_pGradeBtns));
+	std::memset(m_pGradeLabels, 0, sizeof(m_pGradeLabels));
+	std::memset(m_pQualityBtns, 0, sizeof(m_pQualityBtns));
+	std::memset(m_pQualityLabels, 0, sizeof(m_pQualityLabels));
 	std::memset(m_pDetailDesc, 0, sizeof(m_pDetailDesc));
 }
 
@@ -499,6 +575,15 @@ void QolHub::Reset()
 	std::memset(m_pRowBtns, 0, sizeof(m_pRowBtns));
 	std::memset(m_pRowNameTexts, 0, sizeof(m_pRowNameTexts));
 	std::memset(m_pRowBadgeTexts, 0, sizeof(m_pRowBadgeTexts));
+	std::memset(m_pLootRowBtns, 0, sizeof(m_pLootRowBtns));
+	std::memset(m_pLootRowNames, 0, sizeof(m_pLootRowNames));
+	std::memset(m_pLootRowBadges, 0, sizeof(m_pLootRowBadges));
+	m_pGradeSectionLabel = nullptr;
+	std::memset(m_pGradeBtns, 0, sizeof(m_pGradeBtns));
+	std::memset(m_pGradeLabels, 0, sizeof(m_pGradeLabels));
+	m_pQualitySectionLabel = nullptr;
+	std::memset(m_pQualityBtns, 0, sizeof(m_pQualityBtns));
+	std::memset(m_pQualityLabels, 0, sizeof(m_pQualityLabels));
 	m_pDetailTitle = nullptr;
 	m_pDetailCategory = nullptr;
 	m_pDetailCoords = nullptr;
@@ -600,7 +685,7 @@ void QolHub::Init(SControlContainer* pContainer)
 		m_pModuleLabels[i] = pLbl;
 	}
 
-	// 4a. Sub-abas de categoria do Teleporte (y=53..71, visiveis apenas no modulo Teleporte).
+	// 4a. Sub-abas de categoria do Teleporte (y=53..71).
 	const float subY = 53.0f * s;
 	const float subH = 18.0f * s;
 	const float catW = 112.0f * s;
@@ -623,7 +708,7 @@ void QolHub::Init(SControlContainer* pContainer)
 		m_pCatLabels[i] = pLbl;
 	}
 
-	// 4b. Presets rapidos do Filtro de Drop (y=53..71, visiveis apenas no modulo Filtro de Drop).
+	// 4b. Presets rapidos do Filtro de Drop (y=53..71).
 	const float preW = 150.0f * s;
 	const float preGap = 8.0f * s;
 	const float preStartX = 13.0f * s;
@@ -644,7 +729,7 @@ void QolHub::Init(SControlContainer* pContainer)
 		m_pLootPresetLabels[i] = pLbl;
 	}
 
-	// 5. Coluna esquerda compartilhada: 10 linhas (destinos de Teleporte ou regras do Filtro de Drop).
+	// 5a. Coluna esquerda — Teleporte: 10 destinos (y=76..372).
 	const float listX = 14.0f * s;
 	const float listY = 76.0f * s;
 	const float listW = 264.0f * s;
@@ -663,13 +748,92 @@ void QolHub::Init(SControlContainer* pContainer)
 		m_pRowBtns[i] = pRow;
 
 		auto* pName = new QolLayeredText(
-			listX + 8.0f * s, ry, 176.0f * s, rowH, "", COL_TXT_WHITE, SText::TEXT_ALIGN_NOMARGINE, LAYER_HUB_TEXT);
+			listX + 8.0f * s, ry, 184.0f * s, rowH, "", COL_TXT_WHITE, SText::TEXT_ALIGN_NOMARGINE, LAYER_HUB_TEXT);
 		auto* pBadge = new QolLayeredText(
-			listX + 186.0f * s, ry, 72.0f * s, rowH, "", COL_TXT_OK, SText::TEXT_ALIGN_RIGHT, LAYER_HUB_TEXT);
+			listX + 194.0f * s, ry, 64.0f * s, rowH, "", COL_TXT_OK, SText::TEXT_ALIGN_RIGHT, LAYER_HUB_TEXT);
 		m_pRootPanel->AddChild(pName);
 		m_pRootPanel->AddChild(pBadge);
 		m_pRowNameTexts[i] = pName;
 		m_pRowBadgeTexts[i] = pBadge;
+	}
+
+	// 5b. Coluna esquerda — Filtro de Drop: chave geral + 7 categorias + chips Grade A-F + chips Qualidade.
+	const float lootStep = 25.0f * s;
+	const float lootRowH = 22.0f * s;
+	for (int i = 0; i < LOOT_ROW_COUNT; ++i)
+	{
+		const float ry = (i == 0) ? (76.0f * s) : (102.0f * s + static_cast<float>(i - 1) * lootStep);
+		const float rh = (i == 0) ? (23.0f * s) : lootRowH;
+		auto* pRow = new QolNativeButton(
+			CTRL_LOOT_ROW_BASE + static_cast<unsigned int>(i), TEX_BRONZE_BTN,
+			listX, ry, listW, rh, LAYER_HUB_CTRL,
+			0x28FFFFFF, 0xAAFFFFFF, 0xCCFFFFFF, 0xFFFFFFFF, 0x20FFFFFF, false, true);
+		pRow->SetEventListener(pContainer);
+		m_pRootPanel->AddChild(pRow);
+		m_pLootRowBtns[i] = pRow;
+
+		auto* pName = new QolLayeredText(
+			listX + 8.0f * s, ry, 180.0f * s, rh, kLootHelp[i].title, COL_TXT_WHITE, SText::TEXT_ALIGN_NOMARGINE, LAYER_HUB_TEXT);
+		auto* pBadge = new QolLayeredText(
+			listX + 190.0f * s, ry, 68.0f * s, rh, "", COL_TXT_OK, SText::TEXT_ALIGN_RIGHT, LAYER_HUB_TEXT);
+		m_pRootPanel->AddChild(pName);
+		m_pRootPanel->AddChild(pBadge);
+		m_pLootRowNames[i] = pName;
+		m_pLootRowBadges[i] = pBadge;
+	}
+
+	// Barra de Grades A-F (`y=280..322`).
+	m_pGradeSectionLabel = new QolLayeredText(
+		listX + 2.0f * s, 280.0f * s, listW - 4.0f * s, 16.0f * s,
+		"Grades de Equipamentos (A-F):", COL_TXT_GOLD, SText::TEXT_ALIGN_NOMARGINE, LAYER_HUB_TEXT);
+	m_pRootPanel->AddChild(m_pGradeSectionLabel);
+
+	const float gradeChipW = 40.0f * s;
+	const float gradeChipH = 24.0f * s;
+	const float gradeGap = 4.8f * s;
+	const float gradeY = 298.0f * s;
+	for (int i = 0; i < LOOT_GRADE_COUNT; ++i)
+	{
+		const float gx = listX + static_cast<float>(i) * (gradeChipW + gradeGap);
+		auto* pBtn = new QolNativeButton(
+			CTRL_LOOT_GRADE_BASE + static_cast<unsigned int>(i), TEX_BRONZE_BTN,
+			gx, gradeY, gradeChipW, gradeChipH, LAYER_HUB_CTRL,
+			0x44FFFFFF, 0xCCFFFFFF, 0xEEFFFFFF, 0xFFFFFFFF, 0x33FFFFFF, false, true);
+		pBtn->SetEventListener(pContainer);
+		m_pRootPanel->AddChild(pBtn);
+		m_pGradeBtns[i] = pBtn;
+
+		auto* pLbl = new QolLayeredText(
+			gx, gradeY, gradeChipW, gradeChipH, kGradeLabels[i], COL_TXT_OK, SText::TEXT_ALIGN_CENTER, LAYER_HUB_TEXT);
+		m_pRootPanel->AddChild(pLbl);
+		m_pGradeLabels[i] = pLbl;
+	}
+
+	// Barra de Qualidades (`y=329..371`).
+	m_pQualitySectionLabel = new QolLayeredText(
+		listX + 2.0f * s, 329.0f * s, listW - 4.0f * s, 16.0f * s,
+		"Qualidade de Armaduras (A-D):", COL_TXT_GOLD, SText::TEXT_ALIGN_NOMARGINE, LAYER_HUB_TEXT);
+	m_pRootPanel->AddChild(m_pQualitySectionLabel);
+
+	const float qualChipW = 63.0f * s;
+	const float qualChipH = 24.0f * s;
+	const float qualGap = 4.0f * s;
+	const float qualY = 347.0f * s;
+	for (int i = 0; i < LOOT_QUALITY_COUNT; ++i)
+	{
+		const float qx = listX + static_cast<float>(i) * (qualChipW + qualGap);
+		auto* pBtn = new QolNativeButton(
+			CTRL_LOOT_QUALITY_BASE + static_cast<unsigned int>(i), TEX_BRONZE_BTN,
+			qx, qualY, qualChipW, qualChipH, LAYER_HUB_CTRL,
+			0x44FFFFFF, 0xCCFFFFFF, 0xEEFFFFFF, 0xFFFFFFFF, 0x33FFFFFF, false, true);
+		pBtn->SetEventListener(pContainer);
+		m_pRootPanel->AddChild(pBtn);
+		m_pQualityBtns[i] = pBtn;
+
+		auto* pLbl = new QolLayeredText(
+			qx, qualY, qualChipW, qualChipH, kQualityLabels[i], kQualityColors[i], SText::TEXT_ALIGN_CENTER, LAYER_HUB_TEXT);
+		m_pRootPanel->AddChild(pLbl);
+		m_pQualityLabels[i] = pLbl;
 	}
 
 	// 6. Coluna direita compartilhada: 3 cards bronze nativos (`NUI/popup.wyt` Set 558, proporcao natural sem distorcer bordas).
@@ -834,19 +998,33 @@ int QolHub::OnControlEvent(unsigned int idwControlID, unsigned int idwEvent)
 		idwControlID < CTRL_ROW_BASE + static_cast<unsigned int>(MAX_VISIBLE_ROWS))
 	{
 		const int row = static_cast<int>(idwControlID - CTRL_ROW_BASE);
-		if (m_eActiveModule == QolHubModule::Teleport)
+		SelectRow(row);
+		if (idwEvent == 1)
 		{
-			SelectRow(row);
-			if (idwEvent == 1)
-			{
-				unsigned int dwNow = g_pTimerManager ? g_pTimerManager->GetServerTime() : 0;
-				SendTeleportForSelection(dwNow);
-			}
+			unsigned int dwNow = g_pTimerManager ? g_pTimerManager->GetServerTime() : 0;
+			SendTeleportForSelection(dwNow);
 		}
-		else
-		{
-			HandleLootRowClick(row);
-		}
+		return 1;
+	}
+
+	if (idwControlID >= CTRL_LOOT_ROW_BASE &&
+		idwControlID < CTRL_LOOT_ROW_BASE + static_cast<unsigned int>(LOOT_ROW_COUNT))
+	{
+		HandleLootRowClick(static_cast<int>(idwControlID - CTRL_LOOT_ROW_BASE));
+		return 1;
+	}
+
+	if (idwControlID >= CTRL_LOOT_GRADE_BASE &&
+		idwControlID < CTRL_LOOT_GRADE_BASE + static_cast<unsigned int>(LOOT_GRADE_COUNT))
+	{
+		HandleLootGradeClick(static_cast<int>(idwControlID - CTRL_LOOT_GRADE_BASE));
+		return 1;
+	}
+
+	if (idwControlID >= CTRL_LOOT_QUALITY_BASE &&
+		idwControlID < CTRL_LOOT_QUALITY_BASE + static_cast<unsigned int>(LOOT_QUALITY_COUNT))
+	{
+		HandleLootQualityClick(static_cast<int>(idwControlID - CTRL_LOOT_QUALITY_BASE));
 		return 1;
 	}
 
@@ -903,8 +1081,8 @@ void QolHub::OnPacketLootFilter(const MSG_QolLootFilter* pPkt)
 		return;
 
 	m_bLootEnabled = (pPkt->Enabled != 0);
-	m_cLootEquipQuality = (pPkt->EquipQuality <= EQUIP_QUALITY_RARE_ONLY) ? pPkt->EquipQuality : EQUIP_QUALITY_ALL;
-	m_bLootProtectRare = (pPkt->ProtectRare != 0);
+	m_cLootGradeMask = static_cast<unsigned char>(pPkt->GradeMask & LOOT_GRADE_ALL);
+	m_cLootQualityMask = static_cast<unsigned char>(pPkt->QualityMask & LOOT_QUALITY_ALL);
 	m_wLootCategoryMask = static_cast<unsigned short>(pPkt->CategoryMask & LOOT_CAT_ALL);
 	m_dwLootSoldCount = pPkt->SoldCount;
 	m_dwLootGoldEarned = pPkt->GoldEarned;
@@ -931,12 +1109,22 @@ void QolHub::SelectModule(QolHubModule mod)
 			m_pModuleLabels[i]->SetDirectColor(active ? COL_TXT_GOLD : COL_TXT_CREAM);
 	}
 
+	// Visibilidade exclusiva de cada modulo na sub-barra e na coluna esquerda.
 	for (int i = 0; i < static_cast<int>(QolTpCategory::Count); ++i)
 	{
 		if (m_pCatBtns[i])
 			m_pCatBtns[i]->SetVisible(isTp ? 1 : 0);
 		if (m_pCatLabels[i])
 			m_pCatLabels[i]->SetVisible(isTp ? 1 : 0);
+	}
+	for (int i = 0; i < MAX_VISIBLE_ROWS; ++i)
+	{
+		if (m_pRowBtns[i])
+			m_pRowBtns[i]->SetVisible(isTp ? 1 : 0);
+		if (m_pRowNameTexts[i])
+			m_pRowNameTexts[i]->SetVisible(isTp ? 1 : 0);
+		if (m_pRowBadgeTexts[i])
+			m_pRowBadgeTexts[i]->SetVisible(isTp ? 1 : 0);
 	}
 
 	for (int i = 0; i < LOOT_PRESET_COUNT; ++i)
@@ -945,6 +1133,33 @@ void QolHub::SelectModule(QolHubModule mod)
 			m_pLootPresetBtns[i]->SetVisible(isTp ? 0 : 1);
 		if (m_pLootPresetLabels[i])
 			m_pLootPresetLabels[i]->SetVisible(isTp ? 0 : 1);
+	}
+	for (int i = 0; i < LOOT_ROW_COUNT; ++i)
+	{
+		if (m_pLootRowBtns[i])
+			m_pLootRowBtns[i]->SetVisible(isTp ? 0 : 1);
+		if (m_pLootRowNames[i])
+			m_pLootRowNames[i]->SetVisible(isTp ? 0 : 1);
+		if (m_pLootRowBadges[i])
+			m_pLootRowBadges[i]->SetVisible(isTp ? 0 : 1);
+	}
+	if (m_pGradeSectionLabel)
+		m_pGradeSectionLabel->SetVisible(isTp ? 0 : 1);
+	for (int i = 0; i < LOOT_GRADE_COUNT; ++i)
+	{
+		if (m_pGradeBtns[i])
+			m_pGradeBtns[i]->SetVisible(isTp ? 0 : 1);
+		if (m_pGradeLabels[i])
+			m_pGradeLabels[i]->SetVisible(isTp ? 0 : 1);
+	}
+	if (m_pQualitySectionLabel)
+		m_pQualitySectionLabel->SetVisible(isTp ? 0 : 1);
+	for (int i = 0; i < LOOT_QUALITY_COUNT; ++i)
+	{
+		if (m_pQualityBtns[i])
+			m_pQualityBtns[i]->SetVisible(isTp ? 0 : 1);
+		if (m_pQualityLabels[i])
+			m_pQualityLabels[i]->SetVisible(isTp ? 0 : 1);
 	}
 
 	if (m_pTitleText)
@@ -995,27 +1210,31 @@ void QolHub::SelectRow(int rowIndex)
 
 void QolHub::ApplyLootPreset(int presetIndex)
 {
+	const unsigned short farmCats = static_cast<unsigned short>(
+		LOOT_CAT_WEAPONS | LOOT_CAT_ARMOR | LOOT_CAT_ACCESSORIES | LOOT_CAT_REFINE | LOOT_CAT_MOUNTS);
+
 	switch (presetIndex)
 	{
 	case 0: // Coletar Tudo
 		m_bLootEnabled = false;
 		m_wLootCategoryMask = LOOT_CAT_ALL;
-		m_cLootEquipQuality = EQUIP_QUALITY_ALL;
-		m_bLootProtectRare = true;
+		m_cLootGradeMask = LOOT_GRADE_ALL;
+		m_cLootQualityMask = LOOT_QUALITY_ALL;
+		m_nLootFocusIdx = 0;
 		break;
-	case 1: // Farm Limpo (vende pocoes, misc e equips sem adicional; mantem refines, montarias, bonus e raros)
+	case 1: // Farm D+ Arc+ (vende A/B/C, Normal/Mistico, pocoes e misc; mantem D/E/F, Arcano/Lend, poeiras e montarias)
 		m_bLootEnabled = true;
-		m_wLootCategoryMask = static_cast<unsigned short>(
-			LOOT_CAT_WEAPONS | LOOT_CAT_ARMOR | LOOT_CAT_ACCESSORIES | LOOT_CAT_REFINE | LOOT_CAT_MOUNTS);
-		m_cLootEquipQuality = EQUIP_QUALITY_WITH_BONUS;
-		m_bLootProtectRare = true;
+		m_wLootCategoryMask = farmCats;
+		m_cLootGradeMask = static_cast<unsigned char>(LOOT_GRADE_D | LOOT_GRADE_E | LOOT_GRADE_F);
+		m_cLootQualityMask = static_cast<unsigned char>(LOOT_QUALITY_ARCANE | LOOT_QUALITY_LEGEND);
+		m_nLootFocusIdx = 8;
 		break;
-	case 2: // So Raros+ (vende tudo exceto Arch/Anct/E/+7, Poeiras/Minerios, Montarias/Ovos e Quests/Evt)
+	case 2: // Endgame E/F (vende A/B/C/D, pocoes e misc; mantem apenas E/F, poeiras e montarias)
 		m_bLootEnabled = true;
-		m_wLootCategoryMask = static_cast<unsigned short>(
-			LOOT_CAT_WEAPONS | LOOT_CAT_ARMOR | LOOT_CAT_ACCESSORIES | LOOT_CAT_REFINE | LOOT_CAT_MOUNTS);
-		m_cLootEquipQuality = EQUIP_QUALITY_RARE_ONLY;
-		m_bLootProtectRare = true;
+		m_wLootCategoryMask = farmCats;
+		m_cLootGradeMask = static_cast<unsigned char>(LOOT_GRADE_E | LOOT_GRADE_F);
+		m_cLootQualityMask = static_cast<unsigned char>(LOOT_QUALITY_ARCANE | LOOT_QUALITY_LEGEND);
+		m_nLootFocusIdx = 8;
 		break;
 	default:
 		return;
@@ -1029,27 +1248,49 @@ void QolHub::ApplyLootPreset(int presetIndex)
 
 void QolHub::HandleLootRowClick(int rowIndex)
 {
-	if (rowIndex < 0 || rowIndex >= MAX_VISIBLE_ROWS)
+	if (rowIndex < 0 || rowIndex >= LOOT_ROW_COUNT)
 		return;
 
-	m_nLootSelectedRow = rowIndex;
+	m_nLootFocusIdx = rowIndex;
 	if (rowIndex == 0)
 	{
 		m_bLootEnabled = !m_bLootEnabled;
 	}
-	else if (rowIndex >= 1 && rowIndex <= 7)
+	else
 	{
 		const unsigned short bit = LootRowCategoryBit(rowIndex);
 		m_wLootCategoryMask = static_cast<unsigned short>((m_wLootCategoryMask ^ bit) & LOOT_CAT_ALL);
 	}
-	else if (rowIndex == 8)
-	{
-		m_cLootEquipQuality = static_cast<unsigned char>((m_cLootEquipQuality + 1) % 3);
-	}
-	else if (rowIndex == 9)
-	{
-		m_bLootProtectRare = !m_bLootProtectRare;
-	}
+
+	m_bLootHasLocalConfig = true;
+	SaveLootConfigLocal();
+	SendLootFilterSync(0);
+	RefreshLootView();
+}
+
+void QolHub::HandleLootGradeClick(int gradeIndex)
+{
+	if (gradeIndex < 0 || gradeIndex >= LOOT_GRADE_COUNT)
+		return;
+
+	m_nLootFocusIdx = 8;
+	const unsigned char bit = static_cast<unsigned char>(1u << gradeIndex);
+	m_cLootGradeMask = static_cast<unsigned char>((m_cLootGradeMask ^ bit) & LOOT_GRADE_ALL);
+
+	m_bLootHasLocalConfig = true;
+	SaveLootConfigLocal();
+	SendLootFilterSync(0);
+	RefreshLootView();
+}
+
+void QolHub::HandleLootQualityClick(int qualityIndex)
+{
+	if (qualityIndex < 0 || qualityIndex >= LOOT_QUALITY_COUNT)
+		return;
+
+	m_nLootFocusIdx = 9;
+	const unsigned char bit = static_cast<unsigned char>(1u << qualityIndex);
+	m_cLootQualityMask = static_cast<unsigned char>((m_cLootQualityMask ^ bit) & LOOT_QUALITY_ALL);
 
 	m_bLootHasLocalConfig = true;
 	SaveLootConfigLocal();
@@ -1185,12 +1426,16 @@ void QolHub::RefreshTeleportDetails(unsigned int dwServerTime)
 
 void QolHub::RefreshLootView()
 {
-	// Destaca preset se a configuracao atual coincidir exatamente.
-	const bool isPreset0 = (!m_bLootEnabled && m_wLootCategoryMask == LOOT_CAT_ALL && m_cLootEquipQuality == EQUIP_QUALITY_ALL);
-	const unsigned short farmMask = static_cast<unsigned short>(
+	const unsigned short farmCats = static_cast<unsigned short>(
 		LOOT_CAT_WEAPONS | LOOT_CAT_ARMOR | LOOT_CAT_ACCESSORIES | LOOT_CAT_REFINE | LOOT_CAT_MOUNTS);
-	const bool isPreset1 = (m_bLootEnabled && m_wLootCategoryMask == farmMask && m_cLootEquipQuality == EQUIP_QUALITY_WITH_BONUS && m_bLootProtectRare);
-	const bool isPreset2 = (m_bLootEnabled && m_wLootCategoryMask == farmMask && m_cLootEquipQuality == EQUIP_QUALITY_RARE_ONLY && m_bLootProtectRare);
+	const bool isPreset0 = (!m_bLootEnabled && m_wLootCategoryMask == LOOT_CAT_ALL &&
+		m_cLootGradeMask == LOOT_GRADE_ALL && m_cLootQualityMask == LOOT_QUALITY_ALL);
+	const bool isPreset1 = (m_bLootEnabled && m_wLootCategoryMask == farmCats &&
+		m_cLootGradeMask == static_cast<unsigned char>(LOOT_GRADE_D | LOOT_GRADE_E | LOOT_GRADE_F) &&
+		m_cLootQualityMask == static_cast<unsigned char>(LOOT_QUALITY_ARCANE | LOOT_QUALITY_LEGEND));
+	const bool isPreset2 = (m_bLootEnabled && m_wLootCategoryMask == farmCats &&
+		m_cLootGradeMask == static_cast<unsigned char>(LOOT_GRADE_E | LOOT_GRADE_F) &&
+		m_cLootQualityMask == static_cast<unsigned char>(LOOT_QUALITY_ARCANE | LOOT_QUALITY_LEGEND));
 	const bool presetMatch[LOOT_PRESET_COUNT] = { isPreset0, isPreset1, isPreset2 };
 
 	for (int i = 0; i < LOOT_PRESET_COUNT; ++i)
@@ -1204,22 +1449,18 @@ void QolHub::RefreshLootView()
 			m_pLootPresetLabels[i]->SetDirectColor(presetMatch[i] ? COL_TXT_GOLD : COL_TXT_CREAM);
 	}
 
-	for (int i = 0; i < MAX_VISIBLE_ROWS; ++i)
+	for (int i = 0; i < LOOT_ROW_COUNT; ++i)
 	{
-		if (m_pRowBtns[i])
+		const bool focused = (i == m_nLootFocusIdx);
+		if (m_pLootRowBtns[i])
 		{
-			m_pRowBtns[i]->SetVisible(1);
-			m_pRowBtns[i]->SetSelected((i == m_nLootSelectedRow) ? 1 : 0);
-			m_pRowBtns[i]->Update();
+			m_pLootRowBtns[i]->SetSelected(focused ? 1 : 0);
+			m_pLootRowBtns[i]->Update();
 		}
-		if (m_pRowNameTexts[i])
+		if (m_pLootRowNames[i])
+			m_pLootRowNames[i]->SetDirectColor(focused ? COL_TXT_GOLD : COL_TXT_WHITE);
+		if (m_pLootRowBadges[i])
 		{
-			m_pRowNameTexts[i]->SetVisible(1);
-			m_pRowNameTexts[i]->SetDirectText(kLootRows[i].label, (i == m_nLootSelectedRow) ? COL_TXT_GOLD : COL_TXT_WHITE);
-		}
-		if (m_pRowBadgeTexts[i])
-		{
-			m_pRowBadgeTexts[i]->SetVisible(1);
 			const char* badge = "";
 			unsigned int badgeCol = COL_TXT_OK;
 			if (i == 0)
@@ -1227,7 +1468,7 @@ void QolHub::RefreshLootView()
 				badge = m_bLootEnabled ? "ATIVADO" : "DESLIG.";
 				badgeCol = m_bLootEnabled ? COL_TXT_OK : COL_TXT_ERR;
 			}
-			else if (i >= 1 && i <= 7)
+			else
 			{
 				const bool keep = (m_wLootCategoryMask & LootRowCategoryBit(i)) != 0;
 				if (keep)
@@ -1246,24 +1487,51 @@ void QolHub::RefreshLootView()
 					badgeCol = m_bLootEnabled ? COL_TXT_AMBER : COL_TXT_MUTED;
 				}
 			}
-			else if (i == 8)
-			{
-				badge = EquipQualityShortLabel(m_cLootEquipQuality);
-				if (!m_bLootEnabled)
-					badgeCol = COL_TXT_MUTED;
-				else if (m_cLootEquipQuality == EQUIP_QUALITY_ALL)
-					badgeCol = COL_TXT_CREAM;
-				else if (m_cLootEquipQuality == EQUIP_QUALITY_WITH_BONUS)
-					badgeCol = COL_TXT_INFO;
-				else
-					badgeCol = COL_TXT_AMBER;
-			}
-			else if (i == 9)
-			{
-				badge = m_bLootProtectRare ? "ATIVO" : "DESLIG.";
-				badgeCol = m_bLootProtectRare ? COL_TXT_OK : COL_TXT_ERR;
-			}
-			m_pRowBadgeTexts[i]->SetDirectText(badge, badgeCol);
+			m_pLootRowBadges[i]->SetDirectText(badge, badgeCol);
+		}
+	}
+
+	// Chips Grade A-F.
+	if (m_pGradeSectionLabel)
+		m_pGradeSectionLabel->SetDirectColor((m_nLootFocusIdx == 8) ? COL_TXT_GOLD : COL_TXT_CREAM);
+	for (int i = 0; i < LOOT_GRADE_COUNT; ++i)
+	{
+		const bool keep = (m_cLootGradeMask & (1u << i)) != 0;
+		if (m_pGradeBtns[i])
+		{
+			m_pGradeBtns[i]->SetSelected(keep ? 1 : 0);
+			m_pGradeBtns[i]->Update();
+		}
+		if (m_pGradeLabels[i])
+		{
+			unsigned int col = COL_TXT_MUTED;
+			if (keep)
+				col = m_bLootEnabled ? COL_TXT_OK : COL_TXT_CREAM;
+			else
+				col = m_bLootEnabled ? COL_TXT_ERR : COL_TXT_DISABLED;
+			m_pGradeLabels[i]->SetDirectColor(col);
+		}
+	}
+
+	// Chips Qualidade (Normal / Mistico / Arcano / Lend.).
+	if (m_pQualitySectionLabel)
+		m_pQualitySectionLabel->SetDirectColor((m_nLootFocusIdx == 9) ? COL_TXT_GOLD : COL_TXT_CREAM);
+	for (int i = 0; i < LOOT_QUALITY_COUNT; ++i)
+	{
+		const bool keep = (m_cLootQualityMask & (1u << i)) != 0;
+		if (m_pQualityBtns[i])
+		{
+			m_pQualityBtns[i]->SetSelected(keep ? 1 : 0);
+			m_pQualityBtns[i]->Update();
+		}
+		if (m_pQualityLabels[i])
+		{
+			unsigned int col = COL_TXT_DISABLED;
+			if (keep)
+				col = m_bLootEnabled ? kQualityColors[i] : COL_TXT_CREAM;
+			else
+				col = m_bLootEnabled ? COL_TXT_MUTED : COL_TXT_DISABLED;
+			m_pQualityLabels[i]->SetDirectColor(col);
 		}
 	}
 
@@ -1272,20 +1540,27 @@ void QolHub::RefreshLootView()
 
 void QolHub::RefreshLootDetails()
 {
-	const int row = (m_nLootSelectedRow >= 0 && m_nLootSelectedRow < MAX_VISIBLE_ROWS) ? m_nLootSelectedRow : 0;
-	const QolLootRowInfo& info = kLootRows[row];
+	const int idx = (m_nLootFocusIdx >= 0 && m_nLootFocusIdx < 10) ? m_nLootFocusIdx : 8;
+	const QolLootHelpInfo& info = kLootHelp[idx];
 
 	if (m_pDetailTitle)
-		m_pDetailTitle->SetDirectText(info.label, COL_TXT_GOLD);
+		m_pDetailTitle->SetDirectText(info.title, COL_TXT_GOLD);
+
+	char gradeSummary[64]{};
+	FormatGradeSummary(m_cLootGradeMask, gradeSummary, sizeof(gradeSummary));
 	if (m_pDetailCategory)
-		m_pDetailCategory->SetDirectText(info.subtitle, COL_TXT_INFO);
+		m_pDetailCategory->SetDirectText(gradeSummary, COL_TXT_INFO);
+
+	char qualSummary[64]{};
+	FormatQualitySummary(m_cLootQualityMask, qualSummary, sizeof(qualSummary));
 	if (m_pDetailCoords)
-		m_pDetailCoords->SetDirectText(
+		m_pDetailCoords->SetDirectText(qualSummary, COL_TXT_CREAM);
+
+	if (m_pDetailReq)
+		m_pDetailReq->SetDirectText(
 			m_bLootEnabled ? "Filtro: ATIVO (Auto-Venda)" : "Filtro: DESATIVADO",
 			m_bLootEnabled ? COL_TXT_OK : COL_TXT_ERR);
 
-	if (m_pDetailReq)
-		m_pDetailReq->SetDirectText("Quests/Eventos: Protegidos", COL_TXT_OK);
 	if (m_pDetailDesc[0])
 		m_pDetailDesc[0]->SetDirectText(info.desc1, COL_TXT_WHITE);
 	if (m_pDetailDesc[1])
@@ -1294,7 +1569,7 @@ void QolHub::RefreshLootDetails()
 		m_pDetailDesc[2]->SetDirectText(info.desc3, COL_TXT_WHITE);
 
 	if (m_pDetailStatus)
-		m_pDetailStatus->SetDirectText("Resumo da Sessao", COL_TXT_GOLD);
+		m_pDetailStatus->SetDirectText("Quests/Evt sempre salvos", COL_TXT_OK);
 
 	char soldBuf[64]{};
 	char soldNum[32]{};
@@ -1355,8 +1630,8 @@ void QolHub::SendLootFilterSync(unsigned char flags)
 	pkt.Header.Type = MSG_QolLootFilter_Opcode;
 	pkt.Header.ID = static_cast<unsigned short>(g_pObjectManager->m_dwCharID);
 	pkt.Enabled = m_bLootEnabled ? 1 : 0;
-	pkt.EquipQuality = m_cLootEquipQuality;
-	pkt.ProtectRare = m_bLootProtectRare ? 1 : 0;
+	pkt.GradeMask = static_cast<unsigned char>(m_cLootGradeMask & LOOT_GRADE_ALL);
+	pkt.QualityMask = static_cast<unsigned char>(m_cLootQualityMask & LOOT_QUALITY_ALL);
 	pkt.Flags = flags;
 	pkt.CategoryMask = static_cast<unsigned short>(m_wLootCategoryMask & LOOT_CAT_ALL);
 	pkt.Reserved = 0;
@@ -1380,10 +1655,10 @@ void QolHub::LoadLootConfigLocal()
 			m_bLootEnabled = (val != 0);
 		else if (std::sscanf(line, "category_mask=%u", &val) == 1)
 			m_wLootCategoryMask = static_cast<unsigned short>(val & LOOT_CAT_ALL);
-		else if (std::sscanf(line, "equip_quality=%u", &val) == 1)
-			m_cLootEquipQuality = (val <= EQUIP_QUALITY_RARE_ONLY) ? static_cast<unsigned char>(val) : EQUIP_QUALITY_ALL;
-		else if (std::sscanf(line, "protect_rare=%u", &val) == 1)
-			m_bLootProtectRare = (val != 0);
+		else if (std::sscanf(line, "grade_mask=%u", &val) == 1)
+			m_cLootGradeMask = static_cast<unsigned char>(val & LOOT_GRADE_ALL);
+		else if (std::sscanf(line, "quality_mask=%u", &val) == 1)
+			m_cLootQualityMask = static_cast<unsigned char>(val & LOOT_QUALITY_ALL);
 	}
 	std::fclose(fp);
 	m_bLootHasLocalConfig = true;
@@ -1397,8 +1672,8 @@ void QolHub::SaveLootConfigLocal() const
 
 	std::fprintf(fp, "enabled=%u\n", m_bLootEnabled ? 1u : 0u);
 	std::fprintf(fp, "category_mask=%u\n", static_cast<unsigned int>(m_wLootCategoryMask & LOOT_CAT_ALL));
-	std::fprintf(fp, "equip_quality=%u\n", static_cast<unsigned int>(m_cLootEquipQuality));
-	std::fprintf(fp, "protect_rare=%u\n", m_bLootProtectRare ? 1u : 0u);
+	std::fprintf(fp, "grade_mask=%u\n", static_cast<unsigned int>(m_cLootGradeMask & LOOT_GRADE_ALL));
+	std::fprintf(fp, "quality_mask=%u\n", static_cast<unsigned int>(m_cLootQualityMask & LOOT_QUALITY_ALL));
 	std::fclose(fp);
 }
 

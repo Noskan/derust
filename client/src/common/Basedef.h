@@ -73,8 +73,8 @@ struct MSG_QolLootFilter
 {
 	MSG_STANDARD Header;
 	unsigned char Enabled;
-	unsigned char EquipQuality;
-	unsigned char ProtectRare;
+	unsigned char GradeMask;
+	unsigned char QualityMask;
 	unsigned char Flags;
 	unsigned short CategoryMask;
 	unsigned short Reserved;

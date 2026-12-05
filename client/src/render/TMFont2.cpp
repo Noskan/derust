@@ -128,9 +128,10 @@ int TMFont2::SetText(const char* szString, unsigned int dwColor, int bCheckZero)
 		for (int nLine = 0; nLine < m_nLineNumber; ++nLine)
 		{
 			char szTemp[45]{};
-			memset(szTemp, ' ', sizeof(szTemp));
+			memset(szTemp, ' ', sizeof(szTemp) - 1);
+			szTemp[sizeof(szTemp) - 1] = '\0';
 
-			TextOut(g_pDevice->m_hDC, 0, nLine * (RenderDevice::m_nFontSize + 1), szTemp, strlen(szTemp));
+			TextOut(g_pDevice->m_hDC, 0, nLine * (RenderDevice::m_nFontSize + 1), szTemp, static_cast<int>(sizeof(szTemp) - 1));
 
 			sprintf(szTemp, "%s ", m_szStringArray[nLine]);
 
@@ -387,4 +388,42 @@ int TMFont2::StrByteCheck(char* szString)
 	}
 
 	return value;
+}
+
+float TMFont2::GetRenderedWidth() const
+{
+	if (m_szString[0] == '\0')
+		return 0.0f;
+
+	const float fScale = m_fSize > 0.0f ? m_fSize : 1.0f;
+	int totalPx = 0;
+
+	if (m_nLineNumber > 0)
+	{
+		if (m_bMultiLine == 1)
+		{
+			for (int nLine = 0; nLine < m_nLineNumber && nLine < 3; ++nLine)
+			{
+				if (m_szStringSize[nLine] > totalPx)
+					totalPx = m_szStringSize[nLine];
+			}
+		}
+		else
+		{
+			for (int nLine = 0; nLine < m_nLineNumber && nLine < 3; ++nLine)
+				totalPx += m_szStringSize[nLine];
+		}
+	}
+
+	if (totalPx > 0)
+		return static_cast<float>(totalPx) * fScale;
+
+	if (g_pDevice != nullptr && g_pDevice->m_hDC != nullptr)
+	{
+		SIZE size{};
+		if (GetTextExtentPoint32A(g_pDevice->m_hDC, m_szString, static_cast<int>(strlen(m_szString)), &size))
+			return static_cast<float>(size.cx) * fScale;
+	}
+
+	return static_cast<float>(strlen(m_szString) * 6) * RenderDevice::m_fWidthRatio * fScale;
 }

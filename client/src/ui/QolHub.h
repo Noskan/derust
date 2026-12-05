@@ -59,9 +59,15 @@ public:
 	static constexpr unsigned int CTRL_ROW_BASE = 95030;
 	static constexpr unsigned int CTRL_ACTION_BTN = 95045;
 	static constexpr unsigned int CTRL_LOOT_PRESET_BASE = 95050;
+	static constexpr unsigned int CTRL_LOOT_ROW_BASE = 95060;
+	static constexpr unsigned int CTRL_LOOT_GRADE_BASE = 95070;
+	static constexpr unsigned int CTRL_LOOT_QUALITY_BASE = 95080;
 
 	static constexpr int MAX_VISIBLE_ROWS = 10;
 	static constexpr int LOOT_PRESET_COUNT = 3;
+	static constexpr int LOOT_ROW_COUNT = 8;
+	static constexpr int LOOT_GRADE_COUNT = 6;
+	static constexpr int LOOT_QUALITY_COUNT = 4;
 	static constexpr unsigned int CLIENT_COOLDOWN_MS = 5000;
 
 	// Bitmask de categorias do Filtro de Drop (espelha `qol_loot_filter.rs`).
@@ -74,9 +80,21 @@ public:
 	static constexpr unsigned short LOOT_CAT_MISC = 1u << 6;
 	static constexpr unsigned short LOOT_CAT_ALL = 0x007Fu;
 
-	static constexpr unsigned char EQUIP_QUALITY_ALL = 0;
-	static constexpr unsigned char EQUIP_QUALITY_WITH_BONUS = 1;
-	static constexpr unsigned char EQUIP_QUALITY_RARE_ONLY = 2;
+	// Bitmask de Grades A..F (`EF_ITEMLEVEL 1..6`).
+	static constexpr unsigned char LOOT_GRADE_A = 1u << 0;
+	static constexpr unsigned char LOOT_GRADE_B = 1u << 1;
+	static constexpr unsigned char LOOT_GRADE_C = 1u << 2;
+	static constexpr unsigned char LOOT_GRADE_D = 1u << 3;
+	static constexpr unsigned char LOOT_GRADE_E = 1u << 4;
+	static constexpr unsigned char LOOT_GRADE_F = 1u << 5;
+	static constexpr unsigned char LOOT_GRADE_ALL = 0x3Fu;
+
+	// Bitmask de Qualidades de Armaduras (`entry.grade 1..4`).
+	static constexpr unsigned char LOOT_QUALITY_NORMAL = 1u << 0;
+	static constexpr unsigned char LOOT_QUALITY_MYSTIC = 1u << 1;
+	static constexpr unsigned char LOOT_QUALITY_ARCANE = 1u << 2;
+	static constexpr unsigned char LOOT_QUALITY_LEGEND = 1u << 3;
+	static constexpr unsigned char LOOT_QUALITY_ALL = 0x0Fu;
 
 	QolHub();
 
@@ -105,6 +123,8 @@ private:
 	void SelectRow(int rowIndex);
 	void ApplyLootPreset(int presetIndex);
 	void HandleLootRowClick(int rowIndex);
+	void HandleLootGradeClick(int gradeIndex);
+	void HandleLootQualityClick(int qualityIndex);
 	void RefreshAll(unsigned int dwServerTime);
 	void RefreshTeleportView(unsigned int dwServerTime);
 	void RefreshTeleportDetails(unsigned int dwServerTime);
@@ -140,10 +160,23 @@ private:
 	QolNativeButton* m_pLootPresetBtns[LOOT_PRESET_COUNT];
 	QolLayeredText* m_pLootPresetLabels[LOOT_PRESET_COUNT];
 
+	// Linhas do Teleporte (10 slots).
 	QolNativeButton* m_pRowBtns[MAX_VISIBLE_ROWS];
 	QolLayeredText* m_pRowNameTexts[MAX_VISIBLE_ROWS];
 	QolLayeredText* m_pRowBadgeTexts[MAX_VISIBLE_ROWS];
 
+	// Controles do Filtro de Drop: 8 linhas (chave geral + 7 categorias) + chips Grade A-F + chips Qualidade.
+	QolNativeButton* m_pLootRowBtns[LOOT_ROW_COUNT];
+	QolLayeredText* m_pLootRowNames[LOOT_ROW_COUNT];
+	QolLayeredText* m_pLootRowBadges[LOOT_ROW_COUNT];
+	QolLayeredText* m_pGradeSectionLabel;
+	QolNativeButton* m_pGradeBtns[LOOT_GRADE_COUNT];
+	QolLayeredText* m_pGradeLabels[LOOT_GRADE_COUNT];
+	QolLayeredText* m_pQualitySectionLabel;
+	QolNativeButton* m_pQualityBtns[LOOT_QUALITY_COUNT];
+	QolLayeredText* m_pQualityLabels[LOOT_QUALITY_COUNT];
+
+	// Coluna direita compartilhada (3 cards popup.wyt).
 	QolLayeredText* m_pDetailTitle;
 	QolLayeredText* m_pDetailCategory;
 	QolLayeredText* m_pDetailCoords;
@@ -160,7 +193,7 @@ private:
 	QolHubModule m_eActiveModule;
 	QolTpCategory m_eActiveCategory;
 	int m_nSelectedRow;
-	int m_nLootSelectedRow;
+	int m_nLootFocusIdx; // 0..7 = loot rows, 8 = Grades A-F, 9 = Qualidades
 	unsigned int m_dwLastTeleportSent;
 	unsigned int m_dwLastRefreshTick;
 	bool m_bInitialized;
@@ -168,8 +201,8 @@ private:
 	// Estado do Filtro de Drop & Auto-Venda (persistido em `QolLootFilter.cfg` + sincronizado com o TMSrv).
 	bool m_bLootEnabled;
 	unsigned short m_wLootCategoryMask;
-	unsigned char m_cLootEquipQuality;
-	bool m_bLootProtectRare;
+	unsigned char m_cLootGradeMask;
+	unsigned char m_cLootQualityMask;
 	unsigned int m_dwLootSoldCount;
 	unsigned int m_dwLootGoldEarned;
 	bool m_bLootSynced;
