@@ -13,6 +13,7 @@ public:
     char* GetText();
     int Render(int nPosX, int nPosY, int nRenderType);
     int StrByteCheck(char* szString);
+    float GetRenderedWidth() const;
 
 public:
     unsigned int m_dwShadeColor;

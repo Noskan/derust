@@ -508,10 +508,13 @@ void RenderDevice::RenderGeomControl(GeomControl* ipControl)
 						nUp = -1;
 					if (ipControl->nTextureSetIndex == 526)
 					{
+						const float fTextW = ipControl->pFont->GetRenderedWidth();
+						const float fTextH = static_cast<float>(RenderDevice::m_nFontSize)
+							* (ipControl->pFont->m_fSize > 0.0f ? ipControl->pFont->m_fSize : 1.0f);
 						ipControl->pFont->Render(
-							(int)(float)((float)(ipControl->nWidth - (float)(7 * nLength)) + ipControl->nPosX),
-							nUp + (int)(float)((float)(ipControl->nHeight - 12.0) + ipControl->nPosY),
-							(int)ipControl->eRenderType);
+							static_cast<int>(ipControl->nPosX + ipControl->nWidth - fTextW - 2.0f),
+							nUp + static_cast<int>(ipControl->nPosY + ipControl->nHeight - fTextH),
+							static_cast<int>(ipControl->eRenderType));
 					}
 					else
 					{

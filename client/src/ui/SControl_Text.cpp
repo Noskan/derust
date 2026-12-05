@@ -108,6 +108,15 @@ void SText::SetText(char* istrText, int bCheckZero)
 	{
 		sprintf(m_GCText.strString, "");
 		m_Font.SetText(m_GCText.strString, m_GCText.dwColor, bCheckZero);
+		if (m_cComma == 2)
+		{
+			m_GCText2.strString[0] = 0;
+			m_GCText3.strString[0] = 0;
+			m_GCText4.strString[0] = 0;
+			m_Font2.SetText(m_GCText2.strString, 0xFF88FF88, bCheckZero);
+			m_Font3.SetText(m_GCText3.strString, 0xFFFFFF66, bCheckZero);
+			m_Font4.SetText(m_GCText4.strString, 0xFFFFFFFF, bCheckZero);
+		}
 
 		return;
 	}
@@ -181,40 +190,30 @@ void SText::SetText(char* istrText, int bCheckZero)
 
 	if (m_cComma == 2)
 	{
-		int nStartPos = strlen(istrText);
+		const size_t nStartPos = strlen(istrText);
 		memset(m_GCText.strString, 0, sizeof(m_GCText.strString));
 		memset(m_GCText2.strString, 0, sizeof(m_GCText2.strString));
 		memset(m_GCText3.strString, 0, sizeof(m_GCText3.strString));
 		memset(m_GCText4.strString, 0, sizeof(m_GCText4.strString));
 
-		int i = 0;
+		size_t nLen1 = 0;
+		size_t nLen2 = 0;
+		size_t nLen3 = 0;
+		size_t nLen4 = 0;
 		int nCommaCount = 0;
-		while (i < nStartPos)
+		for (size_t i = 0; i < nStartPos && i < 255; ++i)
 		{
 			if (istrText[i] == ',')
 				++nCommaCount;
 
-			if (i >= 255)
-				break;
-
-			if (nCommaCount != 0)
-				m_GCText.strString[i] = ' ';
+			if (nCommaCount == 0)
+				m_GCText.strString[nLen1++] = istrText[i];
+			else if (nCommaCount == 1)
+				m_GCText2.strString[nLen2++] = istrText[i];
+			else if (nCommaCount == 2)
+				m_GCText3.strString[nLen3++] = istrText[i];
 			else
-				m_GCText.strString[i] = istrText[i];
-			if (nCommaCount == 1)
-				m_GCText2.strString[i] = istrText[i];
-			else
-				m_GCText2.strString[i] = ' ';
-			if (nCommaCount == 2)
-				m_GCText3.strString[i] = istrText[i];
-			else
-				m_GCText3.strString[i] = ' ';
-			if (nCommaCount <= 2)
-				m_GCText4.strString[i] = ' ';
-			else
-				m_GCText4.strString[i] = istrText[i];
-
-			++i;
+				m_GCText4.strString[nLen4++] = istrText[i];
 		}
 
 		m_Font.SetText(m_GCText.strString, 0xFFDDFFDD, bCheckZero);
@@ -303,93 +302,58 @@ void SText::FrameMove2(stGeomList* pDrawList, TMVector2 ivParentPos, int inParen
 		AddRenderControlItem(pDrawList, &m_GCBorder, inParentLayer);
 	}
 
-	float fWidthRatio = RenderDevice::m_fWidthRatio;
-	float fHeightRatio = RenderDevice::m_fHeightRatio;
+	const float fWidthRatio = RenderDevice::m_fWidthRatio;
+	const float fFontScale = m_Font.m_fSize > 0.0f ? m_Font.m_fSize : 1.0f;
+	const float fWidth1 = m_Font.GetRenderedWidth();
+	float fWidth2 = 0.0f;
+	float fWidth3 = 0.0f;
+	float fWidth4 = 0.0f;
+	float fTotalWidth = fWidth1;
 
+	if (m_cComma == 2)
+	{
+		fWidth2 = m_Font2.GetRenderedWidth();
+		fWidth3 = m_Font3.GetRenderedWidth();
+		fWidth4 = m_Font4.GetRenderedWidth();
+		fTotalWidth = fWidth1 + fWidth2 + fWidth3 + fWidth4;
+	}
+
+	float fBaseX = ivParentPos.x + m_nPosX;
 	if (m_dwAlignType == 0)
 	{
-		m_GCText.nPosX = (float)(ivParentPos.x + m_nPosX) + (8.0f * fWidthRatio);
-		if (m_cComma == 2)
-		{
-			m_GCText2.nPosX = (float)(ivParentPos.x + m_nPosX) + (8.0f * fWidthRatio);
-			m_GCText3.nPosX = (float)(ivParentPos.x + m_nPosX) + (8.0f * fWidthRatio);
-			m_GCText4.nPosX = (float)(ivParentPos.x + m_nPosX) + (8.0f * fWidthRatio);
-		}
+		fBaseX += 8.0f * fWidthRatio;
 	}
 	else if (m_dwAlignType == 1)
-	{				
-		// This code is from chinese cliente version.
-		//int len = strlen(m_GCText.strString);
-		//m_GCText.nPosX = (float)(ivParentPos.x + m_nPosX)
-		//	+ (float)((float)(m_nWidth - (float)((float)(6 * len) * fHeightRatio)) / 2.0f);
-				
-		// This code is from WYD BR version.
-		SIZE size;
-		GetTextExtentPoint32(g_pDevice->m_hDC, m_GCText.strString, strlen(m_GCText.strString), &size);
-		m_GCText.nPosX = (float)(ivParentPos.x + m_nPosX) + ((m_nWidth - (float)size.cx) / 2.0f);
-
-		if (m_cComma == 2)
-		{
-			SIZE size2;
-			GetTextExtentPoint32(g_pDevice->m_hDC, m_GCText2.strString, strlen(m_GCText2.strString), &size2);
-			SIZE size3;
-			GetTextExtentPoint32(g_pDevice->m_hDC, m_GCText3.strString, strlen(m_GCText3.strString), &size3);
-			SIZE size4;
-			GetTextExtentPoint32(g_pDevice->m_hDC, m_GCText4.strString, strlen(m_GCText4.strString), &size4);
-
-			auto fullSize = size2.cx + size3.cx + size4.cx;
-			m_GCText.nPosX = (float)(ivParentPos.x + m_nPosX) + ((m_nWidth - (float)fullSize) / 2.0f);
-			m_GCText2.nPosX = (float)(size2.cx / 2) + m_GCText.nPosX;
-			m_GCText3.nPosX = (float)(size3.cx / 2) + m_GCText2.nPosX;
-			m_GCText4.nPosX = (float)(size4.cx / 2) + m_GCText3.nPosX;
-		}
+	{
+		fBaseX += (m_nWidth - fTotalWidth) * 0.5f;
 	}
 	else if (m_dwAlignType == 2)
 	{
-		int len = strlen(m_GCText.strString);
-		m_GCText.nPosX = (float)((float)(ivParentPos.x + m_nPosX) + m_nWidth)
-			- (float)((float)(8 * len + 8) * fWidthRatio);
-
-		if (m_cComma == 2)
-		{
-			m_GCText2.nPosX = (float)((float)(ivParentPos.x + m_nPosX) + m_nWidth)
-				- (float)((float)(8 * len + 8) * fWidthRatio);
-			m_GCText3.nPosX = (float)((float)(ivParentPos.x + m_nPosX) + m_nWidth)
-				- (float)((float)(8 * len + 8) * fWidthRatio);
-			m_GCText4.nPosX = (float)((float)(ivParentPos.x + m_nPosX) + m_nWidth)
-				- (float)((float)(8 * len + 8) * fWidthRatio);
-		}
+		// Alinhamento a direita pela largura real medida da fonte (antes usava (8*len+8)*fWidthRatio,
+		// deslocando numeros da aba Personagem e Gold da aba Equipamento/Bau para a esquerda).
+		fBaseX += m_nWidth - fTotalWidth;
 	}
 	else if (m_dwAlignType == 3)
 	{
-		m_GCText.nPosX = (float)(ivParentPos.x + m_nPosX)
-			+ (float)(2.0f * RenderDevice::m_fWidthRatio);
-
-		if (m_cComma == 2)
-		{
-			m_GCText2.nPosX = (float)(ivParentPos.x + m_nPosX) + (2.0f * fWidthRatio);
-			m_GCText3.nPosX = (float)(ivParentPos.x + m_nPosX) + (2.0f * fWidthRatio);
-			m_GCText4.nPosX = (float)(ivParentPos.x + m_nPosX) + (2.0f * fWidthRatio);
-		}
+		fBaseX += 2.0f * fWidthRatio;
 	}
 	else if (m_dwAlignType == 4)
 	{
-		m_GCText.nPosX = (float)((float)(ivParentPos.x + m_nPosX)
-			+ (float)(8.0f * RenderDevice::m_fWidthRatio))
-			+ (float)104;
-		if (m_cComma == 2)
-		{
-			m_GCText2.nPosX = (float)(ivParentPos.x + m_nPosX + (8.0f * fWidthRatio))
-				+ (float)104;
-			m_GCText3.nPosX = (float)(ivParentPos.x + m_nPosX + (8.0f * fWidthRatio))
-				+ (float)104;
-			m_GCText4.nPosX = (float)(ivParentPos.x + m_nPosX + (8.0f * fWidthRatio))
-				+ (float)104;
-		}
+		fBaseX += (8.0f * fWidthRatio) + 104.0f;
 	}
 
-	m_GCText.nPosY = (float)(ivParentPos.y + m_nPosY)
-		+ (float)((float)((float)(m_nHeight - (float)(16.0f * fHeightRatio)) / 2.0f) + 2.0f);
+	m_GCText.nPosX = fBaseX;
+	if (m_cComma == 2)
+	{
+		m_GCText2.nPosX = fBaseX + fWidth1;
+		m_GCText3.nPosX = m_GCText2.nPosX + fWidth2;
+		m_GCText4.nPosX = m_GCText3.nPosX + fWidth3;
+	}
+
+	const float fFontHeight = static_cast<float>(RenderDevice::m_nFontSize) * fFontScale;
+	const float fPosY = (ivParentPos.y + m_nPosY) + ((m_nHeight - fFontHeight) * 0.5f);
+
+	m_GCText.nPosY = fPosY;
 	m_GCText.nWidth = m_nWidth;
 	m_GCText.nHeight = m_nHeight;
 	m_GCText.nLayer = inParentLayer;
@@ -403,28 +367,32 @@ void SText::FrameMove2(stGeomList* pDrawList, TMVector2 ivParentPos, int inParen
 
 		if (m_cComma == 2)
 		{
-			m_GCText2.nPosY = ((ivParentPos.y + m_nPosY) +
-				(((m_nHeight - (16.0f * fHeightRatio)) / 2.0f) + 2.0f));
-			m_GCText2.nWidth = m_nWidth;
-			m_GCText2.nHeight = m_nHeight;
-			m_GCText2.nLayer = inParentLayer; 
-			AddRenderControlItem(pDrawList, &m_GCText2, inParentLayer);
+			if (m_GCText2.strString[0] != '\0')
+			{
+				m_GCText2.nPosY = fPosY;
+				m_GCText2.nWidth = m_nWidth;
+				m_GCText2.nHeight = m_nHeight;
+				m_GCText2.nLayer = inParentLayer;
+				AddRenderControlItem(pDrawList, &m_GCText2, inParentLayer);
+			}
 
-			m_GCText3.nPosY = ((ivParentPos.y + m_nPosY)
-				+ (((m_nHeight - (16.0f * fHeightRatio)) / 2.0f)
-					+ 2.0f));
-			m_GCText3.nWidth = m_nWidth;
-			m_GCText3.nHeight = m_nHeight;
-			m_GCText3.nLayer = inParentLayer;
-			AddRenderControlItem(pDrawList, &m_GCText3, inParentLayer);
+			if (m_GCText3.strString[0] != '\0')
+			{
+				m_GCText3.nPosY = fPosY;
+				m_GCText3.nWidth = m_nWidth;
+				m_GCText3.nHeight = m_nHeight;
+				m_GCText3.nLayer = inParentLayer;
+				AddRenderControlItem(pDrawList, &m_GCText3, inParentLayer);
+			}
 
-			m_GCText4.nPosY = ((ivParentPos.y + m_nPosY)
-				+ (((m_nHeight - (16.0f * fHeightRatio)) / 2.0f)
-					+ 2.0f));
-			m_GCText4.nWidth = m_nWidth;
-			m_GCText4.nHeight = m_nHeight;
-			m_GCText4.nLayer = inParentLayer;
-			AddRenderControlItem(pDrawList, &m_GCText4, inParentLayer);
+			if (m_GCText4.strString[0] != '\0')
+			{
+				m_GCText4.nPosY = fPosY;
+				m_GCText4.nWidth = m_nWidth;
+				m_GCText4.nHeight = m_nHeight;
+				m_GCText4.nLayer = inParentLayer;
+				AddRenderControlItem(pDrawList, &m_GCText4, inParentLayer);
+			}
 		}		
 	}
 }
