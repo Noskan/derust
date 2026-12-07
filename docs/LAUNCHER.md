@@ -9,9 +9,13 @@ O código fica em `services/launcher` (Rust, no mesmo workspace do `w2db`):
 | Parte | O que faz |
 |---|---|
 | `src/manifest.rs` | formato do manifest e validação dos caminhos |
-| `src/update.rs` | atualização: conferência, download verificado, remoções, troca do próprio launcher |
+| `src/update.rs` | atualização: conferência, download verificado, remoções, troca do próprio launcher e versão em `Launcher.idx` |
+| `src/config.rs` | leitura de `launcher.cfg` (URL) e `Launcher.prefs` (quantidade de clientes `1..=5`) |
+| `src/game_config.rs` | leitura e gravação atômica do `Config.bin` (resolução, janela/tela cheia, som e música) |
+| `src/status.rs` | consulta de status do servidor (`serverlist.bin`, `serv00.htm` e porta `8281`) |
 | `src/publish.rs` e `client-update` | manifest e objetos a partir da pasta do pacote |
-| `src/main.rs` | o `Launcher.exe`: janela Win32 e o modo `--headless` |
+| `src/gui.rs` e `src/main.rs` | o `Launcher` (`Launcher.exe` no Windows): interface multiplataforma em `eframe`/`egui` (`#![forbid(unsafe_code)]`, tema escuro, High-DPI) e o modo `--headless` |
+| `assets/` e `build.rs` | brasão `crest_128.rgba.gz`, ícone Win32, manifesto High-DPI (`PerMonitorV2`) e metadados do `.exe` |
 | `tests/end_to_end.rs` | publicação e atualização de ponta a ponta contra um servidor HTTP local |
 
 ## Formato
@@ -41,6 +45,13 @@ dispositivo do Windows. O launcher recusa o manifest inteiro se um caminho sair 
 4. Baixa cada objeto num `<arquivo>.derust-tmp`, confere tamanho e SHA-256 (três tentativas) e só
    então o põe no lugar. Com o jogo aberto, a troca falha com o aviso para fechar o jogo.
 5. Apaga os arquivos `D`.
+
+Na janela (que abre nativamente tanto no Windows quanto no Linux — no Linux, o botão **Jogar**
+executa o `TMProject.exe` via `wine`), o jogador também vê a versão instalada/publicada, o status
+do servidor (lido do `serv00.htm` e confirmado na porta `8281` do `serverlist.bin`), escolhe
+quantos clientes abrir (`1×` a `5×`, alinhado ao limite por IP do `TMSrv` e forçando Modo Janela
+acima de `1×`) e ajusta resolução, modo janela/tela cheia e volumes de som e música direto no
+`Config.bin`.
 
 Arquivos que o manifest não cita (prints, `WYD.log`) não são tocados. O registro vai para
 `Launcher.log`, na pasta do jogo.

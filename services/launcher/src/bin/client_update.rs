@@ -8,6 +8,8 @@
 //! mesma saída a cada publicação: os objetos que já existem não são refeitos. Sem `--previous`, o
 //! manifest que estiver em `<saída>` serve de anterior.
 
+#![forbid(unsafe_code)]
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 
