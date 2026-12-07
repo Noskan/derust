@@ -487,7 +487,7 @@ void TMFieldScene::MobStop(D3DXVECTOR3 vec)
 	const unsigned int svTime = g_pTimerManager ? g_pTimerManager->GetServerTime() : 0;
 	const float gox = m_pGround ? m_pGround->m_vecOffset.x : -100000.0f;
 	const float goy = m_pGround ? m_pGround->m_vecOffset.y : -100000.0f;
-	const int8_t* gmask = m_pGround ? &m_pGround->m_pMaskData[0][0] : nullptr;
+	const int8_t* gmask = m_pGround ? reinterpret_cast<const int8_t*>(&m_pGround->m_pMaskData[0][0]) : nullptr;
 
 	uint8_t pkt52[52]{};
 	const int sent = tmclient_combat_mob_stop(

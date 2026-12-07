@@ -86,6 +86,7 @@ target_link_libraries(tmclient_ffi
     userenv
     ws2_32
     dbghelp
+    synchronization
 )
 
 set(TMPROJECT_SOURCES

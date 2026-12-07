@@ -183,7 +183,7 @@ int TMGround::LoadTileMap(const char* szFileName)
         outAttach,
         reinterpret_cast<uint8_t*>(m_TileMapData),
         reinterpret_cast<float*>(m_TileNormalVector),
-        &m_pMaskData[0][0]);
+        reinterpret_cast<int8_t*>(&m_pMaskData[0][0]));
 
     if (res == -1)
     {
@@ -236,7 +236,7 @@ int TMGround::GetMask(TMVector2 vecPosition)
     return tmclient_ground_get_mask_raw(
         m_vecOffset.x,
         m_vecOffset.y,
-        &m_pMaskData[0][0],
+        reinterpret_cast<const int8_t*>(&m_pMaskData[0][0]),
         vecPosition.x,
         vecPosition.y);
 }
@@ -252,7 +252,7 @@ int TMGround::GetTileType(TMVector2 vecPosition)
 {
     return tmclient_ground_get_tile_type(
         m_pRustGround,
-        &m_pVAttrData[0][0],
+        reinterpret_cast<const int8_t*>(&m_pVAttrData[0][0]),
         vecPosition.x,
         vecPosition.y);
 }

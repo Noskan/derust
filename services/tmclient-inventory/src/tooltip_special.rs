@@ -190,13 +190,13 @@ pub fn render_mix_help_tooltip(panel: &mut TooltipPanel, idx: usize, mix_help: R
     panel.params[0].text.set_bytes(BLANK33);
     panel.params[1].text.set_bytes(BLANK33);
     if mix_help.color_at(idx, 0) != 0 {
-        for i in 0..HELP_LINES_PER_BLOCK {
+        for (i, param) in panel.params.iter_mut().enumerate().take(HELP_LINES_PER_BLOCK) {
             let line = mix_help.help_slice(idx, i);
             if !line.is_empty() {
-                panel.params[i].color = mix_help.color_at(idx, i);
-                panel.params[i].text.set_bytes(line);
+                param.color = mix_help.color_at(idx, i);
+                param.text.set_bytes(line);
             } else {
-                panel.params[i].text.set_bytes(BLANK33);
+                param.text.set_bytes(BLANK33);
             }
         }
     }
@@ -338,9 +338,9 @@ pub fn render_sealed_3444_tooltip(
         .text
         .set_bytes(items.get(item_id).map_or(b"", |e| &e.name));
     panel.params[0].color = 0xFFFF_BBFF;
-    for id in 1..14 {
-        panel.params[id].text.clear();
-        panel.params[id].color = 0xFFFF_BBFF;
+    for param in &mut panel.params[1..14] {
+        param.text.clear();
+        param.color = 0xFFFF_BBFF;
     }
 
     let n_price = if item_id < MAX_ITEMLIST && item_id < items.len() {

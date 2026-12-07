@@ -280,8 +280,8 @@ pub fn evaluate_tooltip_hover(
     );
     let can_equip_color = if eq_ok != 0 { 0xFFFF_FFFF } else { 0xFFFF_0000 };
 
-    for l in 0..14 {
-        panel.params[l].text.clear();
+    for param in &mut panel.params[..14] {
+        param.text.clear();
     }
     if idx >= 10000 {
         return 0;

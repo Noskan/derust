@@ -299,7 +299,7 @@ def main():
                 "-ld3d9", "-ld3dx9", "-ldinput8", "-ldsound", "-ldxguid", "-lwininet",
                 "-lws2_32", "-limm32", "-lwinmm", "-liphlpapi", "-lstrmiids",
                 "-lole32", "-luuid", "-lgdi32", "-luser32", "-lcomctl32", "-ldwmapi",
-                "-lntdll", "-luserenv", "-ldbghelp"]).returncode:
+                "-lntdll", "-luserenv", "-ldbghelp", "-lsynchronization"]).returncode:
             print("::error::falha ao linkar TMProject.exe")
             status = 1
     else:
@@ -311,7 +311,7 @@ def main():
         login = objs("tools/login_client") + [str(results[r][2]) for r in LOGIN_CLIENT_SOURCES]
         if run([CXX, "-static", *login, str(ffi_lib), "-o", work / "LoginClient.exe",
                 "-lws2_32", "-lwininet", "-ld3dx9", "-liphlpapi", "-lwinmm",
-                "-lntdll", "-luserenv", "-ldbghelp"]).returncode:
+                "-lntdll", "-luserenv", "-ldbghelp", "-lsynchronization"]).returncode:
             print("::error::falha ao linkar LoginClient")
             status = 1
         # Um executável por fonte de teste (cada um tem seu main), como em tests/CMakeLists.txt.
@@ -320,7 +320,8 @@ def main():
             exe = work / f"{name}.exe"
             deps = [str(results[r][2]) for r in CLIENT_TEST_SOURCES]
             if run([CXX, "-static", obj, *deps, str(ffi_lib), "-o", exe,
-                    "-lwininet", "-ld3dx9", "-lws2_32", "-lntdll", "-luserenv", "-ldbghelp"]).returncode:
+                    "-lwininet", "-ld3dx9", "-lws2_32", "-lntdll", "-luserenv", "-ldbghelp",
+                    "-lsynchronization"]).returncode:
                 print(f"::error::falha ao linkar {name}")
                 status = 1
             elif not args.no_wine and shutil.which("wine"):
