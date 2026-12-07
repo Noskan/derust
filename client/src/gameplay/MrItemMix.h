@@ -8,6 +8,7 @@ class SGridControl;
 class SGridControlItem;
 class SMessagePanel;
 class SPanel;
+struct TmMixEngine;
 
 class CItemMix
 {
@@ -57,4 +58,5 @@ public:
 	unsigned short m_dwID;
 	MSG_CombineItem m_stCombineItem;
 	short m_dResultIndex;
+	TmMixEngine* m_pRustMix;
 };

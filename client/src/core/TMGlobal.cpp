@@ -82,7 +82,7 @@ HINSTANCE g_hInstance;
 
 char g_szOS[3] = "??";
 
-int g_hLogFile; //Language File WYD.log
+int g_hLogFile = -1; //Language File WYD.log
 
 int g_objectnumber;
 int g_effectnumber;

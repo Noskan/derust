@@ -12,15 +12,145 @@
 #include "core/TMGlobal.h"
 #include "core/TMLog.h"
 #include "common/Basedef.h"
+#include "common/tmclient_common_ffi.h"
 #include "render/TMCamera.h"
 #include <WinInet.h>
 #include "render/TMSkinMesh.h"
 #include "resources/Resource.h"
 #include "entities/TMHuman.h"
 #include "scene/TMFieldScene.h"
+#include "ui/ImGuiOverlay.h"
 #include "ui/SControlContainer.h"
 
 const char ClassName[4] = "WYD";
+
+namespace
+{
+constexpr int MAX_CLIENT_INSTANCES = 5;
+
+BOOL CALLBACK CountClientWindowProc(HWND hwnd, LPARAM lParam)
+{
+	char szClass[16]{};
+	if (GetClassNameA(hwnd, szClass, sizeof(szClass)) > 0 && strcmp(szClass, ClassName) == 0)
+	{
+		int* pCount = reinterpret_cast<int*>(lParam);
+		++(*pCount);
+	}
+	return TRUE;
+}
+
+int CountClientWindows()
+{
+	int count = 0;
+	EnumWindows(CountClientWindowProc, reinterpret_cast<LPARAM>(&count));
+	return count;
+}
+
+void WriteRawCrashLog(const char* buf, size_t len)
+{
+	if (!buf || len == 0)
+		return;
+	if (g_hLogFile >= 0)
+	{
+		_write(g_hLogFile, buf, static_cast<unsigned int>(len));
+		_commit(g_hLogFile);
+		return;
+	}
+	HANDLE hFile = CreateFileA(
+		LogFile_Path,
+		FILE_APPEND_DATA,
+		FILE_SHARE_READ | FILE_SHARE_WRITE,
+		nullptr,
+		OPEN_ALWAYS,
+		FILE_ATTRIBUTE_NORMAL,
+		nullptr);
+	if (hFile != INVALID_HANDLE_VALUE)
+	{
+		DWORD written = 0;
+		WriteFile(hFile, buf, static_cast<DWORD>(len), &written, nullptr);
+		FlushFileBuffers(hFile);
+		CloseHandle(hFile);
+	}
+}
+
+extern "C" void WydRustPanicSink(const uint8_t* ptr, size_t len)
+{
+	WriteRawCrashLog(reinterpret_cast<const char*>(ptr), len);
+}
+
+LONG WINAPI WydUnhandledExceptionFilter(EXCEPTION_POINTERS* ep)
+{
+	char line[1024]{};
+	const DWORD code = (ep && ep->ExceptionRecord) ? ep->ExceptionRecord->ExceptionCode : 0;
+	const uintptr_t addr = (ep && ep->ExceptionRecord)
+		? reinterpret_cast<uintptr_t>(ep->ExceptionRecord->ExceptionAddress)
+		: 0;
+	const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
+	const uintptr_t rva = (addr >= base) ? (addr - base) : addr;
+	const int sceneType = g_pCurrentScene ? static_cast<int>(g_pCurrentScene->m_eSceneType) : -1;
+
+#if defined(_M_IX86) || defined(__i386__)
+	const DWORD eip = (ep && ep->ContextRecord) ? ep->ContextRecord->Eip : 0;
+	const DWORD esp = (ep && ep->ContextRecord) ? ep->ContextRecord->Esp : 0;
+	const DWORD ebp = (ep && ep->ContextRecord) ? ep->ContextRecord->Ebp : 0;
+	const DWORD eax = (ep && ep->ContextRecord) ? ep->ContextRecord->Eax : 0;
+	int n = snprintf(
+		line,
+		sizeof(line),
+		"[WIN32 CRASH] code=0x%08lX addr=0x%08lX base=0x%08lX rva=0x%08lX eip=0x%08lX esp=0x%08lX ebp=0x%08lX eax=0x%08lX scene=%d lastPkt=0x%04X\r\n",
+		static_cast<unsigned long>(code),
+		static_cast<unsigned long>(addr),
+		static_cast<unsigned long>(base),
+		static_cast<unsigned long>(rva),
+		static_cast<unsigned long>(eip),
+		static_cast<unsigned long>(esp),
+		static_cast<unsigned long>(ebp),
+		static_cast<unsigned long>(eax),
+		sceneType,
+		static_cast<unsigned int>(g_usLastPacketType));
+	if (n > 0)
+		WriteRawCrashLog(line, static_cast<size_t>(n < static_cast<int>(sizeof(line)) ? n : sizeof(line) - 1));
+
+	uintptr_t frame = static_cast<uintptr_t>(ebp);
+	for (int depth = 0; depth < 12 && frame != 0 && (frame & 3u) == 0; ++depth)
+	{
+		if (IsBadReadPtr(reinterpret_cast<const void*>(frame), 2 * sizeof(uintptr_t)))
+			break;
+		const uintptr_t nextFrame = *reinterpret_cast<const uintptr_t*>(frame);
+		const uintptr_t retAddr = *reinterpret_cast<const uintptr_t*>(frame + sizeof(uintptr_t));
+		if (retAddr == 0)
+			break;
+		const uintptr_t retRva = (retAddr >= base) ? (retAddr - base) : retAddr;
+		int fn = snprintf(
+			line,
+			sizeof(line),
+			"  [FRAME %02d] ret=0x%08lX rva=0x%08lX\r\n",
+			depth,
+			static_cast<unsigned long>(retAddr),
+			static_cast<unsigned long>(retRva));
+		if (fn > 0)
+			WriteRawCrashLog(line, static_cast<size_t>(fn < static_cast<int>(sizeof(line)) ? fn : sizeof(line) - 1));
+		if (nextFrame <= frame || nextFrame - frame > 0x40000u)
+			break;
+		frame = nextFrame;
+	}
+#else
+	int n = snprintf(
+		line,
+		sizeof(line),
+		"[WIN32 CRASH] code=0x%08lX addr=0x%p base=0x%p rva=0x%p scene=%d lastPkt=0x%04X\r\n",
+		static_cast<unsigned long>(code),
+		reinterpret_cast<void*>(addr),
+		reinterpret_cast<void*>(base),
+		reinterpret_cast<void*>(rva),
+		sceneType,
+		static_cast<unsigned int>(g_usLastPacketType));
+	if (n > 0)
+		WriteRawCrashLog(line, static_cast<size_t>(n < static_cast<int>(sizeof(line)) ? n : sizeof(line) - 1));
+#endif
+	return EXCEPTION_EXECUTE_HANDLER;
+}
+}
 
 NewApp::NewApp()
 {
@@ -287,15 +417,35 @@ HRESULT NewApp::Initialize(HINSTANCE hInstance, int nFull)
 		SetRect(&rc, 0, 0, m_dwScreenWidth, m_dwScreenHeight);
 		AdjustWindowRect(&rc, m_dwWindowStyle, 0);
 
+		int nWinW = rc.right - rc.left;
+		int nWinH = rc.bottom - rc.top;
+		int nWinX = 0;
+		int nWinY = 0;
+		if (!m_bwFullScreen)
+		{
+			int nExisting = CountClientWindows();
+			if (nExisting > 0)
+			{
+				int nMaxX = GetSystemMetrics(SM_CXSCREEN) - nWinW;
+				int nMaxY = GetSystemMetrics(SM_CYSCREEN) - nWinH;
+				nWinX = nExisting * 28;
+				nWinY = nExisting * 28;
+				if (nMaxX > 0 && nWinX > nMaxX)
+					nWinX = nMaxX;
+				if (nMaxY > 0 && nWinY > nMaxY)
+					nWinY = nMaxY;
+			}
+		}
+
 		m_hWnd = CreateWindowEx(
 			0,
 			ClassName,
 			m_strWindowTitle,
 			m_dwWindowStyle,
-			0,
-			0,
-			rc.right - rc.left,
-			rc.bottom - rc.top,
+			nWinX,
+			nWinY,
+			nWinW,
+			nWinH,
 			0,
 			0,
 			hInstance,
@@ -366,6 +516,8 @@ HRESULT NewApp::InitDevice()
 		// todo: release the m_prenderdevice?
 		return 0;
 	}
+
+	ImGuiOverlay::Initialize(m_hWnd, m_pRenderDevice->m_pd3dDevice);
 
 	if (m_nSound > 0)
 	{
@@ -518,6 +670,7 @@ HRESULT NewApp::Finalize()
 		free(MeshManager::m_BoneAnimationList[nCount].matQuaternion);
 	}
 	
+	ImGuiOverlay::Shutdown();
 	SAFE_DELETE(g_pObjectManager);
 	SAFE_DELETE(m_pTimerManager);
 	SAFE_DELETE(m_pRenderDevice);
@@ -735,6 +888,8 @@ void NewApp::InitServerNameMR()
 
 HRESULT NewApp::MsgProc(HWND hWnd, DWORD uMsg, DWORD wParam, int lParam)
 {
+	ImGuiOverlay::WndProc(hWnd, uMsg, wParam, lParam);
+
 	switch (uMsg)
 	{
 	case WM_SETCURSOR:
@@ -755,7 +910,10 @@ HRESULT NewApp::MsgProc(HWND hWnd, DWORD uMsg, DWORD wParam, int lParam)
 				SetCursor(SCursor::m_hCursor2);
 		}
 
-		if (m_pEventTranslator != nullptr)
+		if (g_pCursor != nullptr)
+			g_pCursor->SetPosition(LOWORD(lParam), HIWORD(lParam));
+
+		if (m_pEventTranslator != nullptr && !ImGuiOverlay::WantCaptureMouse())
 			m_pEventTranslator->OnMouseEvent(uMsg, wParam, LOWORD(lParam), HIWORD(lParam));		
 	}
 	break;
@@ -846,6 +1004,11 @@ HRESULT NewApp::MsgProc(HWND hWnd, DWORD uMsg, DWORD wParam, int lParam)
 		if (m_pEventTranslator == nullptr)
 			break;
 
+		// Quando um campo de texto do Dear ImGui esta ativo (ex.: busca no Teleporte),
+		// consome as teclas de digitacao sem acionar hotkeys ou o chat do jogo.
+		if (ImGuiOverlay::WantTextInput() && wParam != VK_F5 && wParam != VK_ESCAPE)
+			break;
+
 		WORD sVal = GetKeyState(VK_CONTROL);
 		m_pEventTranslator->m_bCtrl = (int)sVal >> 8 > 0;
 		WORD sVal2 = GetKeyState(VK_SHIFT);
@@ -888,6 +1051,11 @@ HRESULT NewApp::MsgProc(HWND hWnd, DWORD uMsg, DWORD wParam, int lParam)
 		if (m_pEventTranslator == nullptr)
 			break;
 
+		// Quando um campo de texto do Dear ImGui esta ativo (ex.: busca no Teleporte),
+		// consome as teclas de digitacao sem acionar hotkeys ou o chat do jogo.
+		if (ImGuiOverlay::WantTextInput() && wParam != VK_F5 && wParam != VK_ESCAPE)
+			break;
+
 		if (wParam == VK_SNAPSHOT)
 			m_pRenderDevice->CaptureScreen();
 
@@ -901,7 +1069,7 @@ HRESULT NewApp::MsgProc(HWND hWnd, DWORD uMsg, DWORD wParam, int lParam)
 	break;
 	case WM_CHAR:
 	{
-		if (m_pEventTranslator != nullptr && !m_pEventTranslator->m_bCtrl)
+		if (m_pEventTranslator != nullptr && !m_pEventTranslator->m_bCtrl && !ImGuiOverlay::WantTextInput())
 			m_pEventTranslator->OnChar(static_cast<char>(wParam), static_cast<char>(lParam));
 	}
 	break;
@@ -935,6 +1103,11 @@ HRESULT NewApp::MsgProc(HWND hWnd, DWORD uMsg, DWORD wParam, int lParam)
 		if (m_pEventTranslator == nullptr)
 			break;
 
+		// Quando um campo de texto do Dear ImGui esta ativo (ex.: busca no Teleporte),
+		// consome as teclas de digitacao sem acionar hotkeys ou o chat do jogo.
+		if (ImGuiOverlay::WantTextInput() && wParam != VK_F5 && wParam != VK_ESCAPE)
+			break;
+
 		m_pEventTranslator->SetVisibleCandidateList(lParam, 0);
 		static_cast<TMFieldScene*>(g_pCurrentScene)->m_pTextCompose->SetVisible(0);
 		static_cast<TMFieldScene*>(g_pCurrentScene)->m_pTextComposeB->SetVisible(0);
@@ -943,6 +1116,11 @@ HRESULT NewApp::MsgProc(HWND hWnd, DWORD uMsg, DWORD wParam, int lParam)
 	case WM_IME_COMPOSITION:
 	{
 		if (m_pEventTranslator == nullptr)
+			break;
+
+		// Quando um campo de texto do Dear ImGui esta ativo (ex.: busca no Teleporte),
+		// consome as teclas de digitacao sem acionar hotkeys ou o chat do jogo.
+		if (ImGuiOverlay::WantTextInput() && wParam != VK_F5 && wParam != VK_ESCAPE)
 			break;
 
 		m_pEventTranslator->OnIME(static_cast<char>(wParam), static_cast<char>(lParam));
@@ -1276,7 +1454,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 	_In_ int       nCmdShow)
 {
 #if !defined(_DEBUG)
-	if (FindWindow(0, ClassName))
+	if (CountClientWindows() >= MAX_CLIENT_INSTANCES)
 		return 0;
 #endif
 
@@ -1286,7 +1464,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 	else
 		sprintf(g_szOS, "NT");
 
+	SetUnhandledExceptionFilter(WydUnhandledExceptionFilter);
+	tmclient_install_panic_hook(&WydRustPanicSink);
+
 	NewApp* newApp = new NewApp();
+	SetUnhandledExceptionFilter(WydUnhandledExceptionFilter);
 
 	int nFull = 1;
 	char szDesc[256]{};

@@ -25,6 +25,7 @@ constexpr int TILE_TEXTURE_BASE = 10;
 constexpr int BACK_TILE_TEXTURE_BASE = 1024;
 
 class TMSea;
+struct TmGroundHandle;
 /// @brief Bloco 128x128 de terreno, tilemap, picking, água e renderização no cliente.
 /// @details Implementação dividida entre [TMGround.cpp](TMGround.cpp), [TMGround_Render.cpp](TMGround_Render.cpp)
 ///          e [TMGround_Tables.cpp](TMGround_Tables.cpp).
@@ -98,4 +99,5 @@ public:
     float m_fEffHeight;
     TMVector2 m_vecEffset;
     unsigned int m_dwEffStart;
+    TmGroundHandle* m_pRustGround = nullptr;
 };

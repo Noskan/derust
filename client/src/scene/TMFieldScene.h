@@ -60,10 +60,6 @@ public:
 	int CheckMerchant(TMHuman* pOver);
 	int MouseLButtonDown(int nX, int nY, D3DXVECTOR3 vec, unsigned int dwServerTime);
 	int MobAttack(unsigned int wParam, D3DXVECTOR3 vec, unsigned int dwServerTime);
-	bool MobAttack_RejectTarget(TMHuman*& pOver, int& nReturnValue);
-	void MobAttack_WeaponSkill(STRUCT_MOB*& pMobData, MSG_Attack& stAttack);
-	void MobAttack_Class3Rule(TMHuman*& pOver, STRUCT_MOB*& pMobData, MSG_Attack& stAttack, int& nSize);
-	bool MobAttack_ApproachTarget(D3DXVECTOR3& vec, unsigned int& dwServerTime, TMHuman*& pOver, int& nTX, int& nTY, int& nMobAttackRange, int& nReturnValue);
 	int MobMove(D3DXVECTOR3 vec, unsigned int dwServerTime);
 	int MobMove2(TMVector2 vec, unsigned int dwServerTime);
 	void DropItem(unsigned int dwServerTime);
@@ -106,6 +102,7 @@ public:
 	int FindProcess(unsigned int processID);
 	void SetAutoOption(int nIndex, char* szString);
 	void SetAutoSkillNum(int nCount);
+	void SyncCCPositionModeUI(bool bCaptureAnchor, bool bNotifyChat);
 	void SetCameraView();
 	void InitCameraView();
 	void SetPK();
@@ -351,39 +348,9 @@ private:
 	int OnControl_TradeCheck(unsigned int idwControlID, unsigned int idwEvent);
 	/// @}
 
-	/// @name Etapas extraídas de SkillUse (Fase 3)
+	/// @name Ponte Humble View para o motor tático `tmclient-combat` (Safe Rust SoA)
 	/// @{
-	void SendAreaAttack(TMHuman*& pTarget, TMHuman*& pOver, char& cSkillIndex, int& nDX, int& nDY, MSG_Attack& stAttack, int& nTargetIndex);
-	/// @}
-
-	/// @name Etapas com retorno antecipado extraídas de AutoSkillUse (Fase 3)
-	/// @{
-	bool AutoSkillUse_CastSelfOrArea(D3DXVECTOR3& vec, unsigned int& dwServerTime, int& nSpecForce, TMHuman*& pOver, char& cSkillIndex, int& TarType, int& nReturnValue);
-	bool AutoSkillUse_AreaTargetType5(D3DXVECTOR3& vec, int& nSpecForce, TMHuman*& pOver, char& cSkillIndex, MSG_Attack& stAttack, int& nReturnValue);
-	void AutoSkillUse_CollectSelfAreaTargets(char& cSkillIndex, MSG_Attack& stAttack, int& nTargetIndex, TMHuman*& pNode, float& fMyAngle, int& nMastery, int& nMobCount);
-	bool AutoSkillUse_AreaCenterOnTarget(TMHuman*& pOver, char& cSkillIndex, int& nSX, int& nSY, int& nReturnValue);
-	bool AutoSkillUse_AreaRangeCheck(int& nSpecForce, TMHuman*& pOver, char& cSkillIndex, int& nSX, int& nSY, int& nDistanceFromMe, int& nReturnValue);
-	void AutoSkillUse_AreaAddTarget(TMHuman*& pOver, char& cSkillIndex, MSG_Attack& stAttack, int& nTargetIndex, TMHuman*& pNode, int& x2, int& y2, int& nDistance, int& nTX, int& nTY, int& nGridDistance);
-	bool AutoSkillUse_SendAttack(unsigned int& dwServerTime, int& nSpecForce, char& cSkillIndex, MSG_Attack& stAttack, int& nReturnValue);
-	bool AutoSkillUse_Skill29Party(unsigned int& dwServerTime, int& nSpecForce, char& cSkillIndex, MSG_Attack& stAttack, int& nReturnValue);
-	bool AutoSkillUse_Skill27(unsigned int& dwServerTime, int& nSpecForce, TMHuman*& pOver, char& cSkillIndex, MSG_Attack& stAttack, int& nReturnValue);
-	bool AutoSkillUse_PKCheck(TMHuman*& pOver, char& cSkillIndex, int& nReturnValue);
-	/// @}
-
-	/// @name Etapas com retorno antecipado extraídas de SkillUse (Fase 3)
-	/// @{
-	bool SkillUse_CastleWarCheck(unsigned int& dwServerTime, TMHuman*& pOver, char& cSkillIndex, int& nReturnValue);
-	bool SkillUse_CastSelfOrArea(D3DXVECTOR3& vec, unsigned int& dwServerTime, int& bMoving, int& nSpecForce, STRUCT_MOB*& pMobData, TMHuman*& pOver, char& cSkillIndex, int& nCannonIndex, int& nReturnValue);
-	bool SkillUse_AreaScanMobs(D3DXVECTOR3& vec, unsigned int& dwServerTime, int& bMoving, int& nSpecForce, TMHuman*& pOver, char& cSkillIndex, int& nCannonIndex, MSG_Attack& stAttack, int& nTargetIndex, TMHuman*& pNode, int& nSX, int& nSY, int& nMobCount, int& nReturnValue);
-	void SkillUse_CollectSelfAreaTargets(char& cSkillIndex, MSG_Attack& stAttack, int& nTargetIndex, TMHuman*& pNode, float& fMyAngle, int& nMastery, int& nMobCount);
-	bool SkillUse_AreaCenterOnTarget(TMHuman*& pOver, char& cSkillIndex, int& nSX, int& nSY, int& nReturnValue);
-	bool SkillUse_AreaRangeCheck(D3DXVECTOR3& vec, unsigned int& dwServerTime, int& bMoving, int& nSpecForce, TMHuman*& pOver, char& cSkillIndex, int& nCannonIndex, int& nSX, int& nSY, int& nDistanceFromMe, int& nReturnValue);
-	void SkillUse_AreaAddTarget(TMHuman*& pOver, char& cSkillIndex, MSG_Attack& stAttack, int& nTargetIndex, TMHuman*& pNode, int& x2, int& y2, int& nDistance, int& nTX, int& nTY, int& nGridDistance);
-	void SkillUse_PartyTargets(int& nSpecForce, char& cSkillIndex, MSG_Attack& stAttack);
-	bool SkillUse_Skill73Dash(D3DXVECTOR3& vec, unsigned int& dwServerTime, char& cSkillIndex, int& nReturnValue);
-	bool SkillUse_Skill98TargetCheck(D3DXVECTOR3& vec, int& nSpecForce, STRUCT_MOB*& pMobData, char& cSkillIndex, MSG_Attack& stAttack, int& nReturnValue);
-	void SkillUse_SendAttack(unsigned int& dwServerTime, int& nSpecForce, char& cSkillIndex, MSG_Attack& stAttack);
-	bool SkillUse_ApproachTarget(D3DXVECTOR3& vec, unsigned int& dwServerTime, int& bMoving, int& nSpecForce, TMHuman*& pOver, char& cSkillIndex, int& nTX, int& nTY, int& nDistance, int& nMobAttackRange, int& nDX, int& nDY, int& nReturnValue);
+	int ExecuteRustCombatAction(int mode, unsigned int wParam, D3DXVECTOR3 vec, unsigned int dwServerTime, int bMoving, TMHuman* pTarget);
 	/// @}
 
 	/// @name Etapas com retorno antecipado extraídas de FrameMove (Fase 3)

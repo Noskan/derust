@@ -1585,8 +1585,10 @@ void TMFieldScene::PacketAttack_Skill115Quake(TMHuman*& pAttacker, int& ran)
 /// @return true se o bloco original executou `return` (valor em `nReturnValue`); false para seguir.
 bool TMFieldScene::PacketAttack_ApplyTargets(MSG_Attack*& pAttack, TMHuman*& pAttacker, bool& bomb, TMVector2& vecAttackerPos, int& nClass, TMVector3& vecStart, TMVector3& vecTarget, unsigned int& dwDelay, int& nReturnValue)
 {
-if (g_pSpell[pAttack->SkillIndex].TargetType != 3 && g_pSpell[pAttack->SkillIndex].TargetType != 4 && 
-	g_pSpell[pAttack->SkillIndex].TargetType != 5 && g_pSpell[pAttack->SkillIndex].TargetType != 6)
+const int targetType = (pAttack->SkillIndex >= 0 && pAttack->SkillIndex < MAX_SPELL_LIST)
+	? g_pSpell[pAttack->SkillIndex].TargetType
+	: 0;
+if (targetType != 3 && targetType != 4 && targetType != 5 && targetType != 6)
 {
 	if (PacketAttack_ApplyDirectTargets(pAttack, pAttacker, vecAttackerPos, nClass, dwDelay, nReturnValue))
 		return true;
@@ -1750,9 +1752,11 @@ bool TMFieldScene::PacketAttack_ApplyDirectTargets(MSG_Attack*& pAttack, TMHuman
 				nClass = 5;
 			if (pAttacker != m_pMyHuman || !pAttack->FlagLocal && pAttacker == m_pMyHuman)
 			{
+				const int delayIdx = 6 * nClass + nMotion;
+				const unsigned int extraDelay = (delayIdx >= 0 && delayIdx < 36) ? dwDelayTable[delayIdx] : 0u;
 				pTargetHuman->m_stPunchEvent.nDamage = pAttack->Dam[i].Damage / nDamageRate;
 				pTargetHuman->m_stPunchEvent.vecFrom = vecAttackerPos;
-				pTargetHuman->m_stPunchEvent.dwTime = 0 + dwDelayTable[6 * nClass + nMotion] + g_pTimerManager->GetServerTime();
+				pTargetHuman->m_stPunchEvent.dwTime = extraDelay + g_pTimerManager->GetServerTime();
 			}
 		}
 	}

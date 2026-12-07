@@ -70,15 +70,23 @@ int TMEffectSpark2::FrameMove(unsigned int dwServerTime)
 
             if (pFrame != nullptr)
             {
-                D3DXVec3TransformCoord((D3DXVECTOR3*)&vecStart, (D3DXVECTOR3*)&m_vecStartPos, &pFrame->m_matCombined);
-                D3DXVec3TransformCoord((D3DXVECTOR3*)&vecEnd, (D3DXVECTOR3*)&m_vecEndPos, &pFrame->m_matCombined);
+                D3DXVECTOR3 d3dStartPos{ m_vecStartPos.x, m_vecStartPos.y, m_vecStartPos.z };
+                D3DXVECTOR3 d3dEndPos{ m_vecEndPos.x, m_vecEndPos.y, m_vecEndPos.z };
+                D3DXVECTOR3 d3dStart{};
+                D3DXVECTOR3 d3dEnd{};
+                D3DXVec3TransformCoord(&d3dStart, &d3dStartPos, &pFrame->m_matCombined);
+                D3DXVec3TransformCoord(&d3dEnd, &d3dEndPos, &pFrame->m_matCombined);
+                vecStart = TMVector3{ d3dStart.x, d3dStart.y, d3dStart.z };
+                vecEnd = TMVector3{ d3dEnd.x, d3dEnd.y, d3dEnd.z };
 
                 TMVector3 vecTemp1{ vecStart };
                 TMVector3 vecTemp2{};
 
                 for (int i = 0; i < 5; ++i)
                 {
-                    D3DXVec3Lerp((D3DXVECTOR3*)&vecTemp2, (D3DXVECTOR3*)&vecStart, (D3DXVECTOR3*)&vecEnd, (float)(i + 1) / 5.0f);
+                    D3DXVECTOR3 d3dLerp{};
+                    D3DXVec3Lerp(&d3dLerp, &d3dStart, &d3dEnd, (float)(i + 1) / 5.0f);
+                    vecTemp2 = TMVector3{ d3dLerp.x, d3dLerp.y, d3dLerp.z };
                     if (i < 4)
                     {
                         float fGrade = (float)(5 - i) * 0.15000001f;

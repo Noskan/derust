@@ -1057,39 +1057,93 @@ int TMFieldScene::OnControl_ChatSelect(unsigned int idwControlID, unsigned int i
 	return 0;
 }
 
+/// Sincroniza ícone, tooltip, âncora de retorno e aviso no chat para `m_AutoPostionUse` (`0..2`).
+void TMFieldScene::SyncCCPositionModeUI(bool bCaptureAnchor, bool bNotifyChat)
+{
+	int texSet = 465;
+	char szTooltip[64]{};
+	char szChat[64]{};
+
+	if (m_AutoPostionUse == 0)
+	{
+		texSet = 463;
+		if (bCaptureAnchor)
+		{
+			m_AutoStartPointX = 0;
+			m_AutoStartPointY = 0;
+		}
+		sprintf_s(szTooltip, "  Posi\xE7\xE3o: Cont\xEDnua (Livre)");
+		sprintf_s(szChat, "Modo Auto Posi\xE7\xE3o: Cont\xEDnua (Livre)");
+	}
+	else if (m_AutoPostionUse == 1)
+	{
+		texSet = 464;
+		if (bCaptureAnchor && m_pMyHuman)
+		{
+			m_AutoStartPointX = static_cast<int>(m_pMyHuman->m_vecPosition.x);
+			m_AutoStartPointY = static_cast<int>(m_pMyHuman->m_vecPosition.y);
+		}
+		sprintf_s(szTooltip, "  Posi\xE7\xE3o: \xC1rea (Retornar)");
+		sprintf_s(szChat, "Modo Auto Posi\xE7\xE3o: \xC1rea (%d, %d)", m_AutoStartPointX, m_AutoStartPointY);
+	}
+	else
+	{
+		m_AutoPostionUse = 2;
+		texSet = 465;
+		if (bCaptureAnchor)
+		{
+			m_AutoStartPointX = 0;
+			m_AutoStartPointY = 0;
+		}
+		sprintf_s(szTooltip, "  Posi\xE7\xE3o: Fixa (Im\xF3vel)");
+		sprintf_s(szChat, "Modo Auto Posi\xE7\xE3o: Fixa (Im\xF3vel)");
+	}
+
+	if (m_pSetType)
+	{
+		m_pSetType->SetTextureSetIndex(texSet);
+		if (!m_pSetType->m_pAltText)
+		{
+			m_pSetType->m_pAltText = new SText(
+				-1,
+				szTooltip,
+				0xFFFFFFFF,
+				m_pSetType->m_nWidth - 10.0f,
+				0.0f,
+				static_cast<float>(strlen(szTooltip)) * 8.0f,
+				static_cast<float>(RenderDevice::m_nFontSize),
+				0,
+				0xFF333333,
+				1u,
+				0);
+			m_pSetType->m_pAltText->SetVisible(0);
+			m_pSetType->m_pAltText->SetAlwaysOnTop(1);
+		}
+		else
+		{
+			m_pSetType->m_pAltText->m_nWidth = static_cast<float>(strlen(szTooltip)) * 8.0f;
+			m_pSetType->m_pAltText->SetText(szTooltip, 0);
+		}
+	}
+
+	if (bNotifyChat && m_pChatList && szChat[0] != '\0')
+	{
+		if (auto* pChatItem = new SListBoxItem(szChat, 0xFFFFAAAA, 0.0f, 0.0f, 300.0f, 16.0f, 0, 0x77777777u, 1u, 0))
+			m_pChatList->AddItem(pChatItem);
+	}
+}
+
 /// Diálogo do modo CC (`P_CCMODE_DLG_PONT`).
 /// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_CCModeDialog(unsigned int idwControlID, unsigned int idwEvent)
 {
-	int posX = 0;
-	int posY = 0;
+	(void)idwControlID;
+	(void)idwEvent;
 
 	if (++m_AutoPostionUse >= 3)
 		m_AutoPostionUse = 0;
 
-	if (m_AutoPostionUse == 0)
-	{
-		m_pSetType->SetTextureSetIndex(463);
-		m_pSetType->m_pAltText->SetText(g_UIString[232], 0);
-	}
-	else if (m_AutoPostionUse == 1)
-	{
-		m_pSetType->SetTextureSetIndex(464);
-
-		posX = static_cast<int>(m_pMyHuman->m_vecPosition.x);
-		posY = static_cast<int>(m_pMyHuman->m_vecPosition.y);
-
-		m_pSetType->m_pAltText->SetText(g_UIString[233], 0);
-	}
-	else if (m_AutoPostionUse == 2)
-	{
-		m_pSetType->SetTextureSetIndex(465);
-		m_pSetType->m_pAltText->SetText((char*)"", 0);
-	}
-
-	m_AutoStartPointX = posX;
-	m_AutoStartPointY = posY;
-
+	SyncCCPositionModeUI(true, true);
 	return 0;
 }
 
@@ -1294,10 +1348,21 @@ int TMFieldScene::OnControl_QuestMemo(unsigned int idwControlID, unsigned int id
 /// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_CCAttack(unsigned int idwControlID, unsigned int idwEvent)
 {
+	(void)idwControlID;
+	(void)idwEvent;
+	const int prevAuto = g_GameAuto;
 	if (++g_GameAuto >= 4)
 		g_GameAuto = 0;
+	m_pAutoTarget = nullptr;
 	if (m_pMyHuman)
+	{
 		m_pMyHuman->_dwAttackDelay = 0;
+		if (m_AutoPostionUse == 1 && (g_GameAuto == 1 || g_GameAuto == 2) && prevAuto != 1 && prevAuto != 2)
+		{
+			m_AutoStartPointX = static_cast<int>(m_pMyHuman->m_vecPosition.x);
+			m_AutoStartPointY = static_cast<int>(m_pMyHuman->m_vecPosition.y);
+		}
+	}
 	if (g_GameAuto)
 	{
 		m_pSGameAutoBtn->SetVisible(1);
@@ -1343,33 +1408,13 @@ int TMFieldScene::OnControl_CCAttack(unsigned int idwControlID, unsigned int idw
 /// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_CCMove(unsigned int idwControlID, unsigned int idwEvent)
 {
+	(void)idwControlID;
+	(void)idwEvent;
+
 	if (++m_AutoPostionUse >= 3)
 		m_AutoPostionUse = 0;
 
-	int nAutoPostionUse = m_AutoPostionUse;
-
-	int startX = 0;
-	int startY = 0;
-	if (!nAutoPostionUse)
-	{
-		m_pSetType->SetTextureSetIndex(463);
-		m_pSetType->m_pAltText->SetText(g_UIString[233], 0);
-	}
-	else if (nAutoPostionUse == 1)
-	{
-		m_pSetType->SetTextureSetIndex(464);
-		startX = (int)m_pMyHuman->m_vecPosition.x;
-		startY = (int)m_pMyHuman->m_vecPosition.y;
-		m_pSetType->m_pAltText->SetText(g_UIString[234], 0);
-	}
-	else if (nAutoPostionUse == 2)
-	{
-		m_pSetType->SetTextureSetIndex(465);
-		m_pSetType->m_pAltText->SetText(g_UIString[232], 0);
-	}
-
-	m_AutoStartPointX = startX;
-	m_AutoStartPointY = startY;
+	SyncCCPositionModeUI(true, true);
 	return 1;
 }
 
@@ -2260,8 +2305,17 @@ int TMFieldScene::OnControl_CCModeHP(unsigned int idwControlID, unsigned int idw
 /// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_CCModeMode(unsigned int idwControlID, unsigned int idwEvent)
 {
+	(void)idwControlID;
+	(void)idwEvent;
+	const int prevAuto = g_GameAuto;
 	if (++g_GameAuto > 3)
 		g_GameAuto = 0;
+	m_pAutoTarget = nullptr;
+	if (m_pMyHuman && m_AutoPostionUse == 1 && (g_GameAuto == 1 || g_GameAuto == 2) && prevAuto != 1 && prevAuto != 2)
+	{
+		m_AutoStartPointX = static_cast<int>(m_pMyHuman->m_vecPosition.x);
+		m_AutoStartPointY = static_cast<int>(m_pMyHuman->m_vecPosition.y);
+	}
 
 	switch (g_GameAuto)
 	{

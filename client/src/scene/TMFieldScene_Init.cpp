@@ -1337,6 +1337,7 @@ int TMFieldScene::InitializeScene()
 	m_pStorePageBtn3 = (SButton*)m_pControlContainer->FindControl(67334);
 	m_pMGameAutoBtn = (SButton*)m_pControlContainer->FindControl(66818);
 	m_pSetType = (SButton*)m_pControlContainer->FindControl(66821);
+	SyncCCPositionModeUI(false, false);
 	m_pHPBar = (SProgressBar*)m_pControlContainer->FindControl(65621);
 	m_pMPBar = (SProgressBar*)m_pControlContainer->FindControl(65623);
 	m_pMHPBar = (SProgressBar*)m_pControlContainer->FindControl(65625);

@@ -1,5 +1,6 @@
 #include "core/pch.h"
 #include "ui/SGrid.h"
+#include "ui/tmclient_inventory_ffi.h"
 #include "core/TMGlobal.h"
 #include "ui/SControlContainer.h"
 #include "render/TMMesh.h"
@@ -253,14 +254,18 @@ int SGridControl::TradeItem(int nCellX, int nCellY)
 				pFScene->m_nCoinMsgType = 4;
 				pFScene->m_nLastAutoTradePos = 40 * page + 5 * pItem->m_nCellIndexY + pItem->m_nCellIndexX;
 
-				pText->SetText(g_pMessageStringTable[142], 0);
-
-				pFScene->m_pControlContainer->SetFocusedControl(pEdit);
-
-				memset(pEdit->m_strComposeText, 0, sizeof(pEdit->m_strComposeText));
-				pEdit->SetText((char*)"");
-				pInputGold->SetVisible(1);
-				pFScene->m_pChatSelectPanel->SetVisible(0);
+				if (pText)
+					pText->SetText(g_pMessageStringTable[142], 0);
+				if (pEdit)
+				{
+					pFScene->m_pControlContainer->SetFocusedControl(pEdit);
+					memset(pEdit->m_strComposeText, 0, sizeof(pEdit->m_strComposeText));
+					pEdit->SetText((char*)"");
+				}
+				if (pInputGold)
+					pInputGold->SetVisible(1);
+				if (pFScene->m_pChatSelectPanel)
+					pFScene->m_pChatSelectPanel->SetVisible(0);
 			}
 		}
 		return 1;
@@ -300,7 +305,7 @@ int SGridControl::TradeItem(int nCellX, int nCellY)
 
 		SGridControl* pGridMyItem[3];
 		for (size_t i = 0; i < 3; i++)
-			pGridMyItem[i] = (SGridControl*)pFScene->m_pControlContainer->FindControl(6436);
+			pGridMyItem[i] = (SGridControl*)pFScene->m_pControlContainer->FindControl(i + 6436);
 
 		float nY = 0.0f;
 		float nX = 0.0f;
@@ -310,103 +315,22 @@ int SGridControl::TradeItem(int nCellX, int nCellY)
 			if (!pGridMyItem[i] || pGridMyItem[i]->GetItem(0, 0))
 				continue;
 
-			if (i == 0)
+			auto* pItem0 = pGridMyItem[0] ? pGridMyItem[0]->GetItem(0, 0) : nullptr;
+			const int errMsg = tmclient_validate_combine_item4_slot(
+				static_cast<size_t>(i),
+				reinterpret_cast<const uint8_t*>(pItem->m_pItem),
+				(pItem0 && pItem0->m_pItem) ? reinterpret_cast<const uint8_t*>(pItem0->m_pItem) : nullptr,
+				reinterpret_cast<const uint8_t*>(g_pItemList));
+			if (errMsg > 0)
 			{
-				int target1trans = BASE_GetItemAbility(pItem->m_pItem, 112);
-				int target1pos = g_pItemList[pItem->m_pItem->sIndex].nPos;
-				int target1look = BASE_GetItemAbility(pItem->m_pItem, 18);
-				int target1Level = BASE_GetItemAbility(pItem->m_pItem, 87);
-				int target1Unique = g_pItemList[pItem->m_pItem->sIndex].nUnique;
-
-				bool bOK = true;
-
-				if (target1trans != 1)
-					bOK = false;
-				if (!bOK)
-				{
-					pFScene->m_pMessagePanel->SetMessage(g_pMessageStringTable[273], 2000);
-					pFScene->m_pMessagePanel->SetVisible(1, 1);
-					return 1;
-				}
-
-				if (target1Level != 6)
-					bOK = false;
-				if (!bOK)
-				{
-					pFScene->m_pMessagePanel->SetMessage(g_pMessageStringTable[302], 2000);
-					pFScene->m_pMessagePanel->SetVisible(1, 1);
-					return 1;
-				}
-
-				if (target1pos & 0x3F)
-				{
-					pFScene->m_pMessagePanel->SetMessage(g_pMessageStringTable[276], 2000);
-					pFScene->m_pMessagePanel->SetVisible(1, 1);
-					return 1;
-				}
-			}
-			if (i == 1)
-			{
-				int target2trans = BASE_GetItemAbility(pItem->m_pItem, 112);
-				int target2grade = g_pItemList[pItem->m_pItem->sIndex].nUnique / 10;
-				int target2pos = g_pItemList[pItem->m_pItem->sIndex].nPos;
-				int target2look = BASE_GetItemAbility(pItem->m_pItem, 18);
-				int target2Unique = g_pItemList[pItem->m_pItem->sIndex].nUnique;
-				int target2Level = BASE_GetItemAbility(pItem->m_pItem, 87);
-
-				bool bOK = true;
-
-				if (target2grade < 4)
-					bOK = false;
-				if (!bOK)
-				{
-					pFScene->m_pMessagePanel->SetMessage(g_pMessageStringTable[276], 2000);
-					pFScene->m_pMessagePanel->SetVisible(1, 1);
-					return 1;
-				}
-
-				if (target2Level != 6)
-					bOK = false;
-				if (!bOK)
-				{
-					pFScene->m_pMessagePanel->SetMessage(g_pMessageStringTable[302], 2000);
-					pFScene->m_pMessagePanel->SetVisible(1, 1);
-					return 1;
-				}
-
-				auto pItem1 = pGridMyItem[0]->GetItem(0, 0);
-				int target1grade = g_pItemList[pItem1->m_pItem->sIndex].nUnique % 10;
-				int nPos = g_pItemList[pItem1->m_pItem->sIndex].nPos;
-				int nClass = BASE_GetItemAbility(pItem1->m_pItem, 18);
-				int nUnique = g_pItemList[pItem1->m_pItem->sIndex].nUnique;
-
-				if (nUnique != target2Unique)
-					bOK = nUnique == 45 && target2Unique == 48 && nPos == target2pos;
-				if (nPos != target2pos)
-					bOK = false;
-
-				if (!bOK)
-				{
-					pFScene->m_pMessagePanel->SetMessage(g_pMessageStringTable[276], 2000);
-					pFScene->m_pMessagePanel->SetVisible(1, 1);
-					return 1;
-				}
+				pFScene->m_pMessagePanel->SetMessage(g_pMessageStringTable[errMsg], 2000);
+				pFScene->m_pMessagePanel->SetVisible(1, 1);
+				return 1;
 			}
 			if (i == 2)
 			{
 				nX = 13.0f;
 				nY = 28.0f;
-			}
-
-			if (i == 0 || i == 1 || i == 2)
-			{
-				int nItemSanc = BASE_GetItemSanc(pItem->m_pItem);
-				if (nItemSanc < 9 || !g_pItemList[pItem->m_pItem->sIndex].nPos)
-				{
-					pFScene->m_pMessagePanel->SetMessage(g_pMessageStringTable[192], 2000);
-					pFScene->m_pMessagePanel->SetVisible(1, 1);
-					return 1;
-				}
 			}
 
 			auto dst = new STRUCT_ITEM;
@@ -452,21 +376,26 @@ int SGridControl::TradeItem(int nCellX, int nCellY)
 		for (size_t i = 0; i < 13; ++i)
 			pGridMyItem[i] = (SGridControl*)pFScene->m_pControlContainer->FindControl(i + 65861);
 
-		// TODO: review this code latter, possible buffer overflow.
-		for (size_t i = 0; i < 13; ++i)
+		for (size_t i = 0; i < 8; ++i)
 		{
 			if (pGridMyItem[i] != this)
 				continue;
 
-			int Page = g_pObjectManager->m_stCombineItem.CarryPos[i] / 15;
-			int CellIndexX = g_pObjectManager->m_stCombineItem.CarryPos[i] % 15 % 5;
-			int CellIndexY = g_pObjectManager->m_stCombineItem.CarryPos[i] % 15 / 5;
-
+			const int cpos = g_pObjectManager->m_stCombineItem.CarryPos[i];
 			auto pPickupItem = pGridMyItem[i]->PickupItem(0, 0);
-			auto pControlInv = pFScene->m_pGridInvList[Page];
-
-			auto pItemInv = pControlInv->GetItem(CellIndexX, CellIndexY);
-			pItemInv->m_GCObj.dwColor = 0xFFFFFFFF;
+			if (cpos >= 0 && cpos < 60)
+			{
+				const int Page = cpos / 15;
+				const int CellIndexX = (cpos % 15) % 5;
+				const int CellIndexY = (cpos % 15) / 5;
+				auto pControlInv = pFScene->m_pGridInvList[Page];
+				if (pControlInv)
+				{
+					auto pItemInv = pControlInv->GetItem(CellIndexX, CellIndexY);
+					if (pItemInv)
+						pItemInv->m_GCObj.dwColor = 0xFFFFFFFF;
+				}
+			}
 
 			g_pObjectManager->m_stCombineItem.CarryPos[i] = -1;
 
@@ -524,9 +453,9 @@ int SGridControl::TradeItem(int nCellX, int nCellY)
 		for (size_t i = 0; i < 4; i++)
 		{
 			auto pGrid = pFScene->m_pGridInvList[i];
-			int nGridIndex = BASE_GetItemAbility(pItem->m_pItem, 33);
-
-			IVector2 vecGrid = pGrid->CanAddItemInEmpty(g_pItemGridXY[nGridIndex][0], g_pItemGridXY[nGridIndex][1]);
+			int gw = 1, gh = 1;
+			tmclient_grid_item_dimensions(BASE_GetItemAbility(pItem->m_pItem, 33), &gw, &gh);
+			IVector2 vecGrid = pGrid->CanAddItemInEmpty(gw, gh);
 
 			if (vecGrid.x > -1 && vecGrid.y > -1 || BASE_GetItemAbility(pItem->m_pItem, 38) == 2)
 			{
@@ -617,6 +546,8 @@ int SGridControl::SellItem(int nCellX, int nCellY, unsigned int dwFlags, unsigne
 	else if (m_eGridType == TMEGRIDTYPE::GRID_DELETE)
 	{
 		SGridControl::m_pSellItem = g_pCursor->m_pAttachedItem;
+		if (!SGridControl::m_pSellItem || !SGridControl::m_pSellItem->m_pItem)
+			return 1;
 
 		char szMessage[128]{};
 		int itemIdx = SGridControl::m_pSellItem->m_pItem->sIndex;
@@ -633,44 +564,15 @@ int SGridControl::SellItem(int nCellX, int nCellY, unsigned int dwFlags, unsigne
 			 m_eGridType == TMEGRIDTYPE::GRID_QUICKSLOAT5)
 	{
 		auto pReturnItem = g_pCursor->m_pAttachedItem;
-		int itemcheck = 0;
-		int itemidx = g_pCursor->m_pAttachedItem->m_pItem->sIndex;
-
-		if (itemidx >= 400 && itemidx <= 409)
-			itemcheck = 1;
-		else if (itemidx >= 415 && itemidx <= 416)
-			itemcheck = 1;
-		else if (itemidx >= 428 && itemidx <= 435)
-			itemcheck = 1;
-		else if (itemidx >= 646 && itemidx <= 647)
-			itemcheck = 1;
-		else if (itemidx >= 680 && itemidx <= 691)
-			itemcheck = 1;
-		else if (itemidx >= 3310 && itemidx <= 3312)
-			itemcheck = 1;
-		else if (itemidx >= 3319 && itemidx <= 3323)
-			itemcheck = 1;
-		else if (itemidx >= 3368 && itemidx <= 3377)
-			itemcheck = 1;
-		else if (itemidx >= 3383 && itemidx <= 3384)
-			itemcheck = 1;
-		else if (itemidx == 3431 || itemidx == 4145 || itemidx == 1739 || itemidx == 3477)
-			itemcheck = 1;
-		else if (itemidx == 3472 || itemidx == 4097)
-			itemcheck = 1;
-		else if (itemidx >= 3200 && itemidx <= 3210)
-			itemcheck = 1;
-		if (itemidx == 3207)
-			itemcheck = 0;
-
-		if (!itemcheck)
+		if (!pReturnItem || !pReturnItem->m_pItem)
+			return 1;
+		const int sizeAb = BASE_GetItemAbility(pReturnItem->m_pItem, 33);
+		if (!tmclient_is_quickslot_eligible(pReturnItem->m_pItem->sIndex, sizeAb))
 		{
-			g_pCursor->DetachItem();
+			if (sizeAb < 1)
+				g_pCursor->DetachItem();
 			return 1;
 		}
-
-		if (BASE_GetItemAbility(pReturnItem->m_pItem, 33) >= 1)
-			return 1;
 
 		if (m_nNumItem >= 1)
 		{
@@ -1267,55 +1169,11 @@ void SGridControl::SwapItem(int nCellX, int nCellY, int nCellVWidth, int nCellVH
 
 char SGridControl::AutoSellShowPrice(char* Price)
 {
-	if (m_eGridType != TMEGRIDTYPE::GRID_TRADEMY2 && m_eGridType != TMEGRIDTYPE::GRID_TRADEOP)
-		return 0;
-
-	int nPrice = m_nTradeMoney;
-
-	char szPrice[128];
-	char szPrice2[128];
-	char szPrice3[128];
-	char szPrice4[128];
-
-	sprintf(szPrice2, "%d", nPrice % 10000);
-	sprintf(szPrice3, g_pMessageStringTable[283], nPrice / 10000 % 10000);
-	sprintf(szPrice4, g_pMessageStringTable[282], nPrice / 100000000);
-	if (nPrice % 10000 <= 0)
-	{
-		if (nPrice / 10000 % 10000 <= 0)
-		{
-			if (nPrice / 100000000 <= 0)
-				sprintf(szPrice, "");
-			else
-				sprintf(szPrice, "%s %s", szPrice4, g_pMessageStringTable[284]);
-		}
-		else if (nPrice / 100000000 <= 0)
-		{
-			sprintf(szPrice, "%s %s", szPrice3, g_pMessageStringTable[284]);
-		}
-		else
-		{
-			sprintf(szPrice, "%s %s %s", szPrice4, szPrice3, g_pMessageStringTable[284]);
-		}
-	}
-	else if (nPrice / 10000 % 10000 <= 0)
-	{
-		if (nPrice / 100000000 <= 0)
-			sprintf(szPrice, "%s %s", szPrice2, g_pMessageStringTable[284]);
-		else
-			sprintf(szPrice, "%s %s %s ", szPrice4, szPrice2, g_pMessageStringTable[284]);
-	}
-	else if (nPrice / 100000000 <= 0)
-	{
-		sprintf(szPrice, "%s %s%s", szPrice3, szPrice2, g_pMessageStringTable[284]);
-	}
-	else
-	{
-		sprintf(szPrice, "%s %s %s %s", szPrice4, szPrice3, szPrice2, g_pMessageStringTable[284]);
-	}
-
-	sprintf(Price, "%s", szPrice);
-	return 1;
+	return static_cast<char>(tmclient_auto_sell_show_price(
+		static_cast<int32_t>(m_eGridType),
+		m_nTradeMoney,
+		reinterpret_cast<const uint8_t*>(g_pMessageStringTable),
+		reinterpret_cast<uint8_t*>(Price)));
 }
 
 char SGridControl::automove(int nCellX, int nCellY)

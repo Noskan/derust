@@ -1,0 +1,20 @@
+[package]
+name = "tmclient-ffi"
+version = "0.1.0"
+description = "Static C ABI FFI bridge exposing Safe Rust tmclient-net and tmclient-common to TMProject.exe, LoginClient.exe, and tests"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "tmclient_ffi"
+crate-type = ["staticlib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+tmclient-combat = { path = "../tmclient-combat" }
+tmclient-common = { path = "../tmclient-common" }
+tmclient-gameplay = { path = "../tmclient-gameplay" }
+tmclient-inventory = { path = "../tmclient-inventory" }
+tmclient-net = { path = "../tmclient-net" }
+tmclient-world = { path = "../tmclient-world" }

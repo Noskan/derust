@@ -1,0 +1,21 @@
+[package]
+name = "tmclient-gameplay"
+version = "0.1.0"
+description = "100% Safe Rust WYD client item composition (CItemMix) and Quality-of-Life (QolHub) domain & SoA engine"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "tmclient_gameplay"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tmclient-gameplay-cli"
+path = "src/main.rs"
+
+[dependencies]
+tmclient-common = { path = "../tmclient-common" }
+
+[dev-dependencies]
+proptest = "1"
