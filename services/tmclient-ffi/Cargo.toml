@@ -17,4 +17,5 @@ tmclient-common = { path = "../tmclient-common" }
 tmclient-gameplay = { path = "../tmclient-gameplay" }
 tmclient-inventory = { path = "../tmclient-inventory" }
 tmclient-net = { path = "../tmclient-net" }
+tmclient-scene = { path = "../tmclient-scene" }
 tmclient-world = { path = "../tmclient-world" }

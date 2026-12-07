@@ -1,5 +1,6 @@
 #include "core/pch.h"
 #include "scene/TMFieldScene.h"
+#include "scene/tmclient_scene_ffi.h"
 #include "core/TMGlobal.h"
 #include "core/TMLog.h"
 #include "audio/dsutil.h"
@@ -523,26 +524,14 @@ int TMFieldScene::OnPacketCreateMob(MSG_STANDARD* pStd)
 			m_stMoveStop.NextY = pCreateMob->PosY;
 		}
 	}
-	if (pStd->Type == MSG_CreateMobTrade_Opcode && pCreateMobTrade->Desc[0])
+	if (pStd->Type == MSG_CreateMobTrade_Opcode)
 	{
-		int len = strlen(pCreateMobTrade->Desc);
-		if (len > 0)
-		{
-			for (int i = 1; i < 16; ++i)
-			{
-				pCreateMob->Equip[i] &= 0xFFF;
-				pCreateMob->Equip2[i] = 0;
-			}
-
-			for (int i = 1; i < 32; ++i)
-				pCreateMob->Affect[i] = 0;
-
-			pCreateMob->Equip[0] = 230;
-			pCreateMob->Equip[6] = 0;
-			pCreateMob->Equip[7] = 0;
-			pCreateMob->Equip[14] = 0;
-			pCreateMob->Score.Con = 15000;
-		}
+		tmclient_scene_apply_trade_mannequin(
+			pCreateMob->Equip,
+			reinterpret_cast<uint8_t*>(pCreateMob->Equip2),
+			pCreateMob->Affect,
+			&pCreateMob->Score.Con,
+			reinterpret_cast<const uint8_t*>(pCreateMobTrade->Desc));
 	}
 	if (!pNode)
 	{
@@ -603,21 +592,11 @@ int TMFieldScene::OnPacketCreateMob(MSG_STANDARD* pStd)
 
 		pHuman->SetRace(pCreateMob->Equip[0] & 0xFFF);
 
-		STRUCT_ITEM tepFace{};
-		memcpy(&tepFace, &pCreateMob->Equip[0], sizeof(tepFace));
-		tepFace.sIndex = pCreateMob->Equip[0];
-
-		STRUCT_ITEM itemL{};
-		itemL.sIndex = pCreateMob->Equip[6] & 0xFFF;
-		int nWeaponTypeL = BASE_GetItemAbility(&itemL, 21);
-
-		if (nWeaponTypeL == 41)
-		{
-			pHuman->m_stLookInfo.RightMesh = pHuman->m_stLookInfo.LeftMesh;
-			pHuman->m_stLookInfo.RightSkin = pHuman->m_stLookInfo.LeftSkin;
-			pHuman->m_stSancInfo.Sanc6 = pHuman->m_stSancInfo.Sanc7;
-			pHuman->m_stSancInfo.Legend6 = pHuman->m_stSancInfo.Legend7;
-		}
+		tmclient_scene_mirror_dual_wield(
+			reinterpret_cast<const uint8_t*>(g_pItemList),
+			static_cast<int16_t>(pCreateMob->Equip[6] & 0xFFF),
+			&pHuman->m_stLookInfo,
+			&pHuman->m_stSancInfo);
 
 		pHuman->InitObject(); 
 		
@@ -631,71 +610,23 @@ int TMFieldScene::OnPacketCreateMob(MSG_STANDARD* pStd)
 		pHuman->CheckWeapon(pCreateMob->Equip[6] & 0xFFF, pCreateMob->Equip[7] & 0xFFF);
 
 		pHuman->m_sGuildLevel = (unsigned char)pCreateMob->GuildLevel;
-		unsigned short usGuild = pCreateMob->Guild;
-
-		if (usGuild)
+		int32_t guildMeta[4]{};
+		float fAngle = 0.0f;
+		if (tmclient_scene_resolve_create_mob_meta(
+				pCreateMob->Guild,
+				static_cast<uint8_t>(pCreateMob->GuildLevel),
+				static_cast<uint8_t>(pHuman->m_stScore.Merchant),
+				guildMeta,
+				&fAngle))
 		{
-			int nSubGuild = BASE_GetSubGuild(pHuman->m_sGuildLevel);
-			pHuman->m_stGuildMark.nGuild = usGuild & 0xFFF;
-			pHuman->m_stGuildMark.nSubGuild = nSubGuild;
-			pHuman->m_stGuildMark.nGuildChannel = ((signed int)usGuild >> 12) & 0xF;
-
-			switch (pHuman->m_sGuildLevel)
-			{
-			case 0:
-				pHuman->m_stGuildMark.sGuildIndex = 508;
-				break;
-			case 1:
-				pHuman->m_stGuildMark.sGuildIndex = 535;
-				break;
-			case 2:
-				pHuman->m_stGuildMark.sGuildIndex = 508;
-				break;
-			case 3:
-				pHuman->m_stGuildMark.sGuildIndex = 526;
-				break;
-			case 4:
-				pHuman->m_stGuildMark.sGuildIndex = 527;
-				break;
-			case 5:
-				pHuman->m_stGuildMark.sGuildIndex = 528;
-				break;
-			case 6:
-				pHuman->m_stGuildMark.sGuildIndex = 529;
-				break;
-			case 7:
-				pHuman->m_stGuildMark.sGuildIndex = 530;
-				break;
-			case 8:
-				pHuman->m_stGuildMark.sGuildIndex = 531;
-				break;
-			case 9:
-				pHuman->m_stGuildMark.sGuildIndex = 509;
-				break;
-			}
-
+			pHuman->m_stGuildMark.nGuild = guildMeta[0];
+			pHuman->m_stGuildMark.nSubGuild = guildMeta[1];
+			pHuman->m_stGuildMark.nGuildChannel = guildMeta[2];
+			if (guildMeta[3] != 0)
+				pHuman->m_stGuildMark.sGuildIndex = static_cast<short>(guildMeta[3]);
 			if (pStd->Type != MSG_CreateMobTrade_Opcode && !pHuman->m_pAutoTradeDesc->IsVisible())
 				Guildmark_Create(&pHuman->m_stGuildMark);
 		}
-
-		float fAngle = 0.0f;
-		unsigned char nDir = ((unsigned char)pHuman->m_stScore.Merchant >> 4);
-		if (nDir == 6)
-			fAngle = D3DXToRadian(180);
-		if (nDir == 9)
-			fAngle = D3DXToRadian(135);
-		if (nDir == 8)
-			fAngle = D3DXToRadian(90);
-		if (nDir == 7)
-			fAngle = D3DXToRadian(45);
-		if (nDir == 4)
-			fAngle = D3DXToRadian(0);
-		if (nDir == 1)
-			fAngle = D3DXToRadian(315);
-		if (nDir == 2)
-			fAngle = D3DXToRadian(270);
-		if (nDir == 3)
-			fAngle = D3DXToRadian(225);
 
 		pHuman->InitAngle(0.0f, fAngle, 0.0f);
 
@@ -707,33 +638,18 @@ int TMFieldScene::OnPacketCreateMob(MSG_STANDARD* pStd)
 		if ((pHuman->m_dwID < 0 || pHuman->m_dwID > 1000) && (pHuman->IsMerchant() || (pHuman->m_stScore.Merchant & 0xF) == 15))
 			pHuman->m_pNameLabel->SetTextColor(0xFFAAFFAA);
 
-		int nItemCode = pCreateMob->Equip[13] & 0xFFF;
-		int nHP = 0;
-		if (nItemCode == 786 || nItemCode == 1936 || nItemCode == 1937)
+		uint32_t bigHp = 0, maxBigHp = 0;
+		tmclient_scene_compute_boss_big_hp(
+			pCreateMob->Equip[13],
+			pCreateMob->Score.Hp,
+			pCreateMob->Score.MaxHp,
+			&bigHp,
+			&maxBigHp);
+		if (maxBigHp > 0)
 		{
-			int nHp = 0;
-			int nSanc = (int)pCreateMob->Equip[13] >> 12;
-			if (nSanc < 2)
-				nSanc = 2;
-			if (nItemCode == 1936)
-			{
-				nSanc *= 10;
-			}
-			else if (nItemCode == 1937)
-			{
-				nSanc *= 1000;
-			}
-			
-			int tmp = pCreateMob->Score.Hp * nSanc;
-			if (tmp > 2000000000)
-				tmp = 2000000000;
-
-			pHuman->m_BigHp = tmp;
-			tmp = pCreateMob->Score.MaxHp * nSanc;
-			if (tmp > 2000000000)
-				tmp = 2000000000;
-			pHuman->m_MaxBigHp = tmp;
-			pHuman->m_usHP = pHuman->m_MaxBigHp;
+			pHuman->m_BigHp = bigHp;
+			pHuman->m_MaxBigHp = maxBigHp;
+			pHuman->m_usHP = maxBigHp;
 		}
 
 		if (pHuman->m_nClass == 56 && !pHuman->m_stLookInfo.FaceMesh)
@@ -1381,8 +1297,13 @@ int TMFieldScene::OnPacketCNFMobKill(MSG_CNFMobKill* pStd)
 			GetLocalTime(&sysTime);
 
 			char szTime[128]{};
-
-			sprintf(szTime,	"[%02d:%02d:%02d] Killer[%s] ",	sysTime.wHour, sysTime.wMinute,	sysTime.wSecond, pAttacker->m_szName);
+			tmclient_scene_format_pvp_killer_memo(
+				sysTime.wHour,
+				sysTime.wMinute,
+				sysTime.wSecond,
+				pAttacker ? reinterpret_cast<const uint8_t*>(pAttacker->m_szName) : nullptr,
+				reinterpret_cast<uint8_t*>(szTime),
+				sizeof(szTime));
 
 			if (m_pHelpList[3])
 				m_pHelpList[3]->AddItem(new SListBoxItem(szTime, 0xFFFFFFFF, 0.0f, 0.0f, 300.0f, 16.0f, 0, 0x77777777, 1, 0));

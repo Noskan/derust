@@ -20,6 +20,7 @@
 #include "render/TMMesh.h"
 #include "world/TMGround.h"
 #include "scene/TMFieldScene.h"
+#include "scene/tmclient_scene_ffi.h"
 #include "effects/TMEffectParticle.h"
 #include "core/TMLog.h"
 #include "core/TMUtil.h"
@@ -173,113 +174,77 @@ int TMHuman::OnPacketMove(MSG_Action* pAction)
     if (pAction == nullptr)
         return 0;
 
-    // NOTE: there's a strange code in the beginnig, that not make sense...
-    // and is not used aparently.
-
     if (m_cDie == 1)
         return 1;
-    if (pAction->Effect == 2)
-        m_bSliding = 1;
 
-    m_fMaxSpeed = (float)pAction->Speed;
-    if (pAction->Speed < 1)
-        m_fMaxSpeed = 1.0f;
+    TMFieldScene* pFScene = (g_pCurrentScene && g_pCurrentScene->m_eSceneType == ESCENE_TYPE::ESCENE_FIELD)
+        ? static_cast<TMFieldScene*>(g_pCurrentScene)
+        : nullptr;
 
-    char szBuffer[48]{};
+    TmHumanMoveStateC st{};
+    st.is_dead = static_cast<uint8_t>(m_cDie == 1);
+    st.is_my_human = static_cast<uint8_t>(g_pCurrentScene && g_pCurrentScene->m_pMyHuman == this);
+    st.is_field_scene = static_cast<uint8_t>(pFScene != nullptr);
+    st.only_move = m_cOnlyMove;
+    st.same_height = m_cSameHeight;
+    st.sliding = m_bSliding;
+    st.max_speed = m_fMaxSpeed;
+    st.last_route_index = m_nLastRouteIndex;
+    st.progress_rate = m_fProgressRate;
+    st.target_x = m_vecTargetPos.x;
+    st.target_y = m_vecTargetPos.y;
+    st.max_route_index = m_nMaxRouteIndex;
+    memcpy(st.route_bytes, m_cRouteBuffer, sizeof(st.route_bytes));
+    memcpy(st.route_table, m_vecRouteBuffer, sizeof(st.route_table));
 
-    int nStartRouteIndex = m_nLastRouteIndex;
-    if (m_fProgressRate > 0.5f)
-        nStartRouteIndex = m_nLastRouteIndex + 1;
+    int32_t moveStop4[4] = {
+        pFScene ? pFScene->m_stMoveStop.LastX : 0,
+        pFScene ? pFScene->m_stMoveStop.LastY : 0,
+        pFScene ? pFScene->m_stMoveStop.NextX : 0,
+        pFScene ? pFScene->m_stMoveStop.NextY : 0,
+    };
+    const int8_t* hmap = g_pCurrentScene ? reinterpret_cast<const int8_t*>(g_pCurrentScene->m_HeightMapData) : nullptr;
 
-    int nX = (int)m_vecRouteBuffer[nStartRouteIndex].x;
-    int nY = (int)m_vecRouteBuffer[nStartRouteIndex].y;
+    const int32_t shouldMove = tmclient_scene_apply_packet_move(
+        &st,
+        pAction->PosX,
+        pAction->PosY,
+        pAction->Effect,
+        pAction->Speed,
+        reinterpret_cast<const uint8_t*>(pAction->Route),
+        pAction->TargetX,
+        pAction->TargetY,
+        g_HeightPosX,
+        g_HeightPosY,
+        g_HeightWidth,
+        g_HeightHeight,
+        hmap,
+        moveStop4);
 
-    if (strlen(pAction->Route) == 0)
-        m_cOnlyMove = 1;
+    m_cOnlyMove = st.only_move;
+    m_cSameHeight = st.same_height;
+    m_bSliding = st.sliding;
+    m_fMaxSpeed = st.max_speed;
+    m_vecTargetPos.x = st.target_x;
+    m_vecTargetPos.y = st.target_y;
+    m_nMaxRouteIndex = st.max_route_index;
+    memcpy(m_cRouteBuffer, st.route_bytes, sizeof(m_cRouteBuffer));
+    memcpy(m_vecRouteBuffer, st.route_table, sizeof(m_vecRouteBuffer));
 
-    if (nX == pAction->PosX && nY == pAction->PosY && m_cOnlyMove != 1)
+    if (pFScene)
     {
-        memcpy(m_cRouteBuffer, pAction->Route, 24);
-
-        m_vecTargetPos.x = pAction->TargetX;
-        m_vecTargetPos.y = pAction->TargetY;
-
-        m_cSameHeight = 0;
-        GenerateRouteTable(pAction->PosX, pAction->PosY, m_cRouteBuffer, m_vecRouteBuffer, &m_nMaxRouteIndex);
-    }
-    else
-    {
-        if (std::abs(pAction->PosX - nX) > 33 || std::abs(pAction->PosY - nY) > 33)
-        {
-            nX = pAction->PosX;
-            nY = pAction->PosY;
-        }
-
-        int tX = pAction->TargetX;
-        int tY = pAction->TargetY;
-
-        int bRoute = 0;
-        char* pHeightMapData = (char*)g_pCurrentScene->m_HeightMapData;
-        BASE_GetRoute(nX, nY, &tX, &tY, szBuffer, 12, pHeightMapData, 8);
-
-        if (strlen(szBuffer) == 0)
-            return 1;
-
-        if (tX == pAction->TargetX && tY == pAction->TargetY)
-        {
-            memcpy(m_cRouteBuffer, szBuffer, 48);
-            m_vecTargetPos.x = pAction->TargetX;
-            m_vecTargetPos.y = pAction->TargetY;
-            m_cSameHeight = 0;
-
-            GenerateRouteTable(nX, nY, m_cRouteBuffer, m_vecRouteBuffer, &m_nMaxRouteIndex);
-        }
-        else if (g_pCurrentScene)
-        {
-            if (g_pCurrentScene->m_eSceneType == ESCENE_TYPE::ESCENE_FIELD && g_pCurrentScene->m_pMyHuman != this)
-            {
-                int nStartX = nX;
-                int nStartY = nY;
-                nX = pAction->PosX;
-                nY = pAction->PosY;
-                tX = pAction->TargetX;
-                tY = pAction->TargetY;
-                char* pHeight = (char*)g_pCurrentScene->m_HeightMapData;
-                BASE_GetRoute(nX, nY, &tX, &tY, szBuffer, 12, pHeight, 8);
-
-                if (strlen(szBuffer))
-                {
-                    if (tX == pAction->TargetX && tY == pAction->TargetY)
-                    {
-                        memcpy(m_cRouteBuffer, szBuffer, 48);
-
-                        m_vecTargetPos.x = pAction->TargetX;
-                        m_vecTargetPos.y = pAction->TargetY;
-                        m_cSameHeight = 0;
-
-                        GenerateRouteTable(nX, nY, m_cRouteBuffer, m_vecRouteBuffer, &m_nMaxRouteIndex);
-                        ChangeRouteBuffer(nStartX, nStartY, m_vecRouteBuffer, &m_nMaxRouteIndex);
-                    }
-                }
-            }
-        }
+        pFScene->m_stMoveStop.LastX = moveStop4[0];
+        pFScene->m_stMoveStop.LastY = moveStop4[1];
+        pFScene->m_stMoveStop.NextX = moveStop4[2];
+        pFScene->m_stMoveStop.NextY = moveStop4[3];
     }
 
-    if (m_cOnlyMove)
+    if (shouldMove)
     {
-        if (g_pCurrentScene && g_pCurrentScene->m_pMyHuman == this)
-        {
-            TMFieldScene* pFScene = (TMFieldScene*)g_pCurrentScene;
-            pFScene->m_stMoveStop.LastX = pAction->PosX;
-            pFScene->m_stMoveStop.LastY = pAction->PosY;
-            pFScene->m_stMoveStop.NextX = pAction->TargetX;
-            pFScene->m_stMoveStop.NextY = pAction->TargetY;
-        }
+        MoveTo(m_vecRouteBuffer[1]);
+        m_fMoveToAngle = m_fAngle;
+        m_dwStartMoveTime = g_pTimerManager->GetServerTime();
     }
-
-    MoveTo(m_vecRouteBuffer[1]);
-    m_fMoveToAngle = m_fAngle;
-    m_dwStartMoveTime = g_pTimerManager->GetServerTime();
 
     return 1;
 }
@@ -885,34 +850,25 @@ int TMHuman::OnPacketSendItem(MSG_STANDARD* pStd)
         }
         else if (pSendItem->DestType == 1)
         {
-            memcpy(&pMobData->Carry[pSendItem->DestPos], &pSendItem->Item, sizeof(STRUCT_ITEM));
-            memcpy(g_pObjectManager->m_stMobData.Carry, pMobData->Carry, sizeof(g_pObjectManager->m_stMobData.Carry));
-
-            int Page = pSendItem->DestPos / 15;
-            int CellIndexX = pSendItem->DestPos % 15 % 5;
-            int CellIndexY = pSendItem->DestPos % 15 / 5;
-
-            if (Page >= 0 && Page <= 3)
+            int32_t Page = 0, CellIndexX = 0, CellIndexY = 0;
+            if (tmclient_scene_validate_slot_bank(1, pSendItem->DestPos, &Page, &CellIndexX, &CellIndexY) == 2)
             {
+                memcpy(&pMobData->Carry[pSendItem->DestPos], &pSendItem->Item, sizeof(STRUCT_ITEM));
+                memcpy(g_pObjectManager->m_stMobData.Carry, pMobData->Carry, sizeof(g_pObjectManager->m_stMobData.Carry));
+
                 SGridControl* pGrid = pFScene->m_pGridInvList[Page];
-
                 SGridControlItem* pOldGridItem = pGrid->PickupAtItem(CellIndexX, CellIndexY);
-
                 if (g_pCursor->m_pAttachedItem && g_pCursor->m_pAttachedItem == pOldGridItem)
                     g_pCursor->DetachItem();
-
                 delete pOldGridItem;
 
                 if (pSendItem->Item.sIndex > 0)
                 {
                     auto pstItem = new STRUCT_ITEM();
-
                     if (pstItem)
                     {
                         memcpy(pstItem, &pSendItem->Item, sizeof(STRUCT_ITEM));
-
                         auto pItem = new SGridControlItem(0, pstItem, 0.0f, 0.0f);
-
                         if (pItem)
                             pGrid->AddItem(pItem, CellIndexX, CellIndexY);
                     }
@@ -921,29 +877,26 @@ int TMHuman::OnPacketSendItem(MSG_STANDARD* pStd)
         }
         else if (pSendItem->DestType == 2)
         {
-            memcpy(&g_pObjectManager->m_stItemCargo[pSendItem->DestPos], &pSendItem->Item, sizeof(STRUCT_ITEM));
-
-            int CellIndexX = pSendItem->DestPos % 40 % 5;
-            int CellIndexY = pSendItem->DestPos % 40 / 5;
-
-            auto pGrid = pFScene->m_pCargoGridList[pSendItem->DestPos / 40];
-
-            // TODO:
-            // Check if this is correct
-            pGrid->PickupAtItem(CellIndexX, CellIndexY);
-
-            if (pSendItem->Item.sIndex > 0)
+            int32_t Page = 0, CellIndexX = 0, CellIndexY = 0;
+            if (tmclient_scene_validate_slot_bank(2, pSendItem->DestPos, &Page, &CellIndexX, &CellIndexY) == 3)
             {
-                auto pstItem = new STRUCT_ITEM();
+                memcpy(&g_pObjectManager->m_stItemCargo[pSendItem->DestPos], &pSendItem->Item, sizeof(STRUCT_ITEM));
+                auto pGrid = pFScene->m_pCargoGridList[Page];
+                SGridControlItem* pOldGridItem = pGrid->PickupAtItem(CellIndexX, CellIndexY);
+                if (g_pCursor->m_pAttachedItem && g_pCursor->m_pAttachedItem == pOldGridItem)
+                    g_pCursor->DetachItem();
+                delete pOldGridItem;
 
-                if (pstItem)
+                if (pSendItem->Item.sIndex > 0)
                 {
-                    memcpy(pstItem, &pSendItem->Item, sizeof(STRUCT_ITEM));
-
-                    auto pItem = new SGridControlItem(0, pstItem, 0.0f, 0.0f);
-
-                    if (pItem)
-                        pGrid->AddItem(pItem, CellIndexX, CellIndexY);
+                    auto pstItem = new STRUCT_ITEM();
+                    if (pstItem)
+                    {
+                        memcpy(pstItem, &pSendItem->Item, sizeof(STRUCT_ITEM));
+                        auto pItem = new SGridControlItem(0, pstItem, 0.0f, 0.0f);
+                        if (pItem)
+                            pGrid->AddItem(pItem, CellIndexX, CellIndexY);
+                    }
                 }
             }
         }
@@ -1058,18 +1011,11 @@ int TMHuman::OnPacketUpdateEquip(MSG_STANDARD* pStd)
     SetCharHeight(fCon);
     SetRace(pEquip->sEquip[0] & 0xFFF);
 
-    STRUCT_ITEM itemL{};
-    itemL.sIndex = pEquip->sEquip[6] & 0xFFF;
-
-    int nWeaponTypeL = BASE_GetItemAbility(&itemL, EF_WTYPE);
-    if (nWeaponTypeL == 41)
-    {
-        m_stLookInfo.RightMesh = m_stLookInfo.LeftMesh;
-        m_stLookInfo.RightSkin = m_stLookInfo.LeftSkin;
-
-        m_stSancInfo.Sanc6 = m_stSancInfo.Sanc7;
-        m_stSancInfo.Legend6 = m_stSancInfo.Legend7;
-    }
+    tmclient_scene_mirror_dual_wield(
+        reinterpret_cast<const uint8_t*>(g_pItemList),
+        static_cast<int16_t>(pEquip->sEquip[6] & 0xFFF),
+        &m_stLookInfo,
+        &m_stSancInfo);
 
     InitObject();
 
@@ -1092,47 +1038,31 @@ int TMHuman::OnPacketUpdateAffect(MSG_STANDARD* pStd)
     auto pUpdateAffect = reinterpret_cast<MSG_UpdateAffect*>(pStd);
 
     TMFieldScene* pFScene{};
-
     if (g_pCurrentScene->GetSceneType() == ESCENE_TYPE::ESCENE_FIELD)
         pFScene = static_cast<TMFieldScene*>(g_pCurrentScene);
 
     if (pFScene && g_pCurrentScene->m_pMyHuman == this)
     {
-        m_DilpunchJewel = 0;
-        m_MoonlightJewel = 0;
-        m_BloodJewel = 0;
-        m_JewelGlasses = 0;
-        m_RedJewel = 0;
-
         unsigned int dwServerTime = g_pTimerManager->GetServerTime();
+        TmHumanAffectFlagsC flags{};
+        const int32_t sendDay = tmclient_scene_update_affect(
+            pUpdateAffect->Affect,
+            m_stAffect,
+            reinterpret_cast<uint32_t*>(pFScene->m_dwStartAffectTime),
+            &flags,
+            dwServerTime,
+            pFScene->m_nYear,
+            pFScene->m_nDays,
+            reinterpret_cast<uint32_t*>(&pFScene->m_dwEventTime));
 
-        for (int i = 0; i < 32; ++i)
+        m_DilpunchJewel = flags.dilpunch_jewel;
+        m_MoonlightJewel = flags.moonlight_jewel;
+        m_JewelGlasses = flags.jewel_glasses;
+        m_BloodJewel = flags.blood_jewel;
+        m_RedJewel = flags.red_jewel;
+
+        if (sendDay)
         {
-            if ((8 * pUpdateAffect->Affect[i].Time - 8 - (dwServerTime - pFScene->m_dwStartAffectTime[i]) / 1000) / 8 != pUpdateAffect->Affect[i].Time
-                || m_stAffect[i].Type != pUpdateAffect->Affect[i].Type)
-            {
-                memcpy(&m_stAffect[i], &pUpdateAffect->Affect[i], sizeof(m_stAffect[i]));
-                pFScene->m_dwStartAffectTime[i] = g_pTimerManager->GetServerTime();
-            }
-
-            if (pUpdateAffect->Affect[i].Type == 8)
-            {
-                if (pUpdateAffect->Affect[i].Value & 0x1)
-                    m_DilpunchJewel = 1;
-                if (pUpdateAffect->Affect[i].Value & 0x2)
-                    m_MoonlightJewel = 1;
-                if (pUpdateAffect->Affect[i].Value & 0x4)
-                    m_JewelGlasses = 1;
-                if (pUpdateAffect->Affect[i].Value & 0x8)
-                    m_BloodJewel = 1;
-                if (pUpdateAffect->Affect[i].Value & 0x10)
-                    m_RedJewel = 1;
-            }
-        }
-
-        if (!pFScene->m_nYear && !pFScene->m_nDays || pFScene->m_dwEventTime && dwServerTime > (pFScene->m_dwEventTime + 3600000))
-        {
-            pFScene->m_dwEventTime = dwServerTime;
             MSG_MessageWhisper stWhisper{};
             stWhisper.Header.ID = g_pObjectManager->m_dwCharID;
             stWhisper.Header.Type = MSG_MessageWhisper_Opcode;
@@ -1140,8 +1070,7 @@ int TMHuman::OnPacketUpdateAffect(MSG_STANDARD* pStd)
             SendOneMessage((char*)&stWhisper, sizeof(stWhisper));
         }
 
-        if (pFScene)
-            pFScene->UpdateScoreUI(1u);
+        pFScene->UpdateScoreUI(1u);
     }
     return 1;
 }
@@ -2088,875 +2017,206 @@ int TMHuman::OnPacketVisualEffect(MSG_STANDARD* pStd)
     return 1;
 }
 
-/// Decodifica equipamentos visuais e montaria recebidos em MSG_CreateMob.
+/// Decodifica equipamentos visuais e montaria recebidos em MSG_CreateMob (`tmclient-scene`).
 void TMHuman::SetPacketMOBItem(STRUCT_MOB* pMobData)
 {
-    if (!m_dwDelayDel)
+    if (m_dwDelayDel || !pMobData)
+        return;
+
+    TMFieldScene* pFScene = (g_pCurrentScene && g_pCurrentScene->m_eSceneType == ESCENE_TYPE::ESCENE_FIELD)
+        ? static_cast<TMFieldScene*>(g_pCurrentScene)
+        : nullptr;
+    const bool isMyHuman = (g_pCurrentScene && g_pCurrentScene->m_pMyHuman == this);
+
+    TmResolvedHumanEquipC res{};
+    if (!tmclient_scene_resolve_packet_mob_item(
+            reinterpret_cast<const uint8_t*>(g_pItemList),
+            reinterpret_cast<const uint8_t*>(pMobData->Equip),
+            m_nTotalKill,
+            m_cMount,
+            m_sMantuaIndex,
+            m_wMantuaSkin,
+            m_ucMantuaLegend,
+            m_ucMantuaSanc,
+            static_cast<uint8_t>(isMyHuman && pFScene != nullptr),
+            &res))
     {
-        m_sHeadIndex = pMobData->Equip[0].sIndex;
-        m_sHelmIndex = pMobData->Equip[1].sIndex;
-        m_citizen = static_cast<unsigned char>(pMobData->Equip[0].stEffect[2].cValue);
-        m_cLegend = static_cast<char>(g_pItemList[pMobData->Equip[0].sIndex].nGrade);
-        m_stLookInfo.FaceMesh = g_pItemList[pMobData->Equip[0].sIndex].nIndexMesh;
-        m_stLookInfo.FaceSkin = g_pItemList[pMobData->Equip[0].sIndex].nIndexTexture;
-
-        if (pMobData->Equip[1].sIndex >= 3500 && (pMobData->Equip[1].sIndex <= 3502 || pMobData->Equip[1].sIndex == 3507))
-        {
-            m_stLookInfo.HelmMesh = 0;
-            m_stLookInfo.HelmSkin = 0;
-        }
-        else
-        {
-            m_stLookInfo.HelmMesh = g_pItemList[pMobData->Equip[1].sIndex].nIndexMesh;
-            m_stLookInfo.HelmSkin = g_pItemList[pMobData->Equip[1].sIndex].nIndexTexture;
-        }
-
-        m_stLookInfo.CoatMesh = g_pItemList[pMobData->Equip[2].sIndex].nIndexMesh;
-        m_stLookInfo.CoatSkin = g_pItemList[pMobData->Equip[2].sIndex].nIndexTexture;
-        m_stLookInfo.PantsMesh = g_pItemList[pMobData->Equip[3].sIndex].nIndexMesh;
-        m_stLookInfo.PantsSkin = g_pItemList[pMobData->Equip[3].sIndex].nIndexTexture;
-        m_stLookInfo.GlovesMesh = g_pItemList[pMobData->Equip[4].sIndex].nIndexMesh;
-        m_stLookInfo.GlovesSkin = g_pItemList[pMobData->Equip[4].sIndex].nIndexTexture;
-        m_stLookInfo.BootsMesh = g_pItemList[pMobData->Equip[5].sIndex].nIndexMesh;
-        m_stLookInfo.BootsSkin = g_pItemList[pMobData->Equip[5].sIndex].nIndexTexture;
-        m_stLookInfo.LeftMesh = g_pItemList[pMobData->Equip[6].sIndex].nIndexMesh;
-        m_stLookInfo.LeftSkin = g_pItemList[pMobData->Equip[6].sIndex].nIndexTexture;
-        m_stLookInfo.RightMesh = g_pItemList[pMobData->Equip[7].sIndex].nIndexMesh;
-        m_stLookInfo.RightSkin = g_pItemList[pMobData->Equip[7].sIndex].nIndexTexture;
-
-        if (pMobData->Equip[15].sIndex > 0)
-        {
-            m_sMantuaIndex = pMobData->Equip[15].sIndex;
-            m_wMantuaSkin = g_pItemList[pMobData->Equip[15].sIndex].nIndexTexture;
-            SetMantua(m_wMantuaSkin);
-            m_ucMantuaLegend = static_cast<char>(g_pItemList[m_sMantuaIndex].nGrade);
-            m_ucMantuaSanc = m_nTotalKill / 1000;
-            if ((unsigned char)m_ucMantuaSanc > 9)
-                m_ucMantuaSanc = 9;
-        }
-        else
-            m_cMantua = 0;
-        
-        m_sFamiliar = pMobData->Equip[13].sIndex;
-        m_sCostume = pMobData->Equip[12].sIndex;
-        m_stSancInfo.Sanc0 = BASE_GetItemSanc(pMobData->Equip);
-        m_stSancInfo.Sanc1 = BASE_GetItemSanc(&pMobData->Equip[1]);
-        m_stSancInfo.Sanc2 = BASE_GetItemSanc(&pMobData->Equip[2]);
-        m_stSancInfo.Sanc3 = BASE_GetItemSanc(&pMobData->Equip[3]);
-        m_stSancInfo.Sanc4 = BASE_GetItemSanc(&pMobData->Equip[4]);
-        m_stSancInfo.Sanc5 = BASE_GetItemSanc(&pMobData->Equip[5]);
-        m_stSancInfo.Sanc7 = BASE_GetItemSanc(&pMobData->Equip[6]);
-        m_stSancInfo.Sanc6 = BASE_GetItemSanc(&pMobData->Equip[7]);
-        m_stColorInfo.Sanc0 = BASE_GetItemColorEffect(pMobData->Equip);
-        m_stColorInfo.Sanc1 = BASE_GetItemColorEffect(&pMobData->Equip[1]);
-        m_stColorInfo.Sanc2 = BASE_GetItemColorEffect(&pMobData->Equip[2]);
-        m_stColorInfo.Sanc3 = BASE_GetItemColorEffect(&pMobData->Equip[3]);
-        m_stColorInfo.Sanc4 = BASE_GetItemColorEffect(&pMobData->Equip[4]);
-        m_stColorInfo.Sanc5 = BASE_GetItemColorEffect(&pMobData->Equip[5]);
-        m_stColorInfo.Sanc7 = BASE_GetItemColorEffect(&pMobData->Equip[6]);
-        m_stColorInfo.Sanc6 = BASE_GetItemColorEffect(&pMobData->Equip[7]);
-        m_sFamCount = 0;
-
-        if (m_sFamiliar == 769)
-            m_sFamCount = BASE_GetItemSanc(&pMobData->Equip[13]) + 1;
-
-        SetGuildBattleLifeCount();
-        m_cDamageRate = 1;
-        if (pMobData->Equip[13].sIndex == 786)
-        {
-            int nDmgSanc = BASE_GetItemSanc(&pMobData->Equip[13]);
-            if (nDmgSanc >= 2 || pMobData->Equip[13].sIndex == 786)
-                m_cDamageRate = nDmgSanc;
-            else
-                m_cDamageRate = 2;
-        }
-
-        if (pMobData->Equip[11].sIndex == 786)
-            m_cDamageRate += 16 * BASE_GetItemSanc(&pMobData->Equip[11]);
-
-        bool bSvadilfari = false;
-        int tempIndex = pMobData->Equip[14].sIndex;
-
-        if (pMobData->Equip[14].sIndex == 2383 || pMobData->Equip[14].sIndex == 2382)
-            pMobData->Equip[14].sIndex = 2387;
-        else if (pMobData->Equip[14].sIndex == 2387)
-            bSvadilfari = true;
-
-        if (tempIndex >= 2360 && tempIndex < 2390
-            || tempIndex >= 3980 && tempIndex < 3999
-            || tempIndex >= 2960 && tempIndex < 3000)
-        {
-            int nMountHP = BASE_GetItemAbility(&pMobData->Equip[14], 80);
-            if (nMountHP > 0
-                || pMobData->Equip[14].sIndex >= 2960 && pMobData->Equip[14].sIndex < 2999
-                || pMobData->Equip[14].sIndex >= 3980 && pMobData->Equip[14].sIndex < 3999)
-            {
-                m_cLastMount = m_cMount;
-                m_cMount = 1;
-                int sIndex = pMobData->Equip[14].sIndex - 2045;
-                int _nEquipIdx = pMobData->Equip[14].sIndex;
-
-                if (_nEquipIdx == 2389)
-                    sIndex = 346;
-                else if (_nEquipIdx == 2378)
-                    sIndex = 333;
-                else if (_nEquipIdx >= 2387 && _nEquipIdx <= 2388)
-                    sIndex = 336;
-                else if (_nEquipIdx >= 3980 && _nEquipIdx <= 3982)
-                    sIndex = _nEquipIdx - 3638;
-                else if (_nEquipIdx >= 3983 && _nEquipIdx <= 3985)
-                    sIndex = _nEquipIdx - 3641;
-                else if (_nEquipIdx >= 3986 && _nEquipIdx <= 3988)
-                    sIndex = _nEquipIdx - 3644;
-                else if(_nEquipIdx == 3989)
-                    sIndex = 345;
-                else if (_nEquipIdx == 3990)
-                    sIndex = 334;
-                else if (_nEquipIdx == 3991)
-                    sIndex = 335;
-                else if (_nEquipIdx == 3992)
-                    sIndex = 318;
-                else  if (_nEquipIdx == 3993 || _nEquipIdx == 3994)
-                    sIndex = 200;
-                else if (_nEquipIdx >= 2960 && _nEquipIdx <= 2961)
-                    sIndex = _nEquipIdx - 2616;
-                 
-                STRUCT_ITEM item{};
-
-                item.sIndex = sIndex;
-                int nMountSanc = BASE_GetItemAbility(&pMobData->Equip[14], 81) / 10;
-                int nClass = BASE_GetItemAbility(&item, 18);
-                m_nMountSkinMeshType = BASE_DefineSkinMeshType(nClass);
-                m_stMountLook.Mesh0 = g_pItemList[sIndex].nIndexMesh;
-                m_stMountLook.Mesh1 = m_stMountLook.Mesh0;
-                m_stMountLook.Skin0 = g_pItemList[sIndex].nIndexTexture;
-                m_stMountLook.Skin1 = m_stMountLook.Skin0;
-                m_sMountIndex = sIndex - 315;
-                if (_nEquipIdx == 3993)
-                {
-                    m_stMountLook.Mesh2 = 0;
-                    m_stMountSanc.Sanc2 = 0;
-                    m_stMountSanc.Sanc0 = 12;
-                    m_stMountSanc.Sanc1 = 12;
-                }
-                else if (_nEquipIdx == 3994)
-                {
-                    m_stMountLook.Mesh2 = 0;
-                    m_stMountSanc.Sanc2 = 0;
-                    m_stMountSanc.Sanc0 = 12;
-                    m_stMountSanc.Sanc1 = 12;
-                    m_stMountLook.Skin0 = 8;
-                    m_stMountLook.Skin1 = 8;
-                }
-                else if (sIndex >= 321 && sIndex <= 325)
-                {
-                    m_stMountLook.Mesh2 = sIndex - 320;
-                    m_stMountSanc.Sanc2 = nMountSanc;
-                    m_stMountSanc.Sanc0 = 0;
-                    m_stMountSanc.Sanc1 = 0;
-                }
-                else if (sIndex >= 326 && sIndex <= 330)
-                {
-                    m_stMountLook.Mesh2 = sIndex - 325;
-                    m_stMountSanc.Sanc2 = nMountSanc;
-                    m_stMountSanc.Sanc0 = 0;
-                    m_stMountSanc.Sanc1 = 0;
-                }
-                else if (sIndex == 334 || sIndex == 335)
-                {
-                    m_stMountLook.Mesh2 = m_stMountLook.Mesh0;
-                    m_stMountSanc.Sanc2 = nMountSanc;
-                    m_stMountSanc.Sanc0 = nMountSanc;
-                    m_stMountSanc.Sanc1 = nMountSanc;
-                }
-                else if (sIndex >= 336 && sIndex <= 338)
-                {
-                    if (bSvadilfari)
-                    {
-                        m_stMountLook.Mesh0 = 10;
-                        m_stMountLook.Mesh1 = 10;
-                        m_stMountLook.Mesh2 = 11;
-                        m_stMountSanc.Sanc2 = nMountSanc;
-                        m_stMountSanc.Sanc0 = 0;
-                        m_stMountSanc.Sanc1 = 0;
-                    }
-                    else
-                    {
-                        m_stMountLook.Mesh2 = m_stMountLook.Mesh0;
-                        m_stMountSanc.Sanc2 = nMountSanc;
-                        m_stMountSanc.Sanc0 = nMountSanc;
-                        m_stMountSanc.Sanc1 = nMountSanc;
-                    }
-                }
-                else if (sIndex >= 339 && sIndex <= 341)
-                {
-                    m_stMountLook.Mesh2 = sIndex + m_stMountLook.Mesh0 - 339;
-                    m_stMountSanc.Sanc2 = nMountSanc;
-                    m_stMountSanc.Sanc0 = nMountSanc;
-                    m_stMountSanc.Sanc1 = nMountSanc;
-                }
-                else if (sIndex >= 342 && sIndex <= 345)
-                {
-                    switch (sIndex)
-                    {
-                    case 344:
-                        m_stMountLook.Mesh2 = 10;
-                        break;
-                    case 345:
-                        m_stMountLook.Mesh2 = 11;
-                        break;
-                    case 343:
-                        m_stMountLook.Mesh2 = 11;
-                        break;
-                    default:
-                        m_stMountLook.Mesh2 = m_stMountLook.Mesh0;
-                        break;
-                    }
-                    m_stMountSanc.Sanc0 = 0;
-                    m_stMountSanc.Sanc1 = 0;
-                    m_stMountSanc.Sanc2 = 0;
-                    if (sIndex == 345)
-                        m_stMountSanc.Sanc2 = 7;
-                }
-                else
-                {
-                    m_stMountLook.Mesh2 = 0;
-                    m_stMountSanc.Sanc2 = 0;
-                    m_stMountSanc.Sanc0 = nMountSanc;
-                    m_stMountSanc.Sanc1 = nMountSanc;
-                }
-
-                if (_nEquipIdx >= 2387 && _nEquipIdx <= 2388 && !bSvadilfari)
-                    m_stMountLook.Mesh2 = _nEquipIdx - 2379;
-
-                m_fMountScale = BASE_GetMountScale(m_nMountSkinMeshType, m_stMountLook.Mesh0);
-                if (sIndex == 333)
-                    m_fMountScale = 1.1f;
-
-                if (!m_cLastMount && m_nMountSkinMeshType == 31)
-                {
-                    auto pSoundManager = g_pSoundManager;
-
-                    if (pSoundManager)
-                    {
-                        auto pSoundData = pSoundManager->GetSoundData(276);
-                        if (pSoundData && !pSoundData->IsSoundPlaying())
-                            pSoundData->Play();
-                    }                    
-                    m_cLastMount = m_cMount;
-                }
-
-                int nMountMaxHPIndex = sIndex - 315;
-                if (sIndex - 315 < 0)
-                    nMountMaxHPIndex = 0;
-                switch (_nEquipIdx)
-                {
-                case 2378:
-                    nMountMaxHPIndex = 18;
-                    break;
-                case 2379:
-                    nMountMaxHPIndex = 19;
-                    break;
-                case 2380:
-                    nMountMaxHPIndex = 21;
-                    break;
-                case 2381:
-                    nMountMaxHPIndex = 20;
-                    break;
-                case 2382:
-                case 2383:
-                case 2384:
-                case 2385:
-                case 2386:
-                    break;
-                case 2387:
-                    nMountMaxHPIndex = 20;
-                    break;
-                case 2388:
-                    nMountMaxHPIndex = 21;
-                    break;
-                case 2389:
-                    nMountMaxHPIndex = 22;
-                    break;
-                }
-                m_pMountHPBar->SetMaxProgress(g_nMountHPTable[nMountMaxHPIndex]);
-                m_pMountHPBar->SetCurrentProgress(nMountHP);
-
-                TMFieldScene* pFSCene = (TMFieldScene*)g_pCurrentScene;
-                if (pFSCene)
-                {
-                    pFSCene->m_pMHPBar->SetMaxProgress(g_nMountHPTable[nMountMaxHPIndex]);
-                    pFSCene->m_pMHPBar->SetCurrentProgress(nMountHP);
-
-                    char szMHP[32]{};
-                    sprintf(szMHP, "%d", g_nMountHPTable[nMountMaxHPIndex]);
-                    pFSCene->m_pMaxMHPText->SetText(szMHP, 0);
-
-                    sprintf(szMHP, "%d", nMountHP);
-                    pFSCene->m_pCurrentMHPText->SetText(szMHP, 0);
-                }
-
-                if (_nEquipIdx && (tempIndex < 3980 || tempIndex >= 3999))
-                    SetMountCostume((unsigned char)pMobData->Equip[14].stEffect[2].cValue);
-            }
-            else
-                m_cMount = 0;
-        }
-        else
-        {
-            m_cMount = 0;
-            TMFieldScene* pFScene = (TMFieldScene*)g_pCurrentScene;
-            if (pFScene && !pFScene->m_bAirMove)
-            {
-                char buffer[4];
-                sprintf(buffer, "%d", 0);
-
-                pFScene->m_pMaxMHPText->SetText(buffer, 0);
-                sprintf(buffer, "%d", 0);
-                pFScene->m_pCurrentMHPText->SetText(buffer, 0);
-            }
-
-            if(pFScene)
-                pFScene->m_pMHPBar->SetCurrentProgress(0);
-        }
-
-        pMobData->Equip[14].sIndex = tempIndex;
-        m_stSancInfo.Legend0 = static_cast<unsigned char>(g_pItemList[pMobData->Equip[0].sIndex].nGrade);
-        m_stSancInfo.Legend1 = static_cast<unsigned char>(g_pItemList[pMobData->Equip[1].sIndex].nGrade);
-        m_stSancInfo.Legend2 = static_cast<unsigned char>(g_pItemList[pMobData->Equip[2].sIndex].nGrade);
-        m_stSancInfo.Legend3 = static_cast<unsigned char>(g_pItemList[pMobData->Equip[3].sIndex].nGrade);
-        m_stSancInfo.Legend4 = static_cast<unsigned char>(g_pItemList[pMobData->Equip[4].sIndex].nGrade);
-        m_stSancInfo.Legend5 = static_cast<unsigned char>(g_pItemList[pMobData->Equip[5].sIndex].nGrade);
-        m_stSancInfo.Legend7 = static_cast<unsigned char>(g_pItemList[pMobData->Equip[6].sIndex].nGrade);
-        m_stSancInfo.Legend6 = static_cast<unsigned char>(g_pItemList[pMobData->Equip[7].sIndex].nGrade);
-
-        if ((unsigned char)m_stSancInfo.Legend0 <= 4
-            && (unsigned char)m_stSancInfo.Sanc0 > 9)
-        {
-            m_stSancInfo.Legend0 = BASE_GetItemTenColor(pMobData->Equip) + 4;
-        }
-        else if (m_stSancInfo.Legend0 == 4 && (unsigned char)m_stSancInfo.Sanc0 > 9)
-        {
-            m_stSancInfo.Legend0 = BASE_GetItemTenColor(pMobData->Equip);
-        }
-        if ((unsigned char)m_stSancInfo.Legend1 <= 4
-            && (unsigned char)m_stSancInfo.Sanc1 > 9)
-        {
-            m_stSancInfo.Legend1 = BASE_GetItemTenColor(&pMobData->Equip[1]) + 4;
-        }
-        else if (m_stSancInfo.Legend1 == 4 && (unsigned char)m_stSancInfo.Sanc1 > 9)
-        {
-            m_stSancInfo.Legend1 = BASE_GetItemTenColor(&pMobData->Equip[1]);
-        }
-
-        if ((unsigned char)m_stSancInfo.Legend2 <= 4
-            && (unsigned char)m_stSancInfo.Sanc2 > 9)
-        {
-            m_stSancInfo.Legend2 = BASE_GetItemTenColor(&pMobData->Equip[2]) + 4;
-        }
-        else if (m_stSancInfo.Legend2 == 4 && (unsigned char)m_stSancInfo.Sanc2 > 9)
-        {
-            m_stSancInfo.Legend2 = BASE_GetItemTenColor(&pMobData->Equip[2]);
-        }
-        if ((unsigned char)m_stSancInfo.Legend3 <= 4
-            && (unsigned char)m_stSancInfo.Sanc3 > 9)
-        {
-            m_stSancInfo.Legend3 = BASE_GetItemTenColor(&pMobData->Equip[3]) + 4;
-        }
-        else if (m_stSancInfo.Legend3 == 4 && (unsigned char)m_stSancInfo.Sanc3 > 9)
-        {
-            m_stSancInfo.Legend3 = BASE_GetItemTenColor(&pMobData->Equip[3]);
-        }
-        if ((unsigned char)m_stSancInfo.Legend4 <= 4
-            && (unsigned char)m_stSancInfo.Sanc4 > 9)
-        {
-            m_stSancInfo.Legend4 = BASE_GetItemTenColor(&pMobData->Equip[4]) + 4;
-        }
-        else if (m_stSancInfo.Legend4 == 4 && (unsigned char)m_stSancInfo.Sanc4 > 9)
-        {
-            m_stSancInfo.Legend4 = BASE_GetItemTenColor(&pMobData->Equip[4]);
-        }
-        if ((unsigned char)m_stSancInfo.Legend5 <= 4
-            && (unsigned char)m_stSancInfo.Sanc5 > 9)
-        {
-            m_stSancInfo.Legend5 = BASE_GetItemTenColor(&pMobData->Equip[5]) + 4;
-        }
-        else if (m_stSancInfo.Legend5 == 4 && (unsigned char)m_stSancInfo.Sanc5 > 9)
-        {
-            m_stSancInfo.Legend5 = BASE_GetItemTenColor(&pMobData->Equip[5]);
-        }
-        if ((unsigned char)m_stSancInfo.Legend7 <= 4
-            && (unsigned char)m_stSancInfo.Sanc7 > 9)
-        {
-            m_stSancInfo.Legend7 = BASE_GetItemTenColor(&pMobData->Equip[6]) + 4;
-        }
-        else if (m_stSancInfo.Legend7 == 4 && (unsigned char)m_stSancInfo.Sanc7 > 9)
-        {
-            m_stSancInfo.Legend7 = BASE_GetItemTenColor(&pMobData->Equip[6]);
-        }
-        if ((unsigned char)m_stSancInfo.Legend6 <= 4
-            && (unsigned char)m_stSancInfo.Sanc6 > 9)
-        {
-            m_stSancInfo.Legend6 = BASE_GetItemTenColor(&pMobData->Equip[7]) + 4;
-        }
-        else if (m_stSancInfo.Legend6 == 4 && (unsigned char)m_stSancInfo.Sanc6 > 9)
-        {
-            m_stSancInfo.Legend6 = BASE_GetItemTenColor(&pMobData->Equip[7]);
-        }
-
-        TMFieldScene* pFScene = nullptr;
-        if (g_pCurrentScene && g_pCurrentScene->m_eSceneType == ESCENE_TYPE::ESCENE_FIELD)
-            pFScene = (TMFieldScene*)g_pCurrentScene;
-
-        if (g_pCurrentScene && g_pCurrentScene->m_pMyHuman == this && pFScene)
-        {
-            int nValue = BASE_GetStaticItemAbility(&pMobData->Equip[14], 80);
-            if (pMobData->Equip[14].sIndex < 3980 || pMobData->Equip[14].sIndex >= 3999)
-                pFScene->m_bMountDead = nValue <= 0;
-            else
-                pFScene->m_bMountDead = 0;
-        }
-
-        m_stOldSancInfo = m_stSancInfo;
-        m_stOldColorInfo = m_stColorInfo;
-        m_stOldMountSanc = m_stMountSanc;
+        return;
     }
+
+    m_sHeadIndex = res.head_index;
+    m_sHelmIndex = res.helm_index;
+    m_citizen = res.citizen;
+    m_cLegend = res.legend;
+    m_stLookInfo = res.look;
+    m_sMantuaIndex = res.mantua_index;
+    m_wMantuaSkin = res.mantua_skin;
+    m_cMantua = res.mantua;
+    m_ucMantuaLegend = res.mantua_legend;
+    m_ucMantuaSanc = res.mantua_sanc;
+    m_sFamiliar = res.familiar;
+    m_sCostume = res.costume;
+    m_sFamCount = res.fam_count;
+    m_cDamageRate = res.damage_rate;
+    m_stSancInfo = res.sanc_info;
+    m_stColorInfo = res.color_info;
+
+    SetGuildBattleLifeCount();
+
+    const int tempIndex = pMobData->Equip[14].sIndex;
+    const bool inMountRange = (tempIndex >= 2360 && tempIndex < 2390)
+        || (tempIndex >= 3980 && tempIndex < 3999)
+        || (tempIndex >= 2960 && tempIndex < 3000);
+
+    if (res.mounted)
+    {
+        m_cMount = 1;
+        m_cLastMount = res.last_mount;
+        m_nMountSkinMeshType = res.mount_skin_mesh_type;
+        m_sMountIndex = res.mount_index;
+        m_fMountScale = res.mount_scale;
+        m_stMountLook.Mesh0 = res.mount_look.mesh0;
+        m_stMountLook.Skin0 = res.mount_look.skin0;
+        m_stMountLook.Mesh1 = res.mount_look.mesh1;
+        m_stMountLook.Skin1 = res.mount_look.skin1;
+        m_stMountLook.Mesh2 = res.mount_look.mesh2;
+        m_stMountLook.Skin2 = res.mount_look.skin2;
+        m_stMountSanc.Sanc0 = res.mount_sanc.sanc0;
+        m_stMountSanc.Sanc1 = res.mount_sanc.sanc1;
+        m_stMountSanc.Sanc2 = res.mount_sanc.sanc2;
+
+        if (res.play_sound_276 && g_pSoundManager)
+        {
+            auto pSoundData = g_pSoundManager->GetSoundData(276);
+            if (pSoundData && !pSoundData->IsSoundPlaying())
+                pSoundData->Play();
+        }
+
+        if (m_pMountHPBar)
+        {
+            m_pMountHPBar->SetMaxProgress(res.mount_max_hp);
+            m_pMountHPBar->SetCurrentProgress(res.mount_hp);
+        }
+        auto* pSceneAny = static_cast<TMFieldScene*>(g_pCurrentScene);
+        if (pSceneAny)
+        {
+            pSceneAny->m_pMHPBar->SetMaxProgress(res.mount_max_hp);
+            pSceneAny->m_pMHPBar->SetCurrentProgress(res.mount_hp);
+            char szMHP[32]{};
+            sprintf(szMHP, "%d", res.mount_max_hp);
+            pSceneAny->m_pMaxMHPText->SetText(szMHP, 0);
+            sprintf(szMHP, "%d", res.mount_hp);
+            pSceneAny->m_pCurrentMHPText->SetText(szMHP, 0);
+        }
+    }
+    else
+    {
+        m_cMount = 0;
+        if (!inMountRange)
+        {
+            auto* pSceneAny = static_cast<TMFieldScene*>(g_pCurrentScene);
+            if (pSceneAny && !pSceneAny->m_bAirMove)
+            {
+                pSceneAny->m_pMaxMHPText->SetText(const_cast<char*>("0"), 0);
+                pSceneAny->m_pCurrentMHPText->SetText(const_cast<char*>("0"), 0);
+            }
+            if (pSceneAny)
+                pSceneAny->m_pMHPBar->SetCurrentProgress(0);
+        }
+    }
+
+    if (isMyHuman && pFScene)
+        pFScene->m_bMountDead = res.mount_dead;
+
+    m_stOldSancInfo = m_stSancInfo;
+    m_stOldColorInfo = m_stColorInfo;
+    m_stOldMountSanc = m_stMountSanc;
 }
 
 void TMHuman::SetPacketEquipItem(unsigned short* sEquip)
 {
-    if (!m_dwDelayDel)
+    if (m_dwDelayDel || !sEquip)
+        return;
+
+    TmResolvedHumanEquipC res{};
+    res.citizen = m_citizen;
+    res.look = m_stLookInfo;
+    res.color_info = m_stColorInfo;
+    res.mantua_index = m_sMantuaIndex;
+    res.mantua_skin = m_wMantuaSkin;
+    res.mantua_legend = m_ucMantuaLegend;
+    res.mantua_sanc = m_ucMantuaSanc;
+    res.mounted = m_cMount;
+    res.last_mount = m_cLastMount;
+    res.mount_skin_mesh_type = m_nMountSkinMeshType;
+    res.mount_index = m_sMountIndex;
+    res.mount_scale = m_fMountScale;
+    res.mount_look = { m_stMountLook.Mesh0, m_stMountLook.Skin0, m_stMountLook.Mesh1, m_stMountLook.Skin1, m_stMountLook.Mesh2, m_stMountLook.Skin2 };
+    res.mount_sanc = { m_stMountSanc.Sanc0, m_stMountSanc.Sanc1, m_stMountSanc.Sanc2 };
+    res.mount_old_sanc = { m_stOldMountSanc.Sanc0, m_stOldMountSanc.Sanc1, m_stOldMountSanc.Sanc2 };
+
+    if (!tmclient_scene_resolve_packet_equip_item(
+            reinterpret_cast<const uint8_t*>(g_pItemList),
+            sEquip,
+            m_nTotalKill,
+            &res))
     {
-        m_sHeadIndex = sEquip[0] & 0xFFF;
-        m_sHelmIndex = sEquip[1] & 0xFFF;
-        m_cLegend = static_cast<char>(g_pItemList[sEquip[0] & 0xFFF].nGrade);
-        m_stLookInfo.FaceMesh = g_pItemList[sEquip[0] & 0xFFF].nIndexMesh;
-        m_stLookInfo.FaceSkin = g_pItemList[sEquip[0] & 0xFFF].nIndexTexture;
-        if ((sEquip[1] & 0xFFF) < 3500 || (sEquip[1] & 0xFFF) > 3502 && (sEquip[1] & 0xFFF) != 3507)
-        {
-            m_stLookInfo.HelmMesh = g_pItemList[sEquip[1] & 0xFFF].nIndexMesh;
-            m_stLookInfo.HelmSkin = g_pItemList[sEquip[1] & 0xFFF].nIndexTexture;
-        }
-        m_stLookInfo.CoatMesh = g_pItemList[sEquip[2] & 0xFFF].nIndexMesh;
-        m_stLookInfo.CoatSkin = g_pItemList[sEquip[2] & 0xFFF].nIndexTexture;
-        m_stLookInfo.PantsMesh = g_pItemList[sEquip[3] & 0xFFF].nIndexMesh;
-        m_stLookInfo.PantsSkin = g_pItemList[sEquip[3] & 0xFFF].nIndexTexture;
-        m_stLookInfo.GlovesMesh = g_pItemList[sEquip[4] & 0xFFF].nIndexMesh;
-        m_stLookInfo.GlovesSkin = g_pItemList[sEquip[4] & 0xFFF].nIndexTexture;
-        m_stLookInfo.BootsMesh = g_pItemList[sEquip[5] & 0xFFF].nIndexMesh;
-        m_stLookInfo.BootsSkin = g_pItemList[sEquip[5] & 0xFFF].nIndexTexture;
-        m_stLookInfo.LeftMesh = g_pItemList[sEquip[6] & 0xFFF].nIndexMesh;
-        m_stLookInfo.LeftSkin = g_pItemList[sEquip[6] & 0xFFF].nIndexTexture;
-        m_stLookInfo.RightMesh = g_pItemList[sEquip[7] & 0xFFF].nIndexMesh;
-        m_stLookInfo.RightSkin = g_pItemList[sEquip[7] & 0xFFF].nIndexTexture;
-        if ((sEquip[15] & 0xFFF) > 0)
-        {
-            m_sMantuaIndex = sEquip[15] & 0xFFF;
-            m_wMantuaSkin = g_pItemList[sEquip[15] & 0xFFF].nIndexTexture;
-            SetMantua(m_wMantuaSkin);
-            m_ucMantuaLegend = static_cast<char>(g_pItemList[sEquip[15] & 0xFFF].nGrade);
-            m_ucMantuaSanc = m_nTotalKill / 1000;
-            if ((unsigned char)m_ucMantuaSanc > 12)
-                m_ucMantuaSanc = 12;
-        }
-        else
-        {
-            m_cMantua = 0;
-        }
-
-        if ((int)sEquip[12] < 4150 || (int)sEquip[12] > 4200)
-            m_sCostume = 0;
-        else
-            m_sCostume = sEquip[12];
-
-        m_sFamiliar = sEquip[13] & 0xFFF;
-        m_stSancInfo.Sanc0 = (int)sEquip[0] >> 12;
-        m_stSancInfo.Sanc1 = (int)sEquip[1] >> 12;
-        m_stSancInfo.Sanc2 = (int)sEquip[2] >> 12;
-        m_stSancInfo.Sanc3 = (int)sEquip[3] >> 12;
-        m_stSancInfo.Sanc4 = (int)sEquip[4] >> 12;
-        m_stSancInfo.Sanc5 = (int)sEquip[5] >> 12;
-        m_stSancInfo.Sanc7 = (int)sEquip[6] >> 12;
-        m_stSancInfo.Sanc6 = (int)sEquip[7] >> 12;
-
-        if (g_pCurrentScene->m_pMyHuman == this)
-            g_pObjectManager->m_stMobData.Equip[0].stEffect[0].cValue = m_stSancInfo.Sanc0;
-
-        m_sFamCount = 0;
-        if (m_sFamiliar == 769)
-            m_sFamCount = ((int)sEquip[13] >> 12) + 1;
-
-        SetGuildBattleLifeCount();
-        m_cDamageRate = 1;
-        if ((sEquip[13] & 0xFFF) == 786)
-        {
-            int nDmgSanc = (int)sEquip[13] >> 12;
-            if (nDmgSanc >= 2 || (sEquip[13] & 0xFFF) == 786)
-                m_cDamageRate = nDmgSanc;
-            else
-                m_cDamageRate = 2;
-        }
-        if ((sEquip[11] & 0xFFF) == 786)
-            m_cDamageRate += 16 * ((int)sEquip[11] >> 12);
-
-        int nMountIndex = sEquip[14] & 0xFFF;
-        bool bSvadilfari = false;
-        if (nMountIndex == 2383 || nMountIndex == 2382)
-        {
-            nMountIndex = 2387;
-        }
-        else if (nMountIndex == 2387)
-        {
-            bSvadilfari = 1;
-        }
-
-        if (nMountIndex >= 2360 && nMountIndex < 2390
-            || nMountIndex >= 3980 && nMountIndex < 3999
-            || nMountIndex >= 2960 && nMountIndex < 3000)
-        {
-            m_cMount = 1;
-            int sIndex = nMountIndex - 2045;
-            if (nMountIndex == 2389)
-                sIndex = 346;
-            else if (nMountIndex == 2378)
-                sIndex = 333;
-            else if (nMountIndex >= 2387 && nMountIndex <= 2388)
-                sIndex = 336;
-            else if (nMountIndex >= 3980 && nMountIndex <= 3982)
-                sIndex = nMountIndex - 3638;
-            else if (nMountIndex >= 3983 && nMountIndex <= 3985)
-                sIndex = nMountIndex - 3641;
-            else if (nMountIndex >= 3986 && nMountIndex <= 3988)
-                sIndex = nMountIndex - 3644;
-            else if (nMountIndex == 3989)
-                sIndex = 345;
-            else if (nMountIndex == 3990)
-                sIndex = 334;
-            else if (nMountIndex == 3991)
-                sIndex = 335;
-            else if (nMountIndex == 3992)
-                sIndex = 318;
-            else  if (nMountIndex == 3993 || nMountIndex == 3994)
-                sIndex = 200;
-            else if (nMountIndex >= 2960 && nMountIndex <= 2961)
-                sIndex = nMountIndex - 2616;
-
-            STRUCT_ITEM item{};
-
-            item.sIndex = sIndex;
-            m_sMountIndex = sIndex - 315;
-
-            int nMountSanc = (int)sEquip[14] >> 12;
-            int nClass = BASE_GetItemAbility(&item, 18);
-
-            m_nMountSkinMeshType = BASE_DefineSkinMeshType(nClass);
-            m_stMountLook.Mesh0 = g_pItemList[sIndex].nIndexMesh;
-            m_stMountLook.Mesh1 = m_stMountLook.Mesh0;
-            m_stMountLook.Skin0 = g_pItemList[sIndex].nIndexTexture;
-            m_stMountLook.Skin1 = m_stMountLook.Skin0;
-            m_sMountIndex = sIndex - 315;
-            if (nMountIndex == 3993)
-            {
-                m_stMountLook.Mesh2 = 0;
-                m_stMountSanc.Sanc2 = 0;
-                m_stMountSanc.Sanc0 = 12;
-                m_stMountSanc.Sanc1 = 12;
-            }
-            else if (nMountIndex == 3994)
-            {
-                m_stMountLook.Mesh2 = 0;
-                m_stMountSanc.Sanc2 = 0;
-                m_stMountSanc.Sanc0 = 12;
-                m_stMountSanc.Sanc1 = 12;
-                m_stMountLook.Skin0 = 8;
-                m_stMountLook.Skin1 = 8;
-            }
-            else if (sIndex >= 321 && sIndex <= 325)
-            {
-                m_stMountLook.Mesh2 = sIndex - 320;
-                m_stMountSanc.Sanc2 = nMountSanc;
-                m_stMountSanc.Sanc0 = 0;
-                m_stMountSanc.Sanc1 = 0;
-            }
-            else if (sIndex >= 326 && sIndex <= 330)
-            {
-                m_stMountLook.Mesh2 = sIndex - 325;
-                m_stMountSanc.Sanc2 = nMountSanc;
-                m_stMountSanc.Sanc0 = 0;
-                m_stMountSanc.Sanc1 = 0;
-            }
-            else if (sIndex == 334 || sIndex == 335)
-            {
-                m_stMountLook.Mesh2 = m_stMountLook.Mesh0;
-                m_stMountSanc.Sanc2 = nMountSanc;
-                m_stMountSanc.Sanc0 = nMountSanc;
-                m_stMountSanc.Sanc1 = nMountSanc;
-            }
-            else if (sIndex >= 336 && sIndex <= 338)
-            {
-                if (bSvadilfari)
-                {
-                    m_stMountLook.Mesh0 = 10;
-                    m_stMountLook.Mesh1 = 10;
-                    m_stMountLook.Mesh2 = 11;
-                    m_stMountSanc.Sanc2 = nMountSanc;
-                    m_stMountSanc.Sanc0 = 0;
-                    m_stMountSanc.Sanc1 = 0;
-                }
-                else
-                {
-                    m_stMountLook.Mesh2 = m_stMountLook.Mesh0;
-                    m_stMountSanc.Sanc2 = nMountSanc;
-                    m_stMountSanc.Sanc0 = nMountSanc;
-                    m_stMountSanc.Sanc1 = nMountSanc;
-                }
-            }
-            else if (sIndex >= 339 && sIndex <= 341)
-            {
-                m_stMountLook.Mesh2 = sIndex + m_stMountLook.Mesh0 - 339;
-                m_stMountSanc.Sanc2 = nMountSanc;
-                m_stMountSanc.Sanc0 = nMountSanc;
-                m_stMountSanc.Sanc1 = nMountSanc;
-            }
-            else if (sIndex >= 342 && sIndex <= 345)
-            {
-                switch (sIndex)
-                {
-                case 344:
-                    m_stMountLook.Mesh2 = 10;
-                    break;
-                case 345:
-                    m_stMountLook.Mesh2 = 11;
-                    break;
-                case 343:
-                    m_stMountLook.Mesh2 = 11;
-                    break;
-                default:
-                    m_stMountLook.Mesh2 = m_stMountLook.Mesh0;
-                    break;
-                }
-                m_stMountSanc.Sanc0 = 0;
-                m_stMountSanc.Sanc1 = 0;
-                m_stMountSanc.Sanc2 = 0;
-                if (sIndex == 345)
-                    m_stMountSanc.Sanc2 = 7;
-            }
-            else
-            {
-                m_stMountLook.Mesh2 = 0;
-                m_stMountSanc.Sanc2 = 0;
-                m_stMountSanc.Sanc0 = nMountSanc;
-                m_stMountSanc.Sanc1 = nMountSanc;
-            }
-
-            if (nMountIndex >= 2387 && nMountIndex <= 2388 && !bSvadilfari)
-                m_stMountLook.Mesh2 = nMountIndex - 2379;
-
-            m_fMountScale = BASE_GetMountScale(m_nMountSkinMeshType, m_stMountLook.Mesh0);
-            if (sIndex == 333)
-                m_fMountScale = 1.0f;
-        }
-        else
-            m_cMount = 0;
-
-        m_stSancInfo.Legend0 = static_cast<unsigned char>(g_pItemList[sEquip[0] & 0xFFF].nGrade);
-        m_stSancInfo.Legend1 = static_cast<unsigned char>(g_pItemList[sEquip[1] & 0xFFF].nGrade);
-        m_stSancInfo.Legend2 = static_cast<unsigned char>(g_pItemList[sEquip[2] & 0xFFF].nGrade);
-        m_stSancInfo.Legend3 = static_cast<unsigned char>(g_pItemList[sEquip[3] & 0xFFF].nGrade);
-        m_stSancInfo.Legend4 = static_cast<unsigned char>(g_pItemList[sEquip[4] & 0xFFF].nGrade);
-        m_stSancInfo.Legend5 = static_cast<unsigned char>(g_pItemList[sEquip[5] & 0xFFF].nGrade);
-        m_stSancInfo.Legend7 = static_cast<unsigned char>(g_pItemList[sEquip[6] & 0xFFF].nGrade);
-        m_stSancInfo.Legend6 = static_cast<unsigned char>(g_pItemList[sEquip[7] & 0xFFF].nGrade);
-
-        m_stOldSancInfo = m_stSancInfo;
-        m_stOldColorInfo = m_stColorInfo;
-        m_stOldMountSanc = m_stMountSanc;
+        return;
     }
+
+    m_sHeadIndex = res.head_index;
+    m_sHelmIndex = res.helm_index;
+    m_cLegend = res.legend;
+    m_stLookInfo = res.look;
+    m_sMantuaIndex = res.mantua_index;
+    m_wMantuaSkin = res.mantua_skin;
+    m_cMantua = res.mantua;
+    m_ucMantuaLegend = res.mantua_legend;
+    m_ucMantuaSanc = res.mantua_sanc;
+    m_sCostume = res.costume;
+    m_sFamiliar = res.familiar;
+    m_sFamCount = res.fam_count;
+    m_cDamageRate = res.damage_rate;
+    m_stSancInfo = res.sanc_info;
+
+    if (g_pCurrentScene && g_pCurrentScene->m_pMyHuman == this)
+        g_pObjectManager->m_stMobData.Equip[0].stEffect[0].cValue = m_stSancInfo.Sanc0;
+
+    SetGuildBattleLifeCount();
+
+    if (res.mounted)
+    {
+        m_cMount = 1;
+        m_nMountSkinMeshType = res.mount_skin_mesh_type;
+        m_sMountIndex = res.mount_index;
+        m_fMountScale = res.mount_scale;
+        m_stMountLook.Mesh0 = res.mount_look.mesh0;
+        m_stMountLook.Skin0 = res.mount_look.skin0;
+        m_stMountLook.Mesh1 = res.mount_look.mesh1;
+        m_stMountLook.Skin1 = res.mount_look.skin1;
+        m_stMountLook.Mesh2 = res.mount_look.mesh2;
+        m_stMountLook.Skin2 = res.mount_look.skin2;
+        m_stMountSanc.Sanc0 = res.mount_sanc.sanc0;
+        m_stMountSanc.Sanc1 = res.mount_sanc.sanc1;
+        m_stMountSanc.Sanc2 = res.mount_sanc.sanc2;
+    }
+    else
+    {
+        m_cMount = 0;
+    }
+
+    m_stOldSancInfo = m_stSancInfo;
+    m_stOldColorInfo = m_stColorInfo;
+    m_stOldMountSanc = m_stMountSanc;
 }
 
 void TMHuman::SetColorItem(char* sEquip2)
 {
-    char sEquipType = 0;
-    char sEquipTypea = 0;
-    char sEquipTypeb = 0; 
-    char sEquipTypec = 0;
-    char sEquipTyped = 0;  
-    char sEquipTypee = 0; 
-    char sEquipTypef = 0;
-    char sEquipTypeg = 0;
-    if (!m_dwDelayDel)
+    if (!m_dwDelayDel && sEquip2)
     {
-        if (m_stSancInfo.Sanc0 > 9)
-        {
-            m_stColorInfo.Sanc0 = *sEquip2 & 0xF;
-            if (m_stColorInfo.Sanc0)
-                m_stColorInfo.Sanc0 += 115;
-        }
-        else
-        {
-            m_stColorInfo.Sanc0 = *sEquip2;
-        }
-        if (m_stSancInfo.Sanc1 > 9)
-        {
-            m_stColorInfo.Sanc1 = sEquip2[1] & 0xF;
-            if (m_stColorInfo.Sanc1)
-                m_stColorInfo.Sanc1 += 115;
-        }
-        else
-        {
-            m_stColorInfo.Sanc1 = sEquip2[1];
-        }
-        if (m_stSancInfo.Sanc2 > 9)
-        {
-            m_stColorInfo.Sanc2 = sEquip2[2] & 0xF;
-            if (m_stColorInfo.Sanc2)
-                m_stColorInfo.Sanc2 += 115;
-        }
-        else
-        {
-            m_stColorInfo.Sanc2 = sEquip2[2];
-        }
-        if (m_stSancInfo.Sanc3 > 9)
-        {
-            m_stColorInfo.Sanc3 = sEquip2[3] & 0xF;
-            if (m_stColorInfo.Sanc3)
-                m_stColorInfo.Sanc3 += 115;
-        }
-        else
-        {
-            m_stColorInfo.Sanc3 = sEquip2[3];
-        }
-        if (m_stSancInfo.Sanc4 > 9)
-        {
-            m_stColorInfo.Sanc4 = sEquip2[4] & 0xF;
-            if (m_stColorInfo.Sanc4)
-                m_stColorInfo.Sanc4 += 115;
-        }
-        else
-        {
-            m_stColorInfo.Sanc4 = sEquip2[4];
-        }
-        if (m_stSancInfo.Sanc5 > 9)
-        {
-            m_stColorInfo.Sanc5 = sEquip2[5] & 0xF;
-            if (m_stColorInfo.Sanc5)
-                m_stColorInfo.Sanc5 += 115;
-        }
-        else
-        {
-            m_stColorInfo.Sanc5 = sEquip2[5];
-        }
-        if (m_stSancInfo.Sanc7 > 9)
-        {
-            m_stColorInfo.Sanc7 = sEquip2[6] & 0xF;
-            if (m_stColorInfo.Sanc7)
-                m_stColorInfo.Sanc7 += 115;
-        }
-        else
-        {
-            m_stColorInfo.Sanc7 = sEquip2[6];
-        }
-        if (m_stSancInfo.Sanc6 > 9)
-        {
-            m_stColorInfo.Sanc6 = sEquip2[7] & 0xF;
-            if (m_stColorInfo.Sanc6)
-                m_stColorInfo.Sanc6 += 115;
-        }
-        else
-        {
-            m_stColorInfo.Sanc6 = sEquip2[7];
-        }
-        sEquipType = *sEquip2 >> 4;
-        if (!sEquipType || m_stSancInfo.Legend0 > 4 || m_stSancInfo.Sanc0 <= 9)
-        {
-            if (sEquipType && m_stSancInfo.Legend0 == 4 && m_stSancInfo.Sanc0 > 9)
-                m_stSancInfo.Legend0 = sEquipType + 4;
-        }
-        else
-        {
-            m_stSancInfo.Legend0 = sEquipType + 8;
-        }
-        sEquipTypea = sEquip2[1] >> 4;
-        if (!sEquipTypea || m_stSancInfo.Legend1 > 4 || m_stSancInfo.Sanc1 <= 9)
-        {
-            if (sEquipTypea && m_stSancInfo.Legend1 == 4 && m_stSancInfo.Sanc1 > 9)
-                m_stSancInfo.Legend1 = sEquipTypea + 4;
-        }
-        else
-        {
-            m_stSancInfo.Legend1 = sEquipTypea + 8;
-        }
-        sEquipTypeb = sEquip2[2] >> 4;
-        if (!sEquipTypeb || m_stSancInfo.Legend2 > 4 || m_stSancInfo.Sanc2 <= 9)
-        {
-            if (sEquipTypeb && m_stSancInfo.Legend2 == 4 && m_stSancInfo.Sanc2 > 9)
-                m_stSancInfo.Legend2 = sEquipTypeb + 4;
-        }
-        else
-        {
-            m_stSancInfo.Legend2 = sEquipTypeb + 8;
-        }
-        sEquipTypec = sEquip2[3] >> 4;
-        if (!sEquipTypec || m_stSancInfo.Legend3 > 4 || m_stSancInfo.Sanc3 <= 9)
-        {
-            if (sEquipTypec && m_stSancInfo.Legend3 == 4 && m_stSancInfo.Sanc3 > 9)
-                m_stSancInfo.Legend3 = sEquipTypec + 4;
-        }
-        else
-        {
-            m_stSancInfo.Legend3 = sEquipTypec + 8;
-        }
-        sEquipTyped = sEquip2[4] >> 4;
-        if (!sEquipTyped || m_stSancInfo.Legend4 > 4 || m_stSancInfo.Sanc4 <= 9)
-        {
-            if (sEquipTyped && m_stSancInfo.Legend4 == 4 && m_stSancInfo.Sanc4 > 9)
-                m_stSancInfo.Legend4 = sEquipTyped + 4;
-        }
-        else
-        {
-            m_stSancInfo.Legend4 = sEquipTyped + 8;
-        }
-        sEquipTypee = sEquip2[5] >> 4;
-        if (!sEquipTypee || m_stSancInfo.Legend5 > 4 || m_stSancInfo.Sanc5 <= 9)
-        {
-            if (sEquipTypee && m_stSancInfo.Legend5 == 4 && m_stSancInfo.Sanc5 > 9)
-                m_stSancInfo.Legend5 = sEquipTypee + 4;
-        }
-        else
-        {
-            m_stSancInfo.Legend5 = sEquipTypee + 8;
-        }
-        sEquipTypef = sEquip2[6] >> 4;
-        if (m_stSancInfo.Legend7 > 4 || m_stSancInfo.Sanc7 <= 9)
-        {
-            if (sEquipTypef && m_stSancInfo.Legend7 == 4 && m_stSancInfo.Sanc7 > 9)
-                m_stSancInfo.Legend7 = sEquipTypef + 4;
-        }
-        else
-        {
-            m_stSancInfo.Legend7 = sEquipTypef + 8;
-        }
-        sEquipTypeg = sEquip2[7] >> 4;
-        int result = m_stSancInfo.Legend6;
-        if (result > 4 || m_stSancInfo.Sanc6 <= 9)
-        {
-            if (sEquipTypeg)
-            {
-                if (m_stSancInfo.Legend6 == 4)
-                {
-                    result = m_stSancInfo.Sanc6;
-                    if (result > 9)
-                    {
-                        result = sEquipTypeg;
-                        m_stSancInfo.Legend6 += sEquipTypeg + 4;
-                    }
-                }
-            }
-        }
-        else
-        {
-            result = sEquipTypeg + 8;
-            m_stSancInfo.Legend6 = result;
-        }
+        tmclient_scene_apply_color_item(
+            &m_stSancInfo,
+            &m_stColorInfo,
+            reinterpret_cast<const uint8_t*>(sEquip2));
     }
 }

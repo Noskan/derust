@@ -1,5 +1,6 @@
 #include "core/pch.h"
 #include "scene/TMFieldScene.h"
+#include "scene/tmclient_scene_ffi.h"
 #include "core/TMGlobal.h"
 #include "core/TMLog.h"
 #include "audio/dsutil.h"
@@ -102,32 +103,23 @@ int TMFieldScene::OnPacketAttack(MSG_STANDARD* pStd)
 			return nReturnValue;
 	}
 
-	if (!pAttack->FlagLocal)
+	if (m_pMyHuman)
 	{
-		if (pAttacker == m_pMyHuman)
+		uint32_t uiCode = 0;
+		if (tmclient_scene_clamp_post_attack_req(
+				static_cast<uint8_t>(pAttack->FlagLocal != 0),
+				static_cast<uint8_t>(pAttacker == m_pMyHuman),
+				static_cast<uint8_t>(pTarget == m_pMyHuman),
+				pAttack->ReqMp,
+				m_pMyHuman->m_stScore.Hp,
+				m_pMyHuman->m_stScore.MaxHp,
+				m_pMyHuman->m_stScore.Mp,
+				m_pMyHuman->m_stScore.MaxMp,
+				&m_nReqHP,
+				&m_nReqMP,
+				&uiCode))
 		{
-			m_nReqMP = pAttack->ReqMp;
-			if (m_nReqHP < static_cast<unsigned short>(m_pMyHuman->m_stScore.Hp))
-				m_nReqHP = static_cast<unsigned short>(m_pMyHuman->m_stScore.Hp);
-			if (m_nReqMP < static_cast<unsigned int>(m_pMyHuman->m_stScore.Mp))
-				m_nReqMP = static_cast<unsigned int>(m_pMyHuman->m_stScore.Mp);
-			if (m_nReqHP > static_cast<unsigned short>(m_pMyHuman->m_stScore.MaxHp))
-				m_nReqHP = static_cast<unsigned short>(m_pMyHuman->m_stScore.MaxHp);
-			if (m_nReqMP > static_cast<unsigned int>(m_pMyHuman->m_stScore.MaxMp))
-				m_nReqMP = static_cast<unsigned int>(m_pMyHuman->m_stScore.MaxMp);
-			UpdateScoreUI(0);
-		}
-		else if (pTarget == m_pMyHuman)
-		{
-			if (m_nReqHP < static_cast<unsigned short>(m_pMyHuman->m_stScore.Hp))
-				m_nReqHP = static_cast<unsigned short>(m_pMyHuman->m_stScore.Hp);
-			if (m_nReqMP < static_cast<unsigned int>(m_pMyHuman->m_stScore.Mp))
-				m_nReqMP = static_cast<unsigned int>(m_pMyHuman->m_stScore.Mp);
-			if (m_nReqHP > static_cast<unsigned short>(m_pMyHuman->m_stScore.MaxHp))
-				m_nReqHP = static_cast<unsigned short>(m_pMyHuman->m_stScore.MaxHp);
-			if (m_nReqMP > static_cast<unsigned int>(m_pMyHuman->m_stScore.MaxMp))
-				m_nReqMP = static_cast<unsigned int>(m_pMyHuman->m_stScore.MaxMp);
-			UpdateScoreUI(16);
+			UpdateScoreUI(uiCode);
 		}
 	}
 
@@ -187,23 +179,12 @@ if (pAttacker)
 }
 else
 {
-	bool bFind = false;
-	for (int i = 0; i < 13; i++)
-	{
-		if (pAttack->Header.Type == MSG_Attack_One_Opcode && i >= 1)
-			break;
-
-		if (pAttack->Header.Type == MSG_Attack_Two_Opcode && i >= 2)
-			break;
-
-		if (pAttack->Dam[i].TargetID = m_pMyHuman->m_dwID)
-		{
-			bFind = true;
-			break;
-		}
-	}
-
-	if (bFind || pAttack->SkillIndex > 55 && pAttack->SkillIndex > 63)
+	const uint16_t myId = m_pMyHuman ? static_cast<uint16_t>(m_pMyHuman->m_dwID) : 0u;
+	if (tmclient_scene_check_offscreen_req_mob(
+			reinterpret_cast<const uint8_t*>(pAttack->Dam),
+			pAttack->Header.Type,
+			myId,
+			pAttack->SkillIndex))
 	{
 		MSG_STANDARDPARM stParm{};
 		stParm.Header.ID = g_pObjectManager->m_dwCharID;
@@ -1702,13 +1683,11 @@ bool TMFieldScene::PacketAttack_ApplyDirectTargets(MSG_Attack*& pAttack, TMHuman
 						return true;
 				}
 
-				if (pTargetHuman->m_stScore.Hp < 0 && !pAttack->FlagLocal)
 				{
-					pTargetHuman->m_stScore.Hp = 0;
-					m_nReqHP = 0;
+					TmTargetHpC hpC{ pTargetHuman->m_stScore.Hp, pTargetHuman->m_stScore.MaxHp, pTargetHuman->m_stScore.Mp, pTargetHuman->m_stScore.MaxMp, pTargetHuman->m_BigHp, pTargetHuman->m_MaxBigHp, pTargetHuman->m_cDamageRate, {} };
+					tmclient_scene_apply_hp_impact(4, &hpC, static_cast<uint8_t>(pTargetHuman == m_pMyHuman), static_cast<uint8_t>(pAttack->FlagLocal != 0), 0, 0, 0, &m_nReqHP, &m_nReqMP);
+					pTargetHuman->m_stScore.Hp = hpC.hp;
 				}
-				if (pTargetHuman->m_stScore.Hp > pTargetHuman->m_stScore.MaxHp && !pAttack->FlagLocal)
-					pTargetHuman->m_stScore.Hp = pTargetHuman->m_stScore.MaxHp;
 				if (pTargetHuman == m_pMyHuman && !pAttack->FlagLocal)
 					g_pObjectManager->m_stMobData.CurrentScore.Hp = pTargetHuman->m_stScore.Hp;
 
@@ -1735,26 +1714,23 @@ bool TMFieldScene::PacketAttack_ApplyDirectTargets(MSG_Attack*& pAttack, TMHuman
 					{ nReturnValue = 1; return true; }
 			}
 
+			const uint8_t rawMotion = static_cast<uint8_t>(pAttack->Motion);
+			const uint32_t extraDelay = tmclient_scene_compute_punch_delay_ms(
+				nClass,
+				static_cast<uint8_t>(pAttacker != nullptr),
+				pAttacker ? pAttacker->m_nSkinMeshType : 0,
+				pAttack->SkillIndex,
+				rawMotion);
 			if (pAttacker && pAttacker->m_nSkinMeshType == 11)
 				nClass = 4;
-
-			static const unsigned int dwDelayTable[36] = 
-			{
-				0, 0, 0, 0, 0, 0, 0, 0, 0, 1000, 1000, 1000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 700, 700, 700,
-				1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000
-			};
-
-			if ((unsigned char)pAttack->Motion > 9)
+			if (rawMotion > 9)
 				pAttack->Motion = 9;
-
-			int nMotion = (unsigned char)pAttack->Motion - 4;
 			if (pAttack->SkillIndex == 151)
 				nClass = 5;
-			if (pAttacker != m_pMyHuman || !pAttack->FlagLocal && pAttacker == m_pMyHuman)
+			if (pAttacker != m_pMyHuman || (!pAttack->FlagLocal && pAttacker == m_pMyHuman))
 			{
-				const int delayIdx = 6 * nClass + nMotion;
-				const unsigned int extraDelay = (delayIdx >= 0 && delayIdx < 36) ? dwDelayTable[delayIdx] : 0u;
-				pTargetHuman->m_stPunchEvent.nDamage = pAttack->Dam[i].Damage / nDamageRate;
+				const int safeRate = (nDamageRate > 0) ? nDamageRate : 1;
+				pTargetHuman->m_stPunchEvent.nDamage = pAttack->Dam[i].Damage / safeRate;
 				pTargetHuman->m_stPunchEvent.vecFrom = vecAttackerPos;
 				pTargetHuman->m_stPunchEvent.dwTime = extraDelay + g_pTimerManager->GetServerTime();
 			}
@@ -1817,21 +1793,12 @@ bool TMFieldScene::PacketAttack_ApplyAreaTargets(MSG_Attack*& pAttack, TMHuman*&
 					&& g_pSpell[pAttack->SkillIndex].InstanceType == 6
 					&& (pAttack->Dam[i].Damage >= 0 || pAttack->Dam[i].Damage <= -6))
 				{
-					if (!pAttack->FlagLocal)
 					{
-						if (pTargetHuman->m_stScore.Hp - pAttack->Dam[i].Damage / nDamageRate <= 0)
-							pTargetHuman->m_stScore.Hp = 0;
-						else
-							pTargetHuman->m_stScore.Hp -= pAttack->Dam[i].Damage / nDamageRate;
-						if (pTargetHuman == m_pMyHuman)
-						{
-							if (m_nReqHP - pAttack->Dam[i].Damage <= 0)
-								m_nReqHP = 0;
-							else
-								m_nReqHP -= pAttack->Dam[i].Damage / nDamageRate;
-
+						TmTargetHpC hpC{ pTargetHuman->m_stScore.Hp, pTargetHuman->m_stScore.MaxHp, pTargetHuman->m_stScore.Mp, pTargetHuman->m_stScore.MaxMp, pTargetHuman->m_BigHp, pTargetHuman->m_MaxBigHp, static_cast<int8_t>(nDamageRate), {} };
+						tmclient_scene_apply_hp_impact(2, &hpC, static_cast<uint8_t>(pTargetHuman == m_pMyHuman), static_cast<uint8_t>(pAttack->FlagLocal != 0), pAttack->Dam[i].Damage, pAttack->AttackerID, pAttack->ReqMp, &m_nReqHP, &m_nReqMP);
+						pTargetHuman->m_stScore.Hp = hpC.hp;
+						if (pTargetHuman == m_pMyHuman && !pAttack->FlagLocal)
 							memcpy(&g_pObjectManager->m_stMobData.CurrentScore, &pTargetHuman->m_stScore, sizeof(pTargetHuman->m_stScore));
-						}
 					}
 
 					int nStartX = 0;
@@ -1862,24 +1829,11 @@ bool TMFieldScene::PacketAttack_ApplyAreaTargets(MSG_Attack*& pAttack, TMHuman*&
 					if (PacketAttack_AreaShowDamage(pAttack, pAttacker, dwDelay, i, pTargetHuman, bInScreen, nTX, nTY, nReturnValue))
 						return true;
 				}
-				if (pTargetHuman->m_stScore.Hp < 0 && !pAttack->FlagLocal)
 				{
-					pTargetHuman->m_stScore.Hp = 0;
-					if (pTargetHuman == m_pMyHuman)
-						memcpy(&g_pObjectManager->m_stMobData.CurrentScore, &pTargetHuman->m_stScore, sizeof(pTargetHuman->m_stScore));
-
-					m_nReqHP = 0;
-				}
-				if (pTargetHuman->m_stScore.Hp > pTargetHuman->m_stScore.MaxHp && !pAttack->FlagLocal)
-				{
-					pTargetHuman->m_stScore.Hp = pTargetHuman->m_stScore.MaxHp;
-					if (pTargetHuman == m_pMyHuman)
-						memcpy(&g_pObjectManager->m_stMobData.CurrentScore, &pTargetHuman->m_stScore, sizeof(pTargetHuman->m_stScore));
-				}
-				if (pTargetHuman == m_pMyHuman && !pAttack->FlagLocal)
-				{
-					g_pObjectManager->m_stMobData.CurrentScore.Hp = pTargetHuman->m_stScore.Hp;
-					if (pTargetHuman == m_pMyHuman)
+					TmTargetHpC hpC{ pTargetHuman->m_stScore.Hp, pTargetHuman->m_stScore.MaxHp, pTargetHuman->m_stScore.Mp, pTargetHuman->m_stScore.MaxMp, pTargetHuman->m_BigHp, pTargetHuman->m_MaxBigHp, pTargetHuman->m_cDamageRate, {} };
+					tmclient_scene_apply_hp_impact(4, &hpC, static_cast<uint8_t>(pTargetHuman == m_pMyHuman), static_cast<uint8_t>(pAttack->FlagLocal != 0), 0, 0, 0, &m_nReqHP, &m_nReqMP);
+					pTargetHuman->m_stScore.Hp = hpC.hp;
+					if (pTargetHuman == m_pMyHuman && !pAttack->FlagLocal)
 						memcpy(&g_pObjectManager->m_stMobData.CurrentScore, &pTargetHuman->m_stScore, sizeof(pTargetHuman->m_stScore));
 				}
 				pTargetHuman->UpdateScore(0);
@@ -1893,48 +1847,14 @@ bool TMFieldScene::PacketAttack_ApplyAreaTargets(MSG_Attack*& pAttack, TMHuman*&
 /// @note Extraído de `TMFieldScene::PacketAttack_ApplyTargets` (Fase 3); locais passadas por referência.
 void TMFieldScene::PacketAttack_ApplyHealHp(MSG_Attack*& pAttack, int& i, TMHuman*& pTargetHuman, int& nDamageRate)
 {
-	if (!pAttack->FlagLocal)
-	{
-		if (!pTargetHuman->m_MaxBigHp)
-		{
-			int HealDam = pAttack->Dam[i].Damage / nDamageRate;
-			int Dam = pTargetHuman->m_stScore.Hp - HealDam;
-
-			if (Dam > pTargetHuman->m_stScore.MaxHp)
-				Dam = pTargetHuman->m_stScore.MaxHp;
-			if (Dam <= 0)
-				pTargetHuman->m_stScore.Hp = 0;
-			else
-				pTargetHuman->m_stScore.Hp = Dam;
-		}
-		else
-		{
-			int Dam = pAttack->Dam[i].Damage;
-			if (pTargetHuman->m_BigHp == Dam)
-				pTargetHuman->m_BigHp = 0;
-			else
-				pTargetHuman->m_BigHp -= Dam;
-			if (!nDamageRate)
-				nDamageRate = 1;
-
-			pTargetHuman->m_stScore.Hp = (short)(pTargetHuman->m_BigHp / nDamageRate);
-		}
-
-		if (pTargetHuman == m_pMyHuman)
-		{
-			int HealDam = pAttack->Dam[i].Damage / nDamageRate;
-			int Dam = HealDam + m_nReqHP;
-			// TODO: change to define
-			if (Dam > 100000)
-				Dam = 100000;
-			if (Dam <= 0)
-				m_nReqHP = 0;
-			else
-				m_nReqHP = Dam;
-
-			memcpy(&g_pObjectManager->m_stMobData.CurrentScore, &pTargetHuman->m_stScore, sizeof(pTargetHuman->m_stScore));
-		}
-	}
+	if (nDamageRate <= 0)
+		nDamageRate = 1;
+	TmTargetHpC hpC{ pTargetHuman->m_stScore.Hp, pTargetHuman->m_stScore.MaxHp, pTargetHuman->m_stScore.Mp, pTargetHuman->m_stScore.MaxMp, pTargetHuman->m_BigHp, pTargetHuman->m_MaxBigHp, static_cast<int8_t>(nDamageRate), {} };
+	tmclient_scene_apply_hp_impact(0, &hpC, static_cast<uint8_t>(pTargetHuman == m_pMyHuman), static_cast<uint8_t>(pAttack->FlagLocal != 0), pAttack->Dam[i].Damage, pAttack->AttackerID, pAttack->ReqMp, &m_nReqHP, &m_nReqMP);
+	pTargetHuman->m_stScore.Hp = hpC.hp;
+	pTargetHuman->m_BigHp = hpC.big_hp;
+	if (!pAttack->FlagLocal && pTargetHuman == m_pMyHuman)
+		memcpy(&g_pObjectManager->m_stMobData.CurrentScore, &pTargetHuman->m_stScore, sizeof(pTargetHuman->m_stScore));
 }
 
 /// Cura em alvo único: número "+ N" sobre o alvo na tela.
@@ -1978,47 +1898,15 @@ void TMFieldScene::PacketAttack_ShowHealText(MSG_Attack*& pAttack, TMHuman*& pAt
 /// @note Extraído de `TMFieldScene::PacketAttack_ApplyTargets` (Fase 3); locais passadas por referência.
 void TMFieldScene::PacketAttack_ApplyDamageHp(MSG_Attack*& pAttack, int& i, TMHuman*& pTargetHuman, int& nDamageRate)
 {
-	if (!pAttack->FlagLocal)
-	{
-		int nValue = pAttack->Dam[i].Damage;
-		if (nValue > 1000000)
-			nValue = 0;
-		if (nValue >= 0)
-		{
-			if (!pTargetHuman->m_MaxBigHp)
-			{
-				nValue /= nDamageRate;
-				int hp = pTargetHuman->m_stScore.Hp - nValue;
-				if (hp < 0)
-					hp = 0;
-				pTargetHuman->m_stScore.Hp = hp;
-			}
-			else
-			{
-				pTargetHuman->m_BigHp -= nValue;
-				pTargetHuman->m_stScore.Hp = (short)(pTargetHuman->m_BigHp / nDamageRate);
-			}
-		}
-		if (pTargetHuman->m_stScore.Hp < 0)
-			pTargetHuman->m_stScore.Hp = 0;
-		if (pTargetHuman == m_pMyHuman)
-		{
-			if (m_nReqHP - pAttack->Dam[i].Damage > 0)
-				m_nReqHP -= nValue;
-			else
-				m_nReqHP = 0;
-
-			if ((int)pAttack->AttackerID > 1000)
-			{
-				if (pAttack->ReqMp > 0)
-					m_nReqMP -= pAttack->ReqMp;
-
-				pTargetHuman->m_stScore.Mp = m_nReqMP;
-			}
-
-			memcpy(&g_pObjectManager->m_stMobData.CurrentScore, &pTargetHuman->m_stScore, sizeof(pTargetHuman->m_stScore));
-		}
-	}
+	if (nDamageRate <= 0)
+		nDamageRate = 1;
+	TmTargetHpC hpC{ pTargetHuman->m_stScore.Hp, pTargetHuman->m_stScore.MaxHp, pTargetHuman->m_stScore.Mp, pTargetHuman->m_stScore.MaxMp, pTargetHuman->m_BigHp, pTargetHuman->m_MaxBigHp, static_cast<int8_t>(nDamageRate), {} };
+	tmclient_scene_apply_hp_impact(1, &hpC, static_cast<uint8_t>(pTargetHuman == m_pMyHuman), static_cast<uint8_t>(pAttack->FlagLocal != 0), pAttack->Dam[i].Damage, pAttack->AttackerID, pAttack->ReqMp, &m_nReqHP, &m_nReqMP);
+	pTargetHuman->m_stScore.Hp = hpC.hp;
+	pTargetHuman->m_stScore.Mp = hpC.mp;
+	pTargetHuman->m_BigHp = hpC.big_hp;
+	if (!pAttack->FlagLocal && pTargetHuman == m_pMyHuman)
+		memcpy(&g_pObjectManager->m_stMobData.CurrentScore, &pTargetHuman->m_stScore, sizeof(pTargetHuman->m_stScore));
 }
 
 /// Dano em alvo único visível na tela: números de dano, crítico, flanco e efeitos de acerto.
@@ -2294,33 +2182,14 @@ void TMFieldScene::PacketAttack_AreaShowHealText(MSG_Attack*& pAttack, TMHuman*&
 /// @note Extraído de `TMFieldScene::PacketAttack_ApplyTargets` (Fase 3); locais passadas por referência.
 void TMFieldScene::PacketAttack_AreaApplyHealHp(MSG_Attack*& pAttack, int& i, TMHuman*& pTargetHuman, int& nDamageRate)
 {
-	if (!pAttack->FlagLocal)
-	{
-		if (!pTargetHuman->m_MaxBigHp)
-		{
-			if (pTargetHuman->m_stScore.Hp - pAttack->Dam[i].Damage / nDamageRate <= 0)
-				pTargetHuman->m_stScore.Hp = 0;
-			else
-				pTargetHuman->m_stScore.Hp -= pAttack->Dam[i].Damage / nDamageRate;
-		}
-		else
-		{
-			if (pTargetHuman->m_BigHp == pAttack->Dam[i].Damage)
-				pTargetHuman->m_BigHp = 0;
-			else
-				pTargetHuman->m_BigHp -= pAttack->Dam[i].Damage;
-			pTargetHuman->m_stScore.Hp = (short)pTargetHuman->m_BigHp;
-		}
-		if (pTargetHuman == m_pMyHuman)
-		{
-			if (m_nReqHP - pAttack->Dam[i].Damage <= 0)
-				m_nReqHP = 0;
-			else
-				m_nReqHP -= pAttack->Dam[i].Damage / nDamageRate;
-
-			memcpy(&g_pObjectManager->m_stMobData.CurrentScore, &pTargetHuman->m_stScore, sizeof(pTargetHuman->m_stScore));
-		}
-	}
+	if (nDamageRate <= 0)
+		nDamageRate = 1;
+	TmTargetHpC hpC{ pTargetHuman->m_stScore.Hp, pTargetHuman->m_stScore.MaxHp, pTargetHuman->m_stScore.Mp, pTargetHuman->m_stScore.MaxMp, pTargetHuman->m_BigHp, pTargetHuman->m_MaxBigHp, static_cast<int8_t>(nDamageRate), {} };
+	tmclient_scene_apply_hp_impact(3, &hpC, static_cast<uint8_t>(pTargetHuman == m_pMyHuman), static_cast<uint8_t>(pAttack->FlagLocal != 0), pAttack->Dam[i].Damage, pAttack->AttackerID, pAttack->ReqMp, &m_nReqHP, &m_nReqMP);
+	pTargetHuman->m_stScore.Hp = hpC.hp;
+	pTargetHuman->m_BigHp = hpC.big_hp;
+	if (!pAttack->FlagLocal && pTargetHuman == m_pMyHuman)
+		memcpy(&g_pObjectManager->m_stMobData.CurrentScore, &pTargetHuman->m_stScore, sizeof(pTargetHuman->m_stScore));
 }
 
 /// Dano em área visível na tela: números de dano e efeitos de acerto em cada alvo.

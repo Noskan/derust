@@ -9,6 +9,8 @@ use tmclient_combat::arena_soa::{CombatArenaSoA, CombatEntity};
 use tmclient_common::codecs::{ITEMLIST_ENTRY_BYTES, SPELL_ENTRY_BYTES, decode_item_list_entry, decode_spell_entry};
 use tmclient_common::item_soa::ItemTableSoA;
 use tmclient_common::types::{ItemListEntry, MAX_ITEMLIST, MAX_SPELL_LIST, SpellEntry};
+use tmclient_scene::auto_hunt_soa::VisibleArenaSoA;
+use tmclient_scene::item_look_soa::{LookTableView, SceneItemLookSoA};
 
 static TABLE_EPOCH: AtomicU64 = AtomicU64::new(1);
 
@@ -54,6 +56,7 @@ struct CachedItems {
     sig: u64,
     items: Vec<ItemListEntry>,
     soa: ItemTableSoA,
+    look_soa: SceneItemLookSoA,
 }
 
 struct CachedSpells {
@@ -75,6 +78,7 @@ thread_local! {
         arena: CombatArenaSoA::default(),
         ents: Vec::with_capacity(128),
     });
+    static VISIBLE_ARENA_SCRATCH: RefCell<VisibleArenaSoA> = RefCell::new(VisibleArenaSoA::default());
 }
 
 /// Runs `f` against a cached decoded `(&[ItemListEntry], &ItemTableSoA)` view of `raw_item_list`,
@@ -103,18 +107,67 @@ pub unsafe fn with_cached_items<R>(
                 items.push(decode_item_list_entry(ch));
             }
             let soa = ItemTableSoA::from_aos(&items);
+            let look_soa = SceneItemLookSoA::from_aos(&items);
             *guard = Some(CachedItems {
                 ptr,
                 epoch,
                 sig,
                 items,
                 soa,
+                look_soa,
             });
         }
         let cached = guard.as_mut().expect("item cache initialized");
-        cached.items[412].price = read_raw_item_price(raw, 412);
-        cached.items[413].price = read_raw_item_price(raw, 413);
+        let p412 = read_raw_item_price(raw, 412);
+        let p413 = read_raw_item_price(raw, 413);
+        cached.items[412].price = p412;
+        cached.items[413].price = p413;
+        cached.look_soa.cold[412].price = p412;
+        cached.look_soa.cold[413].price = p413;
         f(&cached.items, &cached.soa)
+    })
+}
+
+/// Runs `f` against a cached `LookTableView::Soa(&SceneItemLookSoA, &ItemTableSoA)` view of `raw_item_list`.
+///
+/// # Safety
+/// `raw_item_list` must point to `MAX_ITEMLIST * ITEMLIST_ENTRY_BYTES` readable bytes.
+pub unsafe fn with_cached_look_view<R>(raw_item_list: *const u8, f: impl FnOnce(LookTableView<'_>) -> R) -> R {
+    let raw = unsafe { slice::from_raw_parts(raw_item_list, MAX_ITEMLIST * ITEMLIST_ENTRY_BYTES) };
+    let ptr = raw_item_list as usize;
+    let epoch = TABLE_EPOCH.load(Ordering::Relaxed);
+    let sig = fast_sig(raw);
+
+    ITEM_CACHE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let needs_rebuild = match guard.as_ref() {
+            Some(c) => c.ptr != ptr || c.epoch != epoch || c.sig != sig,
+            None => true,
+        };
+        if needs_rebuild {
+            let mut items = Vec::with_capacity(MAX_ITEMLIST);
+            for ch in raw.as_chunks::<ITEMLIST_ENTRY_BYTES>().0 {
+                items.push(decode_item_list_entry(ch));
+            }
+            let soa = ItemTableSoA::from_aos(&items);
+            let look_soa = SceneItemLookSoA::from_aos(&items);
+            *guard = Some(CachedItems {
+                ptr,
+                epoch,
+                sig,
+                items,
+                soa,
+                look_soa,
+            });
+        }
+        let cached = guard.as_mut().expect("item cache initialized");
+        let p412 = read_raw_item_price(raw, 412);
+        let p413 = read_raw_item_price(raw, 413);
+        cached.items[412].price = p412;
+        cached.items[413].price = p413;
+        cached.look_soa.cold[412].price = p412;
+        cached.look_soa.cold[413].price = p413;
+        f(LookTableView::Soa(&cached.look_soa, &cached.soa))
     })
 }
 
@@ -157,6 +210,14 @@ pub fn with_combat_scratch<R>(f: impl FnOnce(&mut CombatArenaSoA, &mut Vec<Comba
         let mut s = cell.borrow_mut();
         let CombatScratch { arena, ents } = &mut *s;
         f(arena, ents)
+    })
+}
+
+/// Reuses a pre-allocated `VisibleArenaSoA` buffer across `GameAuto` / `MAutoAttack` FFI ticks.
+pub fn with_visible_arena_scratch<R>(f: impl FnOnce(&mut VisibleArenaSoA) -> R) -> R {
+    VISIBLE_ARENA_SCRATCH.with(|cell| {
+        let mut arena = cell.borrow_mut();
+        f(&mut arena)
     })
 }
 

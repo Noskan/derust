@@ -57,6 +57,8 @@ file(GLOB_RECURSE _tmclient_rust_sources CONFIGURE_DEPENDS
   "${CMAKE_SOURCE_DIR}/services/tmclient-inventory/Cargo.toml"
   "${CMAKE_SOURCE_DIR}/services/tmclient-combat/src/*.rs"
   "${CMAKE_SOURCE_DIR}/services/tmclient-combat/Cargo.toml"
+  "${CMAKE_SOURCE_DIR}/services/tmclient-scene/src/*.rs"
+  "${CMAKE_SOURCE_DIR}/services/tmclient-scene/Cargo.toml"
   "${CMAKE_SOURCE_DIR}/services/tmclient-ffi/src/*.rs"
   "${CMAKE_SOURCE_DIR}/services/tmclient-ffi/Cargo.toml"
 )
