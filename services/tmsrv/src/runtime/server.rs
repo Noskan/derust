@@ -21,7 +21,7 @@ use crate::sink::LiveSink;
 use crate::world::TmWorld;
 use crate::world::dispatch::{dispatch_client_packet, dispatch_db_packet, save_all_players, tick_min, tick_sec};
 use crate::world::loader::{boot_from_dir, reload_game_config, reload_guild, reload_guild_names, reload_npc_generator};
-use crate::world::loader_files::write_guild_state_files;
+use crate::world::loader_files::{load_read_files, write_guild_state_files};
 
 type ClientWriter = Option<(u64, mpsc::UnboundedSender<Vec<u8>>)>;
 
@@ -241,6 +241,8 @@ fn handle_control_cmd(world: &mut TmWorld, sink: &mut LiveSink, cmd: ControlCmd)
         }
         ControlCmd::ReadGameConfig => {
             reload_game_config(world);
+            load_read_files(world, sink);
+            world.sync_shared_scalars();
             false
         }
     }

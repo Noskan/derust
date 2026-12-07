@@ -98,6 +98,7 @@ pub fn stack_item_in_carry(
             let cur = get_item_amount(&carry[pos]).max(1);
             if cur < 120 {
                 let take = remaining.min(120 - cur);
+                remove_effect(&mut carry[pos], EF_UNIQUE);
                 set_item_amount(&mut carry[pos], cur + take);
                 modified_slots.push(pos);
                 modified += 1;
@@ -113,6 +114,7 @@ pub fn stack_item_in_carry(
             let take = remaining.min(120);
             let mut slot_item = *item;
             if take > 1 || get_item_amount(&slot_item) > 0 {
+                remove_effect(&mut slot_item, EF_UNIQUE);
                 set_item_amount(&mut slot_item, take);
             }
             carry[pos] = slot_item;

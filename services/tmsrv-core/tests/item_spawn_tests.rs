@@ -7,6 +7,7 @@ use dbsrv_core::protocol::CLASS_MASTER_SCELESTIAL;
 use dbsrv_core::protocol::types::{Item, ItemEffect};
 use tmsrv_core::dispatch::{BroadcastSoA, DispatchSink, DispatchWorld};
 use tmsrv_core::entities::{GroundItem, ServerMob, UserSessionView};
+use tmsrv_core::items::stack::get_item_amount;
 use tmsrv_core::loaders::guild_names::GuildNameTable;
 use tmsrv_core::loaders::language::LanguageTable;
 use tmsrv_core::metrics::rejects::TmRejects;
@@ -21,7 +22,7 @@ use tmsrv_core::systems::item_spawn::{
 use tmsrv_core::systems::item_spawn_soa::{
     GroundItemSoA, ItemSpawnContext, ItemSpawnSink, ItemSpawnState, for_each_decay_segment,
 };
-use tmsrv_core::tables::effects::{EF_AC, EF_DAMAGE, EF_HP, EF_KEYID, EF_SANC};
+use tmsrv_core::tables::effects::{EF_AC, EF_AMOUNT, EF_DAMAGE, EF_HP, EF_KEYID, EF_SANC, EF_UNIQUE};
 use tmsrv_core::tables::item_list::{ItemList, StaticEffect};
 use tmsrv_core::tables::item_spawn_tables::{
     EF_GRADE0, EF_GRADE5, MAX_LEVEL_ITEM_PER_LEVEL, USER_SELCHAR, parse_level_item_bytes, read_level_item_file,
@@ -577,4 +578,89 @@ fn slice9_game_tree_smoke_parity_scalar_and_soa() {
     let (d_so, c_so) = run_workload_slice9(&data, 3, 1, true);
     assert_eq!(d_sc, d_so);
     assert_eq!(c_sc, c_so);
+}
+
+#[test]
+fn put_item_auto_stacks_all_stackable_drop_items_and_respects_unstacked_flag() {
+    let mut rig = TestRig::new(true);
+    let mut sink = RecordingSink::default();
+
+    rig.run(true, |ctx| {
+        ctx.world.mobs[1].mob.carry.fill(Item::empty());
+
+        // Powders (412, 413), scraps (419, 420), mount essences (2390..=2419), and quest items (4038, 4117, 4127)
+        // dropped with 3x EF_UNIQUE (59) serial bytes must auto-stack into a single slot per item ID.
+        let stackable_ids = [412i16, 413, 419, 420, 2390, 2418, 2419, 4038, 4117, 4127];
+        for (expected_slot, &id) in stackable_ids.iter().enumerate() {
+            let drop_one = Item::new(
+                id,
+                [
+                    ItemEffect {
+                        effect: EF_UNIQUE,
+                        value: 11,
+                    },
+                    ItemEffect {
+                        effect: EF_UNIQUE,
+                        value: 22,
+                    },
+                    ItemEffect {
+                        effect: EF_UNIQUE,
+                        value: 33,
+                    },
+                ],
+            );
+            assert!(put_item(ctx, &mut sink, 1, &drop_one, true));
+            assert!(put_item(ctx, &mut sink, 1, &drop_one, true));
+            assert!(put_item(ctx, &mut sink, 1, &drop_one, true));
+
+            assert_eq!(ctx.world.mobs[1].mob.carry[expected_slot].index, id);
+            assert_eq!(get_item_amount(&ctx.world.mobs[1].mob.carry[expected_slot]), 3);
+        }
+        // Only one slot per distinct stackable ID was consumed.
+        assert_eq!(ctx.world.mobs[1].mob.carry[stackable_ids.len()].index, 0);
+
+        // Overflow past 120 opens a new slot cleanly, and b_stack = false (e.g. SplitItem) never merges back.
+        ctx.world.mobs[1].mob.carry.fill(Item::empty());
+        ctx.world.mobs[1].mob.carry[0] = mk(419, EF_AMOUNT, 119);
+        let scrap_drop = Item::new(
+            419,
+            [
+                ItemEffect {
+                    effect: EF_UNIQUE,
+                    value: 99,
+                },
+                ItemEffect {
+                    effect: EF_UNIQUE,
+                    value: 88,
+                },
+                ItemEffect {
+                    effect: EF_UNIQUE,
+                    value: 77,
+                },
+            ],
+        );
+        assert!(put_item(ctx, &mut sink, 1, &scrap_drop, true));
+        assert_eq!(get_item_amount(&ctx.world.mobs[1].mob.carry[0]), 120);
+        assert_eq!(ctx.world.mobs[1].mob.carry[1].index, 0);
+
+        assert!(put_item(ctx, &mut sink, 1, &scrap_drop, true));
+        assert_eq!(get_item_amount(&ctx.world.mobs[1].mob.carry[0]), 120);
+        assert_eq!(ctx.world.mobs[1].mob.carry[1].index, 419);
+
+        // Verify quest item with EF_SANC (e.g. 4038 Grave_Keeper's_Candle 43.9) preserves EF_SANC while stacking.
+        ctx.world.mobs[1].mob.carry.fill(Item::empty());
+        let candle = mk(4038, EF_SANC, 9);
+        assert!(put_item(ctx, &mut sink, 1, &candle, true));
+        assert!(put_item(ctx, &mut sink, 1, &candle, true));
+        assert_eq!(ctx.world.mobs[1].mob.carry[0].effects[0].effect, EF_SANC);
+        assert_eq!(ctx.world.mobs[1].mob.carry[0].effects[0].value, 9);
+        assert_eq!(get_item_amount(&ctx.world.mobs[1].mob.carry[0]), 2);
+
+        // b_stack = false (used by SplitItem) must allocate a separate slot instead of re-merging.
+        ctx.world.mobs[1].mob.carry.fill(Item::empty());
+        ctx.world.mobs[1].mob.carry[0] = mk(419, EF_AMOUNT, 10);
+        assert!(put_item(ctx, &mut sink, 1, &mk(419, EF_AMOUNT, 5), false));
+        assert_eq!(ctx.world.mobs[1].mob.carry[1].index, 419);
+        assert_eq!(get_item_amount(&ctx.world.mobs[1].mob.carry[1]), 5);
+    });
 }

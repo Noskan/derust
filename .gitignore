@@ -10,8 +10,9 @@ CMakeUserPresets.json
 Thumbs.db
 Desktop.ini
 
-# Editor / IDE temporary files
+# Editor / IDE / local agent files
 .vs/
+.agents/
 *.swp
 *.swo
 *~

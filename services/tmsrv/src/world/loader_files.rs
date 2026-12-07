@@ -265,7 +265,10 @@ pub fn load_read_files(world: &mut TmWorld, _sink: &mut LiveSink) {
         world.use_item_cfg.sanc_grade = sanc.sanc_grade;
     }
     if let Some(raw) = read_common_or_local(&world.run_dir, "Settings/QuestsRate.txt") {
-        let _q = QuestsRateConfig::from_bytes(&raw);
+        let q = QuestsRateConfig::from_bytes(&raw);
+        world.use_item_cfg.quest_tables.quest_coin = q.quest_coin;
+        world.use_item_cfg.quest_tables.quest_exp = q.quest_exp;
+        world.use_item_cfg.quest_tables.quest_level = q.quest_level;
     }
     if let Some(raw) = read_common_or_local(&world.run_dir, "Settings/CompRate.txt") {
         world.combine.cfg.comp_rates.apply_bytes(&raw);

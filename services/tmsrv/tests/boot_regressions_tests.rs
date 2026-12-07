@@ -36,12 +36,23 @@ fn boot_applies_comprate_preserves_locked_gates_and_updates_gate_state() {
     )
     .expect("boot read-only");
 
-    // 1. Settings/CompRate.txt must apply case-insensitively on top of Basedef defaults.
+    // 1. Settings/CompRate.txt and Settings/QuestsRate.txt must populate runtime configs on boot.
     assert_eq!(world.combine.cfg.comp_rates.ehre_rate[8], 100);
     assert_eq!(world.combine.cfg.comp_rates.odin_rate[3], 100);
     assert_eq!(world.combine.cfg.comp_rates.tiny_base, 15);
     assert_eq!(world.combine.cfg.comp_rates.shany_base, 20);
     assert_eq!(world.combine.cfg.comp_rates.odin_rate[1], 5);
+    assert_eq!(world.use_item_cfg.quest_tables.quest_coin[0], 4000);
+    assert_eq!(
+        world.use_item_cfg.quest_tables.quest_exp,
+        [
+            [30_000, 30_000],
+            [40_000, 40_000],
+            [250_000, 250_000],
+            [500_000, 500_000],
+            [800_000, 800_000],
+        ]
+    );
 
     // 2. InitItem locked gates must survive ProcessDecayItem (dw_init_item synced to item_spawn).
     assert!(world.item_handlers.item_spawn.dw_init_item > 0);
