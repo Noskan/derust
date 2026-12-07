@@ -47,7 +47,7 @@ use crate::mix_inventory::InventoryGrid;
 use crate::mix_predicates::is_celestial_mix_stone;
 use crate::mix_session::{MixSession, copy_cstr_bytes};
 use crate::mix_soa::MixTableSoA;
-use crate::mix_types::{MIX_NEED_SLOTS, MSG_COMBINE_ITEM_BYTES, MixNeedRule, MixResultRecipe};
+use crate::mix_types::{MSG_COMBINE_ITEM_BYTES, MixNeedRule, MixResultRecipe};
 
 #[inline]
 fn cstr_slice(buf: &[u8]) -> &[u8] {
@@ -214,12 +214,7 @@ impl MixSession {
         FAbil: Fn(&Item, i8) -> i32,
         FMeta: Fn(i16) -> (i16, i16),
     {
-        let mut count = 0usize;
-        for i in 0..MIX_NEED_SLOTS {
-            if self.need_refer[i].d_index != 0 {
-                count += 1;
-            }
-        }
+        let count = self.need_refer.iter().filter(|r| r.d_index != 0).count();
 
         if count == 0 {
             self.show_message(412, messages);
@@ -229,11 +224,9 @@ impl MixSession {
             self.show_message(413, messages);
             return None;
         }
-        for i in 0..count {
-            if self.combine_pkt.carry_pos[i] < 0 && self.npc_head != 54 {
-                self.show_message(412, messages);
-                return None;
-            }
+        if self.npc_head != 54 && self.combine_pkt.carry_pos[..count].iter().any(|&cp| cp < 0) {
+            self.show_message(412, messages);
+            return None;
         }
         if cost > (coin as u32) {
             self.show_message(414, messages);

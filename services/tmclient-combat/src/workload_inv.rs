@@ -64,8 +64,8 @@ pub(crate) fn run_front1_inventory(
     mob.current_score.max_hp = 3000;
     mob.current_score.mp = 2500;
     mob.current_score.max_mp = 3000;
-    for sp in 0..4 {
-        mob.current_score.special[sp] = rng.range(40, 255) as i16;
+    for sp in &mut mob.current_score.special {
+        *sp = rng.range(40, 255) as i16;
     }
     let coin = rng.range(100_000, 50_000_000);
     let skill_bonus = rng.range(0, 50) as i16;
@@ -285,9 +285,9 @@ pub(crate) fn run_front1_inventory(
         h.i32(mret);
         h.str_bytes(rig.tooltip_panel.name.text.as_bytes());
         h.u32(rig.tooltip_panel.name.color);
-        for l in 0..14 {
-            h.str_bytes(rig.tooltip_panel.params[l].text.as_bytes());
-            h.u32(rig.tooltip_panel.params[l].color);
+        for param in &rig.tooltip_panel.params {
+            h.str_bytes(param.text.as_bytes());
+            h.u32(param.color);
         }
     }
 

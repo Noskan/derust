@@ -75,8 +75,8 @@ fn make_rand_item(rng: &mut Lcg) -> Item {
             it.effects[slot2].value = rng.range(0, 4) as u8;
         }
     } else {
-        for k in 0..3 {
-            it.effects[k] = BonusEffect {
+        for eff in &mut it.effects {
+            *eff = BonusEffect {
                 effect: EFFS[rng.range(0, 7) as usize],
                 value: rng.range(0, 15) as u8,
             };

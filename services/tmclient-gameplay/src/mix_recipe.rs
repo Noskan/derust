@@ -64,8 +64,9 @@ impl MixSession {
         }
 
         let mut slot = 0usize;
-        for i in 0..MIX_RESULT_SLOTS {
-            let rec_idx = self.result_index_list[i] as usize;
+        let indices = self.result_index_list;
+        for rec_u32 in indices {
+            let rec_idx = rec_u32 as usize;
             if rec_idx != 0 && rec_idx < recipes.len() {
                 self.result_slot_recipe[slot] = rec_idx as u32;
                 self.result_slot_items[slot] = Some(recipes[rec_idx].item_info.to_runtime_item());
@@ -97,8 +98,9 @@ impl MixSession {
         }
 
         let mut slot = 0usize;
-        for i in 0..MIX_RESULT_SLOTS {
-            let rec_idx = self.result_index_list[i] as usize;
+        let indices = self.result_index_list;
+        for rec_u32 in indices {
+            let rec_idx = rec_u32 as usize;
             if rec_idx != 0 && rec_idx < MAX_MIX_RESULT {
                 self.result_slot_recipe[slot] = rec_idx as u32;
                 self.result_slot_items[slot] = Some(soa.result_item[rec_idx]);

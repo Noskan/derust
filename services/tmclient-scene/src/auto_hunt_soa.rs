@@ -336,8 +336,8 @@ pub fn step_game_auto_upkeep(
         0
     };
     let start_slot = (10 * state.skill_belt_switch) as usize;
-    for slot in start_slot..(start_slot + 10) {
-        let idx_skill = i32::from(ctx.short_skills[slot]);
+    for (slot, &raw_sk) in (start_slot..start_slot + 10).zip(&ctx.short_skills[start_slot..start_slot + 10]) {
+        let idx_skill = i32::from(raw_sk);
         if !(0..248).contains(&idx_skill) {
             continue;
         }

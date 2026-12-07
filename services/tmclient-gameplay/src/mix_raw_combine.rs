@@ -69,10 +69,8 @@ pub fn do_combine_raw(
     if count == 1 && session.need_refer[0].have_volume < soa.need_at(session.need_refer[0].d_index as i32).volume {
         return fail(session, 413);
     }
-    for i in 0..count {
-        if session.combine_pkt.carry_pos[i] < 0 && session.npc_head != 54 {
-            return fail(session, 412);
-        }
+    if session.npc_head != 54 && session.combine_pkt.carry_pos[..count].iter().any(|&cp| cp < 0) {
+        return fail(session, 412);
     }
     let (cost, msg_opcode) = if session.result_index >= 0 && (session.result_index as usize) < MAX_MIX_RESULT {
         let r = session.result_index as usize;

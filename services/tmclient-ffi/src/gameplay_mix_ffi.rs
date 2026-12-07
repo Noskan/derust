@@ -98,10 +98,10 @@ unsafe fn export_need_refer(session: &MixSession, out_8x3: *mut u32) {
         return;
     }
     let dst = unsafe { slice::from_raw_parts_mut(out_8x3, MIX_NEED_SLOTS * 3) };
-    for i in 0..MIX_NEED_SLOTS {
-        dst[i * 3] = session.need_refer[i].d_index;
-        dst[i * 3 + 1] = session.need_refer[i].have_volume;
-        dst[i * 3 + 2] = session.need_refer[i].item_list_refer as u32;
+    for (i, nr) in session.need_refer.iter().enumerate() {
+        dst[i * 3] = nr.d_index;
+        dst[i * 3 + 1] = nr.have_volume;
+        dst[i * 3 + 2] = nr.item_list_refer as u32;
     }
 }
 
@@ -110,8 +110,8 @@ unsafe fn import_need_refer(session: &mut MixSession, in_8x3: *const u32) {
         return;
     }
     let src = unsafe { slice::from_raw_parts(in_8x3, MIX_NEED_SLOTS * 3) };
-    for i in 0..MIX_NEED_SLOTS {
-        session.need_refer[i] = NeedRefer {
+    for (i, nr) in session.need_refer.iter_mut().enumerate() {
+        *nr = NeedRefer {
             d_index: src[i * 3],
             have_volume: src[i * 3 + 1],
             item_list_refer: src[i * 3 + 2] as i32,

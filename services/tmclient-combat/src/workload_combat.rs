@@ -75,9 +75,9 @@ pub(crate) fn run_front3_combat(
             rig.height_map[oy * 256 + ox] = 127;
         }
     }
-    for ay in 520..=530usize {
-        for ax in 520..=530usize {
-            rig.attr_map[ay][ax] = if rng.range(0, 3) == 0 { 0x40 } else { 0x00 };
+    for row in &mut rig.attr_map[520..=530] {
+        for cell in &mut row[520..=530] {
+            *cell = if rng.range(0, 3) == 0 { 0x40 } else { 0x00 };
         }
     }
     rig.attr_map[2100 / 4][2100 / 4] = if (seed & 2) != 0 { 0x40 } else { 0x00 };
@@ -128,9 +128,10 @@ pub(crate) fn run_front3_combat(
     rig.scene.belt2_has_item = [true; 10];
     rig.scene.belt2_tex_set = [199; 10];
     rig.scene.belt3_has_item = [false; 10];
-    for s in 0..10usize {
-        let sk = 24 * i32::from(rig.mob.class) + ((s as i32 * 2) % 24);
-        rig.scene.short_skills[s] = sk as i8;
+    let class_id = i32::from(rig.mob.class);
+    for (s, slot) in rig.scene.short_skills[..10].iter_mut().enumerate() {
+        let sk = 24 * class_id + ((s as i32 * 2) % 24);
+        *slot = sk as i8;
     }
     rig.scene.select_short_skill = 4;
 

@@ -151,8 +151,8 @@ pub(crate) fn export_chunk_to_c(
     }
     if !out_mask128x128.is_null() {
         let dst = unsafe { slice::from_raw_parts_mut(out_mask128x128, 128 * 128) };
-        for y in 0..128usize {
-            dst[y * 128..(y + 1) * 128].copy_from_slice(&chunk.mask_data[y]);
+        for (y, row) in chunk.mask_data.iter().enumerate() {
+            dst[y * 128..(y + 1) * 128].copy_from_slice(row);
         }
     }
 }

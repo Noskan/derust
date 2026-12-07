@@ -189,8 +189,8 @@ pub unsafe extern "C" fn tmclient_evaluate_tooltip_raw(
             dst.s_int = i16::from_le_bytes([b[22], b[23]]);
             dst.s_dex = i16::from_le_bytes([b[24], b[25]]);
             dst.s_con = i16::from_le_bytes([b[26], b[27]]);
-            for s in 0..9 {
-                dst.skill[s] = i16::from_le_bytes([b[36 + s * 2], b[37 + s * 2]]);
+            for (s, slot) in dst.skill.iter_mut().enumerate() {
+                *slot = i16::from_le_bytes([b[36 + s * 2], b[37 + s * 2]]);
             }
             dst.quest = i16::from_le_bytes([b[54], b[55]]);
         }
