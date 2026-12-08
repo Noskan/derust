@@ -11,7 +11,9 @@ enum class QolHubModule : int
 {
 	Teleport = 0,
 	LootFilter = 1,
-	Count = 2,
+	CombatControl = 2,
+	VisualOptions = 3,
+	Count = 4,
 };
 
 /// Categorias da Central de Teleporte (espelham `services/tmclient-gameplay/src/qol_catalog.rs`).
@@ -79,6 +81,8 @@ private:
 	void RenderHudButton();
 	void RenderTeleportTab(unsigned int dwServerTime);
 	void RenderLootFilterTab();
+	void RenderCombatControlTab();
+	void RenderVisualOptionsTab();
 	void DispatchLootMutation(int kind, int arg, int keep, int helpIdx);
 
 	TmQolEngine* m_pEngine;

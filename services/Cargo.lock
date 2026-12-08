@@ -4910,6 +4910,7 @@ dependencies = [
  "tmclient-inventory",
  "tmclient-net",
  "tmclient-scene",
+ "tmclient-ui",
  "tmclient-world",
 ]
 
@@ -4938,6 +4939,16 @@ dependencies = [
 
 [[package]]
 name = "tmclient-scene"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "tmclient-combat",
+ "tmclient-common",
+ "tmclient-inventory",
+]
+
+[[package]]
+name = "tmclient-ui"
 version = "0.1.0"
 dependencies = [
  "proptest",

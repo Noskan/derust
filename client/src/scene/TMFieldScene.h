@@ -103,7 +103,12 @@ public:
 	void SetAutoOption(int nIndex, char* szString);
 	void SetAutoSkillNum(int nCount);
 	void SyncCCPositionModeUI(bool bCaptureAnchor, bool bNotifyChat);
+	void ApplyCCMutation(int op, int arg, bool bCapturePos, bool bNotifyChat);
+	void SetSkillBeltPage(int page);
+	int GetChatBackdropStep() const;
+	void SetChatBackdropStep(int step);
 	void SetCameraView();
+	void SetCameraViewMode(int targetMode);
 	void InitCameraView();
 	void SetPK();
 	void SetVisibleNameLabel();

@@ -1,5 +1,6 @@
 #include "core/pch.h"
 #include "ui/QolHub.h"
+#include "ui/tmclient_ui_ffi.h"
 #include "gameplay/tmclient_gameplay_ffi.h"
 #include "core/TMGlobal.h"
 #include "core/TMUtil.h"
@@ -218,8 +219,16 @@ void QolHub::RenderHudButton()
 
 	if (ImGui::Begin("##QolHudOverlay", nullptr, hudFlags))
 	{
+		const char* hudLabel = "QoL [F5]";
+		if (g_GameAuto != 0 && lootEnabled)
+			hudLabel = "QoL [F5] • C.C + Filtro";
+		else if (g_GameAuto != 0)
+			hudLabel = "QoL [F5] • C.C ON";
+		else if (lootEnabled)
+			hudLabel = "QoL [F5] • Filtro ON";
+
 		ImGui::PushStyleColor(ImGuiCol_Text, kColGold);
-		if (ImGui::Button(lootEnabled ? "QoL [F5] • Filtro ON" : "QoL [F5]"))
+		if (ImGui::Button(hudLabel))
 			Toggle();
 		ImGui::PopStyleColor();
 
@@ -244,8 +253,8 @@ void QolHub::RenderImGui(unsigned int dwServerTime)
 
 	const float screenW = static_cast<float>(g_pDevice->m_dwScreenWidth);
 	const float screenH = static_cast<float>(g_pDevice->m_dwScreenHeight);
-	ImGui::SetNextWindowSize(ImVec2(620.0f, 445.0f), ImGuiCond_FirstUseEver);
-	ImGui::SetNextWindowSizeConstraints(ImVec2(540.0f, 390.0f), ImVec2(860.0f, 640.0f));
+	ImGui::SetNextWindowSize(ImVec2(680.0f, 470.0f), ImGuiCond_FirstUseEver);
+	ImGui::SetNextWindowSizeConstraints(ImVec2(580.0f, 410.0f), ImVec2(900.0f, 680.0f));
 	ImGui::SetNextWindowPos(ImVec2(screenW * 0.5f, screenH * 0.5f), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
 
 	bool openFlag = true;
@@ -291,6 +300,16 @@ void QolHub::RenderImGui(unsigned int dwServerTime)
 			if (ImGui::BeginTabItem("Filtro de Drop & Auto-Venda"))
 			{
 				RenderLootFilterTab();
+				ImGui::EndTabItem();
+			}
+			if (ImGui::BeginTabItem("Controle de Combate (C.C)"))
+			{
+				RenderCombatControlTab();
+				ImGui::EndTabItem();
+			}
+			if (ImGui::BeginTabItem("Opções & Visual"))
+			{
+				RenderVisualOptionsTab();
 				ImGui::EndTabItem();
 			}
 			ImGui::EndTabBar();
@@ -611,6 +630,307 @@ void QolHub::RenderLootFilterTab()
 		if (ImGui::Button("ZERAR ESTATÍSTICAS", ImVec2(-1.0f, 30.0f)))
 			DispatchLootMutation(5, 0, 0, 0);
 		ImGui::EndDisabled();
+	}
+	ImGui::EndChild();
+}
+
+void QolHub::RenderCombatControlTab()
+{
+	TMFieldScene* pField = nullptr;
+	if (g_pCurrentScene && g_pCurrentScene->GetSceneType() == ESCENE_TYPE::ESCENE_FIELD)
+		pField = static_cast<TMFieldScene*>(g_pCurrentScene);
+
+	if (!pField)
+	{
+		ImGui::TextColored(kColMuted, "O Controle de Combate (C.C) fica disponível ao entrar em campo.");
+		return;
+	}
+
+	const float availW = ImGui::GetContentRegionAvail().x;
+	const float availH = ImGui::GetContentRegionAvail().y;
+	const float leftW = availW * 0.52f;
+
+	if (ImGui::BeginChild("CcModesChild", ImVec2(leftW, availH), ImGuiChildFlags_Borders))
+	{
+		ImGui::TextColored(kColGold, "Modo de Macro / Automação");
+		ImGui::Separator();
+
+		constexpr const char* kAutoLabels[4] = {
+			"Desligado (Manual)",
+			"Macro Físico (Ataque Básico)",
+			"Macro Mágico / Skills (Barra Ativa)",
+			"Somente Auto-Loot (Coletar Drops)",
+		};
+		for (int m = 0; m < 4; ++m)
+		{
+			if (ImGui::RadioButton(kAutoLabels[m], g_GameAuto == m))
+				pField->ApplyCCMutation(2, m, true, false);
+		}
+
+		ImGui::Spacing();
+		ImGui::TextColored(kColGold, "Modo de Posicionamento");
+		ImGui::Separator();
+
+		constexpr const char* kPosLabels[3] = {
+			"Contínua / Livre (Explorar Mapa)",
+			"Área / Retornar à Âncora (Spot)",
+			"Fixa / Imóvel (Não Andar)",
+		};
+		for (int p = 0; p < 3; ++p)
+		{
+			if (ImGui::RadioButton(kPosLabels[p], pField->m_AutoPostionUse == p))
+				pField->ApplyCCMutation(4, p, true, true);
+		}
+
+		if (pField->m_AutoPostionUse == 1)
+		{
+			ImGui::TextColored(
+				kColInfo,
+				"Âncora atual: (%d, %d)",
+				pField->m_AutoStartPointX,
+				pField->m_AutoStartPointY);
+			ImGui::SameLine();
+			if (ImGui::SmallButton("Ancorar Posição Atual"))
+				pField->ApplyCCMutation(4, 1, true, true);
+		}
+
+		ImGui::Spacing();
+		ImGui::TextColored(kColGold, "Modo de Auto-Poção & Barra de Skills");
+		ImGui::Separator();
+
+		constexpr const char* kPotLabels[4] = { "Padrão (Todos)", "HP", "MP", "HP + MP" };
+		for (int pm = 0; pm < 4; ++pm)
+		{
+			if (pm > 0)
+				ImGui::SameLine(0.0f, 10.0f);
+			if (ImGui::RadioButton(kPotLabels[pm], pField->m_AutoHpMp == pm))
+				pField->ApplyCCMutation(10, pm, false, false);
+		}
+
+		ImGui::Spacing();
+		if (ImGui::RadioButton("Barra 1 (Slots 1..10)", pField->m_bSkillBeltSwitch == 0))
+			pField->SetSkillBeltPage(0);
+		ImGui::SameLine(0.0f, 14.0f);
+		if (ImGui::RadioButton("Barra 2 (Slots 11..20)", pField->m_bSkillBeltSwitch != 0))
+			pField->SetSkillBeltPage(1);
+	}
+	ImGui::EndChild();
+
+	ImGui::SameLine();
+
+	if (ImGui::BeginChild("CcThresholdsChild", ImVec2(0.0f, availH), ImGuiChildFlags_Borders))
+	{
+		ImGui::TextColored(kColGold, "Limiar de Poção de HP (%)");
+		ImGui::Separator();
+
+		int hpPct = g_GameAuto_hpValue;
+		ImGui::SetNextItemWidth(-1.0f);
+		if (ImGui::SliderInt("##cc_hp_slider", &hpPct, 0, 90, hpPct == 0 ? "Desativado (0%%)" : "%d%% de HP"))
+			pField->ApplyCCMutation(6, hpPct, false, false);
+
+		constexpr int kPresets[5] = { 0, 30, 50, 70, 90 };
+		constexpr const char* kPresetNames[5] = { "OFF", "30%", "50%", "70%", "90%" };
+		for (int i = 0; i < 5; ++i)
+		{
+			if (i > 0)
+				ImGui::SameLine(0.0f, 6.0f);
+			ImGui::PushID(300 + i);
+			if (ImGui::SmallButton(kPresetNames[i]))
+				pField->ApplyCCMutation(6, kPresets[i], false, true);
+			ImGui::PopID();
+		}
+
+		ImGui::Spacing();
+		ImGui::TextColored(kColGold, "Ração Automática de Montaria (%)");
+		ImGui::Separator();
+
+		int mountPct = g_GameAuto_mountValue;
+		ImGui::SetNextItemWidth(-1.0f);
+		if (ImGui::SliderInt("##cc_mount_slider", &mountPct, 0, 90, mountPct == 0 ? "Desativado (0%%)" : "%d%% de HP Montaria"))
+			pField->ApplyCCMutation(8, mountPct, false, false);
+
+		for (int i = 0; i < 5; ++i)
+		{
+			if (i > 0)
+				ImGui::SameLine(0.0f, 6.0f);
+			ImGui::PushID(400 + i);
+			if (ImGui::SmallButton(kPresetNames[i]))
+				pField->ApplyCCMutation(8, kPresets[i], false, true);
+			ImGui::PopID();
+		}
+
+		ImGui::Spacing();
+		ImGui::Separator();
+		ImGui::TextColored(kColGold, "Telemetria Tática em Tempo Real");
+
+		const bool isActive = (g_GameAuto != 0);
+		ImGui::TextColored(
+			isActive ? kColOk : kColMuted,
+			isActive ? "• Automação C.C ATIVA" : "• Automação C.C em espera (Manual)");
+
+		if (pField->m_pAutoTarget && pField->m_pAutoTarget->m_szName[0] != '\0')
+		{
+			ImGui::TextColored(
+				kColAmber,
+				"Alvo atual: %s (#%u)",
+				pField->m_pAutoTarget->m_szName,
+				pField->m_pAutoTarget->m_dwID);
+		}
+		else
+		{
+			ImGui::TextColored(kColMuted, "Alvo atual: Nenhum");
+		}
+
+		if (pField->m_pMyHuman && pField->m_AutoPostionUse == 1 && pField->m_AutoStartPointX > 0)
+		{
+			const int dx = static_cast<int>(pField->m_pMyHuman->m_vecPosition.x) - pField->m_AutoStartPointX;
+			const int dy = static_cast<int>(pField->m_pMyHuman->m_vecPosition.y) - pField->m_AutoStartPointY;
+			const int dist = BASE_GetDistance(
+				static_cast<int>(pField->m_pMyHuman->m_vecPosition.x),
+				static_cast<int>(pField->m_pMyHuman->m_vecPosition.y),
+				pField->m_AutoStartPointX,
+				pField->m_AutoStartPointY);
+			ImGui::Text("Distância da âncora: %d tiles (%+d, %+d)", dist, dx, dy);
+		}
+
+		ImGui::Spacing();
+		if (g_GameAuto != 0)
+		{
+			if (ImGui::Button("PARAR AUTOMAÇÃO C.C", ImVec2(-1.0f, 30.0f)))
+				pField->ApplyCCMutation(2, 0, false, false);
+		}
+		else
+		{
+			if (ImGui::Button("INICIAR MACRO DE SKILL", ImVec2(-1.0f, 30.0f)))
+				pField->ApplyCCMutation(2, 2, true, false);
+		}
+	}
+	ImGui::EndChild();
+}
+
+void QolHub::RenderVisualOptionsTab()
+{
+	TMFieldScene* pField = nullptr;
+	if (g_pCurrentScene && g_pCurrentScene->GetSceneType() == ESCENE_TYPE::ESCENE_FIELD)
+		pField = static_cast<TMFieldScene*>(g_pCurrentScene);
+
+	const float availW = ImGui::GetContentRegionAvail().x;
+	const float availH = ImGui::GetContentRegionAvail().y;
+	const float leftW = availW * 0.50f;
+
+	if (ImGui::BeginChild("VisEffectsChild", ImVec2(leftW, availH), ImGuiChildFlags_Borders))
+	{
+		ImGui::TextColored(kColGold, "Desempenho & Efeitos Gráficos");
+		ImGui::Separator();
+
+		if (g_pDevice)
+		{
+			bool drawFps = (g_pDevice->m_bDrawFPS != 0);
+			if (ImGui::Checkbox("Exibir Contador de FPS no HUD", &drawFps))
+			{
+				g_pDevice->m_bDrawFPS = drawFps ? 1 : 0;
+				if (pField)
+					pField->UpdateScoreUI(0);
+			}
+
+			bool showParticles = (g_pDevice->m_bShowEffects != 0 && g_bHideEffect == 0);
+			if (ImGui::Checkbox("Renderizar Partículas & Efeitos 3D", &showParticles))
+			{
+				g_pDevice->m_bShowEffects = showParticles ? 1 : 0;
+				g_bHideEffect = showParticles ? 0 : 1;
+			}
+		}
+
+		bool showBuffAuras = (g_bHideSkillBuffEffect == 0 && g_bHideSkillBuffEffect2 == 0);
+		if (ImGui::Checkbox("Exibir Auras de Buffs Contínuos", &showBuffAuras))
+		{
+			g_bHideSkillBuffEffect = showBuffAuras ? 0 : 1;
+			g_bHideSkillBuffEffect2 = showBuffAuras ? 0 : 1;
+		}
+
+		if (pField)
+		{
+			bool showExpNotices = (pField->m_bShowExp == 0);
+			if (ImGui::Checkbox("Mostrar Avisos de EXP / CP no Chat", &showExpNotices))
+				pField->m_bShowExp = showExpNotices ? 0 : 1;
+		}
+
+		ImGui::Spacing();
+		ImGui::TextColored(kColGold, "Perfis Rápidos");
+		ImGui::Separator();
+
+		if (ImGui::Button("Qualidade Máxima", ImVec2(-1.0f, 28.0f)))
+		{
+			if (g_pDevice)
+				g_pDevice->m_bShowEffects = 1;
+			g_bHideEffect = 0;
+			g_bHideSkillBuffEffect = 0;
+			g_bHideSkillBuffEffect2 = 0;
+		}
+		if (ImGui::Button("Modo Guerra / Alto FPS (Limpo)", ImVec2(-1.0f, 28.0f)))
+		{
+			if (g_pDevice)
+			{
+				g_pDevice->m_bDrawFPS = 1;
+				g_pDevice->m_bShowEffects = 0;
+			}
+			g_bHideEffect = 1;
+			g_bHideSkillBuffEffect = 1;
+			g_bHideSkillBuffEffect2 = 1;
+			if (pField)
+				pField->UpdateScoreUI(0);
+		}
+	}
+	ImGui::EndChild();
+
+	ImGui::SameLine();
+
+	if (ImGui::BeginChild("VisCamChatChild", ImVec2(0.0f, availH), ImGuiChildFlags_Borders))
+	{
+		ImGui::TextColored(kColGold, "Ângulo de Câmera 3D");
+		ImGui::Separator();
+
+		if (!pField)
+		{
+			ImGui::TextColored(kColMuted, "Disponível em campo.");
+		}
+		else
+		{
+			const bool inDungeon = (pField->m_bIsDungeon == 1);
+			if (ImGui::RadioButton("Câmera 1: Panorâmica (Distante)", pField->m_nCameraMode == 0))
+				pField->SetCameraViewMode(0);
+
+			ImGui::BeginDisabled(inDungeon);
+			if (ImGui::RadioButton("Câmera 2: Média (Padrão)", pField->m_nCameraMode == 1))
+				pField->SetCameraViewMode(1);
+			ImGui::EndDisabled();
+			if (inDungeon && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+				ImGui::SetTooltip("Desativada automaticamente dentro de dungeons.");
+
+			if (ImGui::RadioButton("Câmera 3: Próxima (Imersiva)", pField->m_nCameraMode == 2))
+				pField->SetCameraViewMode(2);
+
+			if (ImGui::SmallButton("Alternar Câmera"))
+				pField->SetCameraView();
+
+			ImGui::Spacing();
+			ImGui::TextColored(kColGold, "Opacidade do Fundo do Chat");
+			ImGui::Separator();
+
+			constexpr const char* kBackdropLabels[5] = {
+				"Suave (40%)",
+				"Médio (53%)",
+				"Forte (67%)",
+				"Sólido (100%)",
+				"Transparente (0%)",
+			};
+			int curStep = pField->GetChatBackdropStep();
+			for (int s = 0; s < 5; ++s)
+			{
+				if (ImGui::RadioButton(kBackdropLabels[s], curStep == s))
+					pField->SetChatBackdropStep(s);
+			}
+		}
 	}
 	ImGui::EndChild();
 }

@@ -5,6 +5,7 @@
 #include "core/TMGlobal.h"
 #include "common/Basedef.h"
 #include "ui/SControlContainer.h"
+#include "ui/tmclient_ui_ffi.h"
 #include "scene/TMFieldScene.h"
 
 /// @file SControl_Text.cpp
@@ -42,16 +43,17 @@ SText::SText(int inTextureSetIndex, const char* istrText, unsigned int idwFontCo
 
 	if (istrText != nullptr)
 	{
-		BASE_UnderBarToSpace((char*)istrText);
-
-		if (!strcmp(istrText, " "))
-			istrText = nullptr;
-	}
-	if (istrText != nullptr)
-	{
-		if (strlen(istrText) != 0)
+		TmSTextResultC initRes{};
+		tmclient_ui_stext_format(
+			reinterpret_cast<const uint8_t*>(istrText),
+			static_cast<int8_t>(m_cComma),
+			0,
+			nullptr,
+			&initRes);
+		if (initRes.primary[0] != 0)
 		{
-			strcpy(m_GCText.strString, istrText);
+			memcpy(m_GCText.strString, initRes.primary, sizeof(m_GCText.strString));
+			m_GCText.strString[sizeof(m_GCText.strString) - 1] = '\0';
 			m_GCText.pFont->SetText(m_GCText.strString, m_GCText.dwColor, 0);
 		}
 	}
@@ -95,154 +97,46 @@ SText::~SText()
 
 void SText::SetText(char* istrText, int bCheckZero)
 {
-	if (istrText != nullptr)
+	TmSTextResultC res{};
+	if (!tmclient_ui_stext_format(
+		reinterpret_cast<const uint8_t*>(istrText),
+		static_cast<int8_t>(m_cComma),
+		bCheckZero,
+		reinterpret_cast<const uint8_t*>(m_GCText.strString),
+		&res))
 	{
-		BASE_UnderBarToSpace(istrText);
-		if (!strcmp(istrText, " "))
-			istrText = 0;
+		return;
 	}
 
-	size_t count = 0;
+	memcpy(m_GCText.strString, res.primary, sizeof(m_GCText.strString));
+	m_GCText.strString[sizeof(m_GCText.strString) - 1] = '\0';
 
-	if (istrText == nullptr)
+	if (res.split_active)
 	{
-		sprintf(m_GCText.strString, "");
+		memcpy(m_GCText2.strString, res.seg2, sizeof(m_GCText2.strString));
+		memcpy(m_GCText3.strString, res.seg3, sizeof(m_GCText3.strString));
+		memcpy(m_GCText4.strString, res.seg4, sizeof(m_GCText4.strString));
+		m_GCText2.strString[sizeof(m_GCText2.strString) - 1] = '\0';
+		m_GCText3.strString[sizeof(m_GCText3.strString) - 1] = '\0';
+		m_GCText4.strString[sizeof(m_GCText4.strString) - 1] = '\0';
+
+		m_Font.SetText(m_GCText.strString, res.seg_colors[0], bCheckZero);
+		m_Font2.SetText(m_GCText2.strString, res.seg_colors[1], bCheckZero);
+		m_Font3.SetText(m_GCText3.strString, res.seg_colors[2], bCheckZero);
+		m_Font4.SetText(m_GCText4.strString, res.seg_colors[3], bCheckZero);
+	}
+	else
+	{
 		m_Font.SetText(m_GCText.strString, m_GCText.dwColor, bCheckZero);
-		if (m_cComma == 2)
-		{
-			m_GCText2.strString[0] = 0;
-			m_GCText3.strString[0] = 0;
-			m_GCText4.strString[0] = 0;
-			m_Font2.SetText(m_GCText2.strString, 0xFF88FF88, bCheckZero);
-			m_Font3.SetText(m_GCText3.strString, 0xFFFFFF66, bCheckZero);
-			m_Font4.SetText(m_GCText4.strString, 0xFFFFFFFF, bCheckZero);
-		}
-
-		return;
-	}
-	else if (!strcmp(m_GCText.strString, istrText) && !m_cComma)
-		return;
-
-	if (strlen(istrText) != 0 && (m_cComma == 2 || m_cComma == 1))
-	{
-		for (size_t i = 0; i < strlen(istrText); ++i)
-		{
-			if (!isdigit(istrText[i]) && istrText[i] != ' ')
-				++count;
-		}
-
-		if (!count && atoi(istrText))
-		{
-			char str[100]{};
-			for (size_t i = 0; i < strlen(istrText); ++i)
-			{
-				if (istrText[i] != ' ')
-					continue;
-
-				++count;
-				for (size_t j = i; j < strlen(istrText); ++j)
-				{
-					istrText[j] = istrText[j + 1];
-				}
-				i -= 1;
-			}
-
-			size_t i = 0;
-			int j = 0;
-			while (1)
-			{
-				if (i >= strlen(istrText))
-					break;
-
-				if (((strlen(istrText) - i) % 3) || i == 0)
-					str[j++] = istrText[i];
-				else
-				{
-					str[j] = ',';
-					str[j + 1] = istrText[i];
-					j += 2;
-				}
-				++i;
-			}
-
-			strcpy(istrText, str);
-
-			if (count > 0)
-			{
-				char temp1[128]{};
-				char temp2[128]{};
-				strcpy(temp1, istrText);
-
-				for (i = 0; i < count; ++i)
-					temp2[i] = ' ';
-
-				strcat(temp2, temp1);
-				strcpy(istrText, temp2);
-			}
-		}
-	}
-
-	if (strlen(istrText) > 255)
-		istrText[255] = 0;
-
-	strcpy(m_GCText.strString, istrText);
-	m_Font.SetText(m_GCText.strString, m_GCText.dwColor, bCheckZero);
-
-	if (m_cComma == 2)
-	{
-		const size_t nStartPos = strlen(istrText);
-		memset(m_GCText.strString, 0, sizeof(m_GCText.strString));
-		memset(m_GCText2.strString, 0, sizeof(m_GCText2.strString));
-		memset(m_GCText3.strString, 0, sizeof(m_GCText3.strString));
-		memset(m_GCText4.strString, 0, sizeof(m_GCText4.strString));
-
-		size_t nLen1 = 0;
-		size_t nLen2 = 0;
-		size_t nLen3 = 0;
-		size_t nLen4 = 0;
-		int nCommaCount = 0;
-		for (size_t i = 0; i < nStartPos && i < 255; ++i)
-		{
-			if (istrText[i] == ',')
-				++nCommaCount;
-
-			if (nCommaCount == 0)
-				m_GCText.strString[nLen1++] = istrText[i];
-			else if (nCommaCount == 1)
-				m_GCText2.strString[nLen2++] = istrText[i];
-			else if (nCommaCount == 2)
-				m_GCText3.strString[nLen3++] = istrText[i];
-			else
-				m_GCText4.strString[nLen4++] = istrText[i];
-		}
-
-		m_Font.SetText(m_GCText.strString, 0xFFDDFFDD, bCheckZero);
-		m_Font2.SetText(m_GCText2.strString, 0xFF88FF88, bCheckZero);
-		m_Font3.SetText(m_GCText3.strString, 0xFFFFFF66, bCheckZero);
-		m_Font4.SetText(m_GCText4.strString, 0xFFFFFFFF, bCheckZero);
 	}
 }
 
 void SText::SetTextColor(unsigned int dwFontColor)
 {
-	if (RenderDevice::m_nBright > 58)
-	{
-		int nR = WYDCOLOR_RED(dwFontColor) - (RenderDevice::m_nBright - 40);
-		int nG = WYDCOLOR_GREEN(dwFontColor) - (RenderDevice::m_nBright - 40);
-		int nB = WYDCOLOR_BLUE(dwFontColor) - (RenderDevice::m_nBright - 40);
-
-		if (nR < 0)
-			nR = 0;
-		if (nG < 0)
-			nG = 0;
-		if (nB < 0)
-			nB = 0;
-
-		dwFontColor = nB | (nG << 8) | dwFontColor & 0xFF000000 | (nR << 16);
-	}
-
+	dwFontColor = tmclient_ui_bright_text_color(dwFontColor, RenderDevice::m_nBright);
 	m_GCText.dwColor = dwFontColor;
-	m_GCText.pFont->m_dwColor = dwFontColor;
+	if (m_GCText.pFont)
+		m_GCText.pFont->m_dwColor = dwFontColor;
 }
 
 char* SText::GetText()
@@ -427,22 +321,25 @@ SEditableText::SEditableText(int inTextureSetIndex, const char* istrText, size_t
 	m_eCtrlType = CONTROL_TYPE::CTRL_TYPE_EDITABLETEXT;
 	m_nMaxStringLen = m_nMaxStringLen;
 
-	if (istrText != nullptr)
-	{
-		BASE_UnderBarToSpace(const_cast<char*>(istrText));
-		if (!strcmp(istrText, " "))
-			istrText = nullptr;
-	}
-
 	int nCopyLen = 0;
 	if (istrText != nullptr)
 	{
-		nCopyLen = strlen(istrText) <= inMaxStringLen ? strlen(istrText) : inMaxStringLen;
-		strncpy(m_strText, istrText, nCopyLen);
+		const size_t rawLen = strlen(istrText);
+		const size_t capped = rawLen <= inMaxStringLen ? rawLen : inMaxStringLen;
+		const size_t safeCap = capped < (sizeof(m_strText) - 1) ? capped : (sizeof(m_strText) - 1);
+		memcpy(m_strText, istrText, safeCap);
+		m_strText[safeCap] = '\0';
+		BASE_UnderBarToSpace(m_strText);
+		if (!strcmp(m_strText, " "))
+		{
+			m_strText[0] = '\0';
+			nCopyLen = 0;
+		}
+		else
+		{
+			nCopyLen = static_cast<int>(safeCap);
+		}
 	}
-	else
-		nCopyLen = 0;
-
 	m_strText[nCopyLen] = 0;
 	m_strComposeText[0] = 0;
 }

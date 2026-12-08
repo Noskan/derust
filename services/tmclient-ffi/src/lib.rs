@@ -21,6 +21,10 @@ pub mod scene_look_ffi;
 pub mod scene_pkt_ffi;
 pub mod scene_route_ffi;
 pub mod table_cache;
+pub mod ui_cc_chat_ffi;
+pub mod ui_controls_ffi;
+pub mod ui_hud_ffi;
+pub mod ui_widgets_ffi;
 pub mod world_ffi;
 pub mod world_queries_ffi;
 
