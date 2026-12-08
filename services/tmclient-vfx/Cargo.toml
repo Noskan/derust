@@ -1,0 +1,16 @@
+[package]
+name = "tmclient-vfx"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "100% Safe Rust SoA sword-swing ribbon spline builder, saturating billboard stepper, and visual skill trajectory kinematics for WYD DirectX 9 client (Wave 10 Frente C)."
+
+[[bin]]
+name = "tmclient-vfx-cli"
+path = "src/main.rs"
+
+[dependencies]
+
+[dev-dependencies]
+proptest = "1"

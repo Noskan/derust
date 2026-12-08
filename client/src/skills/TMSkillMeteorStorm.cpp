@@ -8,7 +8,7 @@
 #include "skills/TMSkillExplosion2.h"
 #include "render/TMMesh.h"
 #include "core/TMGlobal.h"
-#include "entities/TMShade.h"
+#include "effects/tmclient_vfx_ffi.h"
 
 TMSkillMeteorStorm::TMSkillMeteorStorm(TMVector3 vecStart, TMVector3 vecTarget, int nLevel, TMObject* pOwner)
 	: TMEffect()
@@ -18,20 +18,16 @@ TMSkillMeteorStorm::TMSkillMeteorStorm(TMVector3 vecStart, TMVector3 vecTarget, 
 
 	m_fAngle = 0.0f;
 	m_fProgress = 0.0f;
+	m_fDestLength = 0.0f;
 	m_bPlaySound = 0;
 
-	if (!vecStart.x && !vecStart.y && !vecStart.z)
-	{
-		vecStart.x = vecTarget.x + 3.0f;
-		vecStart.z = vecTarget.z - 3.0f;
-		vecStart.y = vecTarget.y + 5.0f;
-	}
+	const float rawStart[3]{ vecStart.x, vecStart.y, vecStart.z };
+	const float targetArr[3]{ vecTarget.x, vecTarget.y, vecTarget.z };
+	TmVfxMeteorStormConfig cfg{};
+	tmclient_vfx_init_meteor_storm(rawStart, targetArr, nLevel, &cfg);
 
-	if (nLevel == 9)
-		vecStart = vecTarget;
-
-	m_vecStartPos = vecStart;
-	m_vecPosition = vecStart;
+	m_vecStartPos = TMVector3{ cfg.start_pos[0], cfg.start_pos[1], cfg.start_pos[2] };
+	m_vecPosition = m_vecStartPos;
 	m_vecTargetPos = vecTarget;
 
 	m_nLevel = nLevel;
@@ -41,69 +37,24 @@ TMSkillMeteorStorm::TMSkillMeteorStorm(TMVector3 vecStart, TMVector3 vecTarget, 
 	m_pCenterLight2 = 0;
 	m_pCenterFlare = 0;
 	m_pLightMap = 0;
+	m_fLength = cfg.length;
+	m_dwLifeTime = cfg.life_time;
 
-	auto vecD = vecTarget - vecStart;
-	m_fLength = vecD.Length();
-
-	if (m_nLevel)
+	if (cfg.spawn_level6_flares)
 	{
-		switch (m_nLevel)
+		m_pLightMap = new TMShade(1, 7, 1.0f);
+		if (m_pLightMap)
 		{
-		case 1:
-		{
-			int nRand = 1; // this is 0x86C050... maybe a scoped static var but never changes... sooo...
-			nRand %= 5; // yes... 
-
-			m_dwLifeTime = 30 * nRand * static_cast<unsigned int>(m_fLength); // yes... we use the value that never changes
-		}
-		break;
-		case 2:
-			m_dwLifeTime = 100 * static_cast<unsigned int>(m_fLength);
-			break;
-		case 3:
-			m_dwLifeTime = 50 * static_cast<unsigned int>(m_fLength);
-			break;
-		case 4:
-			m_dwLifeTime = 100 * static_cast<unsigned int>(m_fLength);
-
-			if (g_pSoundManager && g_pSoundManager->GetSoundData(160))
-				g_pSoundManager->GetSoundData(160)->Play(0, 0);
-
-			break;
-		case 5:
-			m_dwLifeTime = 100 * static_cast<unsigned int>(m_fLength);
-			break;
-		case 6:
-			m_dwLifeTime = 100 * static_cast<unsigned int>(m_fLength);
-			m_pLightMap = new TMShade(1, 7, 1.0f);
-
-			if (m_pLightMap)
-			{
-				m_pLightMap->SetColor(0xFFFF7711);
-				m_pLightMap->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
-
-				g_pCurrentScene->m_pEffectContainer->AddChild(m_pLightMap);
-			}
-
-			if (g_pSoundManager && g_pSoundManager->GetSoundData(160))
-				g_pSoundManager->GetSoundData(160)->Play(0, 0);
-			break;
+			m_pLightMap->SetColor(0xFFFF7711);
+			m_pLightMap->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
+			g_pCurrentScene->m_pEffectContainer->AddChild(m_pLightMap);
 		}
 	}
-	else
-	{
-		m_dwLifeTime = 100 * static_cast<unsigned int>(m_fLength);
-		if (g_pSoundManager && g_pSoundManager->GetSoundData(160))
-			g_pSoundManager->GetSoundData(160)->Play(0, 0);
-	}
 
-	if (!m_dwLifeTime)
-		m_dwLifeTime = 1;
+	if (cfg.play_spawn_sound_160 && g_pSoundManager && g_pSoundManager->GetSoundData(160))
+		g_pSoundManager->GetSoundData(160)->Play(0, 0);
 
-	if (m_dwLifeTime > 5000)
-		m_dwLifeTime = 5000;
-
-	if (m_nLevel && m_nLevel != 4 && m_nLevel == 6)
+	if (cfg.spawn_level6_flares)
 	{
 		m_pCenterLight = new TMEffectBillBoard(56, 0, 2.5f, 2.5f, 2.5f, 0.0f, 1, 80);
 		if (m_pCenterLight)
@@ -384,7 +335,7 @@ TMSkillMeteorStorm::~TMSkillMeteorStorm()
 			g_pCurrentScene->m_pEffectContainer->AddChild(pExplosion3);
 
 		auto pBill3 = new TMEffectBillBoard(59, 2500u, 1.2f, 1.2f, 1.2f, 0.003f, 1, 80);
-		if (pBill2)
+		if (pBill3)
 		{
 			pBill3->m_vecPosition = { m_vecTargetPos.x + 3.0f, m_vecTargetPos.y + 1.0f, m_vecPosition.z + 3.0f };
 			pBill3->m_vecStartPos = pBill3->m_vecPosition;
@@ -536,21 +487,42 @@ int TMSkillMeteorStorm::FrameMove(unsigned int dwServerTime)
 	if (!IsVisible())
 		return 0;
 
-	if (static_cast<float>(static_cast<int>(dwServerTime - m_dwStartTime)) < 0.0f)
-		return 1;
+	static unsigned int dwOldTime_1 = 0;
 
-	if (m_nLevel == 9 || m_nLevel == 10)
-		g_pObjectManager->DeleteObject(this);
-
+	TmVfxMeteorStormStepInput stepIn{};
+	stepIn.server_time = dwServerTime;
+	stepIn.start_time = m_dwStartTime;
+	stepIn.life_time = m_dwLifeTime;
+	stepIn.prev_trail_time = dwOldTime_1;
+	stepIn.level = m_nLevel;
+	stepIn.has_owner = m_pOwner ? 1 : 0;
+	stepIn.played_sound_161 = m_bPlaySound;
+	stepIn.length = m_fLength;
+	stepIn.dest_length = m_fDestLength;
+	stepIn.start_pos[0] = m_vecStartPos.x;
+	stepIn.start_pos[1] = m_vecStartPos.y;
+	stepIn.start_pos[2] = m_vecStartPos.z;
+	stepIn.target_pos[0] = m_vecTargetPos.x;
+	stepIn.target_pos[1] = m_vecTargetPos.y;
+	stepIn.target_pos[2] = m_vecTargetPos.z;
 	if (m_pOwner)
 	{
-		m_vecTargetPos.x = m_pOwner->m_vecPosition.x;
-		m_vecTargetPos.z = m_pOwner->m_vecPosition.y;
-		m_vecTargetPos.y = m_pOwner->m_fHeight + 1.0f;
+		stepIn.owner_xy[0] = m_pOwner->m_vecPosition.x;
+		stepIn.owner_xy[1] = m_pOwner->m_vecPosition.y;
+		stepIn.owner_height = m_pOwner->m_fHeight;
 	}
 
-	auto vecDPos = m_vecTargetPos - m_vecStartPos;
-	m_fAngle = atan2f(vecDPos.x, vecDPos.z) - D3DXToRadian(90);
+	TmVfxMeteorStormStepOutput stepOut{};
+	tmclient_vfx_step_meteor_storm(&stepIn, &stepOut);
+
+	if (stepOut.waiting_delay)
+		return 1;
+
+	if (stepOut.immediate_delete)
+		g_pObjectManager->DeleteObject(this);
+
+	m_vecTargetPos = TMVector3{ stepOut.target_pos[0], stepOut.target_pos[1], stepOut.target_pos[2] };
+	m_fAngle = stepOut.angle;
 
 	if (m_nLevel == 1)
 	{
@@ -569,88 +541,35 @@ int TMSkillMeteorStorm::FrameMove(unsigned int dwServerTime)
 
 		pMesh->m_pVB->Unlock();
 		pMesh->m_nTextureIndex[0] = 19;
-
-		auto result = m_vecTargetPos - m_vecStartPos;
-		m_fAngle = atan2f(result.x, result.z) - D3DXToRadian(90);
 	}
-	if (m_nLevel != 2 || m_fLength <= 33.0f || m_fDestLength >= 33.0f)
-		m_fProgress = (static_cast<float>(static_cast<int>(dwServerTime - m_dwStartTime))) / static_cast<float>(m_dwLifeTime);
-	else
-		m_fProgress = (static_cast<float>(static_cast<int>(dwServerTime - m_dwStartTime))) / static_cast<float>(m_dwLifeTime) + 0.80f;
 
-	if (m_fProgress < 1.0f)
+	m_fProgress = stepOut.progress;
+
+	if (!stepOut.expired)
 	{
-		m_vecPosition = (m_vecStartPos * (1.0f - m_fProgress)) + (m_vecTargetPos * m_fProgress);
+		TMVector3 linearPos{ stepOut.linear_pos[0], stepOut.linear_pos[1], stepOut.linear_pos[2] };
+		m_vecPosition = TMVector3{ stepOut.pos[0], stepOut.pos[1], stepOut.pos[2] };
 
-		if (!m_nLevel)
+		if (stepOut.sync_center_lights)
 		{
 			if (m_pCenterLight)
-				m_pCenterLight->m_vecPosition = m_vecPosition;
+				m_pCenterLight->m_vecPosition = linearPos;
 			if (m_pCenterLight2)
-				m_pCenterLight2->m_vecPosition = m_vecPosition;
+				m_pCenterLight2->m_vecPosition = linearPos;
 			if (m_pCenterFlare)
-				m_pCenterFlare->m_vecPosition = m_vecPosition;
+				m_pCenterFlare->m_vecPosition = linearPos;
 
 			if (m_pLightMap)
-				m_pLightMap->SetPosition({ m_vecPosition.x, m_vecPosition.z });
+				m_pLightMap->SetPosition({ linearPos.x, linearPos.z });
 		}
-		else if (m_nLevel != 1 || m_bPlaySound || m_fProgress <= 0.1f)
-		{
-			if (m_nLevel == 4)
-			{
-				if (m_pCenterLight)
-					m_pCenterLight->m_vecPosition = m_vecPosition;
-				if (m_pCenterLight2)
-					m_pCenterLight2->m_vecPosition = m_vecPosition;
-				if (m_pCenterFlare)
-					m_pCenterFlare->m_vecPosition = m_vecPosition;
-
-				if (m_pLightMap)
-					m_pLightMap->SetPosition({ m_vecPosition.x, m_vecPosition.z });
-			}
-			else if (m_nLevel == 6)
-			{
-				if (m_pCenterLight)
-					m_pCenterLight->m_vecPosition = m_vecPosition;
-				if (m_pCenterLight2)
-					m_pCenterLight2->m_vecPosition = m_vecPosition;
-				if (m_pCenterFlare)
-					m_pCenterFlare->m_vecPosition = m_vecPosition;
-
-				if (m_pLightMap)
-					m_pLightMap->SetPosition({ m_vecPosition.x, m_vecPosition.z });
-			}
-		}
-		else
+		else if (stepOut.trigger_sound_161)
 		{
 			m_bPlaySound = 1;
 			if (g_pSoundManager && g_pSoundManager->GetSoundData(161))
 				g_pSoundManager->GetSoundData(161)->Play(0, 0);
 		}
 
-		switch (m_nLevel)
-		{
-		case 2:
-			m_vecPosition.y = ((sinf(m_fProgress * D3DXToRadian(180)) * m_fLength) * 0.2f) + m_vecPosition.y;
-			break;
-		case 3:
-			m_fAngle = ((static_cast<float>(dwServerTime % 250)) * D3DXToRadian(180)) / 125.0f;
-			break;
-		case 6:
-			m_fAngle = ((static_cast<float>(dwServerTime % 250)) * D3DXToRadian(180)) / 85.0f;
-
-			m_vecPosition.x += sinf(m_fProgress * D3DXToRadian(180) * 16.0f);
-			m_vecPosition.z += sinf(m_fProgress * D3DXToRadian(180) * 16.0f);
-			break;
-		}
-
-		int nTotalEffects = 4; // v67
-		static unsigned int dwOldTime_1 = 0; // 2B42A04 kkkkkkkkkkkkkkkkkkkkk
-		if (dwServerTime - dwOldTime_1 < 20)
-			nTotalEffects = 1;
-		else if (dwServerTime - dwOldTime_1 < 30)
-			nTotalEffects = 2;
-
+		int nTotalEffects = static_cast<int>(stepOut.trail_billboard_count);
 		for (int j = 0; j < nTotalEffects; ++j)
 		{
 			int nRand = rand() % 5;
@@ -667,30 +586,8 @@ int TMSkillMeteorStorm::FrameMove(unsigned int dwServerTime)
 				pBill->m_vecPosition = { fRand * 0.0099999998f + m_vecPosition.x, m_vecPosition.y - 0.69999999f + fRand * 0.0099999998f, fRand * 0.0099999998f + m_vecPosition.z };
 				pBill->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
 				pBill->m_bStickGround = 1;
-
-				if (m_nLevel)
-				{
-					switch (m_nLevel)
-					{
-					case 1:
-						pBill->SetColor(0xFF3333FF);
-						break;
-					case 2:
-						pBill->SetColor(0xFFFFEE55);
-						break;
-					case 3:
-						pBill->SetColor(0xFF555555);
-						break;
-					case 4:
-						pBill->SetColor(0xFFFF7711);
-						break;
-					case 5:
-						pBill->SetColor(0xFF6677FF);
-						break;
-					}
-				}
-				else
-					pBill->SetColor(0xFFFF7711);
+				if (m_nLevel <= 5)
+					pBill->SetColor(stepOut.trail_color);
 
 				g_pCurrentScene->m_pEffectContainer->AddChild(pBill);
 

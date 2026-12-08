@@ -5,6 +5,7 @@
 #include "scene/TMObject.h"
 #include "entities/TMHuman.h"
 #include "render/TMCamera.h"
+#include "effects/tmclient_vfx_ffi.h"
 
 TMEffectBillBoard::TMEffectBillBoard(int nTextureIndex, unsigned int dwLifeTime, float fScaleX, float fScaleY, float fScaleZ, float fVelocity, int nCycleCount, int nCycleTime) :
 	TMEffect(),
@@ -94,16 +95,14 @@ int TMEffectBillBoard::Render()
 	if (!strlen(g_pTextureManager->m_stEffectTextureList[m_nTextureIndex].szFileName))
 		return 0;
 
-	if (m_dwKey != -1 &&
-		m_dwKey != TreeNode::m_VisualKey1 &&
-		m_dwKey != TreeNode::m_VisualKey2 &&
-		m_dwKey != TreeNode::m_VisualKey3 &&
-		m_dwKey != TreeNode::m_VisualKey4)
+	if (m_dwKey != static_cast<unsigned int>(-1) &&
+		m_dwKey != static_cast<unsigned int>(TreeNode::m_VisualKey1) &&
+		m_dwKey != static_cast<unsigned int>(TreeNode::m_VisualKey2) &&
+		m_dwKey != static_cast<unsigned int>(TreeNode::m_VisualKey3) &&
+		m_dwKey != static_cast<unsigned int>(TreeNode::m_VisualKey4))
 	{
 		return 0;
 	}
-
-	int AlphaEnd = 28;
 
 	TMVector3 vec
 	{
@@ -113,7 +112,6 @@ int TMEffectBillBoard::Render()
 	};
 
 	float fLen = m_vecPosition.DistanceFrom(vec);
-	float FogLen = static_cast<float>(AlphaEnd);
 
 	if (fLen > 45.0f)
 		return 1;
@@ -192,385 +190,136 @@ int TMEffectBillBoard::FrameMove(unsigned int dwServerTime)
 
 	dwServerTime = g_pTimerManager->GetServerTime();
 
-	if (!m_dwCreateTime)
-		m_dwCreateTime = dwServerTime;
-
-	int timespent = 0;
-
-	if (dwServerTime < m_dwCreateTime)
-		timespent = m_dwLifeTime;
-	else
-		timespent = dwServerTime - m_dwCreateTime;
-
-	if (m_dwLifeTime && static_cast<int>(m_dwLifeTime) <= timespent)
-	{
-		m_bVisible = 0;
-		g_pObjectManager->DeleteObject(static_cast<TreeNode*>(this));
-		
-		return 1;
-	}
-
 	if (m_pOwner && m_nParticleType != 9)
 	{
-		if (m_pOwner->m_dwObjType != 3)
+		if (m_pOwner->m_dwObjType == 3 && static_cast<TMHuman*>(m_pOwner)->m_cMount == 1)
+		{
+			m_vecPosition = m_pOwner->m_vecSkinPos;
+			m_vecPosition.y += (m_vecScale.y / 2.0f);
+		}
+		else
 		{
 			m_vecPosition.x = m_pOwner->m_vecPosition.x;
 			m_vecPosition.z = m_pOwner->m_vecPosition.y;
 			m_vecPosition.y = (m_vecScale.y / 2.0f) + m_pOwner->m_fHeight;
 		}
+	}
+
+	TmVfxBillboardStepInput stepIn{};
+	stepIn.server_time = dwServerTime;
+	stepIn.create_time = m_dwCreateTime;
+	stepIn.life_time = m_dwLifeTime;
+	stepIn.phase_mod_100 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(this) % 100u);
+	stepIn.prev_progress = m_fProgress;
+	stepIn.base_alpha = m_fBaseAlpha;
+	stepIn.cycle_count = m_nCycleCount;
+	stepIn.cycle_time = m_nCycleTime;
+	stepIn.fade_mode = m_nFade;
+	stepIn.particle_type = m_nParticleType;
+	stepIn.animation_type = m_nAnimationType;
+	stepIn.look_cam = m_bLookCam;
+	stepIn.stick_ground = m_bStickGround;
+	stepIn.has_owner = m_pOwner ? 1 : 0;
+	stepIn.rgba[0] = m_dwA;
+	stepIn.rgba[1] = m_dwR;
+	stepIn.rgba[2] = m_dwG;
+	stepIn.rgba[3] = m_dwB;
+	stepIn.current_diffuse = m_vertex[0].diffuse;
+	stepIn.pos[0] = m_vecPosition.x;
+	stepIn.pos[1] = m_vecPosition.y;
+	stepIn.pos[2] = m_vecPosition.z;
+	stepIn.start_pos[0] = m_vecStartPos.x;
+	stepIn.start_pos[1] = m_vecStartPos.y;
+	stepIn.start_pos[2] = m_vecStartPos.z;
+	stepIn.dir[0] = m_vecDir.x;
+	stepIn.dir[1] = m_vecDir.y;
+	stepIn.dir[2] = m_vecDir.z;
+	if (m_pOwner)
+	{
+		if (m_pOwner->m_dwObjType == 3 && static_cast<TMHuman*>(m_pOwner)->m_cMount == 1)
+		{
+			stepIn.owner_target_pos[0] = m_pOwner->m_vecSkinPos.x;
+			stepIn.owner_target_pos[1] = m_pOwner->m_vecSkinPos.y + 1.0f;
+			stepIn.owner_target_pos[2] = m_pOwner->m_vecSkinPos.y;
+		}
 		else
 		{
-			if (static_cast<TMHuman*>(m_pOwner)->m_cMount == 1)
-			{
-				m_vecPosition = m_pOwner->m_vecSkinPos;
-				m_vecPosition.y += (m_vecScale.y / 2.0f);
-			}
-			else
-			{
-				m_vecPosition.x = m_pOwner->m_vecPosition.x;
-				m_vecPosition.z = m_pOwner->m_vecPosition.y;
-				m_vecPosition.y = (m_vecScale.y / 2.0f) + m_pOwner->m_fHeight;
-			}
+			stepIn.owner_target_pos[0] = m_pOwner->m_vecPosition.x;
+			stepIn.owner_target_pos[1] = m_pOwner->m_fHeight + 1.0f;
+			stepIn.owner_target_pos[2] = m_pOwner->m_vecPosition.y;
 		}
 	}
+	stepIn.scale[0] = m_vecScale.x;
+	stepIn.scale[1] = m_vecScale.y;
+	stepIn.scale[2] = m_vecScale.z;
+	stepIn.scale_vel[0] = m_fScaleVelX;
+	stepIn.scale_vel[1] = m_fScaleVelY;
+	stepIn.scale_vel[2] = m_fScaleVelZ;
+	stepIn.particle_h = m_fParticleH;
+	stepIn.particle_v = m_fParticleV;
+	stepIn.circle_speed = m_fCircleSpeed;
+	stepIn.rot_axis_angle = m_fRotAxisAngle;
 
-	DWORD dwMod = m_nCycleTime * m_nCycleCount;
+	TmVfxBillboardStepOutput stepOut{};
+	tmclient_vfx_step_billboard(&stepIn, &stepOut);
+	m_dwCreateTime = stepOut.create_time;
 
-	if (!dwMod)
-		dwMod = 1;
-
-	if (m_nCycleTime)
-		m_nCycleIndex = timespent % dwMod / m_nCycleTime;
-	else
-		m_nCycleIndex = 0;
-
-	if (m_dwLifeTime)
+	if (stepOut.expired)
 	{
-		m_fProgress = (float)timespent / (float)m_dwLifeTime;
+		m_bVisible = 0;
+		g_pObjectManager->DeleteObject(static_cast<TreeNode*>(this));
+
+		return 1;
 	}
 
-	if (m_fProgress < 0.0f)
-		m_fProgress = 0.0099999998f;
+	m_nCycleIndex = stepOut.cycle_index;
+	m_fProgress = stepOut.progress;
+	m_dwA = stepOut.rgba[0];
+	m_dwR = stepOut.rgba[1];
+	m_dwG = stepOut.rgba[2];
+	m_dwB = stepOut.rgba[3];
+	for (int i = 0; i < 4; ++i)
+		m_vertex[i].diffuse = stepOut.diffuse;
 
-	if (m_fProgress > 1.0f)
-		m_fProgress = 1.0f;
+	m_vecPosition = TMVector3{ stepOut.pos[0], stepOut.pos[1], stepOut.pos[2] };
+	m_fRotAxisAngle = stepOut.rot_axis_angle;
+	m_nAnimationType = stepOut.animation_type;
 
-	switch (m_nFade)
-	{
-	case 1:
-	{
-		float fAlpha = sinf(m_fProgress * 3.1415927f);
-
-		DWORD dwA = (unsigned int)((float)m_dwA * fAlpha);
-		DWORD dwR = (unsigned int)((float)m_dwR * fAlpha);
-		DWORD dwG = (unsigned int)((float)m_dwG * fAlpha);
-		DWORD dwB = (unsigned int)((float)m_dwB * fAlpha);
-
-		for (int i = 0; i < 4; ++i)
-			m_vertex[i].diffuse = dwB | (dwG << 8) | (dwR << 16) | (dwA << 24);
-	}
-	break;
-	case 2:
-	{
-		DWORD dwThis = (unsigned int)this % 100;
-		float fOther = 1.0f - m_fBaseAlpha;
-		float fVel = (float)((dwServerTime + 200 * dwThis) % 3000) / 3000.0f;
-
-		DWORD dwA = (unsigned int)(((fOther * fabsf(sinf((fVel * 3.1415927f) * 2.0f))) + m_fBaseAlpha) * (float)m_dwA);
-		DWORD dwR = (unsigned int)(((fOther * fabsf(sinf((fVel * 3.1415927f) * 2.0f))) + m_fBaseAlpha) * (float)m_dwR);
-		DWORD dwG = (unsigned int)(((fOther * fabsf(sinf((fVel * 3.1415927f) * 2.0f))) + m_fBaseAlpha) * (float)m_dwG);
-		DWORD dwB = (unsigned int)(((fOther * fabsf(sinf((fVel * 3.1415927f) * 2.0f))) + m_fBaseAlpha) * (float)m_dwB);
-
-		for (int j = 0; j < 4; ++j)
-			m_vertex[j].diffuse = dwB | (dwG << 8) | (dwR << 16) | (dwA << 24);
-	}
-	break;
-	case 3:
-	{
-		DWORD dwA = (unsigned int)((float)m_dwA * sinf(m_fProgress * 3.1415927f));
-
-		for (int k = 0; k < 4; ++k)
-			m_vertex[k].diffuse = m_dwB | (m_dwG << 8) | (m_dwR << 16) | (dwA << 24);
-	}
-	break;
-	case 4:
-	{
-		float fProgress{};
-
-		if (m_fProgress >= 0.30000001f)
-			fProgress = 1.0f - ((m_fProgress - 0.30000001f) * 1.428f);
-		else
-			fProgress = m_fProgress * 3.3299999f;
-
-		DWORD dwA = (unsigned int)((float)m_dwA * fProgress);
-
-		for (int l = 0; l < 4; ++l)
-			m_vertex[l].diffuse = m_dwB | (m_dwG << 8) | (m_dwR << 16) | (dwA << 24);
-	}
-	break;
-	}
-
-	switch ((m_nParticleType - 1))
-	{
-	case 0:
-		m_vecPosition.y = (m_fProgress * m_fParticleV) + m_vecStartPos.y;
-		break;
-	case 1:
-	{
-		float fSin = sinf((m_fProgress * 3.1415927f) * m_fCircleSpeed);
-		m_vecPosition.y = (m_fProgress * m_fParticleV) + m_vecStartPos.y;
-		m_vecPosition.x = (fSin * m_fParticleH) + m_vecStartPos.x;
-	}
-	break;
-	case 2:
-	{
-		float fSin = sinf((m_fProgress * 3.1415927f) * m_fCircleSpeed);
-		float fCos = cosf((m_fProgress * 3.1415927f) * m_fCircleSpeed);
-		m_vecPosition.y = (m_fProgress * m_fParticleV) + m_vecStartPos.y;
-		m_vecPosition.x = (fSin * m_fParticleH) + m_vecStartPos.x;
-		m_vecPosition.z = (fCos * m_fParticleH) + m_vecStartPos.z;
-	}
-	break;
-	case 3:
-	{
-		float fSin = sinf((m_fProgress * 3.1415927f) * m_fCircleSpeed);
-		m_vecPosition.y = (m_fProgress * m_fParticleV) + m_vecStartPos.y;
-		m_vecPosition.x = (fSin * m_fParticleH) + m_vecStartPos.x;
-		m_vecPosition.z = (m_fProgress * m_fParticleH) + m_vecStartPos.z;
-	}
-	break;
-	case 4:
-	{
-		float fSin = sinf((m_fProgress * 3.1415927f) * m_fCircleSpeed);
-		m_vecPosition.y = (m_fProgress * m_fParticleV) + m_vecStartPos.y;
-		m_vecPosition.x = (m_fProgress * m_fParticleH) + m_vecStartPos.x;
-		m_vecPosition.z = (fSin * m_fParticleH) + m_vecStartPos.z;
-	}
-	break;
-	case 5:
-	{
-		float fSin = sinf((m_fProgress * 3.1415927f) * m_fCircleSpeed);
-		float fSin2 = sinf(((m_fProgress * 6.0f) * 3.1415927f) * m_fCircleSpeed);
-		m_vecPosition.y = (fSin2 * m_fParticleV) + m_vecStartPos.y;
-		m_vecPosition.x = (m_fProgress * m_fParticleH) + m_vecStartPos.x;
-		m_vecPosition.z = (fSin * m_fParticleH) + m_vecStartPos.z;
-	}
-	break;
-	case 6:
-	{
-		float fCos = cosf((m_fProgress * 3.1415927f) * m_fCircleSpeed);
-		float fCos2 = cosf(((m_fProgress * 6.0f) * 3.1415927f) * m_fCircleSpeed);
-		m_vecPosition.y = (fCos2 * m_fParticleV) + m_vecStartPos.y;
-		m_vecPosition.x = (fCos * m_fParticleH) + m_vecStartPos.x;
-		m_vecPosition.z = (m_fProgress * m_fParticleH) + m_vecStartPos.z;
-	}
-	break;
-	case 7:
-	{
-		float fSin = sinf((m_fProgress * 3.1415927f) * m_fCircleSpeed);
-		float fCos = cosf((m_fProgress * 3.1415927f) * m_fCircleSpeed);
-		float fCos2 = cosf(((m_fProgress * 6.0f) * 3.1415927f) * m_fCircleSpeed);
-		m_vecPosition.y = (fCos2 * m_fParticleV) + m_vecStartPos.y;
-		m_vecPosition.x = ((m_fProgress * fCos) * m_fParticleH) + m_vecStartPos.x;
-		m_vecPosition.z = ((m_fProgress * fSin) * m_fParticleH) + m_vecStartPos.z;
-	}
-	break;
-	case 8:
-	{
-		if (m_pOwner)
-		{
-			if (m_pOwner->m_dwObjType == 3)
-			{
-				if (static_cast<TMHuman*>(m_pOwner)->m_cMount == 1)
-				{
-					m_vecPosition = m_pOwner->m_vecSkinPos;
-					m_vecPosition.y = ((1.0f - m_fProgress) * m_vecStartPos.y) + ((m_pOwner->m_vecSkinPos.y + 1.0f) * m_fProgress);
-					m_vecPosition.x = ((1.0f - m_fProgress) * m_vecStartPos.x) + (m_pOwner->m_vecSkinPos.x * m_fProgress);
-					m_vecPosition.z = ((1.0f - m_fProgress) * m_vecStartPos.z) + (m_pOwner->m_vecSkinPos.y * m_fProgress);
-				}
-				else
-				{
-					m_vecPosition.y = ((1.0f - m_fProgress) * m_vecStartPos.y) + ((m_pOwner->m_fHeight + 1.0f) * m_fProgress);
-					m_vecPosition.x = ((1.0f - m_fProgress) * m_vecStartPos.x) + (m_pOwner->m_vecPosition.x * m_fProgress);
-					m_vecPosition.z = ((1.0f - m_fProgress) * m_vecStartPos.z) + (m_pOwner->m_vecPosition.y * m_fProgress);
-				}
-			}
-			else
-			{
-				m_vecPosition.y = ((1.0f - m_fProgress) * m_vecStartPos.y) + ((m_pOwner->m_fHeight + 1.0f) * m_fProgress);
-				m_vecPosition.x = ((1.0f - m_fProgress) * m_vecStartPos.x) + (m_pOwner->m_vecPosition.x * m_fProgress);
-				m_vecPosition.z = ((1.0f - m_fProgress) * m_vecStartPos.z) + (m_pOwner->m_vecPosition.y * m_fProgress);
-			}
-		}
-
-		if (m_pLightMap)
-		{
-			m_pLightMap->SetPosition(TMVector2{ m_vecPosition.x, m_vecPosition.z });
-		}
-	}
-	break;
-	case 9:
-	{
-		float fAng = (float)(dwServerTime % 2000) / 2000.0f;
-
-		float fSin = sinf((float)(fAng * 3.1415927f) * 2.0f);
-		float fCos = cosf((float)(fAng * 3.1415927f) * 2.0f);
-
-		m_vecPosition.x = (fSin * m_fParticleH) + m_vecPosition.x;
-		m_vecPosition.y = (fCos * m_fParticleV) + m_vecPosition.y;
-		m_vecPosition.z = (fCos * m_fParticleH) + m_vecPosition.z;
-	}
-	break;
-	case 10:
-		m_vecPosition.x = (m_fProgress * m_fParticleH) + m_vecStartPos.x;
-		m_vecPosition.y = (m_fProgress * m_fParticleV) + m_vecStartPos.y;
-		break;
-	case 11:
-		m_vecPosition.x = (m_fProgress * m_fParticleH) + m_vecStartPos.x;
-		m_vecPosition.z = (m_fProgress * m_fParticleH) + m_vecStartPos.z;
-		m_vecPosition.y = (m_fProgress * m_fParticleV) + m_vecStartPos.y;
-		break;
-	case 12:
-		if (m_fProgress >= 0.2f)
-			m_vecPosition = (m_vecStartPos + ((m_vecDir * 0.2f) * 10.0f)) + ((m_vecDir * m_fProgress) * 0.30000001f);
-		else
-			m_vecPosition = m_vecStartPos + ((m_vecDir * m_fProgress) * 10.0f);
-		break;
-	case 13:
-		m_fRotAxisAngle = (m_fProgress * 0.1f) * 3.1415927f;
-		break;
-	case 14:
-		m_fRotAxisAngle = (-m_fProgress * 0.1f) * 3.1415927f;
-		break;
-	case 15:
-	{
-		auto fSin = sinf((((float)(timespent % 2000) / 2000.0f) * 3.1415927f) * 2.0f);
-		auto fCos = cosf((((float)(timespent % 2000) / 2000.0f) * 3.1415927f) * 2.0f);
-
-		m_vecPosition.x += (fSin * m_fParticleH);
-		m_vecPosition.y += (fCos * m_fParticleV);
-		m_vecPosition.z += (fCos * m_fParticleH);
-	}
-	break;
-	case 16:
-		m_vecPosition = m_vecStartPos + ((m_vecDir * m_fProgress) * 5.0f);
-		break;
-	}
+	if (m_nParticleType == 9 && m_pLightMap)
+		m_pLightMap->SetPosition(TMVector2{ m_vecPosition.x, m_vecPosition.z });
 
 	if (IsVisible() == 1)
 	{
 		D3DXMATRIX matTrans{};
 		D3DXMATRIX matScale{};
+		D3DXMatrixIdentity(&m_matEffect);
+		D3DXMatrixScaling(&matScale, stepOut.effective_scale[0], stepOut.effective_scale[1], stepOut.effective_scale[2]);
+		D3DXMatrixTranslation(&matTrans, m_vecPosition.x, stepOut.translated_y, m_vecPosition.z);
 
 		if (m_bLookCam == 1)
 		{
-			float fAngle = -g_pObjectManager->m_pCamera->m_fVerticalAngle;
-			float fHAngle = g_pObjectManager->m_pCamera->m_fHorizonAngle;
-
-			TMVector3 vecScale{ m_vecScale };
-
-			if (m_dwLifeTime)
+			if (!stepIn.animation_type)
 			{
-				vecScale.x = ((float)(dwServerTime - m_dwCreateTime) * m_fScaleVelX) + m_vecScale.x;
-				vecScale.y = ((float)(dwServerTime - m_dwCreateTime) * m_fScaleVelY) + m_vecScale.y;
-				vecScale.z = ((float)(dwServerTime - m_dwCreateTime) * m_fScaleVelZ) + m_vecScale.z;
-			}
-
-			if (m_nAnimationType == 1)
-			{
-				float fSin = sinf(((float)(dwServerTime % 0x7D0) / 2000.0f) * 3.1415927f);
-				float fSinScale = fSin * 0.2f;
-
-				vecScale.x += fSinScale;
-				vecScale.y += fSinScale;
-
-				DWORD dwOneColor = 255 - (unsigned int)(155.0f * fSin);
-
-				DWORD dwColor = dwOneColor | (dwOneColor << 24) | (dwOneColor << 16) | (dwOneColor << 8);
-
-				for (int m = 0; m < 4; ++m)
-					m_vertex[m].diffuse = dwColor;
-
-				m_dwA = dwOneColor;
-				m_dwR = dwOneColor;
-				m_dwG = dwOneColor;
-				m_dwB = dwOneColor;
-			}
-			else if (m_nAnimationType == 2 || m_nAnimationType == 3)
-			{
-				float fTime = (float)(dwServerTime % 4000) / 4000.0f;
-
-				float fSin = sinf(fTime * 3.1415927f);
-				float fSinScale = fSin * 3.0f;
-
-				vecScale.x += fSinScale;
-				vecScale.y += fSinScale;
-
-				DWORD dwOneColor = 255 - (unsigned int)(255.0f * fSin);
-
-				DWORD dwColor = dwOneColor | (dwOneColor << 24) | (dwOneColor << 16) | (dwOneColor << 8);
-
-				for (int n = 0; n < 4; ++n)
-					m_vertex[n].diffuse = dwColor;
-
-				m_dwA = dwOneColor;
-				m_dwR = dwOneColor;
-				m_dwG = dwOneColor;
-				m_dwB = dwOneColor;
-
-				if (fTime >= 0.99000001f && m_nAnimationType == 2)
-					m_nAnimationType = 1;
-			}
-
-			D3DXMatrixIdentity(&m_matEffect);
-			D3DXMatrixScaling(&matScale, vecScale.x, vecScale.y,vecScale.z);
-
-			if (m_bStickGround == 1)
-				D3DXMatrixTranslation(&matTrans, m_vecPosition.x, m_vecPosition.y + (vecScale.y / 2.0f), m_vecPosition.z);
-			else
-				D3DXMatrixTranslation(&matTrans, m_vecPosition.x, m_vecPosition.y, m_vecPosition.z);
-
-			if (!m_nAnimationType)
-			{
+				float fAngle = -g_pObjectManager->m_pCamera->m_fVerticalAngle;
+				float fHAngle = g_pObjectManager->m_pCamera->m_fHorizonAngle;
 				D3DXMatrixRotationX(&m_matEffect, fAngle);
 				D3DXMatrixRotationYawPitchRoll(&m_matEffect, (1.5707964f - fHAngle), fAngle, m_fAxisAngle);
 			}
-
-			D3DXMatrixMultiply(&m_matEffect, &m_matEffect, &matScale);
-			D3DXMatrixMultiply(&m_matEffect, &m_matEffect, &matTrans);
 		}
 		else
 		{
-			TMVector3 vecScale{ m_vecScale };
-
-			if (m_dwLifeTime)
-			{
-				vecScale.x = (((float)dwServerTime - m_dwCreateTime) * m_fScaleVelX) + m_vecScale.x;
-				vecScale.y = (((float)dwServerTime - m_dwCreateTime) * m_fScaleVelY) + m_vecScale.y;
-				vecScale.z = (((float)dwServerTime - m_dwCreateTime) * m_fScaleVelZ) + m_vecScale.z;
-			}
-
-			D3DXMatrixIdentity(&m_matEffect);
-			D3DXMatrixScaling(&matScale, vecScale.x, vecScale.y, vecScale.z);
-
-			if (m_bStickGround == 1)
-				D3DXMatrixTranslation(&matTrans, m_vecPosition.x, m_vecPosition.y + (vecScale.y / 2.0f), m_vecPosition.z);
-			else
-				D3DXMatrixTranslation(&matTrans, m_vecPosition.x, m_vecPosition.y, m_vecPosition.z);
-
 			D3DXMatrixRotationY(&m_matEffect, m_fAxisAngle);
 
 			if (m_nParticleType == 14 || m_nParticleType == 15)
 			{
 				D3DXMATRIX matAxisRot{};
-
 				D3DXMatrixRotationAxis(&matAxisRot, (D3DXVECTOR3*)&m_vecRotAxis, m_fRotAxisAngle);
 				D3DXMatrixMultiply(&m_matEffect, &m_matEffect, &matAxisRot);
 			}
-
-			D3DXMatrixMultiply(&m_matEffect, &m_matEffect, &matScale);
-			D3DXMatrixMultiply(&m_matEffect, &m_matEffect, &matTrans);
 		}
+
+		D3DXMatrixMultiply(&m_matEffect, &m_matEffect, &matScale);
+		D3DXMatrixMultiply(&m_matEffect, &m_matEffect, &matTrans);
 	}
 
 	return 1;

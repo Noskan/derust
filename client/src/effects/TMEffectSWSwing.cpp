@@ -8,6 +8,10 @@
 #include "render/TMMesh.h"
 #include "effects/TMEffectBillBoard.h"
 #include "effects/TMEffectSpark2.h"
+#include "effects/tmclient_vfx_ffi.h"
+#include <cstring>
+
+static_assert(sizeof(RDLVERTEX) == sizeof(TmVfxFvf322Vertex), "RDLVERTEX must match 24-byte FVF-322 layout");
 
 TMEffectSWSwing::TMEffectSWSwing()
     : TMEffect()
@@ -34,17 +38,8 @@ TMEffectSWSwing::TMEffectSWSwing()
     m_dwG = 255;
     m_dwB = 255;
 
-    for (int i = 0; i < 32; i += 2)
-    {
-        float t = (float)(i / 2) / 30.0f;
-        m_vertex[i].tu = 1.0f - t;
-        m_vertex[i].tv = 1.0f;
-        m_vertex[i + 1].tu = 1.0f - t;
-        m_vertex[i + 1].tv = 0.0f;
-        float dif = t * 255.0f;
-        m_vertex[i].diffuse = (unsigned int)dif & 0xFF | (((unsigned int)dif & 0xFF) << 8) | ((unsigned char)(unsigned int)dif << 16);
-        m_vertex[i + 1].diffuse = (unsigned int)dif & 0xFF | (((unsigned int)dif & 0xFF) << 8) | ((unsigned char)(unsigned int)dif << 16);
-    }
+    (void)sSwingScale;
+    tmclient_vfx_init_sw_swing_vertices(reinterpret_cast<TmVfxFvf322Vertex*>(m_vertex), 32u);
     for (int i = 0; i < 48; ++i)
     {
         D3DXMatrixIdentity(&m_matCombine[i]);
@@ -76,9 +71,6 @@ int TMEffectSWSwing::Render()
 
     if (m_pParentSkin)
     {
-        TMVector3 vecCam = TMVector3(g_pObjectManager->m_pCamera->m_cameraPos.x, 
-            g_pObjectManager->m_pCamera->m_cameraPos.y, g_pObjectManager->m_pCamera->m_cameraPos.z);
-
         if (IsVisible() == 1)
         {
             g_pDevice->m_pd3dDevice->SetTransform(
@@ -119,16 +111,7 @@ int TMEffectSWSwing::Render()
                 D3DXMATRIX matTrans;
                 D3DXMATRIX matRot;
                 unsigned int dwServerTime = g_pTimerManager->GetServerTime();
-
-                float fStartTime = 0.0f;
-                if (m_cSForce == 2)
-                    fStartTime = (float)(dwServerTime - m_dwStartTime) / 5000.0f;                  
-                else
-                    fStartTime = (float)(dwServerTime - m_dwStartTime) / 3000.0f;
-
-                float fTerm = 1.0f - fStartTime;
-                if (fTerm < 0.0f)
-                    fTerm = 0.0f;
+                float fTerm = tmclient_vfx_compute_sforce_term(static_cast<int8_t>(m_cSForce), dwServerTime, m_dwStartTime);
 
                 int nMeshIndex[3];
                 int nTexIndex[3];
@@ -218,9 +201,11 @@ int TMEffectSWSwing::Render()
 
                     if (pMesh)
                     {
-                        unsigned int dwR = (unsigned int)(float)((float)dwColorR[i] * fTerm);                      
-                        unsigned int dwG = (unsigned int)(float)((float)dwColorG[i] * fTerm);
-                        unsigned int dwB = (unsigned int)(float)((float)dwColorB[i] * fTerm);
+                        uint32_t packedDiffuse = tmclient_vfx_pack_argb_f32(
+                            0.0f,
+                            static_cast<float>(dwColorR[i]) * fTerm,
+                            static_cast<float>(dwColorG[i]) * fTerm,
+                            static_cast<float>(dwColorB[i]) * fTerm);
 
                         if (i > 1)
                             pMesh->m_nTextureIndex[0] = nTexIndex[i];
@@ -232,7 +217,7 @@ int TMEffectSWSwing::Render()
                         pMesh->m_pVB->Lock(0, 0, (void**)&pVertex, 0);
                         int nCount = vDesc.Size / 24;
                         for (int j = 0; j < nCount; ++j)
-                            pVertex[j].diffuse = dwB | (dwG << 8) | (dwR << 16);
+                            pVertex[j].diffuse = packedDiffuse;
 
                         pMesh->m_pVB->Unlock();
                         pMesh->Render(0, 0);
@@ -397,11 +382,6 @@ int TMEffectSWSwing::FrameMove(unsigned int dwServerTime)
     }
     if (m_cMagicWeapon == 1 && !g_bHideEffect && dwServerTime - m_dwOldTime > 150)
     {
-        unsigned int dwColor[3];
-        dwColor[0] = 0xFF550088;
-        dwColor[1] = 0xFF555500;
-        dwColor[2] = 0xFF005500;
-
         for (int j = 0; j < 3; ++j)
         {
             float fUnit = m_fWeaponLength / 10.0f;
@@ -574,254 +554,87 @@ int TMEffectSWSwing::FrameMove(unsigned int dwServerTime)
         if (!m_pParentSkin)
             return 1;
 
-        unsigned int dwTerm = dwServerTime - m_dwStartTime;
-        if (dwTerm > 1500)
+        TmVfxSwSwingStepInput swingIn{};
+        swingIn.server_time = dwServerTime;
+        swingIn.start_time = m_dwStartTime;
+        swingIn.parent_fps = m_pParentSkin->m_dwFPS;
+        swingIn.num_ticks = m_nNumTicks;
+        swingIn.weapon_type = m_nWeaponType;
+        swingIn.effect_length = m_fEffectLength;
+        swingIn.tint_r = m_dwR;
+        swingIn.tint_g = m_dwG;
+        swingIn.tint_b = m_dwB;
+        std::memcpy(swingIn.mat_effect, &m_matEffect, sizeof(swingIn.mat_effect));
+        std::memcpy(swingIn.mat_effect_mat, &m_matEffectMat, sizeof(swingIn.mat_effect_mat));
+        std::memcpy(swingIn.mat_effect_combine, &m_matEffectCombine, sizeof(swingIn.mat_effect_combine));
+
+        TmVfxSwSwingStepOutput swingOut{};
+        tmclient_vfx_step_sw_swing(
+            &swingIn,
+            reinterpret_cast<const float*>(m_matRot),
+            48u * 16u,
+            reinterpret_cast<TmVfxFvf322Vertex*>(m_vertex),
+            32u,
+            &swingOut);
+
+        if (swingOut.expired)
         {
             m_dwStartTime = 0;
             if (m_nHandEffect == 4)
                 m_nHandEffect = 0;
             if (m_cSForce)
                 m_cSForce = 0;
-            
+
             return 1;
         }
 
-        unsigned int dwFPS = 0;
-        if (m_pParentSkin->m_dwFPS)
-            dwFPS = m_pParentSkin->m_dwFPS;
-        else
-            dwFPS = 30;
+        if (swingOut.write_combine && swingOut.combine_index < 48u)
+            m_matCombine[swingOut.combine_index] = m_matEffectCombine;
 
-        dwTerm = (unsigned int)((float)dwTerm * (30.0f / (float)dwFPS));
+        m_bDraw = swingOut.draw;
 
-        int nUnitTerm = 100;
-        int nIndex = dwTerm / 100;
-        int nMaxFrame = m_nNumTicks - 6;
-
-        if ((int)(dwTerm / 100) < 47)
+        if (swingOut.vertices_updated && !g_bHideEffect && dwServerTime - m_dwOldMixTime > 0x64u)
         {
-            m_matCombine[nIndex] = m_matEffectCombine;
-
-            D3DXQUATERNION q[5]{};
-            D3DXVECTOR3 vec[4]{};
-
-            if (nIndex > 3 && nIndex < 24)
+            uint32_t dwCol = 0;
+            if (tmclient_vfx_resolve_sw_mix_color(static_cast<uint8_t>(m_cMixEffect), &dwCol))
             {
-                m_bDraw = 1;
-
-                D3DXQuaternionRotationMatrix(q, &m_matRot[nIndex - 3]);
-                D3DXQuaternionRotationMatrix(&q[1], &m_matRot[nIndex - 2]);
-                D3DXQuaternionRotationMatrix(&q[2], &m_matRot[nIndex - 1]);
-                D3DXQuaternionRotationMatrix(&q[3], &m_matRot[nIndex]);
-                D3DXQuaternionRotationMatrix(&q[4], &m_matRot[nIndex + 1]);
-
-                unsigned int dwT[5];
-                dwT[0] = 100 * (nIndex - 3);
-                dwT[1] = 100 * (nIndex - 2);
-                dwT[2] = 100 * (nIndex - 1);
-                dwT[3] = 100 * nIndex;
-                dwT[4] = 100 * (nIndex + 1);
-
-                unsigned int dwStart = dwTerm - 250;
-                unsigned int dwUnitTerm = 8;
-                float fScale = 0.0f;
-
-                for (int i = 0; i < 22; ++i)
+                TMEffectSpark2* pMixEffect{};
+                if (m_pParentSkin->m_pOwner)
                 {
-                    if (m_nWeaponType == sSwingScale[i].nType)
+                    if (m_cSForce != 2 && m_cSForce != 4)
                     {
-                        fScale = sSwingScale[i].Scale;
-                        break;
+                        pMixEffect = new TMEffectSpark2(
+                            m_pParentSkin->m_pOwner,
+                            m_dwSwingID,
+                            0.0f,
+                            m_fEffectLength,
+                            dwCol,
+                            dwCol,
+                            0.30000001f);
+                    }
+                    else
+                    {
+                        pMixEffect = new TMEffectSpark2(
+                            m_pParentSkin->m_pOwner,
+                            m_dwSwingID,
+                            m_fEffectLength,
+                            m_fEffectLength,
+                            dwCol,
+                            dwCol,
+                            0.30000001f);
+                    }
+
+                    if (pMixEffect)
+                    {
+                        pMixEffect->m_fRange = 0.13f;
+                        g_pCurrentScene->m_pEffectContainer->AddChild(static_cast<TreeNode*>(pMixEffect));
                     }
                 }
-
-                D3DXVECTOR3 vecS{ 0.0f, 0.0f, 0.0f };
-                D3DXVECTOR3 vecE{ 0.0f, 0.0f, m_fEffectLength * fScale };
-                D3DXQUATERNION qTrans;
-                D3DXMATRIX matTrans;
-                D3DXVECTOR3 vecTrans{ 0.0f, 0.0f, 0.0f };
-                D3DXVECTOR3 vecTemp{ 0.0f, 0.0f, 0.0f };
-                D3DXQuaternionIdentity(&qTrans);
-                D3DXMatrixIdentity(&matTrans);
-
-                float t = 0.0f;
-                for (int i = 0; i < 32; i += 2)
-                {
-                    if (dwStart < dwT[1])
-                    {
-                        if (dwT[1] == dwT[0])
-                            t = 0.0;
-                        else
-                            t = (float)(dwStart - dwT[0]) / (float)(dwT[1] - dwT[0]);
-
-                        D3DXQuaternionSlerp(&qTrans, &q[0], &q[1], t);
-                        D3DXVec3Lerp(&vecTrans, &vec[0], &vec[1], t);
-                        D3DXMatrixRotationQuaternion(&matTrans, &qTrans);
-
-                        matTrans = ((m_matEffectMat * matTrans) * m_matCombine[nIndex]);
-
-                        matTrans._41 = m_matEffect._41;
-                        matTrans._42 = m_matEffect._42;
-                        matTrans._43 = m_matEffect._43;
-                    }
-                    else if (dwStart >= dwT[1] && dwStart < dwT[2])
-                    {
-                        if (dwT[2] == dwT[1])
-                        {
-                            t = 0.0f;
-                        }
-                        else
-                        {                            
-                            t = (float)(dwStart - dwT[1]) / (float)(dwT[2] - dwT[1]);
-                        }
-
-                        D3DXQuaternionSlerp(&qTrans, &q[1], &q[2], t);
-                        D3DXVec3Lerp(&vecTrans, &vec[1], &vec[2], t);
-                        D3DXMatrixRotationQuaternion(&matTrans, &qTrans);
-
-                        matTrans = ((m_matEffectMat * matTrans) * m_matCombine[nIndex]);
-
-                        matTrans._41 = m_matEffect._41;
-                        matTrans._42 = m_matEffect._42;
-                        matTrans._43 = m_matEffect._43;
-                    }
-                    else if (dwStart >= dwT[2] && dwStart < dwT[3])
-                    {
-                        if (dwT[3] == dwT[2])
-                        {
-                            t = 0.0f;
-                        }
-                        else
-                        {
-                            t = (float)(dwStart - dwT[2]) / (float)(dwT[3] - dwT[2]);
-                        }
-                        D3DXQuaternionSlerp(&qTrans, &q[2], &q[3], t);
-                        D3DXVec3Lerp(&vecTrans, &vec[2], &vec[3], t);
-                        D3DXMatrixRotationQuaternion(&matTrans, &qTrans);
-
-                        matTrans = ((m_matEffectMat * matTrans) * m_matCombine[nIndex]);
-
-                        matTrans._41 = m_matEffect._41;
-                        matTrans._42 = m_matEffect._42;
-                        matTrans._43 = m_matEffect._43;
-                    }
-                    else if (dwStart >= dwT[3] && dwStart < dwT[4])
-                    {
-                        if (dwT[4] == dwT[3])
-                        {
-                            t = 0.0;
-                        }
-                        else
-                        {
-                            t = (float)(dwStart - dwT[3]) / (float)(dwT[4] - dwT[3]);
-                        }
-
-                        D3DXQuaternionSlerp(&qTrans, &q[3], &q[4], t);
-                        D3DXMatrixRotationQuaternion(&matTrans, &qTrans);
-
-                        matTrans = ((m_matEffectMat * matTrans) * m_matCombine[nIndex]);
-                        matTrans._41 = m_matEffect._41;
-                        matTrans._42 = m_matEffect._42;
-                        matTrans._43 = m_matEffect._43;
-                    }
-
-                    D3DXVec3TransformCoord(&vecTemp, &vecS, &matTrans);
-                    m_vertex[i].position = TMVector3(vecTemp.x, vecTemp.y, vecTemp.z);
-                    D3DXVec3TransformCoord(&vecTemp, &vecE, &matTrans);
-                    m_vertex[i + 1].position = TMVector3(vecTemp.x, vecTemp.y, vecTemp.z);
-                    
-                    t = (float)i / 30.0f;
-                    if (t > 1.0f)
-                        t = 1.0f;
-
-                    m_vertex[i + 1].tu = 1.0f - t;
-                    m_vertex[i].tu = 1.0f - t;
-                    m_vertex[i].tv = 1.0f;
-                    m_vertex[i + 1].tv = 0.20f;
-                    t = t * 180.0f;
-
-                    m_vertex[i + 1].diffuse = (unsigned int)t & 0xFF | (((unsigned int)t & 0xFF) << 8) | ((unsigned char)(unsigned int)t << 16);
-                    m_vertex[i].diffuse = m_vertex[i + 1].diffuse;
-                    dwStart += dwUnitTerm;
-                }
-                if ((int)(unsigned char)m_cMixEffect >= 80
-                    && (int)(unsigned char)m_cMixEffect <= 144
-                    && !g_bHideEffect
-                    && dwServerTime - m_dwOldMixTime > 0x64)
-                {
-                    unsigned int dwColMix[4];
-
-                    dwColMix[0] = 0x3030FF;
-                    dwColMix[1] = 0xB6B6;
-                    dwColMix[2] = 0x00B600B6;
-                    dwColMix[3] = 0x00FF1010;
-
-                    // TODO:
-                    // Check if the size of m_cMixEffect can really be 144.
-                    // If so, there is an overflow that needs to be analyzed.
-                    DWORD dwCol = dwColMix[(static_cast<unsigned char>(m_cMixEffect) >> 4) - 5];
-
-                    DWORD dwR = (dwCol & 0xFF0000) >> 16;
-                    DWORD dwG = (dwCol & 0xFF00) >> 8;
-                    DWORD dwB = static_cast<unsigned char>(dwCol);
-
-                    int nRate = static_cast<unsigned char>(m_cMixEffect) % 16;
-
-                    dwR = nRate * dwR / 0x11;
-                    dwG = nRate * dwG / 0x11;
-                    dwB = nRate * static_cast<unsigned char>(dwCol) / 0x11;
-
-                    dwCol = dwB | (dwG << 8) | (dwR << 16);
-
-                    if (dwR > 0xFF)
-                        dwR = 0xFF;
-
-                    if (dwG > 0xFF)
-                        dwG = 0xFF;
-
-                    if (dwB > 0xFF)
-                        dwB = 0xFF;
-
-                    TMEffectSpark2* pMixEffect{};
-
-                    if (m_pParentSkin->m_pOwner)
-                    {
-                        if (m_cSForce != 2 && m_cSForce != 4)
-                        {
-                            pMixEffect = new TMEffectSpark2(
-                                m_pParentSkin->m_pOwner,
-                                m_dwSwingID,
-                                0.0f,
-                                m_fEffectLength,
-                                dwCol,
-                                dwCol,
-                                0.30000001f);
-                        }
-                        else
-                        {
-                            pMixEffect = new TMEffectSpark2(
-                                m_pParentSkin->m_pOwner,
-                                m_dwSwingID,
-                                m_fEffectLength,
-                                m_fEffectLength,
-                                dwCol,
-                                dwCol,
-                                0.30000001f);
-                        }
-
-                        if (pMixEffect)
-                        {
-                            pMixEffect->m_fRange = 0.13f;
-                            g_pCurrentScene->m_pEffectContainer->AddChild(static_cast<TreeNode*>(pMixEffect));
-                        }
-                    }
-                    m_dwOldMixTime = dwServerTime;
-                }
+                m_dwOldMixTime = dwServerTime;
             }
         }
-        if (nIndex < 5 || nIndex > nMaxFrame)
-            m_bDraw = 0;
-        if (nIndex > nMaxFrame + 1)
+
+        if (swingOut.reset_history)
         {
             for (int i = 0; i < 48; ++i)
             {
