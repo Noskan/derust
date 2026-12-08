@@ -131,9 +131,9 @@ proptest! {
         attr_seed in any::<u8>(),
     ) {
         let mut attr = Box::new([[0i8; 1024]; 1024]);
-        for y in 495..520 {
-            for x in 495..520 {
-                attr[y][x] = (((x * 13 + y * 7) as u8) ^ attr_seed) as i8;
+        for (y, row) in attr.iter_mut().enumerate().take(520).skip(495) {
+            for (x, cell) in row.iter_mut().enumerate().take(520).skip(495) {
+                *cell = (((x * 13 + y * 7) as u8) ^ attr_seed) as i8;
             }
         }
         let grid = HeightGridInfo { pos_x, pos_y, width: 64, height: 64 };

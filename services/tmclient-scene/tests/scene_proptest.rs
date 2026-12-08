@@ -140,8 +140,8 @@ proptest! {
         prop_assert!(b <= 2_000_000_000 && mb <= 2_000_000_000);
 
         let mut shop = [Item::empty(); 27];
-        for i in 0..27 {
-            shop[i].index = shop_indices[i];
+        for (dst, &idx) in shop.iter_mut().zip(&shop_indices) {
+            dst.index = idx;
         }
         normalize_shop_skill_5027_order(&mut shop);
     }
