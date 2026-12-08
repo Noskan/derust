@@ -688,6 +688,8 @@ version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "af491d569909a7e4dee0ad7db7f5341fef5c614d5b8ec8cf765732aba3cff681"
 dependencies = [
+ "serde",
+ "termcolor",
  "unicode-width",
 ]
 
@@ -4775,6 +4777,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "termcolor"
+version = "1.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "06794f8f6c5c898b3275aebefa6b8a1cb24cd2c6c79397ab15774837a0bc5755"
+dependencies = [
+ "winapi-util",
+]
+
+[[package]]
 name = "thiserror"
 version = "1.0.69"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4882,6 +4893,24 @@ name = "tinyvec"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
+
+[[package]]
+name = "tmclient"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "epaint_default_fonts",
+ "futures-executor",
+ "skrifa",
+ "thiserror 2.0.21",
+ "tmclient-assets",
+ "tmclient-common",
+ "tmclient-net",
+ "tmclient-scene",
+ "tmclient-ui",
+ "wgpu",
+ "winit",
+]
 
 [[package]]
 name = "tmclient-assets"
@@ -5987,6 +6016,7 @@ dependencies = [
  "hashbrown 0.17.2",
  "js-sys",
  "log",
+ "naga",
  "portable-atomic",
  "profiling",
  "raw-window-handle",
