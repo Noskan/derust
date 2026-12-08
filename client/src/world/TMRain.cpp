@@ -1,14 +1,17 @@
 #include "core/pch.h"
 #include "world/TMRain.h"
+#include "world/tmclient_world_env_ffi.h"
 #include "core/TMGlobal.h"
 #include "core/TMUtil.h"
 #include "render/TMCamera.h"
 #include "entities/TMHuman.h"
 #include "effects/TMEffectBillBoard2.h"
 
-TMRain::TMRain() :  
-	TMEffect(),
-	m_vecRainPosition{}
+static_assert(sizeof(TMVector3) == sizeof(float) * 3, "TMVector3 must pack 3 contiguous floats");
+
+TMRain::TMRain() :
+    TMEffect(),
+    m_vecRainPosition{}
 {
     m_dwOldServerTime = 0;
     m_vertex[0].position = { -0.008f, -0.2f, 0.0f };
@@ -28,15 +31,11 @@ TMRain::TMRain() :
     m_vertex[2].diffuse = 0x33333333;
     m_vertex[3].diffuse = 0x33333333;
 
-    for (int i = 0; i < 50; ++i)
-    {
-        m_vecRainPosition[i].x = 6.0f - ((float)(rand() % 24) / 2.0f);
-        m_vecRainPosition[i].z = 6.0f - ((float)(rand() % 24) / 2.0f);
-        m_vecRainPosition[i].y = (float)(rand() % 10);
-        m_fSpeed[i] = (float)(rand() % 3) * 0.079999998f;
-        if (m_fSpeed[i] == 0.0)
-            m_fSpeed[i] = 0.23999999f;
-    }
+    uint32_t rands[200];
+    for (int i = 0; i < 200; ++i)
+        rands[i] = static_cast<uint32_t>(rand());
+
+    tmclient_world_rain_init(&m_vecRainPosition[0].x, m_fSpeed, rands);
 }
 
 TMRain::~TMRain()
@@ -86,36 +85,39 @@ int TMRain::Render()
         vecCam.y = g_pObjectManager->m_pCamera->m_vecCamPos.y + 2.5f;
     }
 
-    auto matView = g_pDevice->m_matView;
     TMVector3 vecPosXAxis{ g_pDevice->m_matView._11, g_pDevice->m_matView._21, g_pDevice->m_matView._31 };
     TMVector3 vecPosYAxis{ g_pDevice->m_matView._12, g_pDevice->m_matView._22, g_pDevice->m_matView._32 };
     TMVector3 vecNegXAxis{ -vecPosXAxis.x, -vecPosXAxis.y, -vecPosXAxis.z };
     TMVector3 vecNegYAxis{ -vecPosYAxis.x, -vecPosYAxis.y, -vecPosYAxis.z };
 
     float fSize = 0.008f;
-    m_vertex[0].position.x = (float)(vecNegXAxis.x + vecPosYAxis.x) * fSize;
-    m_vertex[0].position.z = (float)(vecNegXAxis.z + vecPosYAxis.z) * fSize;
-    m_vertex[1].position.x = (float)(vecPosXAxis.x + vecPosYAxis.x) * fSize;
-    m_vertex[1].position.z = (float)(vecPosXAxis.z + vecPosYAxis.z) * fSize;
-    m_vertex[2].position.x = (float)(vecPosXAxis.x + vecNegYAxis.x) * fSize;
-    m_vertex[2].position.z = (float)(vecPosXAxis.z + vecNegYAxis.z) * fSize;
-    m_vertex[3].position.x = (float)(vecNegXAxis.x + vecNegYAxis.x) * fSize;
-    m_vertex[3].position.z = (float)(vecNegXAxis.z + vecNegYAxis.z) * fSize;
+    m_vertex[0].position.x = (vecNegXAxis.x + vecPosYAxis.x) * fSize;
+    m_vertex[0].position.z = (vecNegXAxis.z + vecPosYAxis.z) * fSize;
+    m_vertex[1].position.x = (vecPosXAxis.x + vecPosYAxis.x) * fSize;
+    m_vertex[1].position.z = (vecPosXAxis.z + vecPosYAxis.z) * fSize;
+    m_vertex[2].position.x = (vecPosXAxis.x + vecNegYAxis.x) * fSize;
+    m_vertex[2].position.z = (vecPosXAxis.z + vecNegYAxis.z) * fSize;
+    m_vertex[3].position.x = (vecNegXAxis.x + vecNegYAxis.x) * fSize;
+    m_vertex[3].position.z = (vecNegXAxis.z + vecNegYAxis.z) * fSize;
+
+    uint8_t vis[50]{};
+    tmclient_world_rain_eval_visibility(
+        &m_vecRainPosition[0].x,
+        vecCam.x,
+        vecCam.y,
+        reinterpret_cast<const uint8_t*>(&g_pAttribute[0][0]),
+        vis);
 
     g_pDevice->SetTexture(0, g_pTextureManager->GetEffectTexture(9, 5000));
     for (int i = 0; i < 50; ++i)
     {
-        int nX4 = (int)(m_vecRainPosition[i].x + vecCam.x) / 4;
-        int nY4 = (int)(m_vecRainPosition[i].z + vecCam.y) / 4;
-        if (nX4 >= 1024 || nX4 < 0)
-            nX4 = 0;
-        if (nY4 >= 1024 || nY4 < 0)
-            nY4 = 0;
-
-        int bValue = g_pAttribute[nY4][nX4];
-        if (!(bValue & 8))
+        if (vis[i] != 0)
         {
-            D3DXMatrixTranslation(&m_matEffect, m_vecRainPosition[i].x + vecCam.x, m_vecRainPosition[i].y, m_vecRainPosition[i].z + vecCam.y);
+            D3DXMatrixTranslation(
+                &m_matEffect,
+                m_vecRainPosition[i].x + vecCam.x,
+                m_vecRainPosition[i].y,
+                m_vecRainPosition[i].z + vecCam.y);
             g_pDevice->m_pd3dDevice->SetTransform(D3DTS_WORLD, &m_matEffect);
             g_pDevice->m_pd3dDevice->SetFVF(322);
             g_pDevice->m_pd3dDevice->DrawPrimitiveUP(D3DPT_TRIANGLEFAN, 2u, m_vertex, 24u);
@@ -137,10 +139,8 @@ int TMRain::FrameMove(unsigned int dwServerTime)
     if (!m_bVisible)
         return 1;
 
-    float fElapsedTime = (float)((int)(dwServerTime - m_dwOldServerTime)) * 0.1f;
-    
     TMVector2 vecCam{};
-    auto pObj = g_pObjectManager->m_pCamera->GetFocusedObject();
+    auto* pObj = g_pObjectManager->m_pCamera->GetFocusedObject();
     if (pObj)
     {
         vecCam.x = pObj->m_vecPosition.x;
@@ -152,49 +152,47 @@ int TMRain::FrameMove(unsigned int dwServerTime)
         vecCam.y = g_pObjectManager->m_pCamera->m_vecCamPos.y + 2.5f;
     }
 
-    float fCamHeight = 0.0f;
+    const float fCamHeight = pObj ? pObj->m_fHeight : 0.0f;
 
-    if (pObj)
-        fCamHeight = pObj->m_fHeight;
+    uint32_t rands[150];
+    for (int i = 0; i < 150; ++i)
+        rands[i] = static_cast<uint32_t>(rand());
 
-    for (int i = 0; i < 50; ++i)
+    const TmRainStepParamsC params{
+        dwServerTime,
+        m_dwOldServerTime,
+        vecCam.x,
+        vecCam.y,
+        fCamHeight,
+        pObj != nullptr ? 1 : 0,
+    };
+
+    TmRainSplashC splashes[50]{};
+    const int32_t splashCount = tmclient_world_rain_step(
+        &m_vecRainPosition[0].x,
+        m_fSpeed,
+        &params,
+        reinterpret_cast<const uint8_t*>(&g_pAttribute[0][0]),
+        rands,
+        150u,
+        splashes,
+        50u);
+
+    for (int32_t s = 0; s < splashCount; ++s)
     {
-        if (m_vecRainPosition[i].y > fCamHeight)
-        {
-            m_vecRainPosition[i].y = m_vecRainPosition[i].y - (m_fSpeed[i] * fElapsedTime);
-            continue;
-        }
+        auto* pEffect = new TMEffectBillBoard2(10, 700, 0.0099999998f, 0.0099999998f, 0.0099999998f, 0.00039999999f, 0);
+        pEffect->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
+        pEffect->m_vecPosition.x = splashes[s].world_x;
+        pEffect->m_vecPosition.z = splashes[s].world_z;
 
-        if (!(rand() % 5))
-        {
-            int nX4 = (int)(m_vecRainPosition[i].x + vecCam.x) / 4;
-            int nY4 = (int)(m_vecRainPosition[i].z + vecCam.y) / 4;
-            int bValue = g_pAttribute[nY4][nX4];
-            if (!(bValue & 8))
-            {
-                auto pEffect = new TMEffectBillBoard2(10, 700, 0.0099999998f, 0.0099999998f, 0.0099999998f, 0.00039999999f, 0);
-                pEffect->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
-                pEffect->m_vecPosition.x = m_vecRainPosition[i].x + vecCam.x;
-                pEffect->m_vecPosition.z = m_vecRainPosition[i].z + vecCam.y;
-                
-                TMVector2 vec{ pEffect->m_vecPosition.x, pEffect->m_vecPosition.z };
-                float fHeight = (float)g_pCurrentScene->GroundGetMask(vec);
-                if (fHeight == 127.0f)
-                    fHeight = 0.0f;
-
-                TMVector2 vecWater{ pEffect->m_vecPosition.x, pEffect->m_vecPosition.z };
-                if (g_pCurrentScene->GroundIsInWater(vecWater, -100.0f, &fHeight) == 1)
-                    fHeight = fHeight + 0.25f;
-
-                pEffect->m_vecPosition.y = (fHeight * 0.1f) + 0.25f;
-                g_pCurrentScene->m_pEffectContainer->AddChild(pEffect);
-            }
-        }
-        if (pObj)
-            m_vecRainPosition[i].y = pObj->m_fHeight + 10.0f;
-        m_vecRainPosition[i].x = 6.0f - ((float)(rand() % 24) / 2.0f);
-        m_vecRainPosition[i].z = 6.0f - ((float)(rand() % 24) / 2.0f);
+        TMVector2 vec{ pEffect->m_vecPosition.x, pEffect->m_vecPosition.z };
+        const int32_t mask = g_pCurrentScene->GroundGetMask(vec);
+        float waterHeight = 0.0f;
+        const int32_t inWater = g_pCurrentScene->GroundIsInWater(vec, -100.0f, &waterHeight);
+        pEffect->m_vecPosition.y = tmclient_world_rain_splash_y(mask, inWater, waterHeight);
+        g_pCurrentScene->m_pEffectContainer->AddChild(pEffect);
     }
+
     m_dwOldServerTime = dwServerTime;
     return 1;
 }
