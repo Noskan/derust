@@ -1,12 +1,13 @@
 #include "core/pch.h"
 #include "entities/TMBike.h"
+#include "entities/tmclient_entities_auras_ffi.h"
 #include "core/TMGlobal.h"
 #include "render/TMCamera.h"
 #include "core/TMUtil.h"
 #include "scene/TMObject.h"
 
 TMBike::TMBike()
-	: TMObject()
+    : TMObject()
 {
 }
 
@@ -16,30 +17,40 @@ TMBike::~TMBike()
 
 void TMBike::InitPosition(float fX, float fY, float fZ)
 {
-	m_vecStartPosition.x = fX;
-	m_vecStartPosition.y = fZ;
-	TMObject::InitPosition(fX, fY, fZ);
+    m_vecStartPosition.x = fX;
+    m_vecStartPosition.y = fZ;
+    TMObject::InitPosition(fX, fY, fZ);
 }
 
 int TMBike::FrameMove(unsigned int dwServerTime)
 {
-    if (m_dwKey != -1 && m_dwKey != TreeNode::m_VisualKey1 && m_dwKey != TreeNode::m_VisualKey2 && m_dwKey != TreeNode::m_VisualKey3 && m_dwKey != TreeNode::m_VisualKey4)
+    if (m_dwKey != static_cast<unsigned int>(-1)
+        && m_dwKey != static_cast<unsigned int>(TreeNode::m_VisualKey1)
+        && m_dwKey != static_cast<unsigned int>(TreeNode::m_VisualKey2)
+        && m_dwKey != static_cast<unsigned int>(TreeNode::m_VisualKey3)
+        && m_dwKey != static_cast<unsigned int>(TreeNode::m_VisualKey4))
+    {
         return 0;
+    }
 
-    dwServerTime = g_pTimerManager->GetServerTime();
+    if (g_pTimerManager)
+        dwServerTime = g_pTimerManager->GetServerTime();
+
     if (m_bVisible == 1)
     {
-        float fProgress = sinf(((float)(dwServerTime % 20000) * D3DXToRadian(180)) / 10000.0f);
-        if (m_fAngle > -0.0099999998f && m_fAngle < 0.0099999998f)
-            m_vecPosition.y = (3.0f * fProgress) + m_vecStartPosition.y;
-        else if (m_fAngle > 3.1300001f && m_fAngle < 3.15f)
-            m_vecPosition.y = (3.0f * fProgress) + m_vecStartPosition.y;
-        else if (m_fAngle > 6.27f && m_fAngle < 6.29f)
-            m_vecPosition.y = (3.0f * fProgress) + m_vecStartPosition.y;
-        else
-            m_vecPosition.x = (3.0f * fProgress) + m_vecStartPosition.x;
+        float outXY[2]{ m_vecPosition.x, m_vecPosition.y };
+        const int bPlaySound = tmclient_entities_step_bike_rail(
+            dwServerTime,
+            m_fAngle,
+            m_vecStartPosition.x,
+            m_vecStartPosition.y,
+            m_vecPosition.x,
+            m_vecPosition.y,
+            outXY);
+        m_vecPosition.x = outXY[0];
+        m_vecPosition.y = outXY[1];
 
-        if (fProgress < 0.1f)
+        if (bPlaySound && g_pObjectManager && g_pObjectManager->m_pCamera && g_pObjectManager->m_pCamera->m_pFocusedObject)
         {
             float fDis = g_pObjectManager->m_pCamera->m_pFocusedObject->m_vecPosition.DistanceFrom(m_vecPosition);
             if (fDis < 4.0f)

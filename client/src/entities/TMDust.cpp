@@ -1,17 +1,18 @@
 #include "core/pch.h"
 #include "entities/TMDust.h"
+#include "entities/tmclient_entities_auras_ffi.h"
 #include "effects/TMEffectDust.h"
 #include "effects/TMEffectParticle.h"
 #include "render/TMCamera.h"
 #include "core/TMGlobal.h"
 
-TMDust::TMDust(float fScale, int nType) 
-	: TMObject()
+TMDust::TMDust(float fScale, int nType)
+    : TMObject()
 {
-	m_dwLastTime = 0;
-	m_nType = nType;
-	m_fScaleH = fScale;
-	m_fScaleV = fScale;
+    m_dwLastTime = 0;
+    m_nType = nType;
+    m_fScaleH = fScale;
+    m_fScaleV = fScale;
 }
 
 TMDust::~TMDust()
@@ -20,19 +21,16 @@ TMDust::~TMDust()
 
 int TMDust::Render()
 {
-	return 1;
+    return 1;
 }
 
 int TMDust::FrameMove(unsigned int dwServerTime)
 {
     IsVisible();
 
-    unsigned int dwTerm = 10000;
-
-    if (m_nType == 2)
-        dwTerm = 2500;
-
-    dwServerTime = g_pTimerManager->GetServerTime();
+    const unsigned int dwTerm = tmclient_entities_compute_dust_burst_offset(m_nType, 0, 0, nullptr, nullptr);
+    if (g_pTimerManager)
+        dwServerTime = g_pTimerManager->GetServerTime();
 
     if ((dwServerTime - m_dwLastTime) > dwTerm)
     {
@@ -52,11 +50,14 @@ int TMDust::FrameMove(unsigned int dwServerTime)
 
                 for (int i = 0; i < nRand; ++i)
                 {
-                    TMVector3 vec{ m_vecPosition.x + ((float)(i + nRand - 3) * 0.69999999f), m_fHeight, m_vecPosition.y + ((float)(i + nRand - 3) * 0.5f) };
+                    float fDx = 0.0f;
+                    float fDy = 0.0f;
+                    tmclient_entities_compute_dust_burst_offset(m_nType, i, nRand, &fDx, &fDy);
+                    TMVector3 vec{ m_vecPosition.x + fDx, m_fHeight, m_vecPosition.y + fDy };
 
                     auto pDust = new TMEffectDust(vec, m_fScaleV, m_nType);
 
-                    if (pDust != nullptr)
+                    if (pDust != nullptr && g_pCurrentScene && g_pCurrentScene->m_pEffectContainer)
                         g_pCurrentScene->m_pEffectContainer->AddChild(pDust);
                 }
             }
@@ -75,12 +76,12 @@ int TMDust::FrameMove(unsigned int dwServerTime)
                     TMVector3{},
                     1000);
 
-                if (pParticle != nullptr)
+                if (pParticle != nullptr && g_pCurrentScene && g_pCurrentScene->m_pEffectContainer)
                     g_pCurrentScene->m_pEffectContainer->AddChild(pParticle);
 
-                TMCamera* pCamera = g_pObjectManager->m_pCamera;
+                TMCamera* pCamera = g_pObjectManager ? g_pObjectManager->m_pCamera : nullptr;
 
-                if (!pCamera->m_pFocusedObject)
+                if (!pCamera || !pCamera->m_pFocusedObject)
                 {
                     m_dwLastTime = dwServerTime;
                     return 1;

@@ -3,6 +3,7 @@
 //! verification and LLVM PGO profiling.
 
 use crate::anisound_table::{AniFrameSoundInput, AniSoundTable, lookup_frame_sound};
+use crate::fauna_batch::FaunaBatchSoA;
 use crate::motion_fsm::{
     MAX_BASE_MOTION, MotionPostInput, MotionRemapInput, compute_dynamic_walk_fps, compute_race_scale,
     resolve_motion_remap, resolve_post_motion,
@@ -12,6 +13,7 @@ use crate::projectile_soa::{
     steer_homing_target, step_arrow,
 };
 pub use crate::workload_prng::{Fnv1a64, SplitMix64, build_synthetic_anisound_bytes, load_or_build_anisound_corpus};
+pub use crate::workload_wave12::{append_wave12_seed, run_wave12_seed};
 
 /// Pre-indexed SoA workspace arena for zero-allocation Stage 3/4 execution.
 #[derive(Debug, Clone)]
@@ -20,6 +22,8 @@ pub struct EntityWorkspaceArena {
     pub ani_table: AniSoundTable,
     /// Reusable SoA projectile arena (`256` slots).
     pub proj_soa: ProjectileBatchSoA,
+    /// Reusable Wave 12 SoA shade & ambient fauna arena (`128` slots).
+    pub fauna_soa: FaunaBatchSoA,
 }
 
 impl EntityWorkspaceArena {
@@ -29,6 +33,7 @@ impl EntityWorkspaceArena {
         Self {
             ani_table,
             proj_soa: ProjectileBatchSoA::with_capacity(256),
+            fauna_soa: FaunaBatchSoA::with_capacity(128),
         }
     }
 }
@@ -200,6 +205,7 @@ pub fn run_seed(seed: u32, raw_anisound: &[u8], arena: &mut EntityWorkspaceArena
         }
     }
 
+    append_wave12_seed(seed, &mut arena.fauna_soa, scalar_mode, &mut fnv, &mut fsum);
     (fnv.h, fsum)
 }
 

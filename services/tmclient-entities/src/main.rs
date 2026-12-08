@@ -9,7 +9,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use tmclient_entities::workload::{EntityWorkspaceArena, Fnv1a64, load_or_build_anisound_corpus, run_seed};
+use tmclient_entities::workload::{
+    EntityWorkspaceArena, Fnv1a64, load_or_build_anisound_corpus, run_seed, run_wave12_seed,
+};
 
 fn read_vmhwm_mb() -> f64 {
     let Ok(status) = fs::read_to_string("/proc/self/status") else {
@@ -30,6 +32,7 @@ fn main() {
     let mut anisound_path: Option<PathBuf> = None;
     let mut scalar_mode = false;
     let mut bench_mode = false;
+    let mut wave12_only = false;
     let mut seeds = 100_u32;
     let mut iters = 1_u32;
 
@@ -45,6 +48,7 @@ fn main() {
             "--soa" => scalar_mode = false,
             "--bench" => bench_mode = true,
             "--parity" => bench_mode = false,
+            "--wave12" => wave12_only = true,
             "--anisound" => {
                 if let Some(p) = args.next() {
                     anisound_path = Some(PathBuf::from(p));
@@ -77,7 +81,11 @@ fn main() {
         let mut master = Fnv1a64::new();
         let mut master_fsum = 0.0_f64;
         for s in 0..seeds {
-            let (digest, fsum) = run_seed(s, &raw_anisound, &mut arena, scalar_mode);
+            let (digest, fsum) = if wave12_only {
+                run_wave12_seed(s, &mut arena.fauna_soa, scalar_mode)
+            } else {
+                run_seed(s, &raw_anisound, &mut arena, scalar_mode)
+            };
             println!("seed={s:03} digest={digest:016x} fsum={fsum:.6}");
             master.u32(digest as u32);
             master.u32((digest >> 32) as u32);
@@ -97,7 +105,11 @@ fn main() {
     let mut fsink = 0.0_f64;
     for _ in 0..iters {
         for s in 0..seeds {
-            let (digest, fsum) = run_seed(s, &raw_anisound, &mut arena, scalar_mode);
+            let (digest, fsum) = if wave12_only {
+                run_wave12_seed(s, &mut arena.fauna_soa, scalar_mode)
+            } else {
+                run_seed(s, &raw_anisound, &mut arena, scalar_mode)
+            };
             sink ^= digest;
             fsink += fsum;
         }
