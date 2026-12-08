@@ -38,10 +38,7 @@ const _: () = assert!(size_of::<MeteorStormStepOutput>() == 56);
 ///
 /// `out_vertices` must reference at least `vertex_cap` (`>= 32`) writable `Fvf322Vertex` items.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tmclient_vfx_init_sw_swing_vertices(
-    out_vertices: *mut Fvf322Vertex,
-    vertex_cap: u32,
-) -> i32 {
+pub unsafe extern "C" fn tmclient_vfx_init_sw_swing_vertices(out_vertices: *mut Fvf322Vertex, vertex_cap: u32) -> i32 {
     if out_vertices.is_null() || (vertex_cap as usize) < SW_SWING_VERTEX_COUNT {
         return 0;
     }
@@ -81,9 +78,7 @@ pub unsafe extern "C" fn tmclient_vfx_step_sw_swing(
     }
     let rot_raw = unsafe { slice::from_raw_parts(mat_rot_48_f32, NEEDED_FLOATS) };
     let mut rot_history = [[0.0_f32; 16]; SW_SWING_HISTORY_LEN];
-    for (dst_mat, src_chunk) in rot_history.iter_mut().zip(rot_raw.chunks_exact(16)) {
-        dst_mat.copy_from_slice(src_chunk);
-    }
+    rot_history.copy_from_slice(rot_raw.as_chunks::<16>().0);
 
     let dst_verts = unsafe { slice::from_raw_parts_mut(out_vertices, SW_SWING_VERTEX_COUNT) };
     let mut local_verts = [Fvf322Vertex::default(); SW_SWING_VERTEX_COUNT];

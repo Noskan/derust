@@ -121,7 +121,11 @@ pub struct BillboardStepOutput {
 /// assert!((out.pos[1] - 1.0).abs() < 1e-6);
 /// ```
 pub fn step_billboard_single(inp: &BillboardStepInput) -> BillboardStepOutput {
-    let create_time = if inp.create_time == 0 { inp.server_time } else { inp.create_time };
+    let create_time = if inp.create_time == 0 {
+        inp.server_time
+    } else {
+        inp.create_time
+    };
     let timespent = if inp.server_time < create_time {
         inp.life_time as i32
     } else {
@@ -146,7 +150,7 @@ pub fn step_billboard_single(inp: &BillboardStepInput) -> BillboardStepOutput {
         inp.prev_progress
     };
     if progress < 0.0 {
-        progress = 0.009_999_999_8;
+        progress = 0.01;
     } else if progress > 1.0 {
         progress = 1.0;
     }
@@ -209,7 +213,7 @@ pub fn step_billboard_single(inp: &BillboardStepInput) -> BillboardStepOutput {
             let one = u32::from(clamp_u8_from_f32(255.0 - 255.0 * f_sin));
             rgba = [one, one, one, one];
             diffuse = pack_argb(one as u8, one as u8, one as u8, one as u8);
-            if f_time >= 0.990_000_01 && animation_type == 2 {
+            if f_time >= 0.99 && animation_type == 2 {
                 animation_type = 1;
             }
         }

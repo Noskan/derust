@@ -31,7 +31,9 @@ fn init_strip_vertices_matches_constructor_uv_and_grayscale_ramp() {
 
 #[test]
 fn swing_weapon_scale_matches_all_22_table_entries() {
-    for wt in [1, 2, 3, 11, 12, 13, 21, 22, 23, 31, 32, 41, 51, 61, 62, 63, 101, 102, 103, 104, 105] {
+    for wt in [
+        1, 2, 3, 11, 12, 13, 21, 22, 23, 31, 32, 41, 51, 61, 62, 63, 101, 102, 103, 104, 105,
+    ] {
         assert!((resolve_swing_weapon_scale(wt) - 1.0).abs() < 1e-6, "wt={wt}");
     }
     assert!((resolve_swing_weapon_scale(33) - 1.3).abs() < 1e-6);

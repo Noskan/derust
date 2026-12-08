@@ -2,13 +2,16 @@
 
 use core::f32::consts::PI;
 
+use std::process::Command;
+
 use proptest::prelude::*;
 use tmclient_vfx::skill_kinematics::{
     MagicArrowStepInput, MeteorStormStepInput, SkillProjectileBatchSoA, compute_meteor_volley_schedule,
     eval_magic_arrow_texture, resolve_magic_arrow_config, resolve_meteor_storm_config, step_magic_arrow,
     step_meteor_storm,
 };
-use tmclient_vfx::workload::{VfxWorkspaceArena, run_seed};
+use tmclient_vfx::sw_swing_soa::SwSwingTrailSoA;
+use tmclient_vfx::workload::{Fnv1a64, VfxWorkspaceArena, run_seed};
 
 #[test]
 fn magic_arrow_config_initializes_yaw_and_clamps_lifetime() {
@@ -120,7 +123,7 @@ fn meteor_storm_staggered_delay_cannon_fastforward_and_spiral() {
 
     // Level 6 separates linear_pos (for center flares) from spiral wobble pos
     let lvl6_out = step_meteor_storm(&MeteorStormStepInput {
-        server_time: 1125,
+        server_time: 1120,
         start_time: 1000,
         life_time: 1000,
         prev_trail_time: 1110,
@@ -155,6 +158,32 @@ fn skill_projectile_batch_soa_handles_delay_active_and_impact() {
     batch.push([0.0, 2.0, 0.0], [10.0, 2.0, 0.0], 500, 400, 10.0, 0); // already impacted
     batch.step_batch(1250);
     assert_eq!(batch.out_state, vec![0, 1, 2]);
+}
+
+#[test]
+fn cli_parity_and_bench_modes_match_and_defaults_init() {
+    let _ = (Fnv1a64::default(), SwSwingTrailSoA::default());
+    let mut arena = VfxWorkspaceArena::default();
+    assert_eq!(run_seed(0, &mut arena, true).0, run_seed(0, &mut arena, false).0);
+
+    let bin = env!("CARGO_BIN_EXE_tmclient-vfx-cli");
+    let p_scalar = Command::new(bin)
+        .args(["--parity", "--mode", "scalar", "--seeds", "2", "--iters", "1", "--noop"])
+        .output()
+        .expect("run scalar cli");
+    assert!(p_scalar.status.success());
+    let p_soa = Command::new(bin)
+        .args(["--mode", "soa", "--seeds", "2"])
+        .output()
+        .expect("run soa cli");
+    assert_eq!(p_scalar.stdout, p_soa.stdout);
+
+    let bench = Command::new(bin)
+        .args(["--bench", "--scalar", "--soa", "--seeds", "2", "--iters", "2"])
+        .output()
+        .expect("run bench cli");
+    assert!(bench.status.success());
+    assert!(String::from_utf8_lossy(&bench.stdout).contains("mode=soa wall_ms="));
 }
 
 proptest! {

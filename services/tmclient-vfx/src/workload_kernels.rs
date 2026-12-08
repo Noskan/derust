@@ -124,7 +124,9 @@ pub(crate) fn step_billboards_workload(
             let fade = ((rng.next_u64() % 5) as i32).max(0);
             let base_alpha = 0.3 + rng.next_f32() * 0.6;
             let color = 0xFF00_0000 | ((rng.next_u64() as u32) & 0x00FF_FFFF);
-            arena.billboards.push(pos, vel, grav, create_ms, life_ms, fade, base_alpha, color);
+            arena
+                .billboards
+                .push(pos, vel, grav, create_ms, life_ms, fade, base_alpha, color);
         }
         for tick in 0..8_u32 {
             arena.billboards.step_batch(1100 + tick * 120, 0.016);
@@ -155,10 +157,18 @@ pub(crate) fn step_skills_workload(
     scalar_mode: bool,
 ) {
     arena.skills.clear();
-    let mut scalar_list: Vec<Box<ScalarSkill>> = if scalar_mode { Vec::with_capacity(250) } else { Vec::new() };
+    let mut scalar_list: Vec<Box<ScalarSkill>> = if scalar_mode {
+        Vec::with_capacity(250)
+    } else {
+        Vec::new()
+    };
     for idx in 0..200_i32 {
         let start = [rng.next_f32() * 100.0, 2.0, rng.next_f32() * 100.0];
-        let target = [start[0] + 5.0 + rng.next_f32() * 20.0, 2.0, start[2] + 5.0 + rng.next_f32() * 20.0];
+        let target = [
+            start[0] + 5.0 + rng.next_f32() * 20.0,
+            2.0,
+            start[2] + 5.0 + rng.next_f32() * 20.0,
+        ];
         let stype = idx % 6;
         let cfg = resolve_magic_arrow_config(start, target, stype);
         if scalar_mode {
@@ -174,7 +184,9 @@ pub(crate) fn step_skills_workload(
                 state: 0,
             }));
         } else {
-            arena.skills.push(start, target, 1000, cfg.life_time, 0.0, stype);
+            arena
+                .skills
+                .push_with_angle(start, target, 1000, cfg.life_time, 0.0, cfg.initial_angle, stype);
         }
     }
     for v_idx in 0..10_u32 {
@@ -196,9 +208,14 @@ pub(crate) fn step_skills_workload(
                     state: 0,
                 }));
             } else {
-                arena
-                    .skills
-                    .push(mcfg.start_pos, entry.target_pos, entry.spawn_time, mcfg.life_time, mcfg.length, mode);
+                arena.skills.push(
+                    mcfg.start_pos,
+                    entry.target_pos,
+                    entry.spawn_time,
+                    mcfg.life_time,
+                    mcfg.length,
+                    mode,
+                );
             }
         }
     }

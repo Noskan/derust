@@ -112,7 +112,16 @@ fn all_17_particle_trajectories_and_expiry_guards() {
 #[test]
 fn billboard_batch_soa_integrates_gravity_and_expires_cleanly() {
     let mut batch = BillboardBatchSoA::with_capacity(4);
-    batch.push([0.0, 10.0, 0.0], [1.0, 0.0, -1.0], -10.0, 1000, 500, 1, 0.7, 0xFFFF_8040);
+    batch.push(
+        [0.0, 10.0, 0.0],
+        [1.0, 0.0, -1.0],
+        -10.0,
+        1000,
+        500,
+        1,
+        0.7,
+        0xFFFF_8040,
+    );
     batch.push([0.0, 5.0, 0.0], [0.0, 2.0, 0.0], 0.0, 1000, 200, 3, 0.7, 0xFF10_2030);
 
     batch.step_batch(1250, 0.1);

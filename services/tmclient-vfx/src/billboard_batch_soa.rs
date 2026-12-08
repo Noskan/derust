@@ -1,7 +1,7 @@
 //! Contiguous Struct-of-Arrays (SoA) batch arena for SIMD-friendly camera-facing
 //! billboard lifetime, velocity/gravity, and saturating ARGB stepping.
 
-use crate::billboard_trajectory::eval_billboard_fade_diffuse;
+use crate::billboard_trajectory::{LEGACY_PI, clamp_u8_from_f32, pack_argb, pack_argb_f32};
 
 /// Contiguous Struct-of-Arrays batch arena for SIMD-friendly billboard stepping.
 ///
@@ -123,12 +123,12 @@ impl BillboardBatchSoA {
 
     /// Integrates velocity/gravity, lifetime progress, and saturating ARGB fade across all lanes.
     pub fn step_batch(&mut self, server_time: u32, dt_sec: f32) {
-        for (((px, py), pz), (((vx, vy), vz), &g)) in self
-            .pos_x
-            .iter_mut()
-            .zip(&mut self.pos_y)
-            .zip(&mut self.pos_z)
-            .zip(
+        let fade2_sin_lut: [f32; 15] = core::array::from_fn(|slot| {
+            let f_vel = (server_time.wrapping_add(200 * (slot as u32)) % 3000) as f32 / 3000.0;
+            ((f_vel * LEGACY_PI) * 2.0).sin().abs()
+        });
+        for (((px, py), pz), (((vx, vy), vz), &g)) in
+            self.pos_x.iter_mut().zip(&mut self.pos_y).zip(&mut self.pos_z).zip(
                 self.vel_x
                     .iter_mut()
                     .zip(&mut self.vel_y)
@@ -175,8 +175,29 @@ impl BillboardBatchSoA {
                 *prog
             };
             *prog = p;
-            let rgba = [(b_col >> 24) & 0xFF, (b_col >> 16) & 0xFF, (b_col >> 8) & 0xFF, b_col & 0xFF];
-            *diff = eval_billboard_fade_diffuse(fade, p, b_alpha, server_time, (idx % 100) as u32, rgba, b_col);
+            let (ba, br, bg, bb) = (
+                ((b_col >> 24) & 0xFF) as u8,
+                ((b_col >> 16) & 0xFF) as u8,
+                ((b_col >> 8) & 0xFF) as u8,
+                (b_col & 0xFF) as u8,
+            );
+            let a_f = f32::from(ba);
+            *diff = match fade {
+                1 => {
+                    let f = (p * LEGACY_PI).sin().max(0.0);
+                    pack_argb_f32(a_f * f, f32::from(br) * f, f32::from(bg) * f, f32::from(bb) * f)
+                }
+                2 => {
+                    let f = (1.0 - b_alpha) * fade2_sin_lut[(idx % 100) % 15] + b_alpha;
+                    pack_argb_f32(a_f * f, f32::from(br) * f, f32::from(bg) * f, f32::from(bb) * f)
+                }
+                3 => pack_argb(clamp_u8_from_f32(a_f * (p * LEGACY_PI).sin()), br, bg, bb),
+                4 => {
+                    let f = if p >= 0.3 { 1.0 - ((p - 0.3) * 1.428) } else { p * 3.33 };
+                    pack_argb(clamp_u8_from_f32(a_f * f), br, bg, bb)
+                }
+                _ => b_col,
+            };
         }
     }
 }

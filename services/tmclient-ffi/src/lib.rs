@@ -15,6 +15,7 @@ pub mod combat_ffi;
 pub mod common_codecs_ffi;
 pub mod common_combat_world_ffi;
 pub mod common_item_ffi;
+pub mod entities_ffi;
 pub mod gameplay_mix_ffi;
 pub mod gameplay_qol_ffi;
 pub mod inventory_ffi;
@@ -29,6 +30,8 @@ pub mod ui_cc_chat_ffi;
 pub mod ui_controls_ffi;
 pub mod ui_hud_ffi;
 pub mod ui_widgets_ffi;
+pub mod vfx_ffi;
+pub mod world_env_ffi;
 pub mod world_ffi;
 pub mod world_queries_ffi;
 

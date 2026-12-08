@@ -101,7 +101,7 @@ impl SwSwingTrailSoA {
             return false;
         }
         let max_span = (self.len - 1) as f32;
-        for (pair_idx, pair) in out_vertices.chunks_exact_mut(2).enumerate() {
+        for (pair_idx, pair) in out_vertices.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let cursor = (1.0 - (pair_idx as f32) / ((SW_SWING_PAIR_COUNT - 1) as f32)) * max_span;
             let i1 = cursor.floor() as usize;
             let frac = cursor - (i1 as f32);

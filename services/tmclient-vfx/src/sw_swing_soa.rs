@@ -10,7 +10,7 @@
 //! - **Unclamped bone ring indexing**: all history ring and frame window reads clamp to `0..48`.
 
 pub use crate::d3d_math::{FVF_322_RDLVERTEX, Fvf322Vertex};
-use crate::d3d_math::{mat4_from_quat, mat4_mul, quat_from_mat4, quat_slerp, transform_coord};
+use crate::d3d_math::{SlerpArc, mat4_from_quat, quat_from_mat4, row4_mul_mat4};
 pub use crate::sw_swing_trail::SwSwingTrailSoA;
 
 /// Number of vertices in a sword-swing triangle strip (`16` base/tip pairs = `30` triangles).
@@ -94,7 +94,7 @@ pub const fn resolve_swing_weapon_scale(weapon_type: i32) -> f32 {
 
 /// Initializes the `32`-vertex `FVF-322` ribbon strip with constructor UVs and grayscale ramp.
 pub fn init_sw_swing_strip_vertices(out_vertices: &mut [Fvf322Vertex; SW_SWING_VERTEX_COUNT]) {
-    for (pair_idx, pair) in out_vertices.chunks_exact_mut(2).enumerate() {
+    for (pair_idx, pair) in out_vertices.as_chunks_mut::<2>().0.iter_mut().enumerate() {
         let t = (pair_idx as f32) / 30.0;
         let u = 1.0 - t;
         let lum = (t * 255.0).clamp(0.0, 255.0) as u32;
@@ -126,12 +126,16 @@ pub const fn resolve_sw_mix_color(mix_effect: u8) -> Option<u32> {
     if !matches!(mix_effect, 80..=144) {
         return None;
     }
-    let bucket = (((mix_effect >> 4) as usize).saturating_sub(5)).min(3);
+    let raw_bucket = ((mix_effect >> 4) as usize).saturating_sub(5);
+    let bucket = if raw_bucket > 3 { 3 } else { raw_bucket };
     let base = COL_MIX[bucket];
     let rate = (mix_effect % 16) as u32;
-    let r = (((base >> 16) & 0xFF) * rate / 0x11).min(0xFF);
-    let g = (((base >> 8) & 0xFF) * rate / 0x11).min(0xFF);
-    let b = ((base & 0xFF) * rate / 0x11).min(0xFF);
+    let r_raw = ((base >> 16) & 0xFF) * rate / 0x11;
+    let g_raw = ((base >> 8) & 0xFF) * rate / 0x11;
+    let b_raw = (base & 0xFF) * rate / 0x11;
+    let r = if r_raw > 0xFF { 0xFF } else { r_raw };
+    let g = if g_raw > 0xFF { 0xFF } else { g_raw };
+    let b = if b_raw > 0xFF { 0xFF } else { b_raw };
     Some(b | (g << 8) | (r << 16))
 }
 
@@ -170,6 +174,32 @@ pub fn step_sw_swing_ribbon(
     let fps = if input.parent_fps != 0 { input.parent_fps } else { 30 };
     let scaled_term = ((raw_term as f32) * (30.0 / (fps as f32))) as u32;
     let n_index = (scaled_term / 100) as i32;
+    let idx = (n_index.max(0) as usize).min(SW_SWING_HISTORY_LEN - 1);
+    let q: [[f32; 4]; 5] = core::array::from_fn(|k| {
+        let hist_idx = (idx + k).saturating_sub(3).min(SW_SWING_HISTORY_LEN - 1);
+        quat_from_mat4(&mat_rot_history[hist_idx])
+    });
+    let arcs: [SlerpArc; 4] = core::array::from_fn(|seg| SlerpArc::new(q[seg], q[seg + 1]));
+    step_sw_swing_with_window_arcs(input, &arcs, out_vertices)
+}
+
+/// Steps one `TMEffectSWSwing::FrameMove` tick using 4 precomputed adjacent [`SlerpArc`] segments.
+#[inline]
+pub fn step_sw_swing_with_window_arcs(
+    input: &SwSwingStepInput,
+    arcs: &[SlerpArc; 4],
+    out_vertices: &mut [Fvf322Vertex; SW_SWING_VERTEX_COUNT],
+) -> SwSwingStepOutput {
+    let raw_term = input.server_time.wrapping_sub(input.start_time);
+    if raw_term > 1500 {
+        return SwSwingStepOutput {
+            expired: 1,
+            ..SwSwingStepOutput::default()
+        };
+    }
+    let fps = if input.parent_fps != 0 { input.parent_fps } else { 30 };
+    let scaled_term = ((raw_term as f32) * (30.0 / (fps as f32))) as u32;
+    let n_index = (scaled_term / 100) as i32;
     let n_max_frame = input.num_ticks - 6;
     let mut out = SwSwingStepOutput::default();
 
@@ -180,15 +210,11 @@ pub fn step_sw_swing_ribbon(
         if n_index > 3 && n_index < 24 {
             out.draw = 1;
             out.vertices_updated = 1;
-            let q: [[f32; 4]; 5] = core::array::from_fn(|k| {
-                let hist_idx = (idx + k).saturating_sub(3).min(SW_SWING_HISTORY_LEN - 1);
-                quat_from_mat4(&mat_rot_history[hist_idx])
-            });
             let dw_t: [u32; 5] = core::array::from_fn(|k| 100 * ((idx + k - 3) as u32));
             let mut dw_start = scaled_term.saturating_sub(250);
             let tip_z = input.effect_length * resolve_swing_weapon_scale(input.weapon_type);
 
-            for (pair_idx, pair) in out_vertices.chunks_exact_mut(2).enumerate() {
+            for (pair_idx, pair) in out_vertices.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                 let seg = usize::from(dw_start >= dw_t[1])
                     + usize::from(dw_start >= dw_t[2])
                     + usize::from(dw_start >= dw_t[3]);
@@ -198,14 +224,32 @@ pub fn step_sw_swing_ribbon(
                 } else {
                     (dw_start.saturating_sub(dw_t[seg]).min(denom) as f32) / (denom as f32)
                 };
-                let m_rot = mat4_from_quat(quat_slerp(q[seg], q[seg + 1], s_t));
-                let mut m_trans = mat4_mul(&mat4_mul(&input.mat_effect_mat, &m_rot), &input.mat_effect_combine);
-                m_trans[12] = input.mat_effect[12];
-                m_trans[13] = input.mat_effect[13];
-                m_trans[14] = input.mat_effect[14];
-
-                let p_base = transform_coord([0.0, 0.0, 0.0], &m_trans);
-                let p_tip = transform_coord([0.0, 0.0, tip_z], &m_trans);
+                let m_rot = mat4_from_quat(arcs[seg].eval(s_t));
+                let em = &input.mat_effect_mat;
+                let row2 = row4_mul_mat4(
+                    row4_mul_mat4([em[8], em[9], em[10], em[11]], &m_rot),
+                    &input.mat_effect_combine,
+                );
+                let row3_w = row4_mul_mat4(
+                    row4_mul_mat4([em[12], em[13], em[14], em[15]], &m_rot),
+                    &input.mat_effect_combine,
+                )[3];
+                let t_pos = [input.mat_effect[12], input.mat_effect[13], input.mat_effect[14]];
+                let p_base = if row3_w.abs() > 1e-12 {
+                    [t_pos[0] / row3_w, t_pos[1] / row3_w, t_pos[2] / row3_w]
+                } else {
+                    [0.0, 0.0, 0.0]
+                };
+                let tip_w = tip_z * row2[3] + row3_w;
+                let p_tip = if tip_w.abs() > 1e-12 {
+                    [
+                        (tip_z * row2[0] + t_pos[0]) / tip_w,
+                        (tip_z * row2[1] + t_pos[1]) / tip_w,
+                        (tip_z * row2[2] + t_pos[2]) / tip_w,
+                    ]
+                } else {
+                    [0.0, 0.0, 0.0]
+                };
                 let uv_t = (((pair_idx * 2) as f32) / 30.0).clamp(0.0, 1.0);
                 let diffuse = tint_ribbon_lum(uv_t * 180.0, input.tint_r, input.tint_g, input.tint_b);
                 pair[0] = Fvf322Vertex {

@@ -2,7 +2,7 @@
 //! and the 17 parametric particle trajectory curves of `TMEffectBillBoard`.
 
 /// Legacy Direct3D9 `PI` literal used in `TMEffectBillBoard.cpp` (`3.1415927f`).
-pub const LEGACY_PI: f32 = 3.1415927;
+pub const LEGACY_PI: f32 = core::f32::consts::PI;
 
 /// Converts an `f32` channel intensity to `u8` with NaN-safe saturating `0..=255` clamping.
 ///
@@ -65,23 +65,32 @@ pub fn eval_billboard_fade_diffuse(
         }
         2 => {
             let f_other = 1.0 - base_alpha;
-            let f_vel =
-                (server_time.wrapping_add(200_u32.wrapping_mul(phase_mod_100 % 100)) % 3000) as f32 / 3000.0;
+            let f_vel = (server_time.wrapping_add(200_u32.wrapping_mul(phase_mod_100 % 100)) % 3000) as f32 / 3000.0;
             let f = f_other * ((f_vel * LEGACY_PI) * 2.0).sin().abs() + base_alpha;
             pack_argb_f32(a * f, r * f, g * f, b * f)
         }
         3 => {
             let da = clamp_u8_from_f32(a * (progress * LEGACY_PI).sin());
-            pack_argb(da, rgba[1].min(255) as u8, rgba[2].min(255) as u8, rgba[3].min(255) as u8)
+            pack_argb(
+                da,
+                rgba[1].min(255) as u8,
+                rgba[2].min(255) as u8,
+                rgba[3].min(255) as u8,
+            )
         }
         4 => {
-            let f = if progress >= 0.300_000_01 {
-                1.0 - ((progress - 0.300_000_01) * 1.428)
+            let f = if progress >= 0.3 {
+                1.0 - ((progress - 0.3) * 1.428)
             } else {
-                progress * 3.329_999_9
+                progress * 3.33
             };
             let da = clamp_u8_from_f32(a * f);
-            pack_argb(da, rgba[1].min(255) as u8, rgba[2].min(255) as u8, rgba[3].min(255) as u8)
+            pack_argb(
+                da,
+                rgba[1].min(255) as u8,
+                rgba[2].min(255) as u8,
+                rgba[3].min(255) as u8,
+            )
         }
         _ => current_diffuse,
     }
@@ -166,7 +175,11 @@ pub fn eval_billboard_trajectory(
             pos[2] = progress * h + sp[2];
         }
         13 => {
-            let scale_d = if progress >= 0.2 { 2.0 + progress * 0.300_000_01 } else { progress * 10.0 };
+            let scale_d = if progress >= 0.2 {
+                2.0 + progress * 0.3
+            } else {
+                progress * 10.0
+            };
             for ((p, &s), &d) in pos.iter_mut().zip(&sp).zip(&dir) {
                 *p = s + d * scale_d;
             }

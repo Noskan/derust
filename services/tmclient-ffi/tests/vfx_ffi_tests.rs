@@ -39,14 +39,20 @@ fn c_abi_struct_sizes_match_tmclient_vfx_ffi_header() {
 fn sw_swing_ffi_null_capacity_guards_and_roundtrip() {
     let mut strip = [Fvf322Vertex::default(); SW_SWING_VERTEX_COUNT];
     assert_eq!(unsafe { tmclient_vfx_init_sw_swing_vertices(null_mut(), 32) }, 0);
-    assert_eq!(unsafe { tmclient_vfx_init_sw_swing_vertices(strip.as_mut_ptr(), 31) }, 0);
-    assert_eq!(unsafe { tmclient_vfx_init_sw_swing_vertices(strip.as_mut_ptr(), 32) }, 1);
+    assert_eq!(
+        unsafe { tmclient_vfx_init_sw_swing_vertices(strip.as_mut_ptr(), 31) },
+        0
+    );
+    assert_eq!(
+        unsafe { tmclient_vfx_init_sw_swing_vertices(strip.as_mut_ptr(), 32) },
+        1
+    );
     assert!((strip[0].tu - 1.0).abs() < 1e-6);
 
     let id = mat4_identity();
     let mut rot_flat = [0.0_f32; SW_SWING_HISTORY_LEN * 16];
-    for chunk in rot_flat.chunks_exact_mut(16) {
-        chunk.copy_from_slice(&id);
+    for chunk in rot_flat.as_chunks_mut::<16>().0 {
+        *chunk = id;
     }
     let inp = SwSwingStepInput {
         server_time: 1650,
@@ -109,7 +115,10 @@ fn billboard_and_skill_ffi_null_guards_and_roundtrip() {
     let start = [0.0_f32, 1.0, 0.0];
     let target = [10.0_f32, 1.0, 0.0];
     let mut arrow_cfg = MagicArrowConfig::default();
-    assert_eq!(unsafe { tmclient_vfx_init_magic_arrow(null(), target.as_ptr(), 0, &mut arrow_cfg) }, 0);
+    assert_eq!(
+        unsafe { tmclient_vfx_init_magic_arrow(null(), target.as_ptr(), 0, &mut arrow_cfg) },
+        0
+    );
     assert_eq!(
         unsafe { tmclient_vfx_init_magic_arrow(start.as_ptr(), target.as_ptr(), 0, &mut arrow_cfg) },
         1
@@ -161,7 +170,10 @@ fn billboard_and_skill_ffi_null_guards_and_roundtrip() {
     };
     let mut meteor_out = MeteorStormStepOutput::default();
     assert_eq!(unsafe { tmclient_vfx_step_meteor_storm(null(), &mut meteor_out) }, 0);
-    assert_eq!(unsafe { tmclient_vfx_step_meteor_storm(&meteor_in, &mut meteor_out) }, 1);
+    assert_eq!(
+        unsafe { tmclient_vfx_step_meteor_storm(&meteor_in, &mut meteor_out) },
+        1
+    );
     assert_eq!(meteor_out.expired, 0);
     assert_eq!(meteor_out.trail_billboard_count, 4);
 }

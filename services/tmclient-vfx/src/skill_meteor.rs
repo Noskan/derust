@@ -131,7 +131,11 @@ pub fn resolve_meteor_storm_config(raw_start: [f32; 3], target: [f32; 3], level:
     let dy = target[1] - start_pos[1];
     let dz = target[2] - start_pos[2];
     let length = (dx * dx + dy * dy + dz * dz).sqrt();
-    let len_u32 = if length.is_finite() && length > 0.0 { length as u32 } else { 0 };
+    let len_u32 = if length.is_finite() && length > 0.0 {
+        length as u32
+    } else {
+        0
+    };
     let raw_life = match level {
         0 | 2 | 4..=6 => 100_u32.saturating_mul(len_u32),
         1 => 30_u32.saturating_mul(len_u32),
@@ -149,13 +153,9 @@ pub fn resolve_meteor_storm_config(raw_start: [f32; 3], target: [f32; 3], level:
 }
 
 /// Builds the 5-meteor Skill 39 staggered volley schedule (`TMFieldScene_PacketAttack.cpp:2455-2494`).
-pub fn compute_meteor_volley_schedule(
-    base_target: [f32; 3],
-    base_time: u32,
-    bomb: bool,
-) -> [MeteorVolleyEntry; 5] {
+pub fn compute_meteor_volley_schedule(base_target: [f32; 3], base_time: u32, bomb: bool) -> [MeteorVolleyEntry; 5] {
     let y_base = base_target[1] + if bomb { 2.0 } else { 1.0 };
-    let (offset, step) = if bomb { (0.899_999_98_f32, 1.8_f32) } else { (1.8_f32, 3.599_999_9_f32) };
+    let (offset, step) = if bomb { (0.9_f32, 1.8_f32) } else { (1.8_f32, 3.6_f32) };
     core::array::from_fn(|idx| {
         if idx < 4 {
             let tx = (base_target[0] - offset) + ((idx % 2) as f32) * step;
@@ -172,7 +172,7 @@ pub fn compute_meteor_volley_schedule(
                 impact_time: spawn_time.wrapping_add(cfg.life_time),
             }
         } else {
-            let cy = if bomb { y_base + 0.300_000_01 } else { y_base };
+            let cy = if bomb { y_base + 0.3 } else { y_base };
             let level = if bomb { 10 } else { 4 };
             let target_pos = [base_target[0], cy, base_target[2]];
             let cfg = resolve_meteor_storm_config([0.0; 3], target_pos, level);

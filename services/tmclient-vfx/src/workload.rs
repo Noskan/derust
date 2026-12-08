@@ -5,11 +5,11 @@
 use core::f32::consts::PI;
 
 use crate::billboard_soa::BillboardBatchSoA;
-use crate::d3d_math::{Fvf322Vertex, mat4_from_quat, mat4_identity};
+use crate::d3d_math::{Fvf322Vertex, SlerpArc, mat4_from_quat, mat4_identity, quat_from_mat4};
 use crate::skill_kinematics::SkillProjectileBatchSoA;
 use crate::sw_swing_soa::{
     SW_SWING_HISTORY_LEN, SW_SWING_VERTEX_COUNT, SwSwingStepInput, SwSwingTrailSoA, resolve_sw_mix_color,
-    step_sw_swing_ribbon,
+    step_sw_swing_ribbon, step_sw_swing_with_window_arcs,
 };
 use crate::workload_kernels::{step_billboards_workload, step_skills_workload};
 
@@ -155,6 +155,13 @@ pub fn run_seed(seed: u32, arena: &mut VfxWorkspaceArena, scalar_mode: bool) -> 
     let mix_code = 80 + ((rng.next_u64() % 65) as u8);
     fnv.u32(resolve_sw_mix_color(mix_code).unwrap_or(0));
 
+    let pre_arcs: Option<[SlerpArc; SW_SWING_HISTORY_LEN - 1]> = if scalar_mode {
+        None
+    } else {
+        let quats: [[f32; 4]; SW_SWING_HISTORY_LEN] = core::array::from_fn(|i| quat_from_mat4(&arena.rot_history[i]));
+        Some(core::array::from_fn(|i| SlerpArc::new(quats[i], quats[i + 1])))
+    };
+
     let id = mat4_identity();
     for step_idx in 4..20_u32 {
         let inp = SwSwingStepInput {
@@ -171,7 +178,18 @@ pub fn run_seed(seed: u32, arena: &mut VfxWorkspaceArena, scalar_mode: bool) -> 
             mat_effect_mat: id,
             mat_effect_combine: id,
         };
-        let out = step_sw_swing_ribbon(&inp, &arena.rot_history, &mut arena.strip_buf);
+        let out = if let Some(ref all_arcs) = pre_arcs {
+            let base = (step_idx as usize) - 3;
+            let win = [
+                all_arcs[base],
+                all_arcs[base + 1],
+                all_arcs[base + 2],
+                all_arcs[base + 3],
+            ];
+            step_sw_swing_with_window_arcs(&inp, &win, &mut arena.strip_buf)
+        } else {
+            step_sw_swing_ribbon(&inp, &arena.rot_history, &mut arena.strip_buf)
+        };
         fnv.u8(out.draw);
         for v in &arena.strip_buf {
             fnv.f32_q(v.x);
@@ -179,7 +197,10 @@ pub fn run_seed(seed: u32, arena: &mut VfxWorkspaceArena, scalar_mode: bool) -> 
             fsum += f64::from(v.x + v.y + v.z + v.tu);
         }
     }
-    if arena.trail.build_catmull_rom_strip([240, 200, 255], &mut arena.strip_buf) {
+    if arena
+        .trail
+        .build_catmull_rom_strip([240, 200, 255], &mut arena.strip_buf)
+    {
         for v in &arena.strip_buf {
             fnv.f32_q(v.y);
             fnv.u32(v.diffuse);

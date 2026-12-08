@@ -36,6 +36,8 @@ pub struct SkillProjectileBatchSoA {
     pub life_time: Vec<u32>,
     /// Travel distance lane.
     pub length: Vec<f32>,
+    /// Precomputed horizontal heading `(target_x - start_x).atan2(target_z - start_z) - FRAC_PI_2`.
+    pub base_angle: Vec<f32>,
     /// Mode lane (`0..=5`: MagicArrow types, `100 + level`: MeteorStorm levels).
     pub mode: Vec<i32>,
     /// Output X coordinate lane.
@@ -63,6 +65,7 @@ impl SkillProjectileBatchSoA {
             start_time: Vec::with_capacity(capacity),
             life_time: Vec::with_capacity(capacity),
             length: Vec::with_capacity(capacity),
+            base_angle: Vec::with_capacity(capacity),
             mode: Vec::with_capacity(capacity),
             out_x: Vec::with_capacity(capacity),
             out_y: Vec::with_capacity(capacity),
@@ -83,6 +86,7 @@ impl SkillProjectileBatchSoA {
         self.start_time.clear();
         self.life_time.clear();
         self.length.clear();
+        self.base_angle.clear();
         self.mode.clear();
         self.out_x.clear();
         self.out_y.clear();
@@ -91,8 +95,24 @@ impl SkillProjectileBatchSoA {
         self.out_state.clear();
     }
 
-    /// Appends one projectile to the SoA batch.
+    /// Appends one projectile to the SoA batch, computing `base_angle` from `start` and `target`.
     pub fn push(&mut self, start: [f32; 3], target: [f32; 3], start_ms: u32, life_ms: u32, len: f32, mode: i32) {
+        let ang = (target[0] - start[0]).atan2(target[2] - start[2]) - FRAC_PI_2;
+        self.push_with_angle(start, target, start_ms, life_ms, len, ang, mode);
+    }
+
+    /// Appends one projectile using a precomputed horizontal heading `base_angle`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_with_angle(
+        &mut self,
+        start: [f32; 3],
+        target: [f32; 3],
+        start_ms: u32,
+        life_ms: u32,
+        len: f32,
+        base_angle: f32,
+        mode: i32,
+    ) {
         self.start_x.push(start[0]);
         self.start_y.push(start[1]);
         self.start_z.push(start[2]);
@@ -102,6 +122,7 @@ impl SkillProjectileBatchSoA {
         self.start_time.push(start_ms);
         self.life_time.push(life_ms.max(1));
         self.length.push(len);
+        self.base_angle.push(base_angle);
         self.mode.push(mode);
         self.out_x.push(start[0]);
         self.out_y.push(start[1]);
@@ -112,13 +133,24 @@ impl SkillProjectileBatchSoA {
 
     /// Steps all active projectiles at `server_time` in contiguous SIMD-friendly SoA order.
     pub fn step_batch(&mut self, server_time: u32) {
-        for (((((&sx, &sy), &sz), ((&tx, &ty), &tz)), ((&st, &lt), (&len, &m))), (((ox, oy), oz), (oa, os))) in self
+        let spin_num = (server_time % 250) as f32 * PI;
+        let ang_103 = spin_num / 125.0;
+        let ang_106 = spin_num / 85.0;
+        for (
+            ((((&sx, &sy), &sz), ((&tx, &ty), &tz)), ((&st, &lt), ((&len, &b_ang), &m))),
+            (((ox, oy), oz), (oa, os)),
+        ) in self
             .start_x
             .iter()
             .zip(&self.start_y)
             .zip(&self.start_z)
             .zip(self.target_x.iter().zip(&self.target_y).zip(&self.target_z))
-            .zip(self.start_time.iter().zip(&self.life_time).zip(self.length.iter().zip(&self.mode)))
+            .zip(
+                self.start_time
+                    .iter()
+                    .zip(&self.life_time)
+                    .zip(self.length.iter().zip(&self.base_angle).zip(&self.mode)),
+            )
             .zip(
                 self.out_x
                     .iter_mut()
@@ -133,7 +165,7 @@ impl SkillProjectileBatchSoA {
                 continue;
             }
             let p = (elapsed as f32) / (lt.max(1) as f32);
-            let mut ang = (tx - sx).atan2(tz - sz) - FRAC_PI_2;
+            let mut ang = b_ang;
             if p >= 1.0 {
                 *ox = tx;
                 *oy = ty;
@@ -149,9 +181,9 @@ impl SkillProjectileBatchSoA {
             } else if m == 102 {
                 py += (p * PI).sin() * len * 0.2;
             } else if m == 103 {
-                ang = ((server_time % 250) as f32 * PI) / 125.0;
+                ang = ang_103;
             } else if m == 106 {
-                ang = ((server_time % 250) as f32 * PI) / 85.0;
+                ang = ang_106;
                 let w = (p * PI * 16.0).sin();
                 px += w;
                 pz += w;

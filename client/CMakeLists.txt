@@ -63,6 +63,10 @@ file(GLOB_RECURSE _tmclient_rust_sources CONFIGURE_DEPENDS
   "${CMAKE_SOURCE_DIR}/services/tmclient-ui/Cargo.toml"
   "${CMAKE_SOURCE_DIR}/services/tmclient-assets/src/*.rs"
   "${CMAKE_SOURCE_DIR}/services/tmclient-assets/Cargo.toml"
+  "${CMAKE_SOURCE_DIR}/services/tmclient-entities/src/*.rs"
+  "${CMAKE_SOURCE_DIR}/services/tmclient-entities/Cargo.toml"
+  "${CMAKE_SOURCE_DIR}/services/tmclient-vfx/src/*.rs"
+  "${CMAKE_SOURCE_DIR}/services/tmclient-vfx/Cargo.toml"
   "${CMAKE_SOURCE_DIR}/services/tmclient-ffi/src/*.rs"
   "${CMAKE_SOURCE_DIR}/services/tmclient-ffi/Cargo.toml"
 )
