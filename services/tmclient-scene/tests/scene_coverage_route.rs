@@ -2,7 +2,8 @@
 
 #![forbid(unsafe_code)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use tmclient_combat::packets::MoveStopState;
 use tmclient_common::types::HeightGridInfo;
@@ -11,12 +12,44 @@ use tmclient_scene::human_move::{ActionMovePacket, HumanMoveState, apply_packet_
 use tmclient_scene::human_route::{IVec2, Vec2f};
 use tmclient_scene::workload::{Wave5Assets, Wave5Rig, run_seed};
 
+fn ensure_wave5_client_layer(repo_root: &Path) -> PathBuf {
+    let local_layer = repo_root.join("build/migration-wave5/client-layer");
+    if std::env::var_os("DERUST_FORCE_CI_ASSETS").is_none() && local_layer.join("ItemList.bin").exists() {
+        return local_layer;
+    }
+    let tmp_layer = std::env::temp_dir().join("derust_wave5_ci_layer");
+    if !tmp_layer.join("ItemList.bin").exists() {
+        let status = Command::new("python3")
+            .current_dir(repo_root)
+            .env("PYTHONUTF8", "1")
+            .args([
+                "tools/global_client_data.py",
+                "build",
+                "data/global",
+                tmp_layer.to_str().expect("utf8 tmp_layer"),
+                "--status-url",
+                "http://127.0.0.1/serv00.htm",
+                "--ip",
+                "127.0.0.1",
+            ])
+            .status()
+            .expect("spawn python3 tools/global_client_data.py");
+        assert!(status.success(), "global_client_data.py build failed");
+    }
+    tmp_layer
+}
+
 #[test]
 fn workload_scalar_and_soa_match_across_seeds_and_modes() {
-    let assets_dir = Path::new("../../build/migration-wave5/client-layer");
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("repo root");
+    let assets_dir_buf = ensure_wave5_client_layer(repo_root);
+    let assets_dir = assets_dir_buf.as_path();
     let hm_a = assets_dir.join("Env/HeightMap.dat");
-    let hm_b = Path::new("../../data/global/HeightMap.dat");
-    let hm_path = if hm_a.exists() { hm_a.as_path() } else { hm_b };
+    let hm_b = repo_root.join("data/global/HeightMap.dat");
+    let hm_path = if hm_a.exists() { hm_a.as_path() } else { hm_b.as_path() };
     assert!(assets_dir.join("ItemList.bin").exists() && hm_path.exists());
     let mut assets = Wave5Assets::load(assets_dir, hm_path).expect("load real Wave5Assets");
     for compat in [false, true] {

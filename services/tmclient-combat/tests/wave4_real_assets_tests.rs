@@ -2,10 +2,47 @@
 
 #![forbid(unsafe_code)]
 
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use tmclient_combat::workload::{FnvHash, Wave4Assets, Wave4Rig, run_seed};
+use tmclient_combat::workload::{FnvHash, MAP_FILES, Wave4Assets, Wave4Rig, run_seed};
+
+fn ensure_wave4_client_layer(repo_root: &Path) -> PathBuf {
+    let local_client = repo_root.join("build/derust-cliente/Derust");
+    if std::env::var_os("DERUST_FORCE_CI_ASSETS").is_none() && local_client.join("ItemList.bin").exists() {
+        return local_client;
+    }
+    let tmp_layer = std::env::temp_dir().join("derust_wave4_ci_layer");
+    if !tmp_layer.join("ItemList.bin").exists() {
+        let status = Command::new("python3")
+            .current_dir(repo_root)
+            .env("PYTHONUTF8", "1")
+            .args([
+                "tools/global_client_data.py",
+                "build",
+                "data/global",
+                tmp_layer.to_str().expect("utf8 tmp_layer"),
+                "--status-url",
+                "http://127.0.0.1/serv00.htm",
+                "--ip",
+                "127.0.0.1",
+            ])
+            .status()
+            .expect("spawn python3 tools/global_client_data.py");
+        assert!(status.success(), "global_client_data.py build failed");
+    }
+    let src_env = repo_root.join("data/global/Env");
+    let dst_env = tmp_layer.join("Env");
+    fs::create_dir_all(&dst_env).expect("mkdir dst_env");
+    for mf in MAP_FILES {
+        let dst = dst_env.join(mf);
+        if !dst.exists() {
+            fs::copy(src_env.join(mf), dst).expect("copy .trn from data/global/Env");
+        }
+    }
+    tmp_layer
+}
 
 #[test]
 fn real_wyd_assets_wave4_soa_and_scalar_execution() {
@@ -18,12 +55,15 @@ fn real_wyd_assets_wave4_soa_and_scalar_execution() {
     fh.cstr(b"abc\0def");
     fh.str_bytes(b"xyz");
     assert_ne!(fh.h, 0);
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let candidate = manifest.join("../../build/derust-cliente/Derust");
-    let resolved = candidate.as_path();
-    assert!(resolved.exists(), "client layer missing at {}", resolved.display());
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("repo root");
+    let resolved_buf = ensure_wave4_client_layer(repo_root);
+    let resolved = resolved_buf.as_path();
 
-    let trn_tmp = Path::new("/tmp/wave4_trn_test");
+    let trn_tmp_buf = std::env::temp_dir().join("wave4_trn_test");
+    let trn_tmp = trn_tmp_buf.as_path();
     let mut assets = Wave4Assets::load(resolved, trn_tmp).expect("load Wave4Assets");
     let mut rig_soa = Wave4Rig::default();
     let mut rig_scl = Wave4Rig::default();
