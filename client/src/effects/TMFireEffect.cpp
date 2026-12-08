@@ -4,29 +4,30 @@
 #include "core/TMGlobal.h"
 #include "core/TMUtil.h"
 #include "effects/TMEffectBillBoard.h"
+#include "effects/tmclient_vfx_wave13_ffi.h"
 
 TMFireEffect::TMFireEffect(TMVector3 vecStart, TMObject* pTarget, int nTextureIndex) : TreeNode(0)
 {
+    m_pOwner = nullptr;
+    m_nEntity = 0;
+    m_fLen = 0.0f;
+    m_vecStartPos = vecStart;
+    m_vecTargetPos = vecStart;
+    m_vecDistance = TMVector3(0.0f, 0.0f, 1.0f);
+    m_dwCreateTime = g_pTimerManager->GetServerTime();
+    m_dwLifeTime = 1;
+    m_nTextureIndex = nTextureIndex;
     if (pTarget)
     {
-        m_pOwner = 0;
-        m_nEntity = 0;
-        m_fLen = 1.0f;
-        m_vecStartPos = vecStart;
         m_vecTargetPos = { pTarget->m_vecPosition.x, pTarget->m_fHeight + 1.0f, pTarget->m_vecPosition.y };
-        m_vecDistance = m_vecTargetPos - m_vecStartPos;
-        m_fLen = m_vecDistance.Length();
-        m_nTextureIndex = nTextureIndex;
+        const float startArr[3]{ m_vecStartPos.x, m_vecStartPos.y, m_vecStartPos.z };
+        const float targetArr[3]{ m_vecTargetPos.x, m_vecTargetPos.y, m_vecTargetPos.z };
+        TmVfx13FireEffectConfig cfg{};
+        tmclient_vfx13_init_fire_effect(startArr, targetArr, &cfg);
 
-        D3DXVECTOR3 vec{ m_vecDistance.x, m_vecDistance.y, m_vecDistance.z };
-        D3DXVec3Normalize(&vec, &vec);
-        m_vecDistance = TMVector3(vec.x, vec.y, vec.z);
-        m_dwLifeTime = (unsigned int)((m_fLen * 1000.0f) - 10.0f);
-        m_dwCreateTime = g_pTimerManager->GetServerTime();
-        if (m_dwLifeTime > 2500)
-            m_dwLifeTime = 2500;
-        else if (m_dwLifeTime == 0)
-            m_dwLifeTime = 1;
+        m_vecDistance = TMVector3(cfg.dir[0], cfg.dir[1], cfg.dir[2]);
+        m_fLen = cfg.length;
+        m_dwLifeTime = cfg.life_time;
 
         GetSoundAndPlayIfNot(77, 0, 0);
     }
@@ -39,37 +40,44 @@ TMFireEffect::~TMFireEffect()
 int TMFireEffect::FrameMove(unsigned int dwServerTime)
 {
     dwServerTime = g_pTimerManager->GetServerTime();
-    unsigned int dwTerm = dwServerTime - m_dwCreateTime;
-    if (m_dwLifeTime && m_dwLifeTime < dwTerm && dwServerTime > m_dwCreateTime)
+    TmVfx13FireEffectInput fireIn{};
+    fireIn.server_time = dwServerTime;
+    fireIn.create_time = m_dwCreateTime;
+    fireIn.life_time = m_dwLifeTime;
+    fireIn.cur_entity = m_nEntity;
+
+    TmVfx13FireEffectOutput fireOut{};
+    tmclient_vfx13_step_fire_effect(&fireIn, &fireOut);
+
+    if (fireOut.expired != 0)
     {
         g_pObjectManager->DeleteObject(this);
         return 1;
     }
 
-    float fProgress = (float)dwTerm / (float)m_dwLifeTime;
-    if (fProgress < 0.0f || fProgress >= 1.0f)
-        return 1;
-
-    if (!g_bHideEffect && (fProgress * 20.0f) > (float)m_nEntity)
+    if (!g_bHideEffect && fireOut.spawn_billboard != 0)
     {
-        ++m_nEntity;
+        m_nEntity = fireOut.next_entity;
         auto pEffect = new TMEffectBillBoard(
-            m_nTextureIndex + m_nEntity % 2,
+            m_nTextureIndex + fireOut.tex_offset,
             1000,
             0.5f,
             0.5f,
             0.5f,
-            ((float)m_nEntity * 0.00019999999f),
+            fireOut.scale_vel,
             1,
             80);
 
-        pEffect->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
-        pEffect->m_vecStartPos = m_vecStartPos;
-        pEffect->m_vecPosition = pEffect->m_vecStartPos;
-        pEffect->m_nParticleType = 17;
-        pEffect->m_vecDir = m_vecDistance;
-        g_pCurrentScene->m_pEffectContainer->AddChild(pEffect);
+        if (pEffect)
+        {
+            pEffect->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
+            pEffect->m_vecStartPos = m_vecStartPos;
+            pEffect->m_vecPosition = pEffect->m_vecStartPos;
+            pEffect->m_nParticleType = 17;
+            pEffect->m_vecDir = m_vecDistance;
+            g_pCurrentScene->m_pEffectContainer->AddChild(pEffect);
+        }
     }
-    
+
     return 1;
 }

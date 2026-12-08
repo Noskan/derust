@@ -1,17 +1,23 @@
-//! Deterministic 100-seed `SplitMix64` + `FNV-1a` workload runner exercising sword-swing
-//! ribbon trails, saturating billboards, and visual skill trajectories in both AoS (`scalar`)
-//! and pre-allocated Struct-of-Arrays (`soa`) modes.
+//! Deterministic 100-seed `SplitMix64` + `FNV-1a` workload runner exercising Wave 10
+//! (sword-swing ribbon trails, saturating billboards, magic-arrow/meteor trajectories) and
+//! Wave 13 (effect meshes, charge/start/rotate, ballistic/spark/dust emitters, and 22 remaining
+//! visual skills) in both AoS (`scalar`) and pre-allocated Struct-of-Arrays (`soa`) modes.
 
 use core::f32::consts::PI;
 
 use crate::billboard_soa::BillboardBatchSoA;
 use crate::d3d_math::{Fvf322Vertex, SlerpArc, mat4_from_quat, mat4_identity, quat_from_mat4};
+use crate::effect_mesh_soa::EffectMeshBatchSoA;
+use crate::particle_emitters_soa::ParticleEmitterBatchSoA;
 use crate::skill_kinematics::SkillProjectileBatchSoA;
+use crate::skills_aoe_buffs::Wave13SkillBatchSoA;
 use crate::sw_swing_soa::{
     SW_SWING_HISTORY_LEN, SW_SWING_VERTEX_COUNT, SwSwingStepInput, SwSwingTrailSoA, resolve_sw_mix_color,
     step_sw_swing_ribbon, step_sw_swing_with_window_arcs,
 };
 use crate::workload_kernels::{step_billboards_workload, step_skills_workload};
+use crate::workload_wave13_kernels::{step_wave13_emitters_workload, step_wave13_meshes_workload};
+use crate::workload_wave13_skills::step_wave13_skills_workload;
 
 /// Deterministic 64-bit FNV-1a digest accumulator.
 #[derive(Clone, Copy, Debug)]
@@ -93,16 +99,22 @@ impl SplitMix64 {
 /// Reusable Struct-of-Arrays scratch arena eliminating per-tick allocations in `soa` mode.
 #[derive(Clone, Debug)]
 pub struct VfxWorkspaceArena {
-    /// Reusable SoA billboard batch (`512` particles per seed).
+    /// Reusable SoA billboard batch (`512` particles per seed, Wave 10).
     pub billboards: BillboardBatchSoA,
-    /// Reusable SoA skill projectile batch (`256` projectiles per seed).
+    /// Reusable SoA skill projectile batch (`256` projectiles per seed, Wave 10).
     pub skills: SkillProjectileBatchSoA,
-    /// Reusable SoA sword-swing bone trail history ring.
+    /// Reusable SoA sword-swing bone trail history ring (Wave 10).
     pub trail: SwSwingTrailSoA,
-    /// Reusable 48-slot rotation matrix history buffer.
+    /// Reusable 48-slot rotation matrix history buffer (Wave 10).
     pub rot_history: Box<[[f32; 16]; SW_SWING_HISTORY_LEN]>,
-    /// Reusable 32-vertex `FVF-322` triangle-strip scratch buffer.
+    /// Reusable 32-vertex `FVF-322` triangle-strip scratch buffer (Wave 10).
     pub strip_buf: [Fvf322Vertex; SW_SWING_VERTEX_COUNT],
+    /// Reusable SoA Wave 13 mesh/charge/rotate/start batch (`384` instances per seed).
+    pub meshes13: EffectMeshBatchSoA,
+    /// Reusable SoA Wave 13 particle/firework/dust/billboard2..4 batch (`512` instances per seed).
+    pub emitters13: ParticleEmitterBatchSoA,
+    /// Reusable SoA Wave 13 melee/shield/portal/AoE skill batch (`256` instances per seed).
+    pub skills13: Wave13SkillBatchSoA,
 }
 
 impl Default for VfxWorkspaceArena {
@@ -112,7 +124,7 @@ impl Default for VfxWorkspaceArena {
 }
 
 impl VfxWorkspaceArena {
-    /// Pre-allocates all VFX SoA workspace buffers.
+    /// Pre-allocates all Wave 10 and Wave 13 VFX SoA workspace buffers.
     pub fn new() -> Self {
         Self {
             billboards: BillboardBatchSoA::with_capacity(512),
@@ -120,12 +132,38 @@ impl VfxWorkspaceArena {
             trail: SwSwingTrailSoA::new(),
             rot_history: Box::new([mat4_identity(); SW_SWING_HISTORY_LEN]),
             strip_buf: [Fvf322Vertex::default(); SW_SWING_VERTEX_COUNT],
+            meshes13: EffectMeshBatchSoA::with_capacity(384),
+            emitters13: ParticleEmitterBatchSoA::with_capacity(512),
+            skills13: Wave13SkillBatchSoA::with_capacity(256),
         }
     }
 }
 
-/// Runs one deterministic seed (`512` billboards x `8` ticks, `250` skill projectiles x `8`
-/// ticks, and `16` sword-swing Slerp/Catmull-Rom ribbon strips), returning `(fnv_digest, fsum)`.
+/// Runs one deterministic Wave 13-only seed (`384` meshes + `512` emitters + `256` skills x `8`
+/// ticks = `1,152` entities), matching the C++17 Stage 0 golden baseline bit-for-bit.
+///
+/// # Examples
+///
+/// ```
+/// use tmclient_vfx::workload::{VfxWorkspaceArena, run_wave13_seed};
+///
+/// let mut arena = VfxWorkspaceArena::new();
+/// let (d_scalar, f_scalar) = run_wave13_seed(42, &mut arena, true);
+/// let (d_soa, f_soa) = run_wave13_seed(42, &mut arena, false);
+/// assert_eq!(d_scalar, d_soa);
+/// assert!((f_scalar - f_soa).abs() < 1e-9);
+/// ```
+pub fn run_wave13_seed(seed: u32, arena: &mut VfxWorkspaceArena, scalar_mode: bool) -> (u64, f64) {
+    let mut rng = SplitMix64::new(u64::from(seed) ^ 0x5741_5645_3133);
+    let mut fnv = Fnv1a64::new();
+    let mut fsum = 0.0_f64;
+    step_wave13_meshes_workload(&mut rng, &mut fnv, &mut fsum, arena, scalar_mode);
+    step_wave13_emitters_workload(&mut rng, &mut fnv, &mut fsum, arena, scalar_mode);
+    step_wave13_skills_workload(&mut rng, &mut fnv, &mut fsum, arena, scalar_mode);
+    (fnv.h, fsum)
+}
+
+/// Runs one combined Wave 10 + Wave 13 deterministic seed, returning `(fnv_digest, fsum)`.
 ///
 /// # Examples
 ///
@@ -209,5 +247,9 @@ pub fn run_seed(seed: u32, arena: &mut VfxWorkspaceArena, scalar_mode: bool) -> 
 
     step_billboards_workload(&mut rng, &mut fnv, &mut fsum, arena, scalar_mode);
     step_skills_workload(&mut rng, &mut fnv, &mut fsum, arena, scalar_mode);
+    let (w13_d, w13_f) = run_wave13_seed(seed, arena, scalar_mode);
+    fnv.u32(w13_d as u32);
+    fnv.u32((w13_d >> 32) as u32);
+    fsum += w13_f;
     (fnv.h, fsum)
 }

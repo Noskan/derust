@@ -3,8 +3,9 @@
 #include "render/TMMesh.h"
 #include "effects/TMEffectBillBoard2.h"
 #include "core/TMGlobal.h"
+#include "effects/tmclient_vfx_wave13_ffi.h"
 
-TMSkillTownPortal::TMSkillTownPortal(TMVector3 vecPosition, int nType) : 
+TMSkillTownPortal::TMSkillTownPortal(TMVector3 vecPosition, int nType) :
     TMEffect()
 {
     m_dwLifeTime = 1000;
@@ -15,13 +16,8 @@ TMSkillTownPortal::TMSkillTownPortal(TMVector3 vecPosition, int nType) :
     m_dwStartTime = g_pTimerManager->GetServerTime();
     m_dwLastTime = 0;
 
-    if (m_nType == 2)
-        SetColor(0x55FF);
-    else if (m_nType == 3)
-        SetColor(0xFF5500);
-    else
-        SetColor(0xFFFFFFFF);
-    
+    SetColor(tmclient_vfx13_resolve_town_portal_color(m_nType));
+
     if (g_pSoundManager)
     {
         auto pSoundData = g_pSoundManager->GetSoundData(159);
@@ -42,7 +38,6 @@ int TMSkillTownPortal::Render()
     if (m_bVisible == 1)
     {
         TMMesh* pMesh = g_pMeshManager->GetCommonMesh(703, 1, 180000);
-
         if (!pMesh)
             return 0;
 
@@ -86,75 +81,67 @@ int TMSkillTownPortal::FrameMove(unsigned int dwServerTime)
     if (!IsVisible())
         return 0;
 
-    m_fProgress = (float)((int)(dwServerTime - m_dwStartTime)) / (float)m_dwLifeTime;
-    if (m_fProgress > 1.0f)
+    TmVfx13TownPortalInput tpIn{};
+    tpIn.server_time = dwServerTime;
+    tpIn.start_time = m_dwStartTime;
+    tpIn.life_time = m_dwLifeTime;
+    tpIn.last_time = m_dwLastTime;
+    tpIn.n_type = m_nType;
+    tpIn.rgb[0] = m_dwR;
+    tpIn.rgb[1] = m_dwG;
+    tpIn.rgb[2] = m_dwB;
+
+    TmVfx13TownPortalOutput tpOut{};
+    tmclient_vfx13_step_town_portal(&tpIn, &tpOut);
+    m_fProgress = tpOut.progress;
+
+    if (tpOut.expired != 0)
     {
         g_pObjectManager->DeleteObject(this);
         return 1;
     }
 
     TMMesh* pMesh = g_pMeshManager->GetCommonMesh(703, 1, 180000);
-
-    if (!pMesh)
+    if (!pMesh || !pMesh->m_pVB)
         return 0;
 
-    RDLVERTEX* pVertex;
-    D3DVERTEXBUFFER_DESC vDesc;
-
+    RDLVERTEX* pVertex = nullptr;
+    D3DVERTEXBUFFER_DESC vDesc{};
     pMesh->m_pVB->GetDesc(&vDesc);
-    pMesh->m_pVB->Lock(0, 0, (void**)&pVertex, 0);
-
-    int nCount = vDesc.Size / 24;
-    float fDif = fabsf(sinf(m_fProgress * D3DXToRadian(180)));
-
-    for (int i = 0; i < nCount; ++i)
+    if (SUCCEEDED(pMesh->m_pVB->Lock(0, 0, reinterpret_cast<void**>(&pVertex), 0)) && pVertex != nullptr)
     {
-        unsigned int dwR = (unsigned int)((float)m_dwR * fDif) << 16;
-        unsigned int dwG = (unsigned int)((float)m_dwG * fDif) << 8;
-        unsigned int dwB = (unsigned int)((float)m_dwB * fDif);
-        pVertex[i].diffuse = dwB | dwG | dwR;
+        const int nCount = static_cast<int>(vDesc.Size / sizeof(RDLVERTEX));
+        for (int i = 0; i < nCount; ++i)
+            pVertex[i].diffuse = tpOut.vertex_diffuse;
+        pMesh->m_pVB->Unlock();
     }
-
-    pMesh->m_pVB->Unlock();
     pMesh->m_nTextureIndex[0] = 58;
 
-    if ((int)(dwServerTime - m_dwLastTime) > 100)
+    if (tpOut.spawn_ring != 0)
     {
         auto pEffect2 = new TMEffectBillBoard2(94, 700, 1.5f, 1.5f, 1.5f, 0.0f, 0);
-
         if (pEffect2)
         {
             pEffect2->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
             pEffect2->SetColor(m_dwColor);
             pEffect2->m_vecPosition = m_vecPosition;
-            pEffect2->m_vecPosition.y += (m_fProgress * 2.0f);
-
+            pEffect2->m_vecPosition.y += tpOut.ring_y_offset;
             g_pCurrentScene->m_pEffectContainer->AddChild(pEffect2);
         }
         m_dwLastTime = dwServerTime;
     }
 
-    if (m_nType == 1)
-    {
-        pMesh->m_fScaleV = (float)(m_fProgress * 0.69999999f) + 0.2f;
-        pMesh->m_fScaleH = (float)(m_fProgress * 0.69999999f) + 0.2f;
-    }
-    else
-    {
-        pMesh->m_fScaleV = (fDif * 0.5f) + 0.5f;
-        pMesh->m_fScaleH = (fDif * 0.5f) + 0.5f;
-    }
-
-    m_fAngle = m_fProgress * D3DXToRadian(180);
-
+    pMesh->m_fScaleV = tpOut.scale_hv;
+    pMesh->m_fScaleH = tpOut.scale_hv;
+    m_fAngle = tpOut.angle;
     return 1;
 }
 
 void TMSkillTownPortal::SetColor(unsigned int dwColor)
 {
     m_dwColor = dwColor;
-    m_dwA = (dwColor & 0xFF000000) >> 24;
-    m_dwR = (dwColor & 0xFF0000) >> 16;
-    m_dwG = (dwColor & 0xFF00) >> 8;
+    m_dwA = (dwColor & 0xFF000000u) >> 24;
+    m_dwR = (dwColor & 0xFF0000u) >> 16;
+    m_dwG = (dwColor & 0xFF00u) >> 8;
     m_dwB = static_cast<unsigned char>(dwColor);
 }

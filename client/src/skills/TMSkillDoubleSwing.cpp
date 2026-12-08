@@ -8,15 +8,15 @@
 #include "render/TMMesh.h"
 #include "scene/TMObject.h"
 #include "skills/TMSkillFire.h"
+#include "effects/tmclient_vfx_wave13_ffi.h"
 
 TMSkillDoubleSwing::TMSkillDoubleSwing(TMVector3 vecStart, TMVector3 vecTarget, int nLevel, TMObject* pOwner)
     : TMEffect()
 {
-    m_fAngle = 0.0;
-    m_fAngle2 = 0.0;
-    m_fProgress = 0.0;
+    m_fAngle = 0.0f;
+    m_fAngle2 = 0.0f;
+    m_fProgress = 0.0f;
     m_dwOldTime = 0;
-    m_nMeshIndex = 702;
 
     m_vecPosition = m_vecStartPos = vecStart;
     m_vecTargetPos = vecTarget;
@@ -24,56 +24,31 @@ TMSkillDoubleSwing::TMSkillDoubleSwing(TMVector3 vecStart, TMVector3 vecTarget, 
     m_dwStartTime = g_pTimerManager->GetServerTime();
     GetSoundAndPlay(160, 0, 0);
 
-    auto vecD = vecTarget - vecStart;
-    float fLength = vecD.Length();
-    m_dwLifeTime = 300 * (unsigned int)fLength;
-    if (!m_dwLifeTime)
-        m_dwLifeTime = 1;
-    if (m_dwLifeTime > 5000)
-        m_dwLifeTime = 5000;
+    const float startArr[3]{ vecStart.x, vecStart.y, vecStart.z };
+    const float targetArr[3]{ vecTarget.x, vecTarget.y, vecTarget.z };
+    TmVfx13DoubleSwingConfig cfg{};
+    tmclient_vfx13_init_double_swing(startArr, targetArr, m_nLevel, &cfg);
+
+    m_dwLifeTime = cfg.life_time;
+    m_nMeshIndex = cfg.mesh_index;
+    m_pOwner = pOwner;
 
     m_pLightMap = nullptr;
-    switch (m_nLevel)
+    if (cfg.has_lightmap != 0)
     {
-    case 0:
-        m_pLightMap = new TMShade(3, 7, 1.0f);
-        if (m_pLightMap)
-            m_pLightMap->SetColor(0x00005533);
-        break;
-    case 1:
-        m_pLightMap = new TMShade(5, 7, 1.0f);
-        if (m_pLightMap)
-            m_pLightMap->SetColor(0x0076FFFE + 2);
-        break;
-    case 2:
-        m_pLightMap = new TMShade(3, 7, 1.0f);
-        if (m_pLightMap)
-            m_pLightMap->SetColor(0x00003355);
-        break;
-    case 3:
-        m_pLightMap = new TMShade(3, 7, 1.0f);
-        if (m_pLightMap)
-            m_pLightMap->SetColor(0x00553352 + 3);
-        break;
-    case 4:
-        m_pLightMap = new TMShade(0, 7, 1.0f);
-        if (m_pLightMap)
-            m_pLightMap->SetColor(0x0076FFFE + 2);
-        break;
+        m_pLightMap = new TMShade(cfg.shade_size, 7, 1.0f);
+        if (m_pLightMap != nullptr)
+        {
+            m_pLightMap->SetColor(cfg.shade_color);
+            m_pLightMap->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
+            g_pCurrentScene->m_pEffectContainer->AddChild(m_pLightMap);
+        }
     }
 
-    if (m_pLightMap)
-        m_pLightMap->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
-
-    m_pOwner = pOwner;
-    g_pCurrentScene->m_pEffectContainer->AddChild(m_pLightMap);
-
-    m_pCenterLight = 0;
-    m_pCenterLight2 = 0;
-    m_pCenterFlare = 0;
-    if (m_nLevel == 2)
-        m_nMeshIndex = 12;
-    if (m_nLevel == 2 || m_nLevel == 3)
+    m_pCenterLight = nullptr;
+    m_pCenterLight2 = nullptr;
+    m_pCenterFlare = nullptr;
+    if (cfg.spawn_center_flares != 0)
     {
         m_pCenterLight = new TMEffectBillBoard(56, 0, 1.0f, 1.0f, 1.0f, 0.0f, 1, 80);
         if (m_pCenterLight)
@@ -82,10 +57,7 @@ TMSkillDoubleSwing::TMSkillDoubleSwing(TMVector3 vecStart, TMVector3 vecTarget, 
             m_pCenterLight->m_nFade = 0;
             m_pCenterLight->m_vecPosition = m_vecTargetPos;
             m_pCenterLight->m_vecPosition.y -= 0.5f;
-            if (m_nLevel == 2)
-                m_pCenterLight->SetColor(0xFF55EEFF);
-            else
-                m_pCenterLight->SetColor(0xFFFF55EE);
+            m_pCenterLight->SetColor((m_nLevel == 2) ? 0xFF55EEFFu : 0xFFFF55EEu);
             g_pCurrentScene->m_pEffectContainer->AddChild(m_pCenterLight);
         }
 
@@ -106,10 +78,7 @@ TMSkillDoubleSwing::TMSkillDoubleSwing(TMVector3 vecStart, TMVector3 vecTarget, 
             m_pCenterFlare->m_nFade = 0;
             m_pCenterFlare->m_vecPosition = m_vecTargetPos;
             m_pCenterFlare->m_vecPosition.y -= 0.5f;
-            if (m_nLevel == 2)
-                m_pCenterFlare->SetColor(0x33003344);
-            else
-                m_pCenterFlare->SetColor(0x33440033);
+            m_pCenterFlare->SetColor((m_nLevel == 2) ? 0x33003344u : 0x33440033u);
             g_pCurrentScene->m_pEffectContainer->AddChild(m_pCenterFlare);
         }
     }
@@ -117,19 +86,26 @@ TMSkillDoubleSwing::TMSkillDoubleSwing(TMVector3 vecStart, TMVector3 vecTarget, 
 
 TMSkillDoubleSwing::~TMSkillDoubleSwing()
 {
-    // Adiciona efeito de fogo no inimigo quando a fenix some.
     if (m_nLevel == 4)
-        g_pCurrentScene->m_pEffectContainer->AddChild(new TMSkillFire(m_vecTargetPos, 0, nullptr, 0xFFFFFFFF, 0x22331100));
+    {
+        auto pFire = new TMSkillFire(m_vecTargetPos, 0, nullptr, 0xFFFFFFFF, 0x22331100);
+        if (pFire)
+            g_pCurrentScene->m_pEffectContainer->AddChild(pFire);
+    }
 
-    g_pObjectManager->DeleteObject(m_pCenterLight);
-    g_pObjectManager->DeleteObject(m_pCenterLight2);
-    g_pObjectManager->DeleteObject(m_pCenterFlare);
-    g_pObjectManager->DeleteObject(m_pLightMap);
+    if (m_pCenterLight)
+        g_pObjectManager->DeleteObject(m_pCenterLight);
+    if (m_pCenterLight2)
+        g_pObjectManager->DeleteObject(m_pCenterLight2);
+    if (m_pCenterFlare)
+        g_pObjectManager->DeleteObject(m_pCenterFlare);
+    if (m_pLightMap)
+        g_pObjectManager->DeleteObject(m_pLightMap);
 }
 
 int TMSkillDoubleSwing::Render()
 {
-    if (m_fProgress < 0.050000001)
+    if (m_fProgress < 0.050000001f)
         return 1;
 
     auto pMesh = g_pMeshManager->GetCommonMesh(m_nMeshIndex, 1, 180000);
@@ -145,26 +121,21 @@ int TMSkillDoubleSwing::Render()
     g_pDevice->SetRenderState(D3DRS_LIGHTING, 0);
     g_pDevice->SetRenderState(D3DRS_CULLMODE, 1u);
 
-    if (!m_nLevel)
+    if (m_nLevel == 0 || m_nLevel == 1 || m_nLevel == 4)
     {
-        pMesh->m_fScaleH = 1.5f;
-        pMesh->m_fScaleV = 1.5f;
-    }
-    else if (m_nLevel == 1)
-    {
-        pMesh->m_fScaleH = 5.0f;
-        pMesh->m_fScaleV = 2.0f;
-    }
-    else if (m_nLevel == 4)
-    {
-        pMesh->m_fScaleH = 5.8f;
-        pMesh->m_fScaleV = 3.0f;
+        const float z3[3]{ 0.0f, 0.0f, 0.0f };
+        TmVfx13DoubleSwingConfig cfg{};
+        tmclient_vfx13_init_double_swing(z3, z3, m_nLevel, &cfg);
+        pMesh->m_fScaleH = cfg.mesh_scale_h;
+        pMesh->m_fScaleV = cfg.mesh_scale_v;
     }
 
     if (m_nLevel != 3)
         pMesh->Render(m_vecPosition.x, m_vecPosition.y, m_vecPosition.z, m_fAngle, m_fAngle2, D3DXToRadian(90), 0, 0);
 
-    m_pLightMap->RenderUnder();
+    if (m_pLightMap)
+        m_pLightMap->RenderUnder();
+
     g_pDevice->SetRenderState(D3DRS_CULLMODE, 3u);
     g_pDevice->SetRenderState(D3DRS_LIGHTING, 1u);
     g_pDevice->SetRenderState(D3DRS_SRCBLEND, 2u);
@@ -191,87 +162,103 @@ int TMSkillDoubleSwing::FrameMove(unsigned int dwServerTime)
     dwServerTime = g_pTimerManager->GetServerTime();
 
     auto pMesh = g_pMeshManager->GetCommonMesh(m_nMeshIndex, 1, 180000);
-    if (!pMesh)
+    if (!pMesh || !pMesh->m_pVB)
         return 0;
     if (!IsVisible())
         return 0;
-    D3DVERTEXBUFFER_DESC vDesc;
+
+    const float z3[3]{ 0.0f, 0.0f, 0.0f };
+    TmVfx13DoubleSwingConfig cfg{};
+    tmclient_vfx13_init_double_swing(z3, z3, m_nLevel, &cfg);
+
+    D3DVERTEXBUFFER_DESC vDesc{};
     pMesh->m_pVB->GetDesc(&vDesc);
-    RDLVERTEX* pVertex;
-    pMesh->m_pVB->Lock(0, 0, (void**)&pVertex, 0);
-
-    int nCount = vDesc.Size / sizeof(RDLVERTEX);
-    unsigned int dwCol = 0xFFAAAAAA;
-    if (m_nLevel == 1)
-        dwCol = 0xFFFF0000;
-    if (m_nLevel == 4)
-        dwCol = 0xFFDD4400;
-
-    for (int i = 0; i < nCount; ++i)
-        pVertex[i].diffuse = dwCol;
-
-    pMesh->m_pVB->Unlock();
+    RDLVERTEX* pVertex = nullptr;
+    if (SUCCEEDED(pMesh->m_pVB->Lock(0, 0, reinterpret_cast<void**>(&pVertex), 0)) && pVertex != nullptr)
+    {
+        const int nCount = static_cast<int>(vDesc.Size / sizeof(RDLVERTEX));
+        for (int i = 0; i < nCount; ++i)
+            pVertex[i].diffuse = cfg.vertex_color;
+        pMesh->m_pVB->Unlock();
+    }
     pMesh->m_nTextureIndex[0] = 91;
     IsVisible();
 
-    m_fProgress = (float)(dwServerTime - m_dwStartTime) / (float)m_dwLifeTime;
-    if (m_fProgress > 0.5f && m_pOwner)
-        m_pOwner = 0;
-    if (m_pOwner)
+    TmVfx13DoubleSwingInput dsIn{};
+    dsIn.server_time = dwServerTime;
+    dsIn.start_time = m_dwStartTime;
+    dsIn.life_time = m_dwLifeTime;
+    dsIn.old_time = m_dwOldTime;
+    dsIn.level = m_nLevel;
+    dsIn.has_owner = (m_pOwner != nullptr) ? 1 : 0;
+    dsIn.start_pos[0] = m_vecStartPos.x;
+    dsIn.start_pos[1] = m_vecStartPos.y;
+    dsIn.start_pos[2] = m_vecStartPos.z;
+    dsIn.target_pos[0] = m_vecTargetPos.x;
+    dsIn.target_pos[1] = m_vecTargetPos.y;
+    dsIn.target_pos[2] = m_vecTargetPos.z;
+    if (m_pOwner != nullptr)
     {
-        m_vecTargetPos.x = m_pOwner->m_vecPosition.x;
-        m_vecTargetPos.z = m_pOwner->m_vecPosition.y;
-        m_vecTargetPos.y = m_pOwner->m_fHeight + 1.0f;
+        dsIn.owner_xhy[0] = m_pOwner->m_vecPosition.x;
+        dsIn.owner_xhy[1] = m_pOwner->m_fHeight;
+        dsIn.owner_xhy[2] = m_pOwner->m_vecPosition.y;
     }
 
-    auto vecDPos = m_vecTargetPos - m_vecStartPos;
-    m_fAngle = atan2f(vecDPos.x, vecDPos.z) - D3DXToRadian(90);
-    if (m_nLevel == 2)
-        m_fAngle2 = ((float)(dwServerTime % 1000) * D3DXToRadian(360)) / 1000.0f;
+    TmVfx13DoubleSwingOutput dsOut{};
+    tmclient_vfx13_step_double_swing(&dsIn, &dsOut);
 
-    // TODO: check why here not return
-    if (m_nLevel == 4 && m_fProgress > 0.5f)
-        g_pObjectManager->DeleteObject(this);
-    if (m_fProgress >= 1.0f)
+    m_fProgress = dsOut.progress;
+    if (dsOut.detach_owner != 0)
+        m_pOwner = nullptr;
+    m_vecTargetPos = TMVector3{ dsOut.target_pos[0], dsOut.target_pos[1], dsOut.target_pos[2] };
+    m_fAngle = dsOut.angle;
+    if (m_nLevel == 2)
+        m_fAngle2 = dsOut.angle2;
+
+    if (dsOut.expired != 0)
     {
         g_pObjectManager->DeleteObject(this);
         return 1;
     }
 
-    if (m_nLevel == 4)
-        m_vecPosition = (m_vecStartPos * (1.0f - m_fProgress)) + ((m_vecTargetPos + (vecDPos * 2.0f)) * m_fProgress);
-    else
-        m_vecPosition = (m_vecStartPos * (1.0f - m_fProgress)) + ((m_vecTargetPos + (vecDPos * 3.0f)) * m_fProgress);
+    m_vecPosition = TMVector3{ dsOut.pos[0], dsOut.pos[1], dsOut.pos[2] };
 
     if (m_nLevel == 2 || m_nLevel == 3)
     {
-        m_pCenterLight->m_vecPosition = m_vecPosition;
-        m_pCenterLight2->m_vecPosition = m_vecPosition;
-        m_pCenterFlare->m_vecPosition = m_vecPosition;
+        if (m_pCenterLight)
+            m_pCenterLight->m_vecPosition = m_vecPosition;
+        if (m_pCenterLight2)
+            m_pCenterLight2->m_vecPosition = m_vecPosition;
+        if (m_pCenterFlare)
+            m_pCenterFlare->m_vecPosition = m_vecPosition;
     }
 
-    m_pLightMap->SetPosition({ m_vecPosition.x, m_vecPosition.z });
-    if (m_nLevel != 3 && dwServerTime - m_dwOldTime > 100)
+    if (m_pLightMap)
+        m_pLightMap->SetPosition({ m_vecPosition.x, m_vecPosition.z });
+
+    if (dsOut.spawn_trail != 0)
     {
-        int nRand = rand() % 5;
+        const int nRand = rand() % 5;
         auto pBill = new TMEffectBillBoard(
             0,
             1000,
-            ((float)nRand * 0.2f) + 0.3f,
-            ((float)nRand * 0.2f) + 0.3f,
-            ((float)nRand * 0.2f) + 0.3f,
+            (static_cast<float>(nRand) * 0.2f) + 0.3f,
+            (static_cast<float>(nRand) * 0.2f) + 0.3f,
+            (static_cast<float>(nRand) * 0.2f) + 0.3f,
             0.001f,
             1,
             80);
-        pBill->m_vecPosition = { m_vecPosition.x, m_vecPosition.y - 0.5f, m_vecPosition.z };
-        pBill->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
-        pBill->m_bStickGround = 1;       
-        if (m_nLevel == 0)
-            pBill->SetColor(0xFFAAFFEE);
-        else if (m_nLevel == 1)
-            pBill->SetColor(0xFFFF9999);
-        g_pCurrentScene->m_pEffectContainer->AddChild(pBill);
-
+        if (pBill)
+        {
+            pBill->m_vecPosition = { m_vecPosition.x, m_vecPosition.y - 0.5f, m_vecPosition.z };
+            pBill->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
+            pBill->m_bStickGround = 1;
+            if (m_nLevel == 0)
+                pBill->SetColor(0xFFAAFFEE);
+            else if (m_nLevel == 1)
+                pBill->SetColor(0xFFFF9999);
+            g_pCurrentScene->m_pEffectContainer->AddChild(pBill);
+        }
         m_dwOldTime = dwServerTime;
     }
 

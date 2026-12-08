@@ -4,30 +4,25 @@
 #include "core/TMGlobal.h"
 #include "core/TMUtil.h"
 #include "scene/TMFieldScene.h"
-#include "entities/TMShade.h"
 #include "skills/TMSkillFreezeBlade.h"
 #include "render/TMMesh.h"
+#include "effects/tmclient_vfx_wave13_ffi.h"
 
-TMSkillIceSpear::TMSkillIceSpear(TMVector3 vecStart, TMVector3 vecTarget, int nLevel, TMObject* pOwner) : 
+TMSkillIceSpear::TMSkillIceSpear(TMVector3 vecStart, TMVector3 vecTarget, int nLevel, TMObject* pOwner) :
 	TMEffect()
 {
     m_fAngle = 0.0f;
     m_fProgress = 0.0f;
-    m_vecPosition = m_vecStartPos = vecStart;    
+    m_vecPosition = m_vecStartPos = vecStart;
     m_vecTargetPos = vecTarget;
     m_nLevel = nLevel;
     m_dwStartTime = g_pTimerManager->GetServerTime();
 
     GetSoundAndPlay(154, 0, 0);
 
-    TMVector3 vecD{ vecTarget - vecStart };
-    float fLength = vecD.Length();
-
-    m_dwLifeTime = 100 * (unsigned int)fLength;
-    if (!m_dwLifeTime)
-        m_dwLifeTime = 1;
-    if (m_dwLifeTime > 5000)
-        m_dwLifeTime = 5000;
+    const float startArr[3]{ vecStart.x, vecStart.y, vecStart.z };
+    const float targetArr[3]{ vecTarget.x, vecTarget.y, vecTarget.z };
+    m_dwLifeTime = tmclient_vfx13_calc_distance_lifetime(startArr, targetArr, 100u, 5000u);
 
     m_pLightMap = new TMShade(4, 7, 1.0f);
     if (m_pLightMap)
@@ -37,7 +32,7 @@ TMSkillIceSpear::TMSkillIceSpear(TMVector3 vecStart, TMVector3 vecTarget, int nL
     }
 
     m_pOwner = pOwner;
-    GetSoundAndPlay(160, 0, 0);    
+    GetSoundAndPlay(160, 0, 0);
 }
 
 TMSkillIceSpear::~TMSkillIceSpear()
@@ -45,7 +40,11 @@ TMSkillIceSpear::~TMSkillIceSpear()
     SAFE_DELETE(m_pLightMap);
 
     if (!g_bHideEffect)
-        g_pCurrentScene->m_pEffectContainer->AddChild(new TMSkillFreezeBlade({ m_vecPosition.x, m_vecPosition.y - 1.0f, m_vecPosition.z }, 1, 0, 0));
+    {
+        auto pBlade = new TMSkillFreezeBlade({ m_vecPosition.x, m_vecPosition.y - 1.0f, m_vecPosition.z }, 1, 0, 0);
+        if (pBlade)
+            g_pCurrentScene->m_pEffectContainer->AddChild(pBlade);
+    }
 }
 
 int TMSkillIceSpear::Render()
@@ -95,43 +94,57 @@ int TMSkillIceSpear::IsVisible()
 int TMSkillIceSpear::FrameMove(unsigned int dwServerTime)
 {
     dwServerTime = g_pTimerManager->GetServerTime();
-    
+
     auto pMesh = g_pMeshManager->GetCommonMesh(708, 1, 180000);
     if (!IsVisible())
         return 0;
 
-    if (pMesh)
+    if (pMesh && pMesh->m_pVB)
     {
-        D3DVERTEXBUFFER_DESC vDesc;
+        D3DVERTEXBUFFER_DESC vDesc{};
         pMesh->m_pVB->GetDesc(&vDesc);
 
-        RDLVERTEX* pVertex;
-        pMesh->m_pVB->Lock(0, 0, (void**)&pVertex, 0);
-
-        int nCount = vDesc.Size / sizeof(RDLVERTEX);
-        for (int i = 0; i < nCount; ++i)
-            pVertex[i].diffuse = 0xFFFFFFFF;
-
-        pMesh->m_pVB->Unlock();
+        RDLVERTEX* pVertex = nullptr;
+        if (SUCCEEDED(pMesh->m_pVB->Lock(0, 0, reinterpret_cast<void**>(&pVertex), 0)) && pVertex != nullptr)
+        {
+            const int nCount = static_cast<int>(vDesc.Size / sizeof(RDLVERTEX));
+            for (int i = 0; i < nCount; ++i)
+                pVertex[i].diffuse = 0xFFFFFFFFu;
+            pMesh->m_pVB->Unlock();
+        }
         pMesh->m_nTextureIndex[0] = 19;
     }
 
-    m_fProgress = (float)(dwServerTime - m_dwStartTime) / (float)m_dwLifeTime;
-    if (m_fProgress > 0.5f && m_pOwner)
-        m_pOwner = nullptr;
-
-    if (m_pOwner)
+    TmVfx13IceSpearInput isIn{};
+    isIn.server_time = dwServerTime;
+    isIn.start_time = m_dwStartTime;
+    isIn.life_time = m_dwLifeTime;
+    isIn.has_owner = (m_pOwner != nullptr) ? 1 : 0;
+    isIn.start_pos[0] = m_vecStartPos.x;
+    isIn.start_pos[1] = m_vecStartPos.y;
+    isIn.start_pos[2] = m_vecStartPos.z;
+    isIn.target_pos[0] = m_vecTargetPos.x;
+    isIn.target_pos[1] = m_vecTargetPos.y;
+    isIn.target_pos[2] = m_vecTargetPos.z;
+    if (m_pOwner != nullptr)
     {
-        m_vecTargetPos.x = m_pOwner->m_vecPosition.x;
-        m_vecTargetPos.z = m_pOwner->m_vecPosition.y;
-        m_vecTargetPos.y = m_pOwner->m_fHeight + 1.0f;
+        isIn.owner_xhy[0] = m_pOwner->m_vecPosition.x;
+        isIn.owner_xhy[1] = m_pOwner->m_fHeight;
+        isIn.owner_xhy[2] = m_pOwner->m_vecPosition.y;
     }
 
-    TMVector3 vecDPos{ m_vecTargetPos - m_vecStartPos };
-    m_fAngle = atan2f(vecDPos.x, vecDPos.z) - D3DXToRadian(90);
-    if (m_fProgress < 1.0f)
+    TmVfx13IceSpearOutput isOut{};
+    tmclient_vfx13_step_ice_spear(&isIn, &isOut);
+
+    m_fProgress = isOut.progress;
+    if (isOut.detach_owner != 0)
+        m_pOwner = nullptr;
+    m_vecTargetPos = TMVector3{ isOut.target_pos[0], isOut.target_pos[1], isOut.target_pos[2] };
+    m_fAngle = isOut.angle;
+
+    if (isOut.expired == 0)
     {
-        m_vecPosition = (m_vecStartPos * (1.0f - m_fProgress)) + (m_vecTargetPos * m_fProgress);
+        m_vecPosition = TMVector3{ isOut.pos[0], isOut.pos[1], isOut.pos[2] };
         if (m_pLightMap)
             m_pLightMap->SetPosition({ m_vecPosition.x, m_vecPosition.z });
     }

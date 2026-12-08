@@ -2,6 +2,7 @@
 #include "skills/TMSkillHaste.h"
 #include "effects/TMEffectBillBoard.h"
 #include "core/TMGlobal.h"
+#include "effects/tmclient_vfx_wave13_ffi.h"
 
 TMSkillHaste::TMSkillHaste(TMVector3 vecPosition, int nType)
 {
@@ -10,18 +11,17 @@ TMSkillHaste::TMSkillHaste(TMVector3 vecPosition, int nType)
     m_dwStartTime = g_pTimerManager->GetServerTime();
     m_dwLifeTime = 3000;
 
-    float fSize = 0.1f;
+    TmVfx13HasteConfig cfg{};
+    tmclient_vfx13_resolve_haste(nType, &cfg);
 
-    int nCount = 15;
+    const float fSize = 0.1f;
+    const int nCount = 15;
 
-    static unsigned int dwCol[5]{ 0xFFFF0000, 0xFFAA00FF, 0xFF00AA00, 0xFFFFEEFF, 0xFFFFAA00 };
-  
     if (!g_bHideEffect)
     {
         for (int i = 0; i < nCount; ++i)
         {
-            int nRand = rand();
-            
+            const int nRand = rand();
             auto pParticle = new TMEffectBillBoard(
                 56,
                 300 * i + 2000,
@@ -39,36 +39,27 @@ TMSkillHaste::TMSkillHaste(TMVector3 vecPosition, int nType)
                 pParticle->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
                 pParticle->m_nParticleType = 3;
 
-                pParticle->m_vecStartPos = { 
+                pParticle->m_vecStartPos = {
                     ((float)(nRand % 5 - 3) * 0.1f) + vecPosition.x,
                     ((float)(nRand % 5 - 3) * 0.1f) + vecPosition.y + 5.0f,
                     ((float)(nRand % 5 - 3) * 0.1f) + vecPosition.z };
 
                 pParticle->m_vecPosition = pParticle->m_vecStartPos;
-                pParticle->SetColor(dwCol[nType]);
+                pParticle->SetColor(cfg.particle_color);
                 g_pCurrentScene->m_pEffectContainer->AddChild(pParticle);
             }
         }
     }
 
-    int nTexIndex = 52;
-
-    if (nType == 1)
-        nTexIndex = 51;
-
-    if (nType == 2 || nType == 3 || nType == 4)
-        nTexIndex = 122;
-   
-    auto pRay = new TMEffectBillBoard(nTexIndex, 4000, 1.5f, 10.0f, 1.5f, 0.0f, 1, 80);
-
+    auto pRay = new TMEffectBillBoard(cfg.ray_tex_index, 4000, 1.5f, 10.0f, 1.5f, 0.0f, 1, 80);
     if (pRay != nullptr)
     {
         pRay->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
         pRay->m_fAxisAngle = 2.792527f;
         pRay->m_vecPosition = pRay->m_vecStartPos = { vecPosition.x, vecPosition.y + 2.0f, vecPosition.z };
 
-        if (nType == 2 || nType == 3 || nType == 4)
-            pRay->SetColor(dwCol[nType]);
+        if (cfg.tint_ray != 0)
+            pRay->SetColor(cfg.particle_color);
 
         g_pCurrentScene->m_pEffectContainer->AddChild(pRay);
     }
@@ -76,7 +67,6 @@ TMSkillHaste::TMSkillHaste(TMVector3 vecPosition, int nType)
     if (g_pSoundManager != nullptr)
     {
         auto pSoundData = g_pSoundManager->GetSoundData(159);
-
         if (pSoundData)
             pSoundData->Play(0, 0);
     }
@@ -93,7 +83,7 @@ int TMSkillHaste::FrameMove(unsigned int dwServerTime)
     if (!IsVisible())
         return 0;
 
-    if (((float)(dwServerTime - m_dwStartTime) / (float)m_dwLifeTime) > 1.0f)
+    if (tmclient_vfx13_is_lifetime_expired(dwServerTime, m_dwStartTime, m_dwLifeTime) != 0)
         g_pObjectManager->DeleteObject(this);
 
     return 1;

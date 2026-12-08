@@ -1,6 +1,6 @@
 //! CLI driver for `tmclient-vfx` supporting 100-seed A/B differential parity
-//! (`--mode scalar|soa`, `--parity`), 4-stage wall-clock/VmHWM benchmarking (`--bench`),
-//! and LLVM Profile-Guided Optimization (`-Cprofile-generate` / `-Cprofile-use`) workloads.
+//! (`--mode scalar|soa`, `--wave13`, `--parity`), 4-stage wall-clock/VmHWM benchmarking
+//! (`--bench`), and LLVM Profile-Guided Optimization (`-Cprofile-generate` / `-Cprofile-use`).
 
 #![forbid(unsafe_code)]
 
@@ -8,7 +8,7 @@ use std::env;
 use std::fs;
 use std::time::Instant;
 
-use tmclient_vfx::workload::{Fnv1a64, VfxWorkspaceArena, run_seed};
+use tmclient_vfx::workload::{Fnv1a64, VfxWorkspaceArena, run_seed, run_wave13_seed};
 
 fn read_vmhwm_mb() -> f64 {
     let Ok(status) = fs::read_to_string("/proc/self/status") else {
@@ -28,6 +28,7 @@ fn read_vmhwm_mb() -> f64 {
 fn main() {
     let mut bench_mode = false;
     let mut scalar_mode = false;
+    let mut wave13_only = false;
     let mut seeds = 100_u32;
     let mut iters = 0_u32;
 
@@ -38,6 +39,7 @@ fn main() {
             "--parity" => bench_mode = false,
             "--scalar" => scalar_mode = true,
             "--soa" => scalar_mode = false,
+            "--wave13" => wave13_only = true,
             "--mode" => {
                 if let Some(m) = args.next() {
                     scalar_mode = m == "scalar";
@@ -70,13 +72,25 @@ fn main() {
         let mut master = Fnv1a64::new();
         let mut master_fsum = 0.0_f64;
         for s in 0..seeds {
-            let (digest, fsum) = run_seed(s, &mut arena, scalar_mode);
-            println!("seed={s:03} digest={digest:016x} fsum={fsum:.6}");
+            let (digest, fsum) = if wave13_only {
+                run_wave13_seed(s, &mut arena, scalar_mode)
+            } else {
+                run_seed(s, &mut arena, scalar_mode)
+            };
+            if wave13_only {
+                println!("seed={s:03} w13_digest={digest:016x} w13_fsum={fsum:.6}");
+            } else {
+                println!("seed={s:03} digest={digest:016x} fsum={fsum:.6}");
+            }
             master.u32(digest as u32);
             master.u32((digest >> 32) as u32);
             master_fsum += fsum;
         }
-        println!("master={:016x} master_fsum={master_fsum:.6}", master.h);
+        if wave13_only {
+            println!("w13_master={:016x} w13_master_fsum={master_fsum:.6}", master.h);
+        } else {
+            println!("master={:016x} master_fsum={master_fsum:.6}", master.h);
+        }
         return;
     }
 
@@ -85,7 +99,11 @@ fn main() {
     let mut fsink = 0.0_f64;
     for _ in 0..effective_iters {
         for s in 0..seeds {
-            let (digest, fsum) = run_seed(s, &mut arena, scalar_mode);
+            let (digest, fsum) = if wave13_only {
+                run_wave13_seed(s, &mut arena, scalar_mode)
+            } else {
+                run_seed(s, &mut arena, scalar_mode)
+            };
             sink ^= digest;
             fsink += fsum;
         }

@@ -8,6 +8,7 @@
 #include "render/TMMesh.h"
 #include "effects/TMEffectBillBoard2.h"
 #include "effects/TMEffectBillBoard.h"
+#include "effects/tmclient_vfx_wave13_ffi.h"
 
 TMSkillFreezeBlade::TMSkillFreezeBlade(TMVector3 vecPosition, int nType, int nType2, int nType3) : 
 	TMEffect()
@@ -42,13 +43,15 @@ TMSkillFreezeBlade::TMSkillFreezeBlade(TMVector3 vecPosition, int nType, int nTy
     else
     {
         auto pEffect20 = new TMEffectBillBoard2(2, 2000, 2.0f, 2.0f, 2.0f, 0.002f, 0);
-
-        pEffect20->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
-        pEffect20->m_vecPosition = m_vecPosition;
-        pEffect20->m_bSlope = 1;
-        pEffect20->m_vecPosition.y += 0.3f;
-        pEffect20->SetColor(0xFF2255AA);
-        g_pCurrentScene->m_pEffectContainer->AddChild(pEffect20);
+        if (pEffect20)
+        {
+            pEffect20->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
+            pEffect20->m_vecPosition = m_vecPosition;
+            pEffect20->m_bSlope = 1;
+            pEffect20->m_vecPosition.y += 0.3f;
+            pEffect20->SetColor(0xFF2255AA);
+            g_pCurrentScene->m_pEffectContainer->AddChild(pEffect20);
+        }
     }
 
     if (m_nType2 != 1 && g_pSoundManager)
@@ -121,7 +124,7 @@ int TMSkillFreezeBlade::FrameMove(unsigned int dwServerTime)
 {
     dwServerTime = g_pTimerManager->GetServerTime();
 
-    if (((float)dwServerTime - (float)m_dwStartTime) < 0.0f)
+    if ((static_cast<float>(dwServerTime) - static_cast<float>(m_dwStartTime)) < 0.0f)
         return 1;
 
     auto pMesh = g_pMeshManager->GetCommonMesh(m_nMeshIndex, m_nType >= 2 ? 0 : 1, 180000);
@@ -131,45 +134,47 @@ int TMSkillFreezeBlade::FrameMove(unsigned int dwServerTime)
     if (!IsVisible())
         return 0;
 
-    m_fProgress = (float)(dwServerTime - m_dwStartTime) / (float)m_dwLifeTime;
-    if (m_fProgress >= 1.0f)
+    auto pScene = static_cast<TMFieldScene*>(g_pCurrentScene);
+    const int nMask = (pScene != nullptr) ? pScene->GroundGetMask(TMVector2{ m_vecPosition.x, m_vecPosition.z }) : 0;
+
+    TmVfx13FreezeBladeInput fbIn{};
+    fbIn.server_time = dwServerTime;
+    fbIn.start_time = m_dwStartTime;
+    fbIn.life_time = m_dwLifeTime;
+    fbIn.n_type = m_nType;
+    fbIn.n_type3 = m_nType3;
+    fbIn.ground_mask = nMask;
+
+    TmVfx13FreezeBladeOutput fbOut{};
+    tmclient_vfx13_step_freeze_blade(&fbIn, &fbOut);
+    if (fbOut.waiting_delay != 0)
+        return 1;
+
+    m_fProgress = fbOut.progress;
+    if (fbOut.expired != 0)
     {
         g_pObjectManager->DeleteObject(this);
         return 1;
     }
 
-    auto pScene = static_cast<TMFieldScene*>(g_pCurrentScene);
-
-    TMVector2 vecPos{ m_vecPosition.x, m_vecPosition.z };
-    int nMask = pScene->GroundGetMask(vecPos);
-
-    m_vecPosition.y = (float)nMask * 0.1f;
+    m_vecPosition.y = fbOut.pos_y;
     if (m_nType2 != 1)
     {
         if (m_nType < 2)
         {
-            unsigned int dwColor = 0x55113366;
-            if (m_fProgress >= 0.6f)
+            if (pMesh->m_pVB != nullptr)
             {
-                float fAlpha = cosf(((m_fProgress - 0.6f) * 1.25f) * D3DXToRadian(180));
-                unsigned int dwA = (unsigned int)(fAlpha * 85.0f);
-                unsigned int dwR = (unsigned int)(fAlpha * 17.0f);
-                unsigned int dwG = (unsigned int)(fAlpha * 51.0f);
-                unsigned int dwB = (unsigned int)(fAlpha * 102.0f);
-                dwColor = dwB | (dwG << 8) | (dwR << 16) | (dwA << 24);
+                D3DVERTEXBUFFER_DESC vDesc{};
+                pMesh->m_pVB->GetDesc(&vDesc);
+                RDLVERTEX* pVertex = nullptr;
+                if (SUCCEEDED(pMesh->m_pVB->Lock(0, 0, reinterpret_cast<void**>(&pVertex), 0)) && pVertex != nullptr)
+                {
+                    const size_t nCount = vDesc.Size / sizeof(RDLVERTEX);
+                    for (size_t i = 0; i < nCount; ++i)
+                        pVertex[i].diffuse = fbOut.vertex_color;
+                    pMesh->m_pVB->Unlock();
+                }
             }
-            
-            D3DVERTEXBUFFER_DESC vDesc;
-            pMesh->m_pVB->GetDesc(&vDesc);
-
-            RDLVERTEX* pVertex;
-            pMesh->m_pVB->Lock(0, 0, (void**)&pVertex, 0);
-
-            size_t nCount = vDesc.Size / sizeof(RDLVERTEX);
-            for (size_t i = 0; i < nCount; ++i)
-                pVertex[i].diffuse = dwColor;
-
-            pMesh->m_pVB->Unlock();
             pMesh->m_nTextureIndex[0] = 19;
         }
         else
@@ -179,22 +184,11 @@ int TMSkillFreezeBlade::FrameMove(unsigned int dwServerTime)
             pMesh->m_nTextureIndex[0] = g_pTextureManager->GetModelTextureIndex(szTexture);
         }
     }
-    if (m_nType > 1 && m_nType < 9)
-    {
-        if (m_fProgress < 0.1f)
-            pMesh->m_fScaleV = (m_fProgress * 11.0f) + 0.1f;
-        if (m_fProgress > 0.89999998f)
-            pMesh->m_fScaleV = 1.2f - ((m_fProgress - 0.89999998f) * 11.0f);
-    }
-    else if (m_fProgress < 0.1f)
-    {
-        pMesh->m_fScaleV = (m_fProgress * 15.0f) + 0.2f;
-    }
-    if (m_nType3 == 1)
-    {
-        pMesh->m_fScaleV = m_fProgress * 3.0f;
-        pMesh->m_fScaleH = m_fProgress * 2.0f;
-    }
+
+    if (fbOut.update_scale_v != 0)
+        pMesh->m_fScaleV = fbOut.scale_v;
+    if (fbOut.update_scale_h != 0)
+        pMesh->m_fScaleH = fbOut.scale_h;
 
     static unsigned int dwOldTime = 0;
     if (dwServerTime - dwOldTime > 100)

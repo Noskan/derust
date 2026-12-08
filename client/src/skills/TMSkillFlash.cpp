@@ -4,6 +4,7 @@
 #include "effects/TMEffectBillBoard.h"
 #include "effects/TMEffectBillBoard2.h"
 #include "entities/TMShade.h"
+#include "effects/tmclient_vfx_wave13_ffi.h"
 
 TMSkillFlash::TMSkillFlash(TMVector3 vecPosition, int nType)
 	: TMEffect()
@@ -12,23 +13,21 @@ TMSkillFlash::TMSkillFlash(TMVector3 vecPosition, int nType)
 	m_vecPosition = vecPosition;
 	m_dwStartTime = g_pTimerManager->GetServerTime();
 
-	int nX[4] = { -2, 0, -1, -1 };
-	int nY[4] = { 0, -1, 0, -1 };
-
-	TMEffectBillBoard* mpBill[4] { nullptr };
 	for (int i = 0; i < 4; ++i)
 	{
-		mpBill[i] = new TMEffectBillBoard(58, 400 * i + 1500, 0.60f, 0.80f, 0.60f, 0.0f, 1, 80);
+		float offsetXz[2]{};
+		tmclient_vfx13_get_quad_pillar_offset(i, offsetXz);
 
-		if (mpBill[i])
+		auto pBill = new TMEffectBillBoard(58, 400 * i + 1500, 0.60f, 0.80f, 0.60f, 0.0f, 1, 80);
+		if (pBill)
 		{
-			mpBill[i]->m_vecPosition = TMVector3{ (float)nX[i] * 0.5f + m_vecPosition.x, m_vecPosition.y, (float)nY[i] * 0.5f + m_vecPosition.z };
-			mpBill[i]->m_fScaleVelY = (float)i * 0.001f + 0.002f;
-			mpBill[i]->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
-			mpBill[i]->m_bStickGround = 1;
-			mpBill[i]->SetColor(-100);
+			pBill->m_vecPosition = TMVector3{ offsetXz[0] + m_vecPosition.x, m_vecPosition.y, offsetXz[1] + m_vecPosition.z };
+			pBill->m_fScaleVelY = (float)i * 0.001f + 0.002f;
+			pBill->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
+			pBill->m_bStickGround = 1;
+			pBill->SetColor(0xFFFFFF9Cu);
 
-			g_pCurrentScene->m_pEffectContainer->AddChild(mpBill[i]);
+			g_pCurrentScene->m_pEffectContainer->AddChild(pBill);
 		}
 	}
 
@@ -55,7 +54,6 @@ TMSkillFlash::TMSkillFlash(TMVector3 vecPosition, int nType)
 	}
 
 	auto pLightMap = new TMShade(4, 7, 1.0f);
-
 	if (pLightMap)
 	{
 		pLightMap->SetColor(0x55555555);
@@ -83,7 +81,7 @@ int TMSkillFlash::FrameMove(unsigned int dwServerTime)
 	if (!IsVisible())
 		return 0;
 
-	if (static_cast<float>(dwServerTime - m_dwStartTime) / static_cast<float>(m_dwLifeTime) > 1.0f)
+	if (tmclient_vfx13_is_lifetime_expired(dwServerTime, m_dwStartTime, m_dwLifeTime) != 0)
 		g_pObjectManager->DeleteObject(this);
 
 	return 1;

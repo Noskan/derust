@@ -2,6 +2,7 @@
 #include "skills/TMSkillHeavenDust.h"
 #include "effects/TMEffectBillBoard.h"
 #include "core/TMGlobal.h"
+#include "effects/tmclient_vfx_wave13_ffi.h"
 
 TMSkillHeavensDust::TMSkillHeavensDust(TMVector3 vecPosition, int nType)
 {
@@ -10,44 +11,27 @@ TMSkillHeavensDust::TMSkillHeavensDust(TMVector3 vecPosition, int nType)
     m_dwStartTime = g_pTimerManager->GetServerTime();
     m_dwLifeTime = 1000;
 
-    int nCount = 10;
-    if (g_pDevice->m_fFPS < 10.0f)
-        nCount = 2;
-    else if (g_pDevice->m_fFPS < 20.0f)
-        nCount = 5;
-    else if (g_pDevice->m_fFPS < 30.0f)
-        nCount = 8;
-    
-    TMEffectBillBoard* mpBill[10]{};
+    const int nCount = tmclient_vfx13_resolve_fps_particle_count(g_pDevice->m_fFPS, 10, 8, 5, 2);
 
     for (int i = 0; i < nCount; ++i)
     {
-        int nRand = rand() % 5;
+        const int nRand = rand() % 5;
+        const float s = (static_cast<float>(nRand) * 0.5f) + 0.80000001f;
 
-        mpBill[i] = new TMEffectBillBoard(
-            0,
-            400 * i + 1500,
-            ((float)nRand * 0.5f) + 0.80000001f,
-            ((float)nRand * 0.5f) + 0.80000001f,
-            ((float)nRand * 0.5f) + 0.80000001f,
-            0.001f,
-            1,
-            80);
-
-        if (mpBill[i] != nullptr)
+        auto pBill = new TMEffectBillBoard(0, 400 * i + 1500, s, s, s, 0.001f, 1, 80);
+        if (pBill != nullptr)
         {
-            mpBill[i]->m_vecPosition = { ((float)(rand() % 10 - 5) * 0.2f) + m_vecPosition.x, m_vecPosition.y, ((float)(rand() % 10 - 5) * 0.2f) + m_vecPosition.z };
-            mpBill[i]->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
-            mpBill[i]->m_bStickGround = 1;
-            mpBill[i]->SetColor(0xFFAAEEFF);
-            g_pCurrentScene->m_pEffectContainer->AddChild(mpBill[i]);
+            pBill->m_vecPosition = { ((float)(rand() % 10 - 5) * 0.2f) + m_vecPosition.x, m_vecPosition.y, ((float)(rand() % 10 - 5) * 0.2f) + m_vecPosition.z };
+            pBill->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
+            pBill->m_bStickGround = 1;
+            pBill->SetColor(0xFFAAEEFF);
+            g_pCurrentScene->m_pEffectContainer->AddChild(pBill);
         }
     }
 
     if (g_pSoundManager != nullptr)
     {
         auto pSoundData = g_pSoundManager->GetSoundData(153);
-
         if (pSoundData)
             pSoundData->Play(0, 0);
     }
@@ -62,7 +46,7 @@ int TMSkillHeavensDust::FrameMove(unsigned int dwServerTime)
     dwServerTime = g_pTimerManager->GetServerTime();
     IsVisible();
 
-    if (((float)(dwServerTime - m_dwStartTime) / (float)m_dwLifeTime) > 1.0f)
+    if (tmclient_vfx13_is_lifetime_expired(dwServerTime, m_dwStartTime, m_dwLifeTime) != 0)
         g_pObjectManager->DeleteObject(this);
 
     return 1;

@@ -4,9 +4,12 @@
 #include "effects/TMEffectBillBoard3.h"
 #include "effects/TMEffectSpark.h"
 #include "core/TMGlobal.h"
+#include "effects/tmclient_vfx_wave13_ffi.h"
 
 TMEffectSpark::TMEffectSpark(TMVector3 vecStart, TMObject* pTarget, TMVector3 vecEnd, unsigned int dwColor, unsigned int dwColor2, unsigned int dwLifeTime, float fWidth, int nSparkCount, float fProgress) :
 	TMEffect(),
+	m_pSpark{},
+	m_pShade{},
 	m_vecStartPos{ vecStart },
 	m_vecEndPos{ vecEnd }
 {
@@ -16,20 +19,16 @@ TMEffectSpark::TMEffectSpark(TMVector3 vecStart, TMObject* pTarget, TMVector3 ve
 	m_fWidth = fWidth;
 	m_dwColor = dwColor;
 	m_dwColor2 = dwColor2;
-	if (m_nSparkCount <= 5)
-		m_nSparkCount = nSparkCount;
-	else
-		m_nSparkCount = 5;
+	m_nSparkCount = tmclient_vfx13_clamp_spark_count(nSparkCount);
 
 	m_vecPosition = vecStart;
 
 	if (m_pOwner)
 		m_vecEndPos = TMVector3{ m_pOwner->m_vecPosition.x, m_pOwner->m_fHeight + 1.0f, m_pOwner->m_vecPosition.y };
 
-	m_dwLifeTime = dwLifeTime - 100;
+	m_dwLifeTime = tmclient_vfx13_safe_spark_lifetime(dwLifeTime);
 
 	TMVector3 vecTemp1{ m_vecStartPos };
-
 	TMVector3 vecTemp2
 	{
 		((1.0f - fProgress) * m_vecStartPos.x) + (m_vecEndPos.x * fProgress),
@@ -47,13 +46,13 @@ TMEffectSpark::TMEffectSpark(TMVector3 vecStart, TMObject* pTarget, TMVector3 ve
 			m_pSpark[i]->m_vertex2[0].tv = 1;
 
 			vecTemp1 = vecTemp2;
+			const float fStepProgress = static_cast<float>(i + 1) / static_cast<float>(m_nSparkCount);
 
-			float fStepProgress = (float)(i + 1) / (float)m_nSparkCount;
-
-			vecTemp2 = TMVector3{ 
+			vecTemp2 = TMVector3{
 				((1.0f - fStepProgress) * m_vecStartPos.x) + (m_vecEndPos.x * fStepProgress),
 				((1.0f - fStepProgress) * m_vecStartPos.y) + (m_vecEndPos.y * fStepProgress),
-				((1.0f - fStepProgress) * m_vecStartPos.z) + (m_vecEndPos.z * fStepProgress)};
+				((1.0f - fStepProgress) * m_vecStartPos.z) + (m_vecEndPos.z * fStepProgress)
+			};
 
 			g_pCurrentScene->m_pEffectContainer->AddChild(m_pSpark[i]);
 
@@ -65,7 +64,6 @@ TMEffectSpark::TMEffectSpark(TMVector3 vecStart, TMObject* pTarget, TMVector3 ve
 				{
 					m_pShade[i]->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
 					m_pShade[i]->SetColor(m_dwColor2);
-					
 					m_pShade[i]->SetPosition(TMVector2{ vecTemp1.x, vecTemp1.z });
 					m_pShade[i]->m_dwLifeTime = dwLifeTime;
 
@@ -75,15 +73,11 @@ TMEffectSpark::TMEffectSpark(TMVector3 vecStart, TMObject* pTarget, TMVector3 ve
 		}
 	}
 
-	if (pTarget)
+	if (pTarget && g_pSoundManager)
 	{
-		if (g_pSoundManager)
-		{
-			auto pSoundData = g_pSoundManager->GetSoundData(178);
-			
-			if (pSoundData && !pSoundData->IsSoundPlaying())
-				pSoundData->Play(0, 0);
-		}
+		auto pSoundData = g_pSoundManager->GetSoundData(178);
+		if (pSoundData && !pSoundData->IsSoundPlaying())
+			pSoundData->Play(0, 0);
 	}
 }
 
@@ -96,51 +90,41 @@ int TMEffectSpark::FrameMove(unsigned int dwServerTime)
 	dwServerTime = g_pTimerManager->GetServerTime();
 	IsVisible();
 
-	if (m_dwLifeTime && (dwServerTime - m_dwCreateTime) > m_dwLifeTime)
+	if (tmclient_vfx13_is_lifetime_expired(dwServerTime, m_dwCreateTime, m_dwLifeTime) != 0)
 	{
 		m_bVisible = 0;
 		g_pObjectManager->DeleteObject(this);
 	}
 	else
 	{
-		TMVector3 vecTemp1 = m_vecStartPos;
-
 		if (m_pOwner)
 			m_vecEndPos = TMVector3{ m_pOwner->m_vecPosition.x, m_pOwner->m_fHeight + 1.0f, m_pOwner->m_vecPosition.y };
 
-		for (int i = 0; i < m_nSparkCount; ++i)
+		const int safeCount = tmclient_vfx13_clamp_spark_count(m_nSparkCount);
+		int32_t jitter[15]{};
+		for (int i = 0; i < safeCount - 1; ++i)
 		{
-			float fProgress = (float)(i + 1) / (float)m_nSparkCount;
+			jitter[i * 3 + 0] = rand() % 9;
+			jitter[i * 3 + 1] = rand() % 9;
+			jitter[i * 3 + 2] = rand() % 9;
+		}
 
-			TMVector3 vecTemp2 = TMVector3{
-				((1.0f - fProgress) * m_vecStartPos.x) + (m_vecEndPos.x * fProgress),
-				((1.0f - fProgress) * m_vecStartPos.y) + (m_vecEndPos.y * fProgress),
-				((1.0f - fProgress) * m_vecStartPos.z) + (m_vecEndPos.z * fProgress)};
+		const float startArr[3]{ m_vecStartPos.x, m_vecStartPos.y, m_vecStartPos.z };
+		const float endArr[3]{ m_vecEndPos.x, m_vecEndPos.y, m_vecEndPos.z };
+		TmVfx13SparkChainOutput chain{};
+		tmclient_vfx13_step_spark_chain(startArr, endArr, safeCount, m_fRange, jitter, &chain);
 
-			if (i < m_nSparkCount - 1)
-			{
-				float fGrade = (float)(m_nSparkCount - i) * 0.15000001f;
-				if (fGrade > 0.30000001f)
-					fGrade = 0.5f;
-
-				float fRand1 = ((float)(rand() % 9 - 5) * fGrade) * m_fRange;
-				float fRand2 = ((float)(rand() % 9 - 5) * fGrade) * m_fRange;
-				float fRand3 = ((float)(rand() % 9 - 5) * fGrade) * m_fRange;
-
-				vecTemp2 = vecTemp2 + TMVector3{ fRand1, fRand2, fRand3 };
-			}
-
+		for (int i = 0; i < chain.count; ++i)
+		{
 			if (m_pSpark[i])
 			{
-				m_pSpark[i]->SetPosition(vecTemp1, vecTemp2);
+				const TMVector3 sPos{ chain.seg_start[i][0], chain.seg_start[i][1], chain.seg_start[i][2] };
+				const TMVector3 ePos{ chain.seg_end[i][0], chain.seg_end[i][1], chain.seg_end[i][2] };
+				m_pSpark[i]->SetPosition(sPos, ePos);
 
-				if (m_pOwner)
-				{
-					if (m_pShade[i])
-						m_pShade[i]->SetPosition(TMVector2{ (vecTemp1.x + vecTemp2.x) / 2.0f, (vecTemp1.z + vecTemp2.z) / 2.0f });
-				}
+				if (m_pOwner && m_pShade[i])
+					m_pShade[i]->SetPosition(TMVector2{ chain.shade_xz[i][0], chain.shade_xz[i][1] });
 			}
-			vecTemp1 = vecTemp2;
 		}
 	}
 	return 1;
@@ -149,8 +133,8 @@ int TMEffectSpark::FrameMove(unsigned int dwServerTime)
 int TMEffectSpark::SetLifeTime(unsigned int dwLifeTime)
 {
 	m_dwLifeTime = dwLifeTime;
-
-	for (int i = 0; i < m_nSparkCount; ++i)
+	const int safeCount = tmclient_vfx13_clamp_spark_count(m_nSparkCount);
+	for (int i = 0; i < safeCount; ++i)
 	{
 		if (m_pSpark[i])
 			m_pSpark[i]->m_dwCreateTime = dwLifeTime;

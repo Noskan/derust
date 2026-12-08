@@ -4,6 +4,7 @@
 #include "effects/TMEffectMeshRotate.h"
 #include "render/TMMesh.h"
 #include "core/TMGlobal.h"
+#include "effects/tmclient_vfx_wave13_ffi.h"
 
 TMEffectMeshRotate::TMEffectMeshRotate(TMVector3 vecPosition, int nType, TMObject* pOwner, int bFire, int bCenter) :
 	m_vecStartPos{ vecPosition }
@@ -20,7 +21,7 @@ TMEffectMeshRotate::TMEffectMeshRotate(TMVector3 vecPosition, int nType, TMObjec
 	m_bScale = 0;
 	m_vecPosition = m_vecStartPos;
 
-	m_dwStartTime = 100 * ((unsigned int)this % 10) + g_pTimerManager->GetServerTime();
+	m_dwStartTime = 100u * static_cast<unsigned int>(reinterpret_cast<uintptr_t>(this) % 10u) + g_pTimerManager->GetServerTime();
 	if (m_nType == 2)
 		m_dwStartTime = g_pTimerManager->GetServerTime();
 	m_pOwner = pOwner;
@@ -96,31 +97,32 @@ int TMEffectMeshRotate::Render()
 		g_pDevice->SetRenderState(D3DRS_SRCBLEND, 5u);
 		g_pDevice->SetRenderState(D3DRS_DESTBLEND, 2u);
 
-		RDLVERTEX* pVertex;
-		D3DVERTEXBUFFER_DESC vDesc;
+		if (!pMesh->m_pVB)
+			return 0;
+
+		RDLVERTEX* pVertex{};
+		D3DVERTEXBUFFER_DESC vDesc{};
 
 		pMesh->m_pVB->GetDesc(&vDesc);
-		pMesh->m_pVB->Lock(0, 0, (void**)&pVertex, 0);
+		if (SUCCEEDED(pMesh->m_pVB->Lock(0, 0, reinterpret_cast<void**>(&pVertex), 0)) && pVertex != nullptr)
+		{
+			TmVfx13MeshRotateInput rotIn{};
+			rotIn.n_type = m_nType;
+			rotIn.pulse_scale = 0;
+			rotIn.cur_scale = m_fScale;
+			rotIn.rgba[0] = m_dwA;
+			rotIn.rgba[1] = m_dwR;
+			rotIn.rgba[2] = m_dwG;
+			rotIn.rgba[3] = m_dwB;
+			TmVfx13MeshRotateOutput rotOut{};
+			tmclient_vfx13_step_mesh_rotate(&rotIn, &rotOut);
 
-		int nCount = vDesc.Size / 24;
+			const int nCount = static_cast<int>(vDesc.Size / sizeof(RDLVERTEX));
+			for (int i = 0; i < nCount; ++i)
+				pVertex[i].diffuse = rotOut.bright_diffuse;
 
-		float fAlpha = 1.0f;
-
-		if (m_nType == 1)
-			fAlpha = 1.0f;
-		else
-			fAlpha = sinf(m_fScale * 3.1415927f);
-
-		unsigned int dwA = (unsigned int)((float)m_dwA * fAlpha);
-		unsigned int dwR = (unsigned int)((float)m_dwR * fAlpha);
-		unsigned int dwG = (unsigned int)((float)m_dwG * fAlpha);
-		unsigned int dwB = (unsigned int)((float)m_dwB * fAlpha);
-		unsigned int dwColor = dwB | (dwG << 8) | (dwR << 16) | (dwA << 24);
-
-		for (int i = 0; i < nCount; ++i)
-			pVertex[i].diffuse = dwColor;
-
-		pMesh->m_pVB->Unlock();
+			pMesh->m_pVB->Unlock();
+		}
 	}
 	else
 	{
@@ -185,61 +187,48 @@ int TMEffectMeshRotate::FrameMove(unsigned int dwServerTime)
 
 	IsVisible();
 
-	float fProgress = (float)((m_dwStartTime - dwServerTime) % m_dwRotateTime) / (float)m_dwRotateTime;
-	float fAngle = (fProgress * 3.1415927f) * 2.0f;
+	TmVfx13MeshRotateInput rotIn{};
+	rotIn.server_time = dwServerTime;
+	rotIn.start_time = m_dwStartTime;
+	rotIn.rotate_time = m_dwRotateTime;
+	rotIn.life_time = m_dwLifeTime;
+	rotIn.n_type = m_nType;
+	rotIn.center = m_bCenter;
+	rotIn.pulse_scale = m_bScale;
+	rotIn.has_owner = (m_pOwner != nullptr) ? 1 : 0;
+	rotIn.cur_scale = m_fScale;
+	rotIn.cur_angle2 = m_fAngle2;
+	rotIn.start_pos[0] = m_vecStartPos.x;
+	rotIn.start_pos[1] = m_vecStartPos.y;
+	rotIn.start_pos[2] = m_vecStartPos.z;
+	if (m_pOwner != nullptr)
+	{
+		rotIn.owner_xhy_ang[0] = m_pOwner->m_vecPosition.x;
+		rotIn.owner_xhy_ang[1] = m_pOwner->m_fHeight;
+		rotIn.owner_xhy_ang[2] = m_pOwner->m_vecPosition.y;
+		rotIn.owner_xhy_ang[3] = m_pOwner->m_fAngle;
+	}
+	rotIn.rgba[0] = m_dwA;
+	rotIn.rgba[1] = m_dwR;
+	rotIn.rgba[2] = m_dwG;
+	rotIn.rgba[3] = m_dwB;
 
-	if (m_nType == 1 && m_pOwner)
-	{
-		m_fAngle = m_pOwner->m_fAngle;
-		m_fAngle2 = 0.0f;
-	}
-	else
-	{
-		m_fAngle = fAngle * 2.0f;
-	}
-	if (m_nType == 2)
-		fProgress = (float)(dwServerTime - m_dwStartTime) / (float)m_dwLifeTime;
+	TmVfx13MeshRotateOutput rotOut{};
+	tmclient_vfx13_step_mesh_rotate(&rotIn, &rotOut);
 
-	if (m_pOwner)
-	{
-		if (m_bCenter)
-		{
-			m_vecPosition.x = m_pOwner->m_vecPosition.x;
-			m_vecPosition.z = m_pOwner->m_vecPosition.y;
-			m_vecPosition.y = m_pOwner->m_fHeight;
-		}
-		else
-		{
-			m_vecPosition.x = (cosf(fAngle) * 1.0f) + m_pOwner->m_vecPosition.x;
-			m_vecPosition.z =(sinf(fAngle) * 1.0f) + m_pOwner->m_vecPosition.y;
-			m_vecPosition.y = m_pOwner->m_fHeight + 1.0f;
-		}
-	}
-	else
-	{
-		if (m_bCenter)
-		{
-			m_vecPosition.x = m_vecStartPos.x;
-			m_vecPosition.z = m_vecStartPos.z;
-		}
-		else
-		{
-			m_vecPosition.x = (cosf(fAngle) * 1.0f) + m_vecStartPos.x;
-			m_vecPosition.z = (sinf(fAngle) * 1.0f) + m_vecStartPos.z;
-		}
-		m_vecPosition.y = m_vecStartPos.y;
-	}
-
+	m_fAngle = rotOut.angle;
+	m_fAngle2 = rotOut.angle2;
+	m_vecPosition = TMVector3{ rotOut.pos[0], rotOut.pos[1], rotOut.pos[2] };
 	if (m_pBillBoard)
-	{
-		m_pBillBoard->m_vecPosition = m_vecPosition;
+		m_pBillBoard->m_vecPosition = TMVector3{ rotOut.billboard_pos[0], rotOut.billboard_pos[1], rotOut.billboard_pos[2] };
+	m_fScale = rotOut.scale;
 
-		if (m_nType != 1)
-			m_pBillBoard->m_vecPosition.y += 0.2f;
+	if (rotOut.expired != 0)
+	{
+		g_pObjectManager->DeleteObject(this);
+		return 1;
 	}
-	if (m_bScale == 1)
-		m_fScale = (sinf(fAngle) * 0.1f) + 0.69999999f;
-	
+
 	switch (m_nType)
 	{
 	case 1:
@@ -270,11 +259,6 @@ int TMEffectMeshRotate::FrameMove(unsigned int dwServerTime)
 	break;
 	case 2:
 	{
-		if (fProgress > 1.0)
-		{
-			g_pObjectManager->DeleteObject(this);
-			return 1;
-		}
 		int nRand = rand() % 20 + 5;
 
 		auto pEffect = new TMEffectBillBoard(
@@ -301,11 +285,6 @@ int TMEffectMeshRotate::FrameMove(unsigned int dwServerTime)
 	break;
 	case 3:
 	{
-		if (fProgress > 1.0)
-		{
-			g_pObjectManager->DeleteObject(this);
-			return 1;
-		}
 		int nRand = rand() % 20 + 3;
 
 		auto pEffect = new TMEffectBillBoard(

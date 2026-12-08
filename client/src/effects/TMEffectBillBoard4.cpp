@@ -1,6 +1,7 @@
 #include "core/pch.h"
 #include "effects/TMEffectBillBoard4.h"
 #include "core/TMGlobal.h"
+#include "effects/tmclient_vfx_wave13_ffi.h"
 
 TMEffectBillBoard4::TMEffectBillBoard4(int nTextureIndex, unsigned int dwLifeTime, float fScaleX, float fScaleY, float fVelocity, int nCycleCount, int nCycleTime) :
     TMEffect(),
@@ -117,94 +118,54 @@ int TMEffectBillBoard4::FrameMove(unsigned int dwServerTime)
 {
     dwServerTime = g_pTimerManager->GetServerTime();
 
-    if (!m_dwCreateTime)
-        m_dwCreateTime = dwServerTime;
+    TmVfx13Billboard4Input bbIn{};
+    bbIn.server_time = dwServerTime;
+    bbIn.create_time = m_dwCreateTime;
+    bbIn.life_time = m_dwLifeTime;
+    bbIn.phase_mod_100 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(this) % 100u);
+    bbIn.cycle_count = m_nCycleCount;
+    bbIn.cycle_time = m_nCycleTime;
+    bbIn.fade_mode = m_nFade;
+    bbIn.prev_progress = m_fProgress;
+    bbIn.pos_xy[0] = m_vecPosition.x;
+    bbIn.pos_xy[1] = m_vecPosition.y;
+    bbIn.scale_xy[0] = m_vecScale.x;
+    bbIn.scale_xy[1] = m_vecScale.y;
+    bbIn.scale_vel_xy[0] = m_fScaleVelX;
+    bbIn.scale_vel_xy[1] = m_fScaleVelY;
+    bbIn.particle_hv[0] = m_fParticleH;
+    bbIn.particle_hv[1] = m_fParticleV;
+    bbIn.cur_diffuse = m_vertex[0].diffuse;
+    bbIn.rgba[0] = m_dwA;
+    bbIn.rgba[1] = m_dwR;
+    bbIn.rgba[2] = m_dwG;
+    bbIn.rgba[3] = m_dwB;
 
-    int timespent{};
+    TmVfx13Billboard4Output bbOut{};
+    tmclient_vfx13_step_billboard4(&bbIn, &bbOut);
 
-    if (dwServerTime < m_dwCreateTime)
-        timespent = m_dwLifeTime;
-    else
-        timespent = dwServerTime - m_dwCreateTime;
-
-    if (m_dwLifeTime && static_cast<int>(m_dwLifeTime) <= timespent)
+    m_dwCreateTime = bbOut.create_time;
+    if (bbOut.expired != 0)
     {
         m_bVisible = 0;
         g_pObjectManager->DeleteObject(static_cast<TreeNode*>(this));
         return 1;
     }
 
-    DWORD dwMod = m_nCycleTime * m_nCycleCount;
+    m_nCycleIndex = bbOut.cycle_index;
+    m_fProgress = bbOut.progress;
+    for (int i = 0; i < 4; ++i)
+        m_vertex[i].diffuse = bbOut.diffuse;
 
-    if (!dwMod)
-        dwMod = 1;
+    m_vertex[0].position.x = bbOut.quad_lr_tb[0];
+    m_vertex[3].position.x = bbOut.quad_lr_tb[0];
+    m_vertex[1].position.x = bbOut.quad_lr_tb[1];
+    m_vertex[2].position.x = bbOut.quad_lr_tb[1];
+    m_vertex[0].position.y = bbOut.quad_lr_tb[2];
+    m_vertex[1].position.y = bbOut.quad_lr_tb[2];
+    m_vertex[2].position.y = bbOut.quad_lr_tb[3];
+    m_vertex[3].position.y = bbOut.quad_lr_tb[3];
 
-    if (m_nCycleTime)
-        m_nCycleIndex = timespent % dwMod / m_nCycleTime;
-    else
-        m_nCycleIndex = 0;
-
-    if (m_dwLifeTime)
-        m_fProgress = (float)timespent / (float)m_dwLifeTime;
-
-    if (m_fProgress < 0.0f)
-        m_fProgress = 0.0099999998f;
-
-    if (m_fProgress > 1.0f)
-        m_fProgress = 1.0f;
-
-    switch (m_nFade)
-    {
-    case 1:
-    {
-        float fAlpha = sinf(m_fProgress * 3.1415927f);
-
-        DWORD dwA = (unsigned int)((float)m_dwA * fAlpha);
-        DWORD dwR = (unsigned int)((float)m_dwR * fAlpha);
-        DWORD dwG = (unsigned int)((float)m_dwG * fAlpha);
-        DWORD dwB = (unsigned int)((float)m_dwB * fAlpha);
-
-        for (int i = 0; i < 4; ++i)
-            m_vertex[i].diffuse = dwB | (dwG << 8) | (dwR << 16) | (dwA << 24);
-    }
-    break;
-    case 2:
-    {
-        float fVel = (float)((dwServerTime + 200 * ((unsigned int)this % 100)) % 3000) / 3000.0f;
-
-        DWORD dwA = (unsigned int)(((0.2f * fabsf(sinf((fVel * 3.1415927f) * 2.0f))) + 0.80000001f) * (float)m_dwA);
-        DWORD dwR = (unsigned int)(((0.2f * fabsf(sinf((fVel * 3.1415927f) * 2.0f))) + 0.80000001f) * (float)m_dwR);
-        DWORD dwG = (unsigned int)(((0.2f * fabsf(sinf((fVel * 3.1415927f) * 2.0f))) + 0.80000001f) * (float)m_dwG);
-        DWORD dwB = (unsigned int)(((0.2f * fabsf(sinf((fVel * 3.1415927f) * 2.0f))) + 0.80000001f) * (float)m_dwB);
-
-        for (int j = 0; j < 4; ++j)
-            m_vertex[j].diffuse = dwB | (dwG << 8) | (dwR << 16) | (dwA << 24);
-    }
-    break;
-    case 3:
-    {
-        float fAlpha = sinf(m_fProgress * 3.1415927f);
-
-        DWORD dwA = (unsigned int)((float)m_dwA * fAlpha);
-
-        for (int k = 0; k < 4; ++k)
-            m_vertex[k].diffuse = m_dwB | (m_dwG << 8) | (m_dwR << 16) | (dwA << 24);
-    }
-    break;
-    }
-
-    m_vertex[0].position.x = ((float)m_vecPosition.x - ((m_vecScale.x * m_fProgress) * m_fScaleVelX)) + (m_fParticleH * m_fProgress);
-    m_vertex[3].position.x = ((float)m_vecPosition.x - ((m_vecScale.x * m_fProgress) * m_fScaleVelX)) + (m_fParticleH * m_fProgress);
-
-    m_vertex[1].position.x = ((float)m_vecPosition.x + ((m_vecScale.x * m_fProgress) * m_fScaleVelX)) + (m_fParticleH * m_fProgress);
-    m_vertex[2].position.x = ((float)m_vecPosition.x + ((m_vecScale.x * m_fProgress) * m_fScaleVelX)) + (m_fParticleH * m_fProgress);
-
-    m_vertex[0].position.y = ((float)m_vecPosition.y - ((m_vecScale.y * m_fProgress) * m_fScaleVelY)) + (m_fParticleV * m_fProgress);
-    m_vertex[1].position.y = ((float)m_vecPosition.y - ((m_vecScale.y * m_fProgress) * m_fScaleVelY)) + (m_fParticleV * m_fProgress);
-
-    m_vertex[2].position.y = ((float)m_vecPosition.y + ((m_vecScale.y * m_fProgress) * m_fScaleVelY)) + (m_fParticleV * m_fProgress);
-    m_vertex[3].position.y = ((float)m_vecPosition.y + ((m_vecScale.y * m_fProgress) * m_fScaleVelY)) + (m_fParticleV * m_fProgress);
-    
 	return 1;
 }
 
