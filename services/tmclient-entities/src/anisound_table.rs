@@ -114,15 +114,18 @@ impl AniSoundTable {
             let obj = obj_type_i32 as usize;
 
             if obj < MAX_EXT_OBJ_TYPES {
-                for slot in 0..MAX_ANI_MOTION {
-                    let Some(_motion_label) = tokens.next() else {
-                        return Err(AniSoundError::UnexpectedEof {
-                            obj_type: obj,
-                            motion_slot: slot,
-                        });
-                    };
-                    let mut pairs = [(0_u32, 0_u32); MAX_EXT_CLASSES];
-                    for pair in &mut pairs {
+                let mut rows = [[(0_u32, 0_u32); MAX_EXT_CLASSES]; MAX_ANI_MOTION];
+                for (slot, ((row_pairs, (a_dst, s_dst)), snd_dst)) in rows
+                    .iter_mut()
+                    .zip(table.mob_ani[obj].iter_mut().zip(&mut table.mob_speed[obj]))
+                    .zip(&mut table.mob_sound[obj])
+                    .enumerate()
+                {
+                    let _motion_label = tokens.next().ok_or(AniSoundError::UnexpectedEof {
+                        obj_type: obj,
+                        motion_slot: slot,
+                    })?;
+                    for pair in row_pairs.iter_mut() {
                         let ani_tok = tokens.next().ok_or(AniSoundError::UnexpectedEof {
                             obj_type: obj,
                             motion_slot: slot,
@@ -137,20 +140,14 @@ impl AniSoundTable {
                         obj_type: obj,
                         motion_slot: slot,
                     })?;
-                    let snd = parse_u32_token(snd_tok)?;
-
-                    for ((ext_a, ext_s), &(ani, spd)) in table
-                        .ext_ani
-                        .iter_mut()
-                        .zip(table.ext_speed.iter_mut())
-                        .zip(pairs.iter())
-                    {
-                        ext_a[obj][slot] = ani;
-                        ext_s[obj][slot] = spd;
+                    *a_dst = row_pairs[0].0;
+                    *s_dst = row_pairs[0].1;
+                    *snd_dst = parse_u32_token(snd_tok)?;
+                }
+                for (cls_idx, (ext_a, ext_s)) in table.ext_ani.iter_mut().zip(&mut table.ext_speed).enumerate() {
+                    for ((da, ds), row_pairs) in ext_a[obj].iter_mut().zip(&mut ext_s[obj]).zip(&rows) {
+                        (*da, *ds) = row_pairs[cls_idx];
                     }
-                    table.mob_ani[obj][slot] = pairs[0].0;
-                    table.mob_speed[obj][slot] = pairs[0].1;
-                    table.mob_sound[obj][slot] = snd;
                 }
             } else {
                 let ani_row = &mut table.mob_ani[obj];

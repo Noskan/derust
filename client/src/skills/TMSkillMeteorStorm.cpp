@@ -586,7 +586,7 @@ int TMSkillMeteorStorm::FrameMove(unsigned int dwServerTime)
 				pBill->m_vecPosition = { fRand * 0.0099999998f + m_vecPosition.x, m_vecPosition.y - 0.69999999f + fRand * 0.0099999998f, fRand * 0.0099999998f + m_vecPosition.z };
 				pBill->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
 				pBill->m_bStickGround = 1;
-				if (m_nLevel <= 5)
+				if (m_nLevel >= 0 && m_nLevel <= 5)
 					pBill->SetColor(stepOut.trail_color);
 
 				g_pCurrentScene->m_pEffectContainer->AddChild(pBill);

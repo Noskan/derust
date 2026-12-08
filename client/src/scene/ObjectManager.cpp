@@ -16,7 +16,10 @@
 #include "scene/TMDemoScene.h"
 #include "render/TMMesh.h"
 #include "entities/TMItem.h"
+#include "entities/tmclient_entities_ffi.h"
 #include "core/TMLog.h"
+
+#include <vector>
 
 ObjectManager::ObjectManager()
 {
@@ -887,54 +890,69 @@ int ObjectManager::InitResourceList()
 void ObjectManager::InitAniSoundTable()
 {
 	FILE* fp = nullptr;
-	fopen_s(&fp, "AniSound4.txt", "rt");
+	fopen_s(&fp, "AniSound4.txt", "rb");
 
 	if (fp == nullptr)
 		return;
-	
-	for (int ObjType = 0; ObjType < MAX_ANI_TYPE; ++ObjType)
-	{
-		char szDummy[128];
-		int nObjType;
-		fscanf(fp, "%s %d\n", szDummy, &nObjType);
 
-		if (nObjType < 2)
+	fseek(fp, 0, SEEK_END);
+	const long fileSize = ftell(fp);
+	fseek(fp, 0, SEEK_SET);
+	if (fileSize <= 0)
+	{
+		fclose(fp);
+		return;
+	}
+
+	std::vector<uint8_t> rawBytes(static_cast<size_t>(fileSize));
+	const size_t readLen = fread(rawBytes.data(), 1, rawBytes.size(), fp);
+	fclose(fp);
+	if (readLen == 0)
+		return;
+
+	std::vector<uint32_t> mobSpeed(MAX_ANI_TYPE * MAX_ANI_MOTION, 0u);
+	std::vector<uint32_t> mobAni(MAX_ANI_TYPE * MAX_ANI_MOTION, 0u);
+	std::vector<uint32_t> mobSound(MAX_ANI_TYPE * MAX_ANI_MOTION, 0u);
+	std::vector<uint32_t> extSpeed(4 * 2 * MAX_ANI_MOTION, 0u);
+	std::vector<uint32_t> extAni(4 * 2 * MAX_ANI_MOTION, 0u);
+
+	if (tmclient_entities_parse_anisound_table(
+		rawBytes.data(),
+		readLen,
+		mobSpeed.data(),
+		mobAni.data(),
+		mobSound.data(),
+		extSpeed.data(),
+		extAni.data()) < 0)
+	{
+		return;
+	}
+
+	for (int obj = 0; obj < MAX_ANI_TYPE; ++obj)
+	{
+		const size_t rowBase = static_cast<size_t>(obj) * MAX_ANI_MOTION;
+		for (int m = 0; m < MAX_ANI_MOTION; ++m)
 		{
-			for (int i = 0; i < MAX_ANI_MOTION; ++i)
-			{
-				fscanf(
-					fp,
-					"%s %d %d %d %d %d %d %d %d %d\n",
-					szDummy,
-					&g_MobAniTableEx[0][nObjType].dwAniTable[i],
-					&g_MobAniTableEx[0][nObjType].dwSpeed[i],
-					&g_MobAniTableEx[1][nObjType].dwAniTable[i],
-					&g_MobAniTableEx[1][nObjType].dwSpeed[i],
-					&g_MobAniTableEx[2][nObjType].dwAniTable[i],
-					&g_MobAniTableEx[2][nObjType].dwSpeed[i],
-					&g_MobAniTableEx[3][nObjType].dwAniTable[i],
-					&g_MobAniTableEx[3][nObjType].dwSpeed[i],
-					&g_MobAniTable[nObjType].dwSoundTable[i]);
-				g_MobAniTable[nObjType].dwAniTable[i] = g_MobAniTableEx[0][nObjType].dwAniTable[i];
-				g_MobAniTable[nObjType].dwSpeed[i] = g_MobAniTableEx[0][nObjType].dwSpeed[i];
-			}
-		}
-		else
-		{
-			for (int j = 0; j < MAX_ANI_MOTION; ++j)
-			{
-				fscanf(
-					fp,
-					"%s %d %d %d\n",
-					szDummy,
-					&g_MobAniTable[nObjType].dwAniTable[j],
-					&g_MobAniTable[nObjType].dwSpeed[j],
-					&g_MobAniTable[nObjType].dwSoundTable[j]);
-			}			
+			const size_t idx = rowBase + static_cast<size_t>(m);
+			g_MobAniTable[obj].dwSpeed[m] = mobSpeed[idx];
+			g_MobAniTable[obj].dwAniTable[m] = mobAni[idx];
+			g_MobAniTable[obj].dwSoundTable[m] = mobSound[idx];
 		}
 	}
 
-	fclose(fp);
+	for (int cls = 0; cls < 4; ++cls)
+	{
+		for (int obj = 0; obj < 2; ++obj)
+		{
+			const size_t rowBase = (static_cast<size_t>(cls) * 2u + static_cast<size_t>(obj)) * MAX_ANI_MOTION;
+			for (int m = 0; m < MAX_ANI_MOTION; ++m)
+			{
+				const size_t idx = rowBase + static_cast<size_t>(m);
+				g_MobAniTableEx[cls][obj].dwSpeed[m] = extSpeed[idx];
+				g_MobAniTableEx[cls][obj].dwAniTable[m] = extAni[idx];
+			}
+		}
+	}
 }
 
 void ObjectManager::InitCurseList()

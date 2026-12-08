@@ -34,6 +34,7 @@ pub mod vfx_ffi;
 pub mod world_env_ffi;
 pub mod world_ffi;
 pub mod world_queries_ffi;
+pub mod world_weather_ffi;
 
 use std::slice;
 use std::sync::atomic::{AtomicPtr, Ordering};
