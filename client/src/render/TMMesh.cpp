@@ -1,9 +1,11 @@
 #include "core/pch.h"
 #include "scene/TreeNode.h"
 #include "render/TMMesh.h"
+#include "render/tmclient_assets_ffi.h"
 #include "core/TMGlobal.h"
 #include "scene/TMObject.h"
 #include "core/TMLog.h"
+#include <vector>
 
 TMMesh::TMMesh()
 {
@@ -21,12 +23,12 @@ TMMesh::TMMesh()
 	m_fScaleH = 1.0f;
 	m_fRadius = 1.0f;
 
-	m_fMaxX = 1.175494f;
-	m_fMinX = 3.402823f;
-	m_fMaxY = 1.175494f;
-	m_fMinY = 3.402823f;
-	m_fMaxZ = 1.175494f;
-	m_fMinZ = 3.402823f;
+	m_fMaxX = 0.0f;
+	m_fMinX = 0.0f;
+	m_fMaxY = 0.0f;
+	m_fMinY = 0.0f;
+	m_fMaxZ = 0.0f;
+	m_fMinZ = 0.0f;
 
 	m_bEffect = 0;
 
@@ -69,86 +71,26 @@ int TMMesh::Render(char cMulti, int nTexOffset)
 		return RenderDraw(nTexOffset);
 
 	DWORD dwTime = g_pTimerManager->GetServerTime();
-	float fProgress;
-	if (cMulti == 100)
-		fProgress = (float)(dwTime % 8000) / 8000.0f;
-	else
-		fProgress = (float)(dwTime % 4000) / 4000.0f;
+	D3DVERTEXBUFFER_DESC vbDesc{};
+	if (FAILED(m_pVB->GetDesc(&vbDesc)) || vbDesc.Size < sizeof(RDVERTEX2))
+		return 1;
 
 	RDVERTEX2* pVertex = nullptr;
-
 	if (FAILED(m_pVB->Lock(0, 0, (void**)&pVertex, 0)))
 		return 1;
 
-	for (size_t k = 0; k < m_dwAttCount; ++k)
-	{
-		int nStartIndex = m_AttRange[k].VertexStart;
-		int nCount = m_AttRange[k].VertexCount;
-
-		switch (cMulti)
-		{
-		case 1:
-			for (int j = m_AttRange[k].VertexStart; j < nCount + nStartIndex; ++j)
-			{
-				pVertex[j].tu2 = pVertex[j].tu1 + fProgress;
-				pVertex[j].tv2 = pVertex[j].tv1 + fProgress;
-			}
-			break;
-		case 2:
-			for (int l = m_AttRange[k].VertexStart; l < nCount + nStartIndex; ++l)
-				pVertex[l].tu2 = pVertex[l].tu1 + fProgress;
-			break;
-		case 3:
-			for (int m = m_AttRange[k].VertexStart; m < nCount + nStartIndex; ++m)
-				pVertex[m].tv2 = pVertex[m].tv1 + fProgress;
-			break;
-		case 4:
-			for (int n = m_AttRange[k].VertexStart; n < nCount + nStartIndex; ++n)
-				pVertex[n].tu2 = pVertex[n].tu1 - fProgress;
-			break;
-		case 5:
-			for (int ii = m_AttRange[k].VertexStart; ii < nCount + nStartIndex; ++ii)
-				pVertex[ii].tv2 = pVertex[ii].tv1 - fProgress;
-			break;
-		case 6:
-			if (m_bFirst == 1)
-			{
-				for (int jj = m_AttRange[k].VertexStart; jj < nCount + nStartIndex; ++jj)
-					pVertex[jj].tv2 = pVertex[jj].tv1;
-				m_bFirst = 0;
-			}
-			else
-			{
-				for (int kk = m_AttRange[k].VertexStart; kk < nCount + nStartIndex; ++kk)
-					pVertex[kk].tv1 = pVertex[kk].tv2 - fProgress;
-			}
-			break;
-		case 7:
-			for (int ll = m_AttRange[k].VertexStart; ll < nCount + nStartIndex; ++ll)
-				pVertex[ll].tu1 = pVertex[ll].tu2 - (float)(fProgress * 3.0);
-			break;
-		case 100:
-			for (int mm = m_AttRange[k].VertexStart; mm < nCount + nStartIndex; ++mm)
-				pVertex[mm].tu1 = pVertex[mm].tu2 - (float)(fProgress * 2.0);
-			break;
-		case 101:
-			if (m_bFirst == 1)
-			{
-				for (int nn = m_AttRange[k].VertexStart; nn < nCount + nStartIndex; ++nn)
-					pVertex[nn].tv2 = pVertex[nn].tv1;
-				m_bFirst = 0;
-			}
-			else
-			{
-				for (int i1 = m_AttRange[k].VertexStart; i1 < nCount + nStartIndex; ++i1)
-				{
-					pVertex[i1].tv1 = pVertex[i1].tv2 - fProgress;
-					pVertex[i1].tu1 = pVertex[i1].tu2 + fProgress;
-				}
-			}
-			break;
-		}
-	}
+	const uint32_t vtxCap = static_cast<uint32_t>(vbDesc.Size / sizeof(RDVERTEX2));
+	int32_t firstFlag = m_bFirst;
+	tmclient_assets_step_msa_uv_scroll(
+		reinterpret_cast<float*>(pVertex),
+		vtxCap,
+		m_dwFVF,
+		reinterpret_cast<const TmMsaAttributeRange*>(m_AttRange),
+		m_dwAttCount,
+		static_cast<uint8_t>(cMulti),
+		static_cast<uint32_t>(dwTime),
+		&firstFlag);
+	m_bFirst = firstFlag;
 
 	if (FAILED(m_pVB->Unlock()))
 		return 1;
@@ -480,7 +422,7 @@ int TMMesh::RenderForUI(int nX, int nY, float fAngle, float fScale, DWORD dwColo
 
 int TMMesh::LoadMsa(const char* szFileName)
 {
-	if (!strlen(szFileName))
+	if (!szFileName || !szFileName[0])
 		return 0;
 
 	FILE* fp = nullptr;
@@ -491,238 +433,122 @@ int TMMesh::LoadMsa(const char* szFileName)
 		return 0;
 	}
 
-	fread(&m_dwFVF, 4, 1, fp);
-	fread(&m_sizeVertex, 4, 1, fp);
-	fread(&m_dwAttCount, 4, 1, fp);
-	fread(m_AttRange, sizeof(D3DXATTRIBUTERANGE), m_dwAttCount, fp);
-
-	int len = strlen(szFileName);
-
-	char szPathName[24] = { 0, };
-	int nIndex = 0;
-	for (nIndex = 0; nIndex < len && szFileName[nIndex] != '\\'; ++nIndex)
-		szPathName[nIndex] = szFileName[nIndex];
-
-	char szTmpFileName[24];
-	sprintf_s(szTmpFileName, "%s", &szFileName[nIndex + 2]);
-
-	char szTextureName[24] = { 0, };
-	char szTemp[24] = { 0, };
-	char szTex[64] = { 0, };
-
-	for (size_t i = 0; i < m_dwAttCount; ++i)
+	fseek(fp, 0, SEEK_END);
+	const long fileLen = ftell(fp);
+	fseek(fp, 0, SEEK_SET);
+	if (fileLen <= 0)
 	{
-		if (szTmpFileName[0] != 'a' || szTmpFileName[1] != 'a')
-		{
-			memset(szTextureName, 0, sizeof szTextureName);
-			fread(szTemp, 11, 1, fp);
-			len = strlen(szTemp);
+		fclose(fp);
+		return 0;
+	}
 
-			for (nIndex = len - 1; nIndex > 0; --nIndex)
-			{
-				if (szTemp[nIndex] == '\\')
-				{
-					sprintf_s(szTextureName, "%s", &szTemp[nIndex + 1]);
-					break;
-				}
-			}
-			if (!nIndex)
-				sprintf_s(szTextureName, "%s", szTemp);
+	std::vector<uint8_t> raw(static_cast<size_t>(fileLen));
+	const size_t nRead = fread(raw.data(), 1, raw.size(), fp);
+	fclose(fp);
+	if (nRead != raw.size())
+		return 0;
 
-			sprintf_s(szTemp, "%s", szTextureName);
-			memset(szTextureName, 0, 24);
-			len = strlen(szTemp);
+	TmMsaParsedMeta meta{};
+	if (!tmclient_assets_begin_parse_msa(szFileName, raw.data(), raw.size(), &meta))
+	{
+		LOG_WRITELOG("Invalid .msa binary : %s\n", szFileName);
+		return 0;
+	}
 
-			for (nIndex = 0; nIndex < len && szTemp[nIndex] != '.'; ++nIndex)
-				szTextureName[nIndex] = szTemp[nIndex];
+	m_dwFVF = meta.dst_fvf;
+	m_sizeVertex = meta.dst_vertex_size;
+	m_dwAttCount = meta.att_count;
+	memcpy(m_AttRange, meta.attributes, sizeof(m_AttRange));
 
-			if (!_stricmp(szPathName, "effect"))
-			{
-				sprintf_s(szTex, EffectTexture_FileFormat_Path, szTextureName);
-				m_nTextureIndex[i] = g_pTextureManager->GetEffectTextureIndex(szTex);
-			}
-			else
-			{
-				sprintf_s(szTex, MeshTexture_FileFormat_Path, szTextureName);
-				m_nTextureIndex[i] = g_pTextureManager->GetModelTextureIndex(szTex);
-			}
-		}
-		else
-		{
-			fread(szTextureName, 11, 1, fp);
-			memset(szTextureName, 0, 24);
-			for (nIndex = 0; nIndex < len && szTmpFileName[nIndex] != '.'; ++nIndex)
-				szTextureName[nIndex] = szTmpFileName[nIndex];
+	char szTex[96]{};
+	const char* fmtPath = (meta.is_effect_namespace != 0)
+		? EffectTexture_FileFormat_Path
+		: MeshTexture_FileFormat_Path;
 
-			if (!_stricmp(szPathName, "effect"))
-			{
-				sprintf_s(szTex, EffectTexture_FileFormat_Path, szTextureName);
-				m_nTextureIndex[i] = g_pTextureManager->GetEffectTextureIndex(szTex);
-			}
-			else
-			{
-				sprintf_s(szTex, MeshTexture_FileFormat_Path, szTextureName);
-				m_nTextureIndex[i] = g_pTextureManager->GetModelTextureIndex(szTex);
-			}
-		}
+	for (uint32_t i = 0; i < m_dwAttCount; ++i)
+	{
+		snprintf(szTex, sizeof(szTex), fmtPath, reinterpret_cast<const char*>(meta.texture_stems[i]));
+		m_nTextureIndex[i] = (meta.is_effect_namespace != 0)
+			? g_pTextureManager->GetEffectTextureIndex(szTex)
+			: g_pTextureManager->GetModelTextureIndex(szTex);
+
 		if (m_nTextureIndex[i] == -1)
 		{
-			len = strlen(szTmpFileName);
-			memset(szTextureName, 0, 24);
-
-			for (nIndex = 0; nIndex < len && szTmpFileName[nIndex] != '.'; ++nIndex)
-				szTextureName[nIndex] = szTmpFileName[nIndex];
-
-			if (!_stricmp(szPathName, "effect"))
-			{
-				sprintf_s(szTex, EffectTexture_FileFormat_Path, szTextureName);
-				m_nTextureIndex[i] = g_pTextureManager->GetEffectTextureIndex(szTex);
-			}
-			else
-			{
-				sprintf_s(szTex, MeshTexture_FileFormat_Path, szTextureName);
-				m_nTextureIndex[i] = g_pTextureManager->GetModelTextureIndex(szTex);
-			}
+			snprintf(szTex, sizeof(szTex), fmtPath, reinterpret_cast<const char*>(meta.fallback_stem));
+			m_nTextureIndex[i] = (meta.is_effect_namespace != 0)
+				? g_pTextureManager->GetEffectTextureIndex(szTex)
+				: g_pTextureManager->GetModelTextureIndex(szTex);
 
 			if (m_nTextureIndex[i] == -1)
 			{
 				LOG_WRITELOG("%s , %s \r\n", szFileName, szTex);
-				if (fp)
-				{
-					fclose(fp);
-
-					fp = nullptr;
-					return 0;
-				}
+				return 0;
 			}
 		}
 	}
 
-	char* pIndex = nullptr;
-	D3DINDEXBUFFER_DESC iDesc{};
-	fread(&iDesc.Size, 4, 1, fp);
-
-	if (iDesc.Size)
+	uint8_t* pIndex = nullptr;
+	if (meta.index_byte_size > 0)
 	{
 		g_pDevice->m_pd3dDevice->CreateIndexBuffer(
-			iDesc.Size,
+			meta.index_byte_size,
 			8,
 			D3DFORMAT::D3DFMT_INDEX16,
 			D3DPOOL::D3DPOOL_MANAGED,
 			&m_pIB,
 			nullptr);
-
 		if (!m_pIB)
 			return 0;
-
-		m_pIB->Lock(0, 0, (void**)&pIndex, 0);
-		fread(pIndex, iDesc.Size, 1, fp);
-		m_pIB->Unlock();
+		if (FAILED(m_pIB->Lock(0, 0, reinterpret_cast<void**>(&pIndex), 0)))
+			return 0;
 	}
 
 	float* pVertex = nullptr;
-	char* pVertexB = nullptr;
-
-	D3DVERTEXBUFFER_DESC vDesc;
-	fread(&vDesc.Size, 4, 1, fp);
-
-	int nFloatCount = m_sizeVertex >> 2;
-	int nNumVertex = vDesc.Size / m_sizeVertex;
-
-	if (m_dwFVF == 322)
+	if (meta.vertex_byte_size > 0)
 	{
 		g_pDevice->m_pd3dDevice->CreateVertexBuffer(
-			vDesc.Size,
+			meta.vertex_byte_size,
 			8,
 			m_dwFVF,
 			D3DPOOL::D3DPOOL_MANAGED,
 			&m_pVB,
 			nullptr);
-	}
-	else
-	{
-		m_dwFVF += 256;
-		g_pDevice->m_pd3dDevice->CreateVertexBuffer(
-			vDesc.Size + 8 * nNumVertex,
-			8,
-			m_dwFVF,
-			D3DPOOL::D3DPOOL_MANAGED,
-			&m_pVB,
-			nullptr);
+		if (!m_pVB)
+		{
+			if (m_pIB && pIndex)
+				m_pIB->Unlock();
+			return 0;
+		}
+		if (FAILED(m_pVB->Lock(0, 0, reinterpret_cast<void**>(&pVertex), 0)))
+		{
+			if (m_pIB && pIndex)
+				m_pIB->Unlock();
+			return 0;
+		}
 	}
 
-	if (!m_pVB)
+	const int32_t copied = tmclient_assets_copy_parsed_msa(
+		pIndex,
+		static_cast<size_t>(meta.index_byte_size),
+		pVertex,
+		static_cast<size_t>(meta.vertex_byte_size / 4u));
+
+	if (m_pIB && pIndex)
+		m_pIB->Unlock();
+	if (m_pVB && pVertex)
+		m_pVB->Unlock();
+
+	if (!copied)
 		return 0;
 
-	m_pVB->Lock(0, 0, (void**)&pVertex, 0);
+	m_fMinX = meta.bounds.min_x;
+	m_fMaxX = meta.bounds.max_x;
+	m_fMinY = meta.bounds.min_y;
+	m_fMaxY = meta.bounds.max_y;
+	m_fMinZ = meta.bounds.min_z;
+	m_fMaxZ = meta.bounds.max_z;
+	m_fRadius = meta.bounds.radius;
+	m_vecCenter = TMVector3(meta.bounds.center[0], meta.bounds.center[1], meta.bounds.center[2]);
 
-	if (m_dwFVF == 322)
-	{
-		fread(pVertex, vDesc.Size, 1u, fp);
-	}
-	else
-	{
-		pVertexB = (char*)pVertex;
-		for (int i = 0; i < nNumVertex; ++i)
-			fread(&pVertexB[i * (m_sizeVertex + 8)], m_sizeVertex, 1u, fp);
-
-		m_sizeVertex += 8;
-	}
-
-	int nAddedFloatNum = 0;
-	if (m_dwFVF != 322)
-		nAddedFloatNum = 2;
-
-	m_fMinX = pVertex[nAddedFloatNum + nFloatCount];
-	m_fMaxX = m_fMinX;
-	m_fMinY = *(&pVertex[nAddedFloatNum + 1] + nFloatCount);
-	m_fMaxY = m_fMinY;
-	m_fMinZ = *(&pVertex[nAddedFloatNum + 2] + nFloatCount);
-	m_fMaxZ = m_fMinZ;
-
-	for (int i = 0; i < nNumVertex - 1; ++i)
-	{
-		if (m_dwFVF == 530)
-		{
-			pVertex[i * (nAddedFloatNum + nFloatCount) + 8] = pVertex[i * (nAddedFloatNum + nFloatCount) + 6];
-			pVertex[i * (nAddedFloatNum + nFloatCount) + 9] = pVertex[i * (nAddedFloatNum + nFloatCount) + 7];
-		}
-
-		if (pVertex[i * (nAddedFloatNum + nFloatCount)] > m_fMaxX)
-			m_fMaxX = pVertex[i * (nAddedFloatNum + nFloatCount)];
-		if (m_fMinX > pVertex[i * (nAddedFloatNum + nFloatCount)])
-			m_fMinX = pVertex[i * (nAddedFloatNum + nFloatCount)];
-		if (pVertex[i * (nAddedFloatNum + nFloatCount) + 1] > m_fMaxY)
-			m_fMaxY = pVertex[i * (nAddedFloatNum + nFloatCount) + 1];
-		if (m_fMinY > pVertex[i * (nAddedFloatNum + nFloatCount) + 1])
-			m_fMinY = pVertex[i * (nAddedFloatNum + nFloatCount) + 1];
-		if (pVertex[i * (nAddedFloatNum + nFloatCount) + 2] > m_fMaxZ)
-			m_fMaxZ = pVertex[i * (nAddedFloatNum + nFloatCount) + 2];
-		if (m_fMinZ > pVertex[i * (nAddedFloatNum + nFloatCount) + 2])
-			m_fMinZ = pVertex[i * (nAddedFloatNum + nFloatCount) + 2];
-	}
-
-	if (fabsf(m_fMaxX) > m_fRadius)
-		m_fRadius = fabsf(m_fMaxX);
-	if (fabsf(m_fMinX) > m_fRadius)
-		m_fRadius = fabsf(m_fMinX);
-
-	if (fabsf(m_fMaxY) > m_fRadius)
-		m_fRadius = fabsf(m_fMaxY);
-	if (fabsf(m_fMinY) > m_fRadius)
-		m_fRadius = fabsf(m_fMinY);
-
-	if (fabsf(m_fMaxZ) > m_fRadius)
-		m_fRadius = fabsf(m_fMaxZ);
-	if (fabsf(m_fMinZ) > m_fRadius)
-		m_fRadius = fabsf(m_fMinZ);
-
-	m_vecCenter = TMVector3((float)(m_fMaxX + m_fMinX) * 0.5f,
-		(float)(m_fMaxY + m_fMinY) * 0.5f,
-		(float)(m_fMaxZ + m_fMinZ) * 0.5f);
-
-	m_pVB->Unlock();
-
-	fclose(fp);
 	return 1;
 }

@@ -1,0 +1,16 @@
+[package]
+name = "tmclient-assets"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "100% Safe Rust WYD 7662/Global visual asset parsers: SoA texture lists, UI texture set atlases, .wyt/.wys transcoders, object.bin rolling cipher, .msa/.msh mesh parsers, .bon/.ani matrix-to-quaternion kernels, TMSkinMesh resolver, and ReadRCBin/LoadMsgText loaders (Wave 7 Frente 3)."
+
+[[bin]]
+name = "tmclient-assets-cli"
+path = "src/main.rs"
+
+[dependencies]
+
+[dev-dependencies]
+proptest = "1"

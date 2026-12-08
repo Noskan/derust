@@ -2,11 +2,13 @@
 #include "render/TMMesh.h"
 #include "render/TMSkinMesh.h"
 #include "render/CMesh.h"
+#include "render/tmclient_assets_ffi.h"
 #include "core/TMGlobal.h"
 #include "effects/TMEffectSWSwing.h"
 #include "entities/TMHuman.h"
 #include "render/TMCamera.h"
 #include "render/CFrame.h"
+#include <vector>
 
 CMesh::CMesh(TMSkinMesh* pParentSkin)
 {
@@ -803,6 +805,9 @@ int CMesh::RenderMesh(char cAlpha)
 
 int CMesh::LoadMesh(char* file)
 {
+    if (!file || !file[0])
+        return 0;
+
     m_nSkinMeshIndex = g_pMeshManager->GetSkinMeshIndex(file);
     if (m_nSkinMeshIndex == -1)
     {
@@ -814,110 +819,146 @@ int CMesh::LoadMesh(char* file)
             if (g_pMeshManager->m_stSkinMeshList[m_nSkinMeshIndex].pMesh)
                 m_pMesh = g_pMeshManager->m_stSkinMeshList[m_nSkinMeshIndex].pMesh;
 
-            sprintf(g_pMeshManager->m_stSkinMeshList[m_nSkinMeshIndex].szFileName, "%s", file);
+            snprintf(
+                g_pMeshManager->m_stSkinMeshList[m_nSkinMeshIndex].szFileName,
+                sizeof(g_pMeshManager->m_stSkinMeshList[m_nSkinMeshIndex].szFileName),
+                "%s",
+                file);
         }
 
-        if (m_nSkinMeshIndex < 0)
+        if (m_nSkinMeshIndex < 0 || !m_pMesh)
             return 0;
 
         FILE* handle = nullptr;
         fopen_s(&handle, file, "rb");
         if (handle == nullptr)
         {
-            g_pMeshManager->m_stSkinMeshList[m_nSkinMeshIndex].pMesh->m_bDummy = 1;
+            m_pMesh->m_bDummy = 1;
             return 0;
         }
 
-        unsigned int dwParentID = 0;
-        fread(&dwParentID, 4, 1, handle);
-        fread(&m_dwID, 4, 1, handle);
-        fread(&m_pMesh->m_dwFVF, 4, 1, handle);
-        fread(&m_pMesh->m_sizeVertex, 4, 1, handle);
-        fread(&m_numFaceInflunce, 4, 1, handle);
-        fread(&m_numPalette, 4, 1, handle);
-        fread(&m_pMesh->m_AttRange[0].VertexCount, 4, 1, handle);
-        fread(&m_pMesh->m_AttRange[0].FaceCount, 4, 1, handle);
-        m_numFaces = m_pMesh->m_AttRange[0].FaceCount / 3;
-
-        g_pMeshManager->m_stSkinMeshList[m_nSkinMeshIndex].m_dwID = m_dwID;
-        g_pMeshManager->m_stSkinMeshList[m_nSkinMeshIndex].m_numFaceInflunce = m_numFaceInflunce;
-        g_pMeshManager->m_stSkinMeshList[m_nSkinMeshIndex].m_numPalette = m_numPalette;
-        if (m_numPalette)
+        fseek(handle, 0, SEEK_END);
+        const long fileLen = ftell(handle);
+        fseek(handle, 0, SEEK_SET);
+        if (fileLen <= 0)
         {
-            g_pMeshManager->m_stSkinMeshList[m_nSkinMeshIndex].m_pBoneMatrix = (D3DXMATRIX*)malloc(m_numPalette << 6);
-            g_pMeshManager->m_stSkinMeshList[m_nSkinMeshIndex].m_dwNames = (DWORD*)malloc(160);
-            fread(g_pMeshManager->m_stSkinMeshList[m_nSkinMeshIndex].m_pBoneMatrix, m_numPalette << 6, 1, handle);
-            fread(g_pMeshManager->m_stSkinMeshList[m_nSkinMeshIndex].m_dwNames, 4, m_numPalette, handle);
-            m_pBoneMatrix = g_pMeshManager->m_stSkinMeshList[m_nSkinMeshIndex].m_pBoneMatrix;
-            m_dwNames = g_pMeshManager->m_stSkinMeshList[m_nSkinMeshIndex].m_dwNames;
+            fclose(handle);
+            m_pMesh->m_bDummy = 1;
+            return 0;
+        }
+
+        std::vector<uint8_t> raw(static_cast<size_t>(fileLen));
+        const size_t nRead = fread(raw.data(), 1, raw.size(), handle);
+        fclose(handle);
+        if (nRead != raw.size())
+        {
+            m_pMesh->m_bDummy = 1;
+            return 0;
+        }
+
+        TmMshParsedMeta meta{};
+        if (!tmclient_assets_begin_parse_msh(raw.data(), raw.size(), &meta))
+        {
+            m_pMesh->m_bDummy = 1;
+            return 0;
+        }
+
+        m_dwID = meta.header.bone_id;
+        m_pMesh->m_dwFVF = meta.header.fvf;
+        m_pMesh->m_sizeVertex = meta.header.vertex_size;
+        m_numFaceInflunce = meta.header.num_face_influence;
+        m_numPalette = meta.header.num_palette;
+        m_pMesh->m_AttRange[0].VertexCount = meta.header.vertex_count;
+        m_pMesh->m_AttRange[0].FaceCount = meta.header.index_count;
+        m_numFaces = meta.num_faces;
+
+        auto& slot = g_pMeshManager->m_stSkinMeshList[m_nSkinMeshIndex];
+        slot.m_dwID = m_dwID;
+        slot.m_numFaceInflunce = m_numFaceInflunce;
+        slot.m_numPalette = m_numPalette;
+
+        if (m_numPalette > 0)
+        {
+            slot.m_pBoneMatrix = static_cast<D3DXMATRIX*>(malloc(meta.palette_matrix_bytes));
+            slot.m_dwNames = static_cast<DWORD*>(malloc(160u));
+            if (!slot.m_pBoneMatrix || !slot.m_dwNames)
+            {
+                m_pMesh->m_bDummy = 1;
+                return 0;
+            }
+            memset(slot.m_dwNames, 0, 160u);
+            m_pBoneMatrix = slot.m_pBoneMatrix;
+            m_dwNames = slot.m_dwNames;
         }
         else
         {
             m_pBoneMatrix = nullptr;
+            m_dwNames = nullptr;
         }
 
-        float* pVertex = nullptr;
-        char* pIndices = nullptr;
-
         g_pDevice->m_pd3dDevice->CreateVertexBuffer(
-            m_pMesh->m_sizeVertex * m_pMesh->m_AttRange[0].VertexCount,
+            meta.vertex_byte_size,
             0,
             m_pMesh->m_dwFVF,
             D3DPOOL_MANAGED,
             &m_pMesh->m_pVB,
-            0);
-
-        m_pMesh->m_pVB->Lock(0, 0, (void**)&pVertex, 0);
-        fread(pVertex, m_pMesh->m_sizeVertex, m_pMesh->m_AttRange[0].VertexCount, handle);
-        int nFloatCount = m_pMesh->m_sizeVertex >> 2;
-        int nNumVertex = m_pMesh->m_AttRange[0].VertexCount;
-
-        for (int i = 0; i < nNumVertex - 1; ++i)
-        {
-            if (pVertex[nFloatCount * i] > m_pMesh->m_fMaxX)
-                m_pMesh->m_fMaxX = pVertex[nFloatCount * i];
-            if (m_pMesh->m_fMinX > pVertex[nFloatCount * i])
-                m_pMesh->m_fMinX = pVertex[nFloatCount * i];
-            if (pVertex[nFloatCount * i + 1] > m_pMesh->m_fMaxY)
-                m_pMesh->m_fMaxY = pVertex[nFloatCount * i + 1];
-            if (m_pMesh->m_fMinY > pVertex[nFloatCount * i + 1])
-                m_pMesh->m_fMinY = pVertex[nFloatCount * i + 1];
-            if (pVertex[nFloatCount * i + 2] > m_pMesh->m_fMaxZ)
-                m_pMesh->m_fMaxZ = pVertex[nFloatCount * i + 2];
-            if (m_pMesh->m_fMinZ > pVertex[nFloatCount * i + 2])
-                m_pMesh->m_fMinZ = pVertex[nFloatCount * i + 2];
-        }
-
-        if (fabsf(m_pMesh->m_fMaxX) > m_pMesh->m_fRadius)
-            m_pMesh->m_fRadius = fabsf(m_pMesh->m_fMaxX);
-        if (fabsf(m_pMesh->m_fMinX) > m_pMesh->m_fRadius)
-            m_pMesh->m_fRadius = fabsf(m_pMesh->m_fMinX);
-
-        if (fabsf(m_pMesh->m_fMaxY) > m_pMesh->m_fRadius)
-            m_pMesh->m_fRadius = fabsf(m_pMesh->m_fMaxY);
-        if (fabsf(m_pMesh->m_fMinY) > m_pMesh->m_fRadius)
-            m_pMesh->m_fRadius = fabsf(m_pMesh->m_fMinY);
-
-        if (fabsf(m_pMesh->m_fMaxZ) > m_pMesh->m_fRadius)
-            m_pMesh->m_fRadius = fabsf(m_pMesh->m_fMaxZ);
-        if (fabsf(m_pMesh->m_fMinZ) > m_pMesh->m_fRadius)
-            m_pMesh->m_fRadius = fabsf(m_pMesh->m_fMinZ);
-
-        m_pMesh->m_pVB->Unlock();
-
+            nullptr);
         g_pDevice->m_pd3dDevice->CreateIndexBuffer(
-            2 * m_pMesh->m_AttRange[0].FaceCount,
+            meta.index_byte_size,
             0,
             D3DFORMAT::D3DFMT_INDEX16,
             D3DPOOL::D3DPOOL_MANAGED,
             &m_pMesh->m_pIB,
             nullptr);
 
-        m_pMesh->m_pIB->Lock(0, 0, (void**)&pIndices, 0);
-        fread(pIndices, 2, m_pMesh->m_AttRange[0].FaceCount, handle);
+        if (!m_pMesh->m_pVB || !m_pMesh->m_pIB)
+        {
+            m_pMesh->m_bDummy = 1;
+            return 0;
+        }
+
+        uint8_t* pVertex = nullptr;
+        uint8_t* pIndices = nullptr;
+        if (FAILED(m_pMesh->m_pVB->Lock(0, 0, reinterpret_cast<void**>(&pVertex), 0)))
+        {
+            m_pMesh->m_bDummy = 1;
+            return 0;
+        }
+        if (FAILED(m_pMesh->m_pIB->Lock(0, 0, reinterpret_cast<void**>(&pIndices), 0)))
+        {
+            m_pMesh->m_pVB->Unlock();
+            m_pMesh->m_bDummy = 1;
+            return 0;
+        }
+
+        const int32_t copied = tmclient_assets_copy_parsed_msh(
+            reinterpret_cast<float*>(m_pBoneMatrix),
+            static_cast<size_t>(meta.palette_matrix_bytes / 4u),
+            reinterpret_cast<uint32_t*>(m_dwNames),
+            static_cast<size_t>(m_numPalette),
+            pVertex,
+            static_cast<size_t>(meta.vertex_byte_size),
+            pIndices,
+            static_cast<size_t>(meta.index_byte_size));
+
+        m_pMesh->m_pVB->Unlock();
         m_pMesh->m_pIB->Unlock();
+
+        if (!copied)
+        {
+            m_pMesh->m_bDummy = 1;
+            return 0;
+        }
+
+        m_pMesh->m_fMinX = meta.bounds.min_x;
+        m_pMesh->m_fMaxX = meta.bounds.max_x;
+        m_pMesh->m_fMinY = meta.bounds.min_y;
+        m_pMesh->m_fMaxY = meta.bounds.max_y;
+        m_pMesh->m_fMinZ = meta.bounds.min_z;
+        m_pMesh->m_fMaxZ = meta.bounds.max_z;
+        m_pMesh->m_fRadius = meta.bounds.radius;
+        m_pMesh->m_vecCenter = TMVector3(meta.bounds.center[0], meta.bounds.center[1], meta.bounds.center[2]);
         m_bMeshGenerated = 1;
-        fclose(handle);
     }
     else
     {

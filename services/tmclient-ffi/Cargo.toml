@@ -12,6 +12,7 @@ crate-type = ["staticlib", "rlib"]
 path = "src/lib.rs"
 
 [dependencies]
+tmclient-assets = { path = "../tmclient-assets" }
 tmclient-combat = { path = "../tmclient-combat" }
 tmclient-common = { path = "../tmclient-common" }
 tmclient-gameplay = { path = "../tmclient-gameplay" }

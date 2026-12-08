@@ -5,6 +5,10 @@
 //! Every function validates non-null pointers and slice capacities before converting raw C
 //! buffers into safe Rust slices and delegating 100% of logic to the Safe Rust crates.
 
+pub mod assets_mesh_ffi;
+pub mod assets_skin_ffi;
+pub mod assets_tex_ffi;
+pub mod assets_ui_ffi;
 pub mod basedef_wave4_ffi;
 pub mod combat_actions_ffi;
 pub mod combat_ffi;
