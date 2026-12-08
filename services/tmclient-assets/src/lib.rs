@@ -45,6 +45,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod audio_wav;
+pub mod bgm_codec;
 pub mod binary_cursor;
 pub mod bone_ani;
 pub mod dyn_blitter;
@@ -62,6 +64,7 @@ pub mod tex_list_soa;
 pub mod tex_policy;
 pub mod tex_set_atlas;
 pub mod workload;
+pub mod workload_audio;
 pub mod workload_fixture;
 pub mod workload_kernels;
 pub mod workload_mesh_ui;

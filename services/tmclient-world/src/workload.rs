@@ -5,7 +5,12 @@ use crate::field_objects::{
     blend_lamp_ground_color, is_alpha_object, is_tree_object, parse_field_objects, parse_field_objects_soa,
     resolve_house_type,
 };
+use crate::ground_pick_batch::{
+    GroundPickInput, TileVisWindowInput, compute_minimap_uv_window, compute_tile_vis_window, pick_ground_ray_scalar,
+    pick_ground_ray_soa,
+};
 use crate::sky_cycle::{SCENE_TYPE_FIELD, SkyFrameInput, compute_sun_flare_quad, evaluate_sky_frame};
+use crate::structures_soa::{STRUCTURE_BATCH_LEN, compute_windmill_angle};
 use crate::weather_soa::{
     RAIN_PARTICLE_COUNT, RainSplashSpawn, RainStepParams, SEA_PI_F32, SNOW_PARTICLE_COUNT, SnowStepParams,
     compute_snow_diffuse, init_sea_grid_vertices, is_roof_blocked, step_sea_vertices_scalar, step_sea_vertices_soa,
@@ -264,6 +269,76 @@ pub fn run_seed(
             hash.f32_bits(x);
             hash.f32_bits(y);
             hash.u32(d);
+        }
+    }
+
+    // 6. Wave 14: 3D terrain ray-pick (1m + 2m clamped), minimap/vis window & 128-structure batch
+    let mut pick_rng = WorldLcg(seed.wrapping_mul(747_796_405).wrapping_add(2_891_336_453));
+    let win = compute_tile_vis_window(&TileVisWindowInput {
+        cam_pos_xz: [ox + 64.0, oy + 64.0],
+        offset_xy: [ox, oy],
+        vertical_angle: -0.45,
+        horizon_angle: 0.75,
+        sight_length: 14.0,
+        dungeon: 0,
+        scene_type: SCENE_TYPE_FIELD,
+    });
+    let mm = compute_minimap_uv_window([ox + 64.0, oy + 64.0], [ox, oy], [256, 256], 0.6);
+    hash.i32((win.quad_max_x as i32) ^ (win.quad_max_y as i32) ^ mm.start_x ^ mm.start_y);
+    for _ in 0..32 {
+        let fx = ox + (pick_rng.next_u32() % 1200) as f32 * 0.1 + 4.0;
+        let fz = oy + (pick_rng.next_u32() % 1200) as f32 * 0.1 + 4.0;
+        let pinp = GroundPickInput {
+            ray_orig: [fx - 6.0, 35.0, fz - 6.0],
+            ray_dir: [6.0, -34.0, 6.0],
+            cam_focus_xz: [fx, fz],
+            offset_xy: [ox, oy],
+            vertical_angle: -0.5,
+            sight_length: 15.0,
+            auto_run: false,
+            prev_pick_pos: [0.0, -10000.0, 0.0],
+        };
+        let (hit, ok) = if scalar_mode {
+            let g = &corpus.ground_scalar[c_idx];
+            pick_ground_ray_scalar(&pinp, &g.tiles, &g.mask_data)
+        } else {
+            let g = &corpus.ground_soa[c_idx];
+            pick_ground_ray_soa(&pinp, &g.heights.0, &g.mask_data)
+        };
+        hash.i32(i32::from(ok));
+        fsum += f64::from(hit[0] + hit[1] + hit[2]);
+    }
+    if scalar_mode {
+        for i in 0..STRUCTURE_BATCH_LEN {
+            let st = 1000_u32
+                .wrapping_add(seed.wrapping_mul(131))
+                .wrapping_add((i as u32) * 17);
+            let hx = ((i * 7) % 100) as f32;
+            let hy = ((i * 11) % 100) as f32;
+            let rf = (50.0 - hx).abs() < 6.0 && (50.0 - hy).abs() < 6.0;
+            let wm = compute_windmill_angle(st);
+            let el = st.wrapping_sub(900);
+            let ga = if el > 1000 {
+                core::f32::consts::FRAC_PI_2
+            } else {
+                ((el as f32) * 0.001) * core::f32::consts::PI * 0.5
+            };
+            let sb = ((st as f32) * 0.002 + (i as f32) * 0.25).sin() * 0.15;
+            hash.i32(i32::from(rf));
+            fsum += f64::from(wm + ga + sb);
+        }
+    } else {
+        arena.struct_soa.step_batch(seed, [50.0, 50.0]);
+        for (((&rf, &wm), &ga), &sb) in arena
+            .struct_soa
+            .roof_fade
+            .iter()
+            .zip(&arena.struct_soa.windmill_angles)
+            .zip(&arena.struct_soa.gate_angles)
+            .zip(&arena.struct_soa.ship_bobs)
+        {
+            hash.i32(i32::from(rf));
+            fsum += f64::from(wm + ga + sb);
         }
     }
     (hash.0, fsum)

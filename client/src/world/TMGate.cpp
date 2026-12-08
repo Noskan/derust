@@ -1,6 +1,7 @@
 #include "core/pch.h"
 #include "effects/TMEffectBillBoard2.h"
 #include "world/TMGate.h"
+#include "world/tmclient_world_audio_ffi.h"
 #include "core/TMGlobal.h"
 #include "core/TMUtil.h"
 #include "scene/TMFieldScene.h"
@@ -8,18 +9,18 @@
 #include "render/TMCamera.h"
 
 TMGate::TMGate()
-	: TMItem()
+    : TMItem()
 {
-	m_sType = 0;
-	m_sAuth = 0;
-	m_pEffectSpecial = 0;
-	m_stItem = {};
+    m_sType = 0;
+    m_sAuth = 0;
+    m_pEffectSpecial = nullptr;
+    m_stItem = {};
 }
 
 TMGate::~TMGate()
 {
-	if (m_pEffectSpecial)
-		g_pObjectManager->DeleteObject(m_pEffectSpecial);
+    if (m_pEffectSpecial)
+        g_pObjectManager->DeleteObject(m_pEffectSpecial);
 }
 
 void TMGate::InitGate(STRUCT_ITEM stItem)
@@ -32,109 +33,44 @@ void TMGate::InitGate(STRUCT_ITEM stItem)
     m_StdPlus = 2.0f;
     m_RotMinus = 0.0f;
     m_RotPlus = 2.0f;
-    if (m_stItem.sIndex >= 0 && m_stItem.sIndex <= 6500)
+
+    if (stItem.sIndex >= 0 && stItem.sIndex < MAX_ITEMLIST)
     {
-        m_sItemIndex = stItem.sIndex;
-        m_nLeftIndex = g_pItemList[m_sItemIndex].nIndexMesh;
-        m_nRightIndex = g_pItemList[m_sItemIndex].nIndexMesh;
-        m_stItem = stItem;
-        switch (m_nRightIndex)
+        TmGateProfileC prof{};
+        const int meshIndex = g_pItemList[stItem.sIndex].nIndexMesh;
+        if (tmclient_world_gate_resolve_profile(stItem.sIndex, meshIndex, &prof) == 1)
         {
-        case 121:
-            m_fWidth = 1.2f;
-            m_StdMinus = 1.0f;
-            m_StdPlus = 3.0f;
-            m_RotMinus = 1.0f;
-            m_RotPlus = 3.0f;
-            break;
-        case 136:
-            m_nLeftIndex = 137;
-            m_fWidth = 1.1f;
-            m_StdMinus = 1.3f;
-            m_StdPlus = 2.4f;
-            m_RotMinus = 1.3f;
-            m_RotPlus = 2.4f;
-            break;
-        case 141:
-            m_StdMinus = 1.0f;
-            m_StdPlus = 1.0f;
-            m_RotMinus = 1.0f;
-            m_RotPlus = 1.0f;
-            break;
-        case 989:
-        case 990:
-        case 991:
-        case 992:
-        {
-            m_StdMinus = 1.0f;
-            m_StdPlus = 1.0f;
-            m_RotMinus = 1.0f;
-            m_RotPlus = 1.0f;
-            if (m_pEffectSpecial)
-            {
-                g_pObjectManager->DeleteObject(m_pEffectSpecial);
-                m_pEffectSpecial = nullptr;
-            }
+            m_sItemIndex = stItem.sIndex;
+            m_stItem = stItem;
+            m_nLeftIndex = prof.left_index;
+            m_nRightIndex = prof.right_index;
+            m_sType = static_cast<short>(prof.gate_type);
+            m_fWidth = prof.width;
+            m_StdMinus = prof.std_minus;
+            m_StdPlus = prof.std_plus;
+            m_RotMinus = prof.rot_minus;
+            m_RotPlus = prof.rot_plus;
 
-            m_pEffectSpecial = new TMEffectBillBoard2(2, 0, 1.8f, 1.8f, 1.8f, 0.0f, 0);
-            if (m_pEffectSpecial)
+            if (prof.flame_argb != 0)
             {
-                m_pEffectSpecial->m_pOwner = this;
-                m_pEffectSpecial->m_bSlope = 0;
-                m_pEffectSpecial->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
-                m_pEffectSpecial->m_nFade = 2;
-                m_pEffectSpecial->m_fLocalHeight = 0.3f;
-                if (m_nRightIndex == 989)
-                    m_pEffectSpecial->SetColor(0xFF004488);
-                if (m_nRightIndex == 990)
-                    m_pEffectSpecial->SetColor(0xFF666600);
-                if (m_nRightIndex == 991)
-                    m_pEffectSpecial->SetColor(0xFF008800);
-                if (m_nRightIndex == 992)
-                    m_pEffectSpecial->SetColor(0xFF880000);
-                g_pCurrentScene->m_pEffectContainer->AddChild(m_pEffectSpecial);
+                if (m_pEffectSpecial)
+                {
+                    g_pObjectManager->DeleteObject(m_pEffectSpecial);
+                    m_pEffectSpecial = nullptr;
+                }
+                m_pEffectSpecial = new TMEffectBillBoard2(2, 0, 1.8f, 1.8f, 1.8f, 0.0f, 0);
+                if (m_pEffectSpecial)
+                {
+                    m_pEffectSpecial->m_pOwner = this;
+                    m_pEffectSpecial->m_bSlope = 0;
+                    m_pEffectSpecial->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
+                    m_pEffectSpecial->m_nFade = 2;
+                    m_pEffectSpecial->m_fLocalHeight = 0.3f;
+                    m_pEffectSpecial->SetColor(prof.flame_argb);
+                    g_pCurrentScene->m_pEffectContainer->AddChild(m_pEffectSpecial);
+                }
             }
         }
-        break;
-        case 148:
-            m_StdMinus = 0.0;
-            m_StdPlus = 0.0;
-            m_RotMinus = 0.0;
-            m_RotPlus = 0.0;
-            break;
-        case 480:
-            m_nLeftIndex = 480;
-            m_fWidth = 1.14f;
-            m_StdMinus = 1.3f;
-            m_StdPlus = 2.4f;
-            m_RotMinus = 1.3f;
-            m_RotPlus = 2.4f;
-            break;
-        case 1749:
-            m_fWidth = 1.65f;
-            break;
-        case 2784:
-            m_fWidth = 1.0f;
-            m_StdMinus = 10.0f;
-            m_StdPlus = 10.0f;
-            m_RotMinus = 10.0f;
-            m_RotPlus = 10.0f;
-            break;
-        default:
-            m_StdMinus = 1.0f;
-            m_StdPlus = 3.0f;
-            m_RotMinus = 1.0f;
-            m_RotPlus = 3.0f;
-            break;
-        }
-
-        m_sType = m_nLeftIndex == 148 || m_nLeftIndex == 150;
-        if (m_nLeftIndex == 141)
-            m_sType = 2;
-        if (m_nRightIndex >= 989 && m_nRightIndex <= 992)
-            m_sType = 1;
-        if (m_nRightIndex == 2784)
-            m_sType = 1;
     }
 }
 
@@ -169,15 +105,10 @@ int TMGate::Render()
 
         if (!m_sType)
         {
+            TmGateProfileC prof{};
             float fDetail = 0.0f;
-            if (m_nRightIndex == 136)
-                fDetail = 0.2f;
-            else if (m_nRightIndex == 1749)
-                fDetail = 0.75f;
-            if (m_sItemIndex == 773)
-                fDetail = 0.61f;
-            if (m_sItemIndex == 800)
-                fDetail = 0.61f;
+            if (tmclient_world_gate_resolve_profile(m_sItemIndex, m_nRightIndex, &prof) == 1)
+                fDetail = prof.detail_offset;
 
             D3DXMATRIX mat;
             D3DXMATRIX matPosition;
@@ -193,27 +124,26 @@ int TMGate::Render()
             D3DXMatrixMultiply(&mat2, &mat2, &matPosition2);
             D3DXMatrixMultiply(&mat, &mat2, &mat);
             g_pDevice->m_pd3dDevice->SetTransform(D3DTS_WORLD, &mat);
-            
+
             auto pMesh1 = g_pMeshManager->GetCommonMesh(m_nLeftIndex, 0, 180000);
             if (!pMesh1)
                 return 0;
-
             pMesh1->Render(0, 0);
+
             D3DXMatrixIdentity(&mat);
             D3DXMatrixIdentity(&mat2);
             D3DXMatrixTranslation(&matPosition, m_vecPosition.x, m_fHeight, m_vecPosition.y);
             D3DXMatrixRotationYawPitchRoll(&mat, m_fAngle, 0, 0);
             D3DXMatrixMultiply(&mat, &mat, &matPosition);
-            D3DXMatrixTranslation(&matPosition2, (float)(-2.0f * m_fWidth) + fDetail, 0, 0);
+            D3DXMatrixTranslation(&matPosition2, (-2.0f * m_fWidth) + fDetail, 0, 0);
             D3DXMatrixRotationYawPitchRoll(&mat2, m_fOpenAngle, -D3DXToRadian(90), 0);
             D3DXMatrixMultiply(&mat2, &mat2, &matPosition2);
             D3DXMatrixMultiply(&mat, &mat2, &mat);
             g_pDevice->m_pd3dDevice->SetTransform(D3DTS_WORLD, &mat);
-            
+
             auto pMesh2 = g_pMeshManager->GetCommonMesh(m_nRightIndex, 0, 180000);
             if (!pMesh2)
                 return 0;
-
             pMesh2->Render(0, 0);
         }
         else if (m_sType == 1)
@@ -225,12 +155,14 @@ int TMGate::Render()
             {
                 fDetail = 0.0f;
                 fDetail2 = -1.2f;
-                fHeight = (float)(m_fHeight - m_fOpenAngle) - 0.89999998f;
+                fHeight = (m_fHeight - m_fOpenAngle) - 0.89999998f;
                 if (m_pEffectSpecial)
                     m_pEffectSpecial->m_fLocalHeight = -m_fOpenAngle + 0.2f;
             }
             else if (m_nRightIndex == 2784)
+            {
                 return 1;
+            }
 
             D3DXMATRIX pOut;
             D3DXMATRIX matPosition;
@@ -246,7 +178,7 @@ int TMGate::Render()
             D3DXMatrixMultiply(&mat2, &mat2, &matPosition2);
             D3DXMatrixMultiply(&pOut, &mat2, &pOut);
             g_pDevice->m_pd3dDevice->SetTransform(D3DTS_WORLD, &pOut);
-            
+
             auto pMesh = g_pMeshManager->GetCommonMesh(m_nLeftIndex, 0, 180000);
             if (!pMesh)
                 return 0;
@@ -268,6 +200,7 @@ int TMGate::Render()
             D3DXMatrixMultiply(&mat2, &mat2, &matPosition2);
             D3DXMatrixMultiply(&pOut, &mat2, &pOut);
             g_pDevice->m_pd3dDevice->SetTransform(D3DTS_WORLD, &pOut);
+
             auto pMesh = g_pMeshManager->GetCommonMesh(m_nLeftIndex, 0, 180000);
             if (!pMesh)
                 return 0;
@@ -277,11 +210,12 @@ int TMGate::Render()
         g_pDevice->SetTextureStageState(1u, D3DTSS_COLOROP, 1u);
         g_pDevice->SetTextureStageState(1u, D3DTSS_TEXCOORDINDEX, 1u);
     }
+
     auto pFocused = g_pCurrentScene->m_pMyHuman;
-    if (pFocused && 
-        ((float)(pFocused->m_vecTargetPos.x - 33) > m_vecPosition.x || m_vecPosition.x > (float)(pFocused->m_vecTargetPos.x + 33) || 
-         (float)(pFocused->m_vecTargetPos.y - 33) > m_vecPosition.y || m_vecPosition.y > (float)(pFocused->m_vecTargetPos.y + 33))
-         && (TMGate*)g_pCurrentScene->m_pMouseOverItem == this)
+    if (pFocused &&
+        (static_cast<float>(pFocused->m_vecTargetPos.x - 33) > m_vecPosition.x || m_vecPosition.x > static_cast<float>(pFocused->m_vecTargetPos.x + 33) ||
+         static_cast<float>(pFocused->m_vecTargetPos.y - 33) > m_vecPosition.y || m_vecPosition.y > static_cast<float>(pFocused->m_vecTargetPos.y + 33)) &&
+        reinterpret_cast<TMGate*>(g_pCurrentScene->m_pMouseOverItem) == this)
     {
         g_pCurrentScene->m_pMouseOverItem = nullptr;
     }
@@ -299,49 +233,56 @@ int TMGate::FrameMove(unsigned int dwServerTime)
         m_fHeight = 0.0f;
         m_sAuth = 0;
     }
-    auto pFocused = g_pCurrentScene->m_pMyHuman;
-    if (pFocused &&
-        ((float)(pFocused->m_vecTargetPos.x - 33) > m_vecPosition.x || m_vecPosition.x > (float)(pFocused->m_vecTargetPos.x + 33) ||
-         (float)(pFocused->m_vecTargetPos.y - 33) > m_vecPosition.y || m_vecPosition.y > (float)(pFocused->m_vecTargetPos.y + 33)))
-    {
-        if ((TMGate*)g_pCurrentScene->m_pMouseOverItem == this)
-            g_pCurrentScene->m_pMouseOverItem = nullptr;
 
-        m_eState = EGATE_STATE::EGATE_CLOSED;
-        m_sAuth = 0;
+    auto pFocused = g_pCurrentScene->m_pMyHuman;
+    const int32_t ints4[4] = {
+        static_cast<int32_t>(m_eState),
+        static_cast<int32_t>(m_stItem.sIndex),
+        static_cast<int32_t>(m_sAuth),
+        pFocused ? 1 : 0,
+    };
+    const uint32_t times2[2] = { m_dwLastSetTime, dwServerTime };
+    const float floats5[5] = {
+        m_vecPosition.x,
+        m_vecPosition.y,
+        m_fAngle,
+        pFocused ? static_cast<float>(pFocused->m_vecTargetPos.x) : 0.0f,
+        pFocused ? static_cast<float>(pFocused->m_vecTargetPos.y) : 0.0f,
+    };
+
+    TmGateStepOutC step{};
+    tmclient_world_gate_step(ints4, times2, floats5, &step);
+
+    if (step.out_of_range)
+    {
+        if (reinterpret_cast<TMGate*>(g_pCurrentScene->m_pMouseOverItem) == this)
+            g_pCurrentScene->m_pMouseOverItem = nullptr;
         if (m_stItem.sIndex == 359)
             g_pObjectManager->DeleteObject(this);
     }
-    if (!m_sAuth && m_stItem.sIndex > 0)
+
+    m_eState = static_cast<EGATE_STATE>(step.state);
+    m_sAuth = static_cast<short>(step.auth);
+    m_fOpenAngle = step.open_angle;
+
+    if (step.needs_mask_stamp)
     {
         int nMaskIndex = BASE_GetItemAbility(&m_stItem, 34);
-        BASE_UpdateItem2(nMaskIndex, 2, 2, (int)m_vecPosition.x, (int)m_vecPosition.y, (char*)g_pCurrentScene->m_HeightMapData, (int)(m_fAngle / D3DXToRadian(90)), 126);
+        BASE_UpdateItem2(
+            nMaskIndex,
+            2,
+            2,
+            static_cast<int>(m_vecPosition.x),
+            static_cast<int>(m_vecPosition.y),
+            reinterpret_cast<char*>(g_pCurrentScene->m_HeightMapData),
+            step.orient_quadrant,
+            126);
     }
-    if (m_eState == EGATE_STATE::EGATE_CLOSED || m_eState == EGATE_STATE::EGATE_LOCKED)
-        m_fOpenAngle = 0.0f;
-    else if (m_eState == EGATE_STATE::EGATE_CLOSING || m_eState == EGATE_STATE::EGATE_LOCKING)
-    {
-        m_fOpenAngle = D3DXToRadian(90) - ((((float)(dwServerTime - m_dwLastSetTime) * 0.001f) * D3DXToRadian(180)) / 2.0f);
-        if (dwServerTime - m_dwLastSetTime > 1000)
-        {
-            if (m_eState == EGATE_STATE::EGATE_CLOSING)
-                m_eState = EGATE_STATE::EGATE_CLOSED;
-            else if (m_eState == EGATE_STATE::EGATE_LOCKING)
-                m_eState = EGATE_STATE::EGATE_LOCKED;
-        }
-    }
-    else if (m_eState == EGATE_STATE::EGATE_OPEN)
-        m_fOpenAngle = D3DXToRadian(90);
-    else if (m_eState == EGATE_STATE::EGATE_OPENING)
-    {
-        m_fOpenAngle = (((float)(dwServerTime - m_dwLastSetTime) * 0.001f) * D3DXToRadian(180)) / 2.0f;
-        if (dwServerTime - m_dwLastSetTime > 1000)
-            m_eState = EGATE_STATE::EGATE_OPEN;
-    }
+
     if (m_bVisible == 1)
     {
         LabelPosition();
-        
+
         auto pScene = static_cast<TMFieldScene*>(g_pCurrentScene);
         auto color = pScene->GroundGetColor(m_vecPosition);
 
@@ -363,7 +304,7 @@ int TMGate::FrameMove(unsigned int dwServerTime)
         }
 
         m_Materials.Diffuse = color;
-        m_Materials.Specular = m_Materials.Diffuse; 
+        m_Materials.Specular = m_Materials.Diffuse;
         m_Materials.Power = 0.0f;
     }
 
@@ -372,109 +313,75 @@ int TMGate::FrameMove(unsigned int dwServerTime)
 
 void TMGate::SetState(EGATE_STATE eState)
 {
-    if ((m_eState != EGATE_STATE::EGATE_OPEN || eState != EGATE_STATE::EGATE_OPENING) &&
-        (m_eState != EGATE_STATE::EGATE_CLOSED || eState != EGATE_STATE::EGATE_CLOSING) &&
-        (m_eState != EGATE_STATE::EGATE_LOCKED || eState != EGATE_STATE::EGATE_LOCKING))
-    {
-        if ((eState == EGATE_STATE::EGATE_CLOSING || eState == EGATE_STATE::EGATE_OPENING) && m_nRightIndex == 141 && g_pSoundManager)
-            GetSoundAndPlay(57, 0, 0);
-
-        m_dwLastSetTime = g_pTimerManager->GetServerTime();
-        m_eState = eState;
-    }
+    int32_t curState = static_cast<int32_t>(m_eState);
+    uint32_t lastTime = m_dwLastSetTime;
+    const int playSnd = tmclient_world_gate_transition(
+        static_cast<int32_t>(eState),
+        m_nRightIndex,
+        g_pTimerManager->GetServerTime(),
+        &curState,
+        &lastTime);
+    if (playSnd == 1 && g_pSoundManager)
+        GetSoundAndPlay(57, 0, 0);
+    m_eState = static_cast<EGATE_STATE>(curState);
+    m_dwLastSetTime = lastTime;
 }
 
 int TMGate::IsMouseOver()
 {
     if (m_stItem.sIndex >= 3145 && m_stItem.sIndex <= 3149)
         return TMItem::IsMouseOver();
-    if (m_nRightIndex >= 989 && m_nRightIndex <= 992)
-    {
-        m_bMouseOver = 0;
-        return 0;
-    }
-    else if (m_nRightIndex == 1749)
-    {
-        m_bMouseOver = 0;
-        return 0;
-    }
-    else if (m_StdPlus < 0.01f && m_StdPlus > -0.01f)
-    {
-        m_bMouseOver = 0;
-        return 0;
-    }
-    else if (m_eState != EGATE_STATE::EGATE_LOCKED && m_nRightIndex != 2784)
-    {
-        m_bMouseOver = 0;
-        return 0;
-    }
 
-    D3DXVECTOR3 vPickRayDir;
-    D3DXVECTOR3 vPickRayOrig;
+    D3DXVECTOR3 vPickRayDir{};
+    D3DXVECTOR3 vPickRayOrig{};
     g_pDevice->GetPickRayVector(&vPickRayOrig, &vPickRayDir);
-    auto vecCam = g_pObjectManager->m_pCamera->m_cameraPos;
+
+    const TmGateProfileC prof{
+        m_nLeftIndex,
+        m_nRightIndex,
+        static_cast<int32_t>(m_sType),
+        m_fWidth,
+        m_StdMinus,
+        m_StdPlus,
+        m_RotMinus,
+        m_RotPlus,
+        0.0f,
+        0u,
+    };
+    const float gateXyz[3] = { m_vecPosition.x, m_fHeight, m_vecPosition.y };
+    const float rayOrig[3] = { vPickRayOrig.x, vPickRayOrig.y, vPickRayOrig.z };
+    const float rayDir[3] = { vPickRayDir.x, vPickRayDir.y, vPickRayDir.z };
+
+    const bool bMouseOver = tmclient_world_gate_hit_ray(
+        &prof,
+        static_cast<int32_t>(m_eState),
+        gateXyz,
+        m_fAngle,
+        rayOrig,
+        rayDir) == 1;
+
     auto pOldOverItem = g_pCurrentScene->m_pMouseOverItem;
     auto pFocusedObject = g_pCurrentScene->m_pMyHuman;
-    float HeightPlus = 2.0f;
-    float PosXPlus = 0.0f;
-    if (m_nRightIndex == 1749)
-        HeightPlus = 6.0f;
-    else if (m_nRightIndex == 2784)
-        PosXPlus = 1.3f;
-
-    bool bMouseOver = false;
-    int tAngle = (int)(m_fAngle / D3DXToRadian(90));
-    if (!tAngle || tAngle == 2)
+    if (bMouseOver)
     {
-        D3DXVECTOR3 v0{ m_vecPosition.x - m_StdMinus, m_fHeight + HeightPlus, m_vecPosition.y };
-        D3DXVECTOR3 v1{ m_vecPosition.x + m_StdPlus, m_fHeight + HeightPlus, m_vecPosition.y };
-        D3DXVECTOR3 v2{ m_vecPosition.x - m_StdMinus, m_fHeight, m_vecPosition.y };
-        D3DXVECTOR3 v3{ m_vecPosition.x + m_StdPlus, m_fHeight, m_vecPosition.y };
-        if (D3DXIntersectTri(&v0, &v2, &v1, &vPickRayOrig, &vPickRayDir, 0, 0, 0) == 1)
-        {
-            if (!pFocusedObject || m_nRightIndex == 2784)
-                g_pCurrentScene->m_pMouseOverItem = this;
+        if (!pFocusedObject || m_nRightIndex == 2784)
+            g_pCurrentScene->m_pMouseOverItem = this;
 
-            bMouseOver = 1;
-        }
-        if (!bMouseOver && D3DXIntersectTri(&v2, &v3, &v1, &vPickRayOrig, &vPickRayDir, 0, 0, 0) == 1)
+        if (pFocusedObject)
         {
-            if (!pFocusedObject || m_nRightIndex == 2784)
-                g_pCurrentScene->m_pMouseOverItem = this;
-
-            bMouseOver = 1;
-        }
-    }
-    else
-    {
-        D3DXVECTOR3 v0{ m_vecPosition.x + PosXPlus, m_fHeight + HeightPlus, m_vecPosition.y - m_RotMinus };
-        D3DXVECTOR3 v1{ m_vecPosition.x + PosXPlus, m_fHeight + HeightPlus, m_vecPosition.y + m_RotPlus };
-        D3DXVECTOR3 v2{ m_vecPosition.x + PosXPlus, m_fHeight, m_vecPosition.y - m_RotMinus };
-        D3DXVECTOR3 v3{ m_vecPosition.x + PosXPlus, m_fHeight, m_vecPosition.y + m_RotPlus };
-        if (D3DXIntersectTri(&v0, &v2, &v1, &vPickRayOrig, &vPickRayDir, 0, 0, 0) == 1)
-        {
-            if (!pFocusedObject || m_nRightIndex == 2784)
-                g_pCurrentScene->m_pMouseOverItem = this;
-            bMouseOver = 1;
-        }
-        if (!bMouseOver && D3DXIntersectTri(&v2, &v3, &v1, &vPickRayOrig, &vPickRayDir, 0, 0, 0) == 1)
-        {
-            if (!pFocusedObject || m_nRightIndex == 2784)
-                g_pCurrentScene->m_pMouseOverItem = this;
-            bMouseOver = 1;
-        }
-    }
-    if (pFocusedObject && bMouseOver == 1)
-    {
-        if (!pOldOverItem || fabsf(pOldOverItem->m_vecPosition.y - pFocusedObject->m_vecPosition.y) >= fabsf(m_vecPosition.y - pFocusedObject->m_vecPosition.y))
-        {
-            if (fabsf(m_vecPosition.x - pFocusedObject->m_vecPosition.x) <= 2.0f && fabsf(m_vecPosition.y - pFocusedObject->m_vecPosition.y) <= 2.0)
+            if (!pOldOverItem ||
+                fabsf(pOldOverItem->m_vecPosition.y - pFocusedObject->m_vecPosition.y) >=
+                    fabsf(m_vecPosition.y - pFocusedObject->m_vecPosition.y))
             {
-                g_pCurrentScene->m_pMouseOverItem = this;
+                if (fabsf(m_vecPosition.x - pFocusedObject->m_vecPosition.x) <= 2.0f &&
+                    fabsf(m_vecPosition.y - pFocusedObject->m_vecPosition.y) <= 2.0f)
+                {
+                    g_pCurrentScene->m_pMouseOverItem = this;
+                }
             }
         }
     }
 
-    m_bMouseOver = bMouseOver;
-    return bMouseOver;
+    m_bMouseOver = bMouseOver ? 1 : 0;
+    return m_bMouseOver;
 }

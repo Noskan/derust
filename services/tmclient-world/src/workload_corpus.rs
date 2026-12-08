@@ -7,6 +7,7 @@ use std::path::Path;
 use crate::field_objects::FieldObjectSoA;
 use crate::ground_scalar::GroundChunkScalar;
 use crate::ground_soa::GroundChunkSoA;
+use crate::structures_soa::StructureBatchSoA;
 use crate::trn_codec::{ChecksumMatrix, FileTileInfo};
 use crate::weather_soa::{ATTR_MAP_BYTES, RainSoA, SeaVertexAoS, SnowSoA, init_sea_grid_vertices};
 
@@ -143,6 +144,7 @@ pub struct WorldWorkspaceArena {
     pub sea_verts: Vec<SeaVertexAoS>,
     pub rain_soa: RainSoA,
     pub snow_soa: SnowSoA,
+    pub struct_soa: StructureBatchSoA,
     pub rand_buf: Vec<u32>,
 }
 
@@ -155,6 +157,7 @@ impl Default for WorldWorkspaceArena {
             sea_verts,
             rain_soa: RainSoA::default(),
             snow_soa: SnowSoA::new(),
+            struct_soa: StructureBatchSoA::default(),
             rand_buf: vec![0u32; 1024],
         }
     }

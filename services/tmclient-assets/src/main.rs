@@ -44,7 +44,13 @@ fn main() {
             }
             "--bench" => bench_mode = true,
             "--parity" => bench_mode = false,
+            "--mode" => {
+                if let Some(m) = args.next() {
+                    scalar_mode = m == "scalar";
+                }
+            }
             "--scalar" => scalar_mode = true,
+            "--soa" => scalar_mode = false,
             "--synthetic" => synthetic_mode = true,
             "--seeds" => {
                 if let Some(v) = args.next()

@@ -11,6 +11,7 @@ use crate::object_mask::{GLOBAL_OBJECT_MASK_COUNT, MASK_BYTES};
 use crate::rc_bin_parser::RcControlRecord;
 use crate::tex_list_soa::TextureTableSoA;
 use crate::tex_set_atlas::UiTextureAtlas;
+use crate::workload_audio::{AudioWorkloadArena, run_workload_7_audio};
 use crate::workload_fixture::build_synthetic_fixture_corpus;
 use crate::workload_kernels::run_workloads_1_to_3;
 use crate::workload_mesh_ui::run_workloads_4_to_6;
@@ -294,6 +295,8 @@ pub struct AssetWorkspaceArena {
     pub quat_scratch: Vec<[f32; 4]>,
     /// Reusable `ReadRCBin` UI control vector.
     pub rc_scratch: Vec<RcControlRecord>,
+    /// Reusable Wave 14 WAV/BGM `.bon` audio arena.
+    pub audio_arena: AudioWorkloadArena,
 }
 
 impl AssetWorkspaceArena {
@@ -318,11 +321,12 @@ impl AssetWorkspaceArena {
             msh_scratch: ParsedSkinMsh::default(),
             quat_scratch: Vec::with_capacity(2500),
             rc_scratch: Vec::with_capacity(1400),
+            audio_arena: AudioWorkloadArena::default(),
         }
     }
 }
 
-/// Executes all 6 visual asset workloads for deterministic `seed`, returning `(fnv_digest, fsum)`.
+/// Executes all 7 visual & audio asset workloads for deterministic `seed`, returning `(fnv_digest, fsum)`.
 pub fn run_seed(seed: u32, corpus: &RawAssetCorpus, arena: &mut AssetWorkspaceArena, scalar_mode: bool) -> (u64, f64) {
     let mut rng = SplitMix64::new(u64::from(seed));
     let mut fnv = Fnv1a64::new();
@@ -330,6 +334,7 @@ pub fn run_seed(seed: u32, corpus: &RawAssetCorpus, arena: &mut AssetWorkspaceAr
 
     run_workloads_1_to_3(seed, corpus, arena, scalar_mode, &mut rng, &mut fnv);
     run_workloads_4_to_6(seed, corpus, arena, scalar_mode, &mut rng, &mut fnv, &mut fsum);
+    run_workload_7_audio(seed, &mut arena.audio_arena, scalar_mode, &mut rng, &mut fnv, &mut fsum);
 
     (fnv.h, fsum)
 }

@@ -22,11 +22,15 @@
 pub mod field_classifiers;
 pub mod field_objects;
 pub mod geometry_mask;
+pub mod ground_pick_batch;
 pub mod ground_scalar;
 pub mod ground_soa;
+pub mod ground_vis_minimap;
 pub mod sea_soa;
 pub mod sky_cycle;
 pub mod sky_tables;
+pub mod structures_gate_tree;
+pub mod structures_soa;
 pub mod tables;
 pub mod trn_codec;
 pub mod weather_soa;
@@ -44,6 +48,12 @@ pub use geometry_mask::{
     SeaRect, build_mask_data, build_tile_normals, clamp_edge_heights, compute_normal_in_ground, get_water_height,
     intersect_tri_3d, is_in_water,
 };
+pub use ground_pick_batch::{
+    GroundPickInput, MinimapUvRect, TileVisWindow, TileVisWindowInput, clamp_pick_tile_window,
+    compute_ground_quake_offset_y, compute_minimap_atlas_slot, compute_minimap_uv_window, compute_tile_lod_ticks,
+    compute_tile_vis_window, intersect_tri_barycentric, lerp_voodoo_tile_color, pick_ground_ray_scalar,
+    pick_ground_ray_soa,
+};
 pub use ground_scalar::{AttachSide, GroundChunkScalar, GroundColorRgba};
 pub use ground_soa::{AlignedF32Plane, GroundChunkSoA};
 pub use sky_cycle::{
@@ -52,6 +62,14 @@ pub use sky_cycle::{
     SkyFrameInput, SkyFrameOutput, SunFlareQuad, SunFlareSpec, WeatherTransitionOut, compute_star_dome_y,
     compute_sun_direction, compute_sun_flare_quad, evaluate_sky_frame, resolve_weather_transition, sky_slot_from_state,
     sky_slot_from_texture,
+};
+pub use structures_soa::{
+    GATE_STATE_CLOSED, GATE_STATE_CLOSING, GATE_STATE_LOCKED, GATE_STATE_LOCKING, GATE_STATE_OPEN, GATE_STATE_OPENING,
+    GateProfile, GateStepOut, HouseRoofFade, HouseWaterfallTick, STRUCTURE_BATCH_LEN, StructureBatchSoA, TreeFrameOut,
+    compute_house_dual_wheel_offsets, compute_ship_heading_and_bob, compute_windmill_angle, evaluate_house_roof_fade,
+    evaluate_house_waterfall_timer, evaluate_sun_occlusion_and_alpha, evaluate_tree_frame, hit_test_gate_ray,
+    resolve_gate_profile, resolve_house_water_index, resolve_tree_look, resolve_war_clan_tree_type,
+    step_gate_interpolation, transition_gate_state,
 };
 pub use tables::{
     BACK_TILE_COORD_LIST, BACK_TILE_TEXTURE_BASE, TILE_COORD_LIST, TILE_TEXTURE_BASE, attach_enable_flags,
