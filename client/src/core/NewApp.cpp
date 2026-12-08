@@ -19,6 +19,7 @@
 #include "resources/Resource.h"
 #include "entities/TMHuman.h"
 #include "scene/TMFieldScene.h"
+#include "scene/tmclient_session_panels_ffi.h"
 #include "ui/ImGuiOverlay.h"
 #include "ui/SControlContainer.h"
 
@@ -205,147 +206,52 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 
 HRESULT NewApp::Initialize(HINSTANCE hInstance, int nFull)
 {
-	struct stRes
-	{
-		unsigned int dwWidth;
-		unsigned int dwHeight;
-		unsigned int dwBit;
-	} stResList[11];
-
 	m_dwColorBit = 16;
-	m_bwFullScreen = 0;
+	m_bwFullScreen = nFull;
 	g_hInstance = hInstance;
 	m_dwScreenWidth = 800;
 	m_dwScreenHeight = 600;
 	m_nSound = 0;
-	m_dwColorBit = 16;
-	m_bwFullScreen = nFull;
 	BASE_InitEffectString();
-	stResList[0].dwWidth = 640;
-	stResList[0].dwHeight = 480;
-	stResList[0].dwBit = 32;
-	stResList[1].dwWidth = 800;
-	stResList[1].dwHeight = 600;
-	stResList[1].dwBit = 32;
-	stResList[2].dwWidth = 1024;
-	stResList[2].dwHeight = 768;
-	stResList[2].dwBit = 32;
-	stResList[3].dwWidth = 1280;
-	stResList[3].dwHeight = 1024;
-	stResList[3].dwBit = 32;
-	stResList[4].dwWidth = 1600;
-	stResList[4].dwHeight = 1200;
-	stResList[4].dwBit = 32;
-	stResList[5].dwWidth = 640;
-	stResList[5].dwHeight = 480;
-	stResList[5].dwBit = 32;
-	stResList[6].dwWidth = 800;
-	stResList[6].dwHeight = 600;
-	stResList[6].dwBit = 32;
-	stResList[7].dwWidth = 1024;
-	stResList[7].dwHeight = 768;
-	stResList[7].dwBit = 32;
-	stResList[8].dwWidth = 1280;
-	stResList[8].dwHeight = 1024;
-	stResList[8].dwBit = 32;
-	stResList[9].dwWidth = 1600;
-	stResList[9].dwHeight = 1200;
-	stResList[9].dwBit = 32;
-	stResList[10].dwWidth = 3200;
-	stResList[10].dwHeight = 2400;
-	stResList[10].dwBit = 32;
 
-	int nResIndex = 2;
-	int nBright = 50;
-	int nCursor = 0;
-	int nClassic = 0;
-	int nMipMap = 30;
-	int nCameraRotate = 0;
-	int nDXT = 0;
-	int nCameraView = 1;
-
-	SaveUpdatAndConfig Config;
+	uint8_t rawCfgBytes[sizeof(SaveUpdatAndConfig)]{};
+	size_t nCfgBytesRead = 0;
 
 	FILE* fp = nullptr;
 	fopen_s(&fp, ConfigFile_Path, "rb");
 	if (fp)
 	{
-		fread(&Config, sizeof(Config), 1, fp);
+		nCfgBytesRead = fread(rawCfgBytes, 1, sizeof(rawCfgBytes), fp);
 		fclose(fp);
 		fp = nullptr;
 	}
-	else
-	{
-		Config.Version = 7000;
-		Config.Config[0] = 7;
-		Config.Config[1] = 2;
-		Config.Config[2] = 0;
-		Config.Config[3] = 0;
-		Config.Config[4] = -1;
-		Config.Config[5] = 57;
-		Config.Config[6] = 2;
-		Config.Config[7] = 1;
-		Config.Config[8] = 1;
-		Config.Config[9] = 1;
-		Config.Config[10] = 0;
-		Config.Config[11] = 0;
-		Config.Config[12] = 0;
-		Config.Config[13] = 1;
-	}
 
-	int nWindow = -1;
-	nResIndex = Config.Config[0];
-
-	TMSkinMesh::m_nSmooth = Config.Config[1];
-
-	if (Config.Config[1] >= 3)
-		TMSkinMesh::m_nSmooth = 2;
+	TmW11AppConfig w11Cfg{};
+	tmclient_w11_decode_app_config(
+		rawCfgBytes,
+		(nCfgBytesRead == sizeof(rawCfgBytes)) ? nCfgBytesRead : 0,
+		nFull,
+		&w11Cfg);
 
 	g_bHideEffect = 0;
 	g_bHideSkillBuffEffect = 0;
 	g_bHideSkillBuffEffect2 = 0;
 
-	m_nSound = Config.Config[2];
-	m_nMusic = Config.Config[3];
-	nBright = Config.Config[5];
-	nCursor = Config.Config[6];
-
-	g_nPlayDemo = Config.Config[7];
-	nWindow = Config.Config[8];
-	if (Config.Config[8] >= 0)
-	{		 
-		m_bwFullScreen = nWindow == 0;
-	}
-
-	g_UIVer = Config.Config[9];
-	if (nClassic == 1 || nResIndex == 1 || nResIndex == 6)
-		g_UIVer = 1;
-
-	nCameraRotate = Config.Config[10] > 0;
-	nDXT = Config.Config[11] > 0;
-	g_nKeyType = Config.Config[12];
-	nCameraView = Config.Config[13];
-	m_nCameraView = Config.Config[13];
+	m_nSound = w11Cfg.sound_level;
+	m_nMusic = w11Cfg.music_level;
+	g_nPlayDemo = w11Cfg.play_demo;
+	m_bwFullScreen = w11Cfg.fullscreen;
+	g_nKeyType = w11Cfg.key_type;
 	m_nCameraView = 1;
 	g_UIVer = 2;
-	D3DDevice::m_bDxt = nDXT == 0;
-	RenderDevice::m_bCameraRot = nCameraRotate;
-	D3DDevice::m_nMipMap = nMipMap;
-
-	if (nBright < 0)
-		nBright = 0;
-	if (nBright > 100)
-		nBright = 100;
-	RenderDevice::m_nBright = nBright;
+	D3DDevice::m_bDxt = w11Cfg.dxt_enabled;
+	RenderDevice::m_bCameraRot = w11Cfg.camera_rot;
+	D3DDevice::m_nMipMap = 30;
+	RenderDevice::m_nBright = w11Cfg.bright;
 	TMSkinMesh::m_nSmooth = 1;
 
-	if (nCursor == 1)
-		nCursor = 0;
-	else
-		nCursor = 2;
-
-	SCursor::m_nCursorType = nCursor;
-	if (nCursor == 2)
+	SCursor::m_nCursorType = w11Cfg.cursor_type;
+	if (w11Cfg.cursor_type == 2)
 	{
 		SCursor::m_hCursor1 = LoadCursor(hInstance, MAKEINTRESOURCE(IDC_CURSOR1));
 		SCursor::m_hCursor2 = LoadCursor(hInstance, MAKEINTRESOURCE(IDC_CURSOR2));
@@ -353,37 +259,22 @@ HRESULT NewApp::Initialize(HINSTANCE hInstance, int nFull)
 			SetCursor(SCursor::m_hCursor1);
 	}
 
-	m_dwScreenWidth = stResList[nResIndex - 1].dwWidth;
-	m_dwScreenHeight = stResList[nResIndex - 1].dwHeight;
-	m_dwColorBit = stResList[nResIndex - 1].dwBit;
+	m_dwScreenWidth = w11Cfg.screen_width;
+	m_dwScreenHeight = w11Cfg.screen_height;
+	m_dwColorBit = w11Cfg.color_bit;
 	if (!CheckResolution(m_dwScreenWidth, m_dwScreenHeight, m_dwColorBit))
 	{
-		m_dwScreenWidth = stResList[1].dwWidth;
-		m_dwScreenHeight = stResList[1].dwHeight;
-		m_dwColorBit = stResList[1].dwBit;
+		tmclient_w11_resolve_resolution(2, &m_dwScreenWidth, &m_dwScreenHeight, &m_dwColorBit);
 	}
 
-	int _nFontSize = 14;
-	switch (m_dwScreenWidth)
-	{
-	case 640:
-		_nFontSize = 10;
-		break;
-	case 800:
-		_nFontSize = 12;
-		break;
-	case 1024:
-		_nFontSize = 14;
-		break;
-	case 1280:
-		_nFontSize = 20;
-		break;
-	default:
-		_nFontSize = 24;
-		break;
-	}
+	TmW11AppConfig resolvedFontCfg{};
+	int16_t fallbackWords[14]{};
+	fallbackWords[0] = static_cast<int16_t>((m_dwScreenWidth == 800) ? 2 : w11Cfg.res_index);
+	uint8_t tmpRaw[30]{};
+	tmclient_w11_encode_app_config(w11Cfg.version, fallbackWords, tmpRaw, sizeof(tmpRaw));
+	tmclient_w11_decode_app_config(tmpRaw, sizeof(tmpRaw), m_bwFullScreen, &resolvedFontCfg);
 
-	RenderDevice::m_nFontSize = _nFontSize;
+	RenderDevice::m_nFontSize = resolvedFontCfg.font_size;
 	RenderDevice::m_nFontTextureSize = 512;
 	InitServerName2();
 	InitServerName();
@@ -531,19 +422,16 @@ HRESULT NewApp::InitDevice()
 			SAFE_DELETE(m_pSoundManager);
 		}
 
-		int nVolume = 25 * m_nSound - 2500;
-		if (nVolume > 0)
-			nVolume = 0;
-		if (nVolume < -2500)
-			nVolume = -2500;
-
-		m_pSoundManager->SetSoundVolume(nVolume);
-		m_pSoundManager->LoadSoundData();
+		if (m_pSoundManager != nullptr)
+		{
+			m_pSoundManager->SetSoundVolume(tmclient_w11_sound_volume_db(m_nSound));
+			m_pSoundManager->LoadSoundData();
+		}
 	}
 
 	if (m_nMusic > 0)
 	{
-		m_pBGMManager = new DS_SOUND_MANAGER(1, 30 * m_nMusic - 3000);
+		m_pBGMManager = new DS_SOUND_MANAGER(1, tmclient_w11_bgm_volume_db(m_nMusic));
 		g_pApp->m_pBGMManager->SetVolume(0, g_pApp->m_pBGMManager->m_lBGMVolume);
 	}
 
@@ -585,25 +473,9 @@ HRESULT NewApp::InitDevice()
 
 	m_bActive = 1;
 
-	int nMipMap;
-	if (m_pRenderDevice->m_pd3dDevice->GetAvailableTextureMem() > 64)
-	{
-		nMipMap = D3DDevice::m_nMipMap;
-	}
-	else if (m_pRenderDevice->m_pd3dDevice->GetAvailableTextureMem() > 56 && D3DDevice::m_nMipMap > 20)
-	{
-		nMipMap = 20;
-	}
-	else if (m_pRenderDevice->m_pd3dDevice->GetAvailableTextureMem() > 48 && D3DDevice::m_nMipMap > 10)
-	{
-		nMipMap = 10;
-	}
-	else
-	{
-		nMipMap = 0;
-	}
-
-	D3DDevice::m_nMipMap = nMipMap;
+	D3DDevice::m_nMipMap = tmclient_w11_adjust_mipmap_vram(
+		m_pRenderDevice->m_pd3dDevice->GetAvailableTextureMem(),
+		D3DDevice::m_nMipMap);
 
 	m_pBlur = new JBlur();
 
@@ -635,22 +507,15 @@ void NewApp::InitMusicList()
 	if (fp == nullptr)
 		return;
 
-	char szTemp1[256];
-	for (int i = 0; i < 15 && fgets(szTemp1, 256, fp); ++i)
+	char szTemp1[256]{};
+	for (int i = 0; i < 15 && fgets(szTemp1, sizeof(szTemp1), fp); ++i)
 	{
-		char szTemp2[256];
-
-		strcpy(szTemp2, &szTemp1[17]);
-		int nLen = strlen(szTemp2);
-
-		if (szTemp1[nLen + 255] == '\n' || szTemp1[nLen + 255] == '\r')
-		{
-			szTemp2[nLen - 1] = 0;
-		}
-		if (szTemp1[nLen + 254] == '\n' || szTemp1[nLen + 254] == '\r')
-		{		
-			szTemp2[nLen - 2] = 0;
-		}
+		char szTemp2[256]{};
+		tmclient_w11_trim_music_line(
+			reinterpret_cast<const uint8_t*>(szTemp1),
+			strlen(szTemp1),
+			reinterpret_cast<uint8_t*>(szTemp2),
+			sizeof(szTemp2));
 
 		snprintf(DS_SOUND_MANAGER::m_szMusicPath[i], sizeof(DS_SOUND_MANAGER::m_szMusicPath[i]), "%s", szTemp2);
 	}
@@ -743,11 +608,11 @@ DWORD NewApp::Run()
 						g_pCurrentScene->m_pMyHuman->m_cHide = 0;
 					}
 				}
-				if (m_pAviPlayer == nullptr || m_pAviPlayer != nullptr && m_pAviPlayer->m_psCurrent != PLAYSTATE::Running)
+				if (m_pAviPlayer == nullptr || (m_pAviPlayer != nullptr && m_pAviPlayer->m_psCurrent != PLAYSTATE::Running))
 				{
 					RenderScene();
 				}
-				if ((m_pAviPlayer == nullptr || m_pAviPlayer != nullptr && m_pAviPlayer->m_psCurrent != PLAYSTATE::Running) &&
+				if ((m_pAviPlayer == nullptr || (m_pAviPlayer != nullptr && m_pAviPlayer->m_psCurrent != PLAYSTATE::Running)) &&
 					m_pRenderDevice->m_pMeshManager == nullptr)
 				{
 					if (!m_pRenderDevice->InitMeshManager())
@@ -1014,31 +879,12 @@ HRESULT NewApp::MsgProc(HWND hWnd, DWORD uMsg, DWORD wParam, int lParam)
 		WORD sVal2 = GetKeyState(VK_SHIFT);
 		m_pEventTranslator->m_bShift = (int)sVal2 >> 8 > 0;
 
-		if (wParam != VK_CONTROL && g_pCurrentScene != nullptr && m_pEventTranslator->m_bCtrl != 0)
+		if (wParam != VK_CONTROL && g_pCurrentScene != nullptr)
 		{
-			if (wParam == VK_OEM_MINUS || wParam == VK_SUBTRACT)
+			const int32_t accelCmd = tmclient_w11_resolve_ctrl_accel(static_cast<uint32_t>(wParam), m_pEventTranslator->m_bCtrl);
+			if (accelCmd != 0)
 			{
-				g_pCurrentScene->OnAccel(40048);
-				break;
-			}
-			else if (wParam == VK_OEM_PLUS || wParam == VK_ADD)
-			{
-				g_pCurrentScene->OnAccel(40047);
-				break;
-			}
-			else if (wParam == VK_OEM_4)
-			{
-				g_pCurrentScene->OnAccel(40027);
-				break;
-			}
-			else if (wParam == VK_OEM_6)
-			{
-				g_pCurrentScene->OnAccel(40028);
-				break;
-			}
-			else if (wParam == VK_OEM_7)
-			{
-				g_pCurrentScene->OnAccel(40029);
+				g_pCurrentScene->OnAccel(accelCmd);
 				break;
 			}
 		}
@@ -1458,7 +1304,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 		return 0;
 #endif
 
-	char* szArgument = GetCommandLine();
+	(void)GetCommandLine();
 	if (CheckOS())
 		sprintf(g_szOS, "98");
 	else

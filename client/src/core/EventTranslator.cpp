@@ -3,6 +3,7 @@
 #include "core/TMGlobal.h"
 #include "render/TMCamera.h"
 #include "scene/TMFieldScene.h"
+#include "scene/tmclient_session_panels_ffi.h"
 #include "entities/TMHuman.h"
 #include "ui/ImGuiOverlay.h"
 
@@ -12,11 +13,18 @@ EventTranslator::EventTranslator()
     for (int i = 0; i < 256; ++i)
         m_bKey[i] = 0;
 
+    dx = 0;
+    dy = 0;
+    wheel = 0;
+    viewchange = 0;
+    memset(button, 0, sizeof(button));
+    memset(lastButtonState, 0, sizeof(lastButtonState));
     m_bLock = 0;
     m_pDI = 0;
     m_pMouseDevice = 0;
     m_wParam = 0;
     m_bRBtn = 0;
+    m_bCtrl = 0;
     memset(m_strComp, 0, sizeof(m_strComp));
     memset(m_szResultStr, 0, sizeof(m_szResultStr));
     memset(m_bCompAttr, 0, sizeof(m_bCompAttr));
@@ -132,8 +140,7 @@ void EventTranslator::SetIMENative()
 
 void EventTranslator::SetIMEAlphaNumeric()
 {
-    HIMC hIMC = nullptr;
-    hIMC = ImmGetContext(m_hWnd);
+    HIMC hIMC = ImmGetContext(m_hWnd);
     if (hIMC != nullptr && IsIMEOpenStatus())
     {
         DWORD dwConv;
@@ -169,13 +176,11 @@ int EventTranslator::IsIMEOpenStatus()
 
 void EventTranslator::SetVisibleCandidateList(int lParam, int bVisible)
 {
-    // NOTE: this function is used only in chinese client
-    // no need for descompile for now
 }
 
 void EventTranslator::Lock()
 {
-    if (!m_bLock)
+    if (!m_bLock && m_pMouseDevice != nullptr)
     {
         m_pMouseDevice->Acquire();
         m_bLock = 1;
@@ -184,7 +189,7 @@ void EventTranslator::Lock()
 
 void EventTranslator::Unlock()
 {
-    if (m_bLock)
+    if (m_bLock && m_pMouseDevice != nullptr)
     {
         m_pMouseDevice->Unacquire();
         m_bLock = 0;
@@ -196,63 +201,51 @@ int EventTranslator::ReadInputEventData()
     if (m_pMouseDevice == nullptr)
         return 1;
 
-    DIMOUSESTATE2 dims2;
-    memset(&dims2, 0, sizeof(dims2));
-
+    DIMOUSESTATE2 dims2{};
     if (FAILED(m_pMouseDevice->GetDeviceState(20, &dims2)))
     {
-        for (int hr = m_pMouseDevice->Acquire(); hr == 0x8007001E; hr = m_pMouseDevice->Acquire())
+        for (HRESULT hr = m_pMouseDevice->Acquire();
+             static_cast<unsigned int>(hr) == 0x8007001Eu;
+             hr = m_pMouseDevice->Acquire())
         {
-            ;
         }
-
         return 1;
     }
 
-    if (RenderDevice::m_bCameraRot)
-    {
-        dx = -dims2.lX;
-        wheel = -dims2.lZ;
-    }
-    else
-    {
-        dx = dims2.lX;
-        wheel = dims2.lZ;
-    }
+    TmW11MouseSampleInput msIn{};
+    msIn.raw_lx = dims2.lX;
+    msIn.raw_ly = dims2.lY;
+    msIn.raw_lz = dims2.lZ;
+    msIn.last_buttons[0] = lastButtonState[0];
+    msIn.last_buttons[1] = lastButtonState[1];
+    msIn.last_buttons[2] = lastButtonState[2];
+    msIn.raw_rgb_buttons[0] = dims2.rgbButtons[0];
+    msIn.raw_rgb_buttons[1] = dims2.rgbButtons[1];
+    msIn.raw_rgb_buttons[2] = dims2.rgbButtons[2];
+    msIn.camera_rot = static_cast<uint8_t>(RenderDevice::m_bCameraRot != 0);
+    msIn.imgui_capture_mouse = static_cast<uint8_t>(ImGuiOverlay::WantCaptureMouse() ? 1 : 0);
+    msIn.alt_down = static_cast<uint8_t>(m_bAlt == 1 ? 1 : 0);
+    msIn.active_wb = static_cast<uint8_t>(g_bActiveWB != 0 ? 1 : 0);
 
-    viewchange = dims2.lZ;
-    dy = dims2.lY;
-    button[0] = dims2.rgbButtons[0] & 0x80;
-    button[1] = dims2.rgbButtons[1] & 0x80;
-    button[2] = dims2.rgbButtons[2] & 0x80;
+    TmW11MouseSampleOutput msOut{};
+    tmclient_w11_normalize_mouse_sample(&msIn, &msOut);
 
-    if (ImGuiOverlay::WantCaptureMouse())
-    {
-        button[0] = 0;
-        button[1] = 0;
-        button[2] = 0;
-        wheel = 0;
-        viewchange = 0;
-    }
+    dx = msOut.dx;
+    dy = msOut.dy;
+    wheel = msOut.wheel;
+    viewchange = msOut.viewchange;
+    button[0] = msOut.buttons[0];
+    button[1] = msOut.buttons[1];
+    button[2] = msOut.buttons[2];
 
-    if (button[0])
+    if (msOut.l_pressed)
         OnLMousePressed();
-    if (!button[0] && lastButtonState[0])
+    if (msOut.l_released)
         OnLMouseReleased();
-    if (button[1])
+    if (msOut.r_pressed)
         OnRMousePressed();
-    if (!button[1] && lastButtonState[1])
+    if (msOut.r_released)
         OnRMouseReleased();
-    if (m_bAlt == 1 && !button[1])
-    {
-        wheel = 3 * dy;
-        viewchange = 3 * dy;
-    }
-    if (g_bActiveWB)
-    {
-        wheel = 0;
-        viewchange = 0;
-    }
 
     memcpy(lastButtonState, button, sizeof(button));
     return 1;
@@ -260,118 +253,48 @@ int EventTranslator::ReadInputEventData()
 
 int EventTranslator::CameraEventData()
 {
-    TMCamera* pCamera = g_pObjectManager->m_pCamera;
-
-    float fClose = pCamera->m_fMinClose;
-    fClose = 1.2f;
-    if (g_pCurrentScene != nullptr && g_pCurrentScene->m_pMyHuman != nullptr)
-    {
-        if (g_pCurrentScene->m_pMyHuman->m_cMount == 1)
-            fClose = 2.5f;
-
-        fClose = (float)((float)g_pCurrentScene->m_pMyHuman->m_stScore.Con * 0.00019f) + fClose;
-    }
-
-    if (g_pCurrentScene == nullptr)
+    if (g_pObjectManager == nullptr || g_pObjectManager->m_pCamera == nullptr || g_pCurrentScene == nullptr)
         return 1;
 
-    ESCENE_TYPE dwSceneType = g_pCurrentScene->m_eSceneType;
-    if ((dwSceneType == ESCENE_TYPE::ESCENE_FIELD || dwSceneType == ESCENE_TYPE::ESCENE_SELECT_SERVER ||
-        dwSceneType == ESCENE_TYPE::ESCENE_DEMO || dwSceneType == ESCENE_TYPE::ESCENE_SELCHAR) &&
-        g_pCurrentScene->m_sPlayDemo < 0)
+    TMCamera* pCamera = g_pObjectManager->m_pCamera;
+    TMHuman* pMyHuman = g_pCurrentScene->m_pMyHuman;
+
+    TmW11CameraStepInput camIn{};
+    camIn.scene_type = static_cast<int32_t>(g_pCurrentScene->m_eSceneType);
+    camIn.play_demo = g_pCurrentScene->m_sPlayDemo;
+    camIn.has_my_human = static_cast<uint8_t>(pMyHuman != nullptr ? 1 : 0);
+    camIn.mount = (pMyHuman != nullptr) ? pMyHuman->m_cMount : 0;
+    camIn.has_ground = static_cast<uint8_t>(g_pCurrentScene->m_pGround != nullptr ? 1 : 0);
+    camIn.alt_down = static_cast<uint8_t>(m_bAlt == 1 ? 1 : 0);
+    camIn.btn1_down = static_cast<uint8_t>(button[1] != 0 ? 1 : 0);
+    camIn.btn2_down = static_cast<uint8_t>(button[2] != 0 ? 1 : 0);
+    camIn.con_stat = (pMyHuman != nullptr) ? pMyHuman->m_stScore.Con : 0;
+    camIn.mount_skin_mesh_type = (pMyHuman != nullptr) ? pMyHuman->m_nMountSkinMeshType : 0;
+    camIn.mount_index = (pMyHuman != nullptr) ? pMyHuman->m_sMountIndex : 0;
+    camIn.quater_view = pCamera->m_nQuaterView;
+    camIn.earth_level = pCamera->m_nEarthLevel;
+    camIn.dx = dx;
+    camIn.dy = dy;
+    camIn.wheel = wheel;
+    camIn.server_time = (g_pTimerManager != nullptr) ? g_pTimerManager->GetServerTime() : 0;
+    camIn.set_time = pCamera->m_dwSetTime;
+    camIn.vertical_angle = pCamera->m_fVerticalAngle;
+    camIn.horizon_angle = pCamera->m_fHorizonAngle;
+    camIn.back_vertical_angle = pCamera->m_fBackVerticalAngle;
+    camIn.back_horizon_angle = pCamera->m_fBackHorizonAngle;
+    camIn.sight_length = pCamera->m_fSightLength;
+    camIn.want_length = pCamera->m_fWantLength;
+    camIn.max_cam_len = pCamera->m_fMaxCamLen;
+
+    TmW11CameraStepOutput camOut{};
+    if (tmclient_w11_step_camera(&camIn, &camOut))
     {
-        if (pCamera->m_dwSetTime == 0)
-        {
-            if (!pCamera->m_nQuaterView && (button[2] || m_bAlt == 1 && button[1]) && g_pCurrentScene->m_pGround != nullptr)
-            {
-                pCamera->m_fVerticalAngle = pCamera->m_fVerticalAngle - (float)((float)dy * 0.002f);
-                if (pCamera->m_fVerticalAngle < -0.98539817f)
-                    pCamera->m_fVerticalAngle = -0.98539817f;
-                if (pCamera->m_fVerticalAngle > 0.75f)
-                    pCamera->m_fVerticalAngle = 0.75f;
-
-                pCamera->m_fHorizonAngle = (float)((float)dx * 0.0049f) + pCamera->m_fHorizonAngle;
-                if (pCamera->m_fHorizonAngle > D3DXToRadian(360))
-                    pCamera->m_fHorizonAngle = pCamera->m_fHorizonAngle - D3DXToRadian(360);
-                if (pCamera->m_fHorizonAngle < 0.0)
-                    pCamera->m_fHorizonAngle = pCamera->m_fHorizonAngle + D3DXToRadian(360);
-
-                if (g_pCurrentScene != nullptr && g_pCurrentScene->m_pMyHuman != nullptr && 
-                    g_pCurrentScene->m_pMyHuman->m_cMount != 0)
-                {
-                    float nMaxVerticalAngle = 0.449f;
-
-                    TMHuman* pMyHuman = g_pCurrentScene->m_pMyHuman;
-                    if (pMyHuman->m_nMountSkinMeshType == 39 || pMyHuman->m_nMountSkinMeshType == 40 || pMyHuman->m_nMountSkinMeshType == 20 
-                        && pMyHuman->m_sMountIndex != 3)
-                    {
-                        nMaxVerticalAngle = 0.23f;
-                    }
-                    else if (pMyHuman->m_nMountSkinMeshType == 38)
-                    {
-                        nMaxVerticalAngle = 0.22f;
-                    }
-
-                    if (pCamera->m_fVerticalAngle > nMaxVerticalAngle)
-                        pCamera->m_fVerticalAngle = nMaxVerticalAngle;
-                }
-            }
-            if (pCamera->m_nQuaterView == 0 || pCamera->m_nQuaterView == 1)
-            {
-                if (pCamera->m_fSightLength > fClose && wheel < 0)
-                {
-                    pCamera->m_fSightLength = (float)((float)wheel / 240.0f) + pCamera->m_fSightLength;
-                    pCamera->m_fWantLength = pCamera->m_fSightLength;
-                }
-                if (fClose > pCamera->m_fSightLength)
-                {
-                    pCamera->m_fSightLength = fClose;
-                    pCamera->m_fWantLength = pCamera->m_fSightLength;
-                }
-                if (wheel > 0 && pCamera->m_fMaxCamLen > pCamera->m_fSightLength)
-                {
-                    pCamera->m_fSightLength = (float)((float)wheel / 240.0f) + pCamera->m_fSightLength;
-                    pCamera->m_fWantLength = pCamera->m_fSightLength;
-                }
-                if (pCamera->m_fSightLength > pCamera->m_fMaxCamLen)
-                {
-                    pCamera->m_fSightLength = pCamera->m_fMaxCamLen;
-                    pCamera->m_fWantLength = pCamera->m_fSightLength;
-                }
-            }
-
-            pCamera->m_fBackHorizonAngle = pCamera->m_fHorizonAngle;
-            pCamera->m_fBackVerticalAngle = pCamera->m_fVerticalAngle;
-        }
-        else if (pCamera->m_nEarthLevel == 10)
-        {  
-            float fProgress = sinf(((((float)(g_pTimerManager->GetServerTime() - pCamera->m_dwSetTime) / 3000.0f) * D3DXToRadian(180)) / 2.0f) + 4.712389f);
-            fProgress += 1.0f;           
-            if (fProgress >= 1.0f)
-                fProgress = 1.0f;
-
-            pCamera->m_fVerticalAngle = (float)((float)(1.0f - fProgress) * 0.1f) - (float)(D3DXToRadian(45) * fProgress);
-            pCamera->m_fBackVerticalAngle = (float)((float)(1.0f - fProgress) * 0.1f) - (float)(D3DXToRadian(45) * fProgress);
-            pCamera->m_fHorizonAngle = (float)((float)(1.0f - fProgress) * D3DXToRadian(180)) + (float)(D3DXToRadian(45) * fProgress);
-            pCamera->m_fBackHorizonAngle = (float)((float)(1.0f - fProgress) * D3DXToRadian(180)) + (float)(D3DXToRadian(45) * fProgress);
-            pCamera->m_fSightLength = (float)((float)(1.0f - fProgress) * 3.5f) + (float)(pCamera->m_fMaxCamLen * fProgress);
-            pCamera->m_fWantLength = (float)((float)(1.0f - fProgress) * 3.5f) + (float)(pCamera->m_fMaxCamLen * fProgress);
-        }
-        else
-        {
-            float fProgress = (float)(g_pTimerManager->GetServerTime() - pCamera->m_dwSetTime);
-            fProgress /= 1000.0f;
-            if (fProgress > 1.0f)
-                fProgress = 1.0f;
-
-            pCamera->m_fVerticalAngle = ((((sinf(fProgress * D3DXToRadian(180)) * 12.0f) * 0.01f) * (float)pCamera->m_nEarthLevel)
-                * (float)(1.0f - fProgress))
-                + pCamera->m_fBackVerticalAngle;
-
-            pCamera->m_fHorizonAngle = ((((sinf(fProgress * D3DXToRadian(180) * 12.0f)) * 0.01f) * (float)pCamera->m_nEarthLevel)
-                * (float)(1.0f - fProgress))
-                + pCamera->m_fBackHorizonAngle;
-        }
+        pCamera->m_fVerticalAngle = camOut.vertical_angle;
+        pCamera->m_fHorizonAngle = camOut.horizon_angle;
+        pCamera->m_fBackVerticalAngle = camOut.back_vertical_angle;
+        pCamera->m_fBackHorizonAngle = camOut.back_horizon_angle;
+        pCamera->m_fSightLength = camOut.sight_length;
+        pCamera->m_fWantLength = camOut.want_length;
     }
 
     return 1;
@@ -379,25 +302,17 @@ int EventTranslator::CameraEventData()
 
 void EventTranslator::OnKeyDown(unsigned int iKeyCode)
 {
-    if (m_bKey[iKeyCode] == 0)
+    if (tmclient_w11_apply_key_transition(m_bKey, 256, iKeyCode, 1, g_pObjectManager != nullptr ? 1 : 0))
     {
-        if (g_pObjectManager != nullptr)
-        {
-            m_bKey[iKeyCode] = 1;
-            g_pObjectManager->OnKeyDownEvent(iKeyCode);
-        }
+        g_pObjectManager->OnKeyDownEvent(iKeyCode);
     }
 }
 
 void EventTranslator::OnKeyUp(unsigned int iKeyCode)
 {
-    if (m_bKey[iKeyCode] != 0)
+    if (tmclient_w11_apply_key_transition(m_bKey, 256, iKeyCode, 0, g_pObjectManager != nullptr ? 1 : 0))
     {
-        if (g_pObjectManager != nullptr)
-        {
-            m_bKey[iKeyCode] = 0;
-            g_pObjectManager->OnKeyUpEvent(iKeyCode);
-        }
+        g_pObjectManager->OnKeyUpEvent(iKeyCode);
     }
 }
 
@@ -409,7 +324,6 @@ void EventTranslator::OnChar(char iCharCode, int lParam)
 
 void EventTranslator::OnIME(char iCharCode, int lParam)
 {
-    // NOTE: china stuffs
 }
 
 void EventTranslator::OnIME2()
@@ -422,17 +336,17 @@ void EventTranslator::UpdateCompositionPos()
 
 void EventTranslator::OnLMousePressed()
 {
-    if (g_pCursor != nullptr)
+    if (g_pCursor != nullptr && g_pDevice != nullptr && g_pCurrentScene != nullptr)
     {
         if (g_pCursor->m_nPosX > 0.0f && (float)g_pDevice->m_dwScreenWidth > g_pCursor->m_nPosX
             && g_pCursor->m_nPosY > 0.0f && (float)g_pDevice->m_dwScreenHeight > g_pCursor->m_nPosY)
         {
-            g_pCurrentScene->OnMouseEvent(               
+            g_pCurrentScene->OnMouseEvent(
                 513,
                 m_wParam,
                 static_cast<int>(g_pCursor->m_nPosX),
                 static_cast<int>(g_pCursor->m_nPosY));
-        }      
+        }
     }
 }
 
@@ -442,7 +356,7 @@ void EventTranslator::OnLMouseReleased()
 
 void EventTranslator::OnRMousePressed()
 {
-    if (g_pCursor != nullptr)
+    if (g_pCursor != nullptr && g_pDevice != nullptr && g_pCurrentScene != nullptr)
     {
         if (g_pCursor->m_nPosX > 0.0f && (float)(g_pDevice->m_dwScreenWidth - g_pDevice->m_nWidthShift) > g_pCursor->m_nPosX
             && g_pCursor->m_nPosY > 0.0f && (float)(g_pDevice->m_dwScreenHeight - g_pDevice->m_nHeightShift) > g_pCursor->m_nPosY)
@@ -452,7 +366,7 @@ void EventTranslator::OnRMousePressed()
                 m_wParam,
                 static_cast<int>(g_pCursor->m_nPosX),
                 static_cast<int>(g_pCursor->m_nPosY));
-        }        
+        }
     }
 }
 

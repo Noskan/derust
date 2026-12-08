@@ -12,6 +12,55 @@ use std::time::Instant;
 use tmclient_gameplay::mix_inventory::InventoryGrid;
 use tmclient_gameplay::mix_recipe::MixSession;
 use tmclient_gameplay::workload::{GameplayAssets, run_seed};
+use tmclient_gameplay::workload_wave11::run_wave11_mission_seed;
+
+fn run_wave11_cli(args: &[String]) -> Result<(), String> {
+    let mut bench_mode = false;
+    let mut scalar_mode = false;
+    let mut seeds = 100_u32;
+    let mut iters = 0_u32;
+    let mut it = args.iter().skip(1);
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--bench" => bench_mode = true,
+            "--parity" => bench_mode = false,
+            "--scalar" => scalar_mode = true,
+            "--soa" => scalar_mode = false,
+            "--mode" => scalar_mode = it.next().is_some_and(|m| m == "scalar"),
+            "--seeds" => seeds = it.next().and_then(|v| v.parse().ok()).unwrap_or(100),
+            "--iters" => iters = it.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+            _ => {}
+        }
+    }
+    if iters > 1 {
+        bench_mode = true;
+    }
+    let effective_iters = iters.max(1);
+    if !bench_mode {
+        let mut master = 0xCBF2_9CE4_8422_2325_u64;
+        for s in 0..seeds {
+            let d = run_wave11_mission_seed(s, scalar_mode);
+            println!("seed={s:03} digest={d:016x}");
+            master = (master ^ d).wrapping_mul(0x0100_0000_01B3);
+        }
+        println!("master={master:016x}");
+        return Ok(());
+    }
+    let t0 = Instant::now();
+    let mut sink = 0_u64;
+    for _ in 0..effective_iters {
+        for s in 0..seeds {
+            sink ^= run_wave11_mission_seed(s, scalar_mode);
+        }
+    }
+    let wall_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "mode={} wall_ms={wall_ms:.2} peak_rss_mb={:.2} sink={sink:016x}",
+        if scalar_mode { "scalar" } else { "soa" },
+        read_peak_rss_mb()
+    );
+    Ok(())
+}
 
 fn read_peak_rss_mb() -> f64 {
     let Ok(status) = fs::read_to_string("/proc/self/status") else {
@@ -29,6 +78,9 @@ fn read_peak_rss_mb() -> f64 {
 }
 
 fn execute_cli(args: &[String]) -> Result<(), String> {
+    if args.get(1).is_some_and(|a| a.starts_with("--")) {
+        return run_wave11_cli(args);
+    }
     if args.len() < 4 {
         return Err(format!(
             "Usage: {} <client-layer> <--parity|--bench> <seeds> [--scalar]",

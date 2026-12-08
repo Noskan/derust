@@ -51,7 +51,61 @@
 #include "skills/TMSkillExplosion2.h"
 #include "effects/TMEffectDust.h"
 #include "world/TMGate.h"
+#include "scene/tmclient_session_panels_ffi.h"
 #include <WinInet.h>
+
+namespace {
+
+bool IsFieldTransitionLocked(const TMFieldScene* self, uint32_t dwServerTime)
+{
+	const TmW11FieldTransitionTimers timers{
+		g_dwStartQuitGameTime,
+		self->m_dwLastLogout,
+		self->m_dwLastSelServer,
+		self->m_dwLastTown,
+		self->m_dwLastResurrect,
+		self->m_dwLastTeleport,
+		self->m_dwLastRelo,
+		self->m_dwLastWhisper,
+	};
+	return tmclient_w11_is_transition_locked(dwServerTime, &timers) != 0;
+}
+
+uint32_t CaptureEscVisibleMask(TMFieldScene* self)
+{
+	uint32_t mask = 0;
+	auto probe = [&](SControl* ctrl, uint32_t bit) {
+		if (ctrl != nullptr && ctrl->IsVisible() == 1)
+			mask |= bit;
+	};
+	if (g_bActiveWB == 1)
+		mask |= TM_W11_PNL_WEB;
+	if (self->m_QolHub.IsVisible() == 1)
+		mask |= TM_W11_PNL_QOL;
+	probe(self->m_pAutoTrade, TM_W11_PNL_AUTOTRADE);
+	probe(self->m_pPGTPanel, TM_W11_PNL_PGT);
+	probe(self->m_pQuestPanel, TM_W11_PNL_QUEST);
+	probe(self->m_pFireWorkPanel, TM_W11_PNL_FIREWORK);
+	probe(self->m_pTotoPanel, TM_W11_PNL_TOTO);
+	probe(self->m_pInvenPanel, TM_W11_PNL_INVEN);
+	probe(self->m_pSkillPanel, TM_W11_PNL_SKILL);
+	probe(self->m_pCPanel, TM_W11_PNL_CHAR);
+	probe(self->m_pTradePanel, TM_W11_PNL_TRADE);
+	probe(self->m_pPartyPanel, TM_W11_PNL_PARTY);
+	probe(self->m_pShopPanel, TM_W11_PNL_SHOP);
+	probe(self->m_pCargoPanel, TM_W11_PNL_CARGO);
+	probe(self->m_pGambleStore, TM_W11_PNL_GAMBLE);
+	probe(self->m_pInputGoldPanel, TM_W11_PNL_INPUTGOLD);
+	probe(self->m_pMsgPanel, TM_W11_PNL_MSG);
+	probe(self->m_pHelpPanel, TM_W11_PNL_HELP);
+	probe(self->m_pServerPanel, TM_W11_PNL_SERVER);
+	probe(self->m_pPotalPanel, TM_W11_PNL_PORTAL);
+	probe(self->m_pMessageBox, TM_W11_PNL_MSGBOX);
+	probe(self->m_pSystemPanel, TM_W11_PNL_SYSTEM);
+	return mask;
+}
+
+} // namespace
 
 /// @file TMFieldScene_Input.cpp
 /// @brief Tratamento de teclado, atalhos (OnKey*), mouse e interacao com NPCs em campo.
@@ -64,28 +118,7 @@ int TMFieldScene::OnCharEvent(char iCharCode, int lParam)
 
 	DWORD dwServerTime = g_pTimerManager->GetServerTime();
 
-	if (dwServerTime < g_dwStartQuitGameTime + 6000)
-		return 1;
-
-	if (dwServerTime < m_dwLastLogout + 6000)
-		return 1;
-
-	if (dwServerTime < m_dwLastSelServer + 6000)
-		return 1;
-
-	if (dwServerTime < m_dwLastTown + 6000)
-		return 1;
-
-	if (dwServerTime < m_dwLastResurrect + 6000)
-		return 1;
-
-	if (dwServerTime < m_dwLastTeleport + 6000)
-		return 1;
-
-	if (dwServerTime < m_dwLastRelo + 6000)
-		return 1;
-
-	if (dwServerTime < m_dwLastWhisper + 6000)
+	if (IsFieldTransitionLocked(this, dwServerTime))
 		return 1;
 
 	if (m_pMessageBox->IsVisible() == 1
@@ -222,28 +255,7 @@ int TMFieldScene::OnKeyDownEvent(unsigned int iKeyCode)
 {
 	DWORD dwServerTime = g_pTimerManager->GetServerTime();
 
-	if (dwServerTime < g_dwStartQuitGameTime + 6000)
-		return 1;
-
-	if (dwServerTime < m_dwLastLogout + 6000)
-		return 1;
-
-	if (dwServerTime < m_dwLastSelServer + 6000)
-		return 1;
-
-	if (dwServerTime < m_dwLastTown + 6000)
-		return 1;
-
-	if (dwServerTime < m_dwLastResurrect + 6000)
-		return 1;
-
-	if (dwServerTime < m_dwLastTeleport + 6000)
-		return 1;
-
-	if (dwServerTime < m_dwLastRelo + 6000)
-		return 1;
-
-	if (dwServerTime < m_dwLastWhisper + 6000)
+	if (IsFieldTransitionLocked(this, dwServerTime))
 		return 1;
 
 	if (TMScene::OnKeyDownEvent(iKeyCode) == 1)
@@ -479,28 +491,7 @@ int TMFieldScene::OnMouseEvent(unsigned int dwFlags, unsigned int wParam, int nX
 {
 	DWORD dwServerTime = g_pTimerManager->GetServerTime();
 
-	if (dwServerTime < g_dwStartQuitGameTime + 6000)
-		return 1;
-
-	if (dwServerTime < m_dwLastLogout + 6000)
-		return 1;
-
-	if (dwServerTime < m_dwLastSelServer + 6000)
-		return 1;
-
-	if (dwServerTime < m_dwLastTown + 6000)
-		return 1;
-
-	if (dwServerTime < m_dwLastResurrect + 6000)
-		return 1;
-
-	if (dwServerTime < m_dwLastTeleport + 6000)
-		return 1;
-
-	if (dwServerTime < m_dwLastRelo + 6000)
-		return 1;
-
-	if (dwServerTime < m_dwLastWhisper + 6000)
+	if (IsFieldTransitionLocked(this, dwServerTime))
 		return 1;
 
 	if (dwServerTime < m_dwNPCClickTime + 1000)
@@ -531,7 +522,7 @@ int TMFieldScene::OnMouseEvent(unsigned int dwFlags, unsigned int wParam, int nX
 		}
 	}
 
-	if (nX != m_nLastMousePosX || nY != m_nLastMousePosY || !g_pEventTranslator->button[0] && !g_pEventTranslator->button[1])
+	if (nX != m_nLastMousePosX || nY != m_nLastMousePosY || (!g_pEventTranslator->button[0] && !g_pEventTranslator->button[1]))
 	{
 		m_nLastMousePosX = nX;
 		m_nLastMousePosY = nY;
@@ -550,7 +541,7 @@ int TMFieldScene::OnMouseEvent(unsigned int dwFlags, unsigned int wParam, int nX
 
 	if (m_cResurrect ||
 		pMobData->Equip[13].sIndex == 769 ||
-		g_pObjectManager->m_stMobData.CurrentScore.Hp > 0 && m_pMyHuman->m_cDie != 1 ||
+		(g_pObjectManager->m_stMobData.CurrentScore.Hp > 0 && m_pMyHuman->m_cDie != 1) ||
 		dwFlags != 516 ||
 		wParam & 8 ||
 		nX <= 0 ||
@@ -1019,7 +1010,8 @@ int TMFieldScene::MouseClick_NPC(int nX, int nY, D3DXVECTOR3 vec, unsigned int d
 			m_pGround->m_vecOffsetIndex.y == 16)
 		{
 			m_MissionClass.ResultItemListSet();
-			SetVisibleMissionPanel(m_MissionClass.m_pMissionPanel->m_bVisible == 0);
+			const int nextShow = (m_MissionClass.m_pMissionPanel == nullptr || m_MissionClass.m_pMissionPanel->m_bVisible == 0) ? 1 : 0;
+			SetVisibleMissionPanel(nextShow);
 			return 1;
 		}
 
@@ -1042,7 +1034,7 @@ int TMFieldScene::MouseClick_NPC(int nX, int nY, D3DXVECTOR3 vec, unsigned int d
 			return 1;
 		}
 		
-		if (pOver->m_dwID >= 1000 && (pOver->m_stScore.Merchant & 0xF) == 4 || (pOver->m_stScore.Merchant & 0xF) >= 8 && (pOver->m_stScore.Merchant & 0xF) <= 15)
+		if ((pOver->m_dwID >= 1000 && (pOver->m_stScore.Merchant & 0xF) == 4) || ((pOver->m_stScore.Merchant & 0xF) >= 8 && (pOver->m_stScore.Merchant & 0xF) <= 15))
 		{
 			MouseClick_QuestNPC(dwServerTime, pOver);
 			return 1;
@@ -1086,8 +1078,8 @@ int TMFieldScene::CheckMerchant(TMHuman* pOver)
 	if ((int)m_pMyHuman->m_vecPosition.x >> 7 > 1 && (int)m_pMyHuman->m_vecPosition.x >> 7 < 11 && (int)m_pMyHuman->m_vecPosition.y >> 7 < 5)
 		return 1;
 
-	if ((pOver->m_dwID < 0 || pOver->m_dwID >= 1000) && 
-		pOver->m_sHeadIndex == 51 && 
+	if (pOver->m_dwID >= 1000 &&
+		pOver->m_sHeadIndex == 51 &&
 		((int)m_pMyHuman->m_vecPosition.x >> 7 == 13 || (int)m_pMyHuman->m_vecPosition.x >> 7 == 14) && (int)m_pMyHuman->m_vecPosition.y >> 7 == 28)
 	{
 		return 1;
@@ -1095,30 +1087,30 @@ int TMFieldScene::CheckMerchant(TMHuman* pOver)
 
 	if (pOver->m_TradeDesc[0])
 		return 1;
-	if ((pOver->m_dwID < 0 || pOver->m_dwID >= 1000) && (pOver->m_stScore.Merchant & 0xF) == 1)
+	if (pOver->m_dwID >= 1000 && (pOver->m_stScore.Merchant & 0xF) == 1)
 		return 1;
-	if ((pOver->m_dwID < 0 || pOver->m_dwID >= 1000) && (pOver->m_stScore.Merchant & 0xF) == 2)
+	if (pOver->m_dwID >= 1000 && (pOver->m_stScore.Merchant & 0xF) == 2)
 		return 1;
-	if ((pOver->m_dwID < 0 || pOver->m_dwID >= 1000) && (pOver->m_stScore.Merchant & 0xF) == 3)
+	if (pOver->m_dwID >= 1000 && (pOver->m_stScore.Merchant & 0xF) == 3)
 		return 1;
-	if ((pOver->m_dwID < 0 || pOver->m_dwID >= 1000) && pOver->m_sHeadIndex == 67 && m_pGround->m_vecOffsetIndex.x == 13 && m_pGround->m_vecOffsetIndex.y == 13)
+	if (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 67 && m_pGround->m_vecOffsetIndex.x == 13 && m_pGround->m_vecOffsetIndex.y == 13)
 		return 1;
-	if ((pOver->m_dwID < 0 || pOver->m_dwID >= 1000) && pOver->m_sHeadIndex == 67 && m_pGround->m_vecOffsetIndex.x == 28 && m_pGround->m_vecOffsetIndex.y == 24)
+	if (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 67 && m_pGround->m_vecOffsetIndex.x == 28 && m_pGround->m_vecOffsetIndex.y == 24)
 		return 1;
-	if ((pOver->m_dwID < 0 || pOver->m_dwID >= 1000) && pOver->m_sHeadIndex == 54)
+	if (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 54)
 		return 1;
-	if ((pOver->m_dwID < 0 || pOver->m_dwID >= 1000) && pOver->m_sHeadIndex == 55)
+	if (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 55)
 		return 1;
-	if ((pOver->m_dwID < 0 || pOver->m_dwID >= 1000) && pOver->m_sHeadIndex == 56)
+	if (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 56)
 		return 1;
-	if ((pOver->m_dwID < 0 || pOver->m_dwID >= 1000) && pOver->m_sHeadIndex == 68)
+	if (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 68)
 		return 1;
-	if ((pOver->m_dwID < 0 || pOver->m_dwID >= 1000) && pOver->m_sHeadIndex == 57)
+	if (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 57)
 		return 1;
 
 
-	if (((pOver->m_dwID < 0 || pOver->m_dwID >= 1000) && (pOver->m_stScore.Merchant & 0xF) == 4) ||
-		(pOver->m_stScore.Merchant & 0xF) >= 8 && (pOver->m_stScore.Merchant & 0xF) <= 15)
+	if ((pOver->m_dwID >= 1000 && (pOver->m_stScore.Merchant & 0xF) == 4) ||
+		((pOver->m_stScore.Merchant & 0xF) >= 8 && (pOver->m_stScore.Merchant & 0xF) <= 15))
 	{
 		if ((pOver->m_stScore.Merchant & 0xF) == 15)
 		{
@@ -1151,7 +1143,7 @@ int TMFieldScene::CheckMerchant(TMHuman* pOver)
 		return 1;
 	}
 
-	if ((pOver->m_dwID < 0 || pOver->m_dwID >= 1000) && (pOver->m_stScore.Merchant & 0xF) >= 6 && (pOver->m_stScore.Merchant & 0xF) <= 8)
+	if (pOver->m_dwID >= 1000 && (pOver->m_stScore.Merchant & 0xF) >= 6 && (pOver->m_stScore.Merchant & 0xF) <= 8)
 		return 1;
 
 	return 0;
@@ -1165,87 +1157,79 @@ int TMFieldScene::MouseLButtonDown(int nX, int nY, D3DXVECTOR3 vec, unsigned int
 
 void TMFieldScene::OnESC()
 {
-	if (g_bActiveWB == 1)
+	switch (tmclient_w11_eval_esc_cascade(CaptureEscVisibleMask(this)))
 	{
-		g_pApp->SwitchWebBrowserState(0);
-	}
-	else if (m_QolHub.IsVisible() == 1)
-	{
+	case 1:
+		if (g_pApp)
+			g_pApp->SwitchWebBrowserState(0);
+		break;
+	case 2:
 		m_QolHub.SetVisible(0);
-	}
-	else if (m_pAutoTrade && m_pAutoTrade->IsVisible() == 1)
-	{
+		break;
+	case 3:
 		SetVisibleAutoTrade(0, 0);
-	}
-	else if (m_pPGTPanel->IsVisible() == 1)
-	{
-		m_pPGTPanel->SetVisible(0);
-	}
-	else if (m_pQuestPanel->IsVisible() == 1)
-	{
-		m_pQuestPanel->SetVisible(0);
-		m_pQuestBtn->SetSelected(0);
-
+		break;
+	case 4:
+		if (m_pPGTPanel)
+			m_pPGTPanel->SetVisible(0);
+		break;
+	case 5:
+		if (m_pQuestPanel)
+			m_pQuestPanel->SetVisible(0);
+		if (m_pQuestBtn)
+			m_pQuestBtn->SetSelected(0);
 		if (g_pSoundManager)
 		{
 			auto pSoundData = g_pSoundManager->GetSoundData(51);
-
 			if (pSoundData)
 				pSoundData->Play(0, 0);
 		}
-	}
-	else if (m_pFireWorkPanel && m_pFireWorkPanel->IsVisible() == 1)
-	{
-		m_pFireWorkPanel->SetVisible(0);
-	}
-	else if (m_pTotoPanel && m_pTotoPanel->IsVisible() == 1)
-	{
-		m_pTotoPanel->SetVisible(0);
-	}
-	else if (m_pInvenPanel->IsVisible() == 1)
-	{
+		break;
+	case 6:
+		if (m_pFireWorkPanel)
+			m_pFireWorkPanel->SetVisible(0);
+		break;
+	case 7:
+		if (m_pTotoPanel)
+			m_pTotoPanel->SetVisible(0);
+		break;
+	case 8:
 		OnControlEvent(65562u, 0);
-	}
-	else if (m_pSkillPanel->IsVisible() == 1)
-	{
+		break;
+	case 9:
 		OnControlEvent(65568u, 0);
-	}
-	else if (m_pCPanel->IsVisible() == 1)
-	{
+		break;
+	case 10:
 		OnControlEvent(65769u, 0);
-	}
-	else if (m_pTradePanel->IsVisible() == 1)
-	{
+		break;
+	case 11:
 		SetVisibleTrade(0);
-	}
-	else if (m_pPartyPanel->IsVisible() == 1)
-	{
+		break;
+	case 12:
 		SetVisibleParty();
-	}
-	else if (m_pShopPanel->IsVisible() == 1)
-	{
+		break;
+	case 13:
 		SetVisibleShop(0);
-	}
-	else if (m_pCargoPanel->IsVisible() == 1)
-	{
+		break;
+	case 14:
 		SetVisibleCargo(0);
-	}
-	else if (m_pGambleStore->IsVisible() == 1)
-	{
+		break;
+	case 15:
 		SetVisibleGamble(0, 0);
-	}
-	else if (m_pInputGoldPanel->IsVisible() == 1)
-	{
-		m_pInputGoldPanel->SetVisible(0);
-	}
-	else if (m_pMsgPanel && m_pMsgPanel->IsVisible() == 1)
-	{
-		m_pMsgPanel->SetVisible(0);
-		m_pControlContainer->SetFocusedControl(0);
-	}
-	else if (m_pHelpPanel && m_pHelpPanel->IsVisible() == 1)
-	{
-		m_pHelpPanel->SetVisible(0);
+		break;
+	case 16:
+		if (m_pInputGoldPanel)
+			m_pInputGoldPanel->SetVisible(0);
+		break;
+	case 17:
+		if (m_pMsgPanel)
+			m_pMsgPanel->SetVisible(0);
+		if (m_pControlContainer)
+			m_pControlContainer->SetFocusedControl(0);
+		break;
+	case 18:
+		if (m_pHelpPanel)
+			m_pHelpPanel->SetVisible(0);
 		if (m_pHelpBtn)
 			m_pHelpBtn->SetSelected(0);
 		if (m_pHelpList[3] && m_pHelpList[3]->IsVisible())
@@ -1255,34 +1239,35 @@ void TMFieldScene::OnESC()
 			if (g_pObjectManager)
 				g_pObjectManager->m_bHasUnreadMemo = 0;
 		}
-
 		if (g_pSoundManager)
 		{
 			auto pSoundData = g_pSoundManager->GetSoundData(51);
-
 			if (pSoundData)
 				pSoundData->Play(0, 0);
 		}
-	}
-	else if (m_pServerPanel && m_pServerPanel->IsVisible() == 1)
-	{
-		m_pServerPanel->SetVisible(0);
-	}
-	else if (m_pPotalPanel && m_pPotalPanel->IsVisible() == 1)
-	{
-		m_pPotalPanel->SetVisible(0);
-	}
-	else if (m_pMessageBox && m_pMessageBox->IsVisible() == 1)
-	{
-		m_pMessageBox->SetVisible(0);
-	}
-	else if (!m_pSystemPanel->IsVisible())
-	{
-		m_pSystemPanel->SetVisible(1);
-	}
-	else if (m_pSystemPanel->IsVisible() == 1)
-	{
-		m_pSystemPanel->SetVisible(0);
+		break;
+	case 19:
+		if (m_pServerPanel)
+			m_pServerPanel->SetVisible(0);
+		break;
+	case 20:
+		if (m_pPotalPanel)
+			m_pPotalPanel->SetVisible(0);
+		break;
+	case 21:
+		if (m_pMessageBox)
+			m_pMessageBox->SetVisible(0);
+		break;
+	case 22:
+		if (m_pSystemPanel)
+			m_pSystemPanel->SetVisible(1);
+		break;
+	case 23:
+		if (m_pSystemPanel)
+			m_pSystemPanel->SetVisible(0);
+		break;
+	default:
+		break;
 	}
 }
 
@@ -1541,16 +1526,24 @@ int TMFieldScene::OnKeyPlus(char iCharCode, int lParam)
 	if (iCharCode != '=' && iCharCode != '+')
 		return 0;
 
-	++m_nChatListSize;
-	m_nChatListSize %= 4;
+	int32_t nextSize = 0;
+	float pxHeight = 0.0f;
+	int32_t visCount = 0;
+	const int32_t chatVis = tmclient_w11_next_chat_metrics(
+		m_nChatListSize,
+		RenderDevice::m_fHeightRatio,
+		&nextSize,
+		&pxHeight,
+		&visCount);
+	m_nChatListSize = nextSize;
 	if (!m_pChatList)
 		return 0;
 
 	auto pChatList = m_pChatList;
 
-	pChatList->SetSize(pChatList->m_nWidth, (float)(140 * m_nChatListSize + 60) * RenderDevice::m_fHeightRatio);
-	pChatList->m_pScrollBar->SetSize(pChatList->m_pScrollBar->m_nWidth, (float)(140 * m_nChatListSize + 60) * RenderDevice::m_fHeightRatio);
-	pChatList->m_pScrollBar->m_pBackground1->SetSize(pChatList->m_pScrollBar->m_nWidth, (float)(140 * m_nChatListSize + 60) * RenderDevice::m_fHeightRatio);
+	pChatList->SetSize(pChatList->m_nWidth, pxHeight);
+	pChatList->m_pScrollBar->SetSize(pChatList->m_pScrollBar->m_nWidth, pxHeight);
+	pChatList->m_pScrollBar->m_pBackground1->SetSize(pChatList->m_pScrollBar->m_nWidth, pxHeight);
 
 	m_pChatBack->SetSize(BASE_ScreenResize(10.0) + pChatList->m_nWidth, pChatList->m_nHeight);
 
@@ -1563,12 +1556,9 @@ int TMFieldScene::OnKeyPlus(char iCharCode, int lParam)
 		m_pChatBack->SetPos(m_pChatList->m_nPosX, (float)(pChatPanel->m_nPosY - pChatList->m_nHeight) - 4.0f);
 	}
 
-	if (m_nChatListSize == 3)
-		m_pChatBack->SetVisible(0);
-	else
-		m_pChatBack->SetVisible(1);
+	m_pChatBack->SetVisible(chatVis);
 
-	pChatList->m_nVisibleCount = 10 * m_nChatListSize + 5;
+	pChatList->m_nVisibleCount = visCount;
 	{
 		int nBottom = pChatList->m_nNumItem - pChatList->m_nVisibleCount;
 		if (nBottom < 0)
@@ -1577,7 +1567,7 @@ int TMFieldScene::OnKeyPlus(char iCharCode, int lParam)
 		pChatList->m_pScrollBar->SetCurrentPos(nBottom);
 	}
 
-	if (m_nChatListSize == 3)
+	if (chatVis == 0)
 		pChatList->SetVisible(0);
 	else if (!pChatList->m_bVisible)
 		pChatList->SetVisible(1);
@@ -1717,12 +1707,12 @@ int TMFieldScene::OnKeyAutoRun(char iCharCode, int lParam)
 	if (iCharCode != ']' && iCharCode != '}')
 		return 0;
 
-	if (m_pGround->m_vecOffsetIndex.x == 13 && m_pGround->m_vecOffsetIndex.y == 31
-		|| m_pGround->m_vecOffsetIndex.x == 14 && m_pGround->m_vecOffsetIndex.y == 30
-		|| m_pGround->m_vecOffsetIndex.x == 15 && m_pGround->m_vecOffsetIndex.y == 31
-		|| m_pGround->m_vecOffsetIndex.x == 9 && m_pGround->m_vecOffsetIndex.y == 28
-		|| m_pGround->m_vecOffsetIndex.x == 8 && m_pGround->m_vecOffsetIndex.y == 27
-		|| m_pGround->m_vecOffsetIndex.x == 10 && m_pGround->m_vecOffsetIndex.y == 27)
+	if ((m_pGround->m_vecOffsetIndex.x == 13 && m_pGround->m_vecOffsetIndex.y == 31)
+		|| (m_pGround->m_vecOffsetIndex.x == 14 && m_pGround->m_vecOffsetIndex.y == 30)
+		|| (m_pGround->m_vecOffsetIndex.x == 15 && m_pGround->m_vecOffsetIndex.y == 31)
+		|| (m_pGround->m_vecOffsetIndex.x == 9 && m_pGround->m_vecOffsetIndex.y == 28)
+		|| (m_pGround->m_vecOffsetIndex.x == 8 && m_pGround->m_vecOffsetIndex.y == 27)
+		|| (m_pGround->m_vecOffsetIndex.x == 10 && m_pGround->m_vecOffsetIndex.y == 27))
 	{
 		return 1;
 	}
@@ -1745,12 +1735,12 @@ int TMFieldScene::OnKeyGuildOnOff(char iCharCode, int lParam)
 
 int TMFieldScene::OnKeyShortSkill(char iCharCode, int lParam)
 {
-	if ((iCharCode < '0' || iCharCode > '9') && iCharCode != '!' && iCharCode != '@' && 
-		iCharCode != '#' && iCharCode != '$' && iCharCode != '%' && iCharCode != '¨' && 
-		iCharCode != '&' && iCharCode != '*' && iCharCode != '(' && iCharCode != ')')
-	{
+	const int32_t belt3Vis = (m_pGridSkillBelt3 && m_pGridSkillBelt3->IsVisible()) ? 1 : 0;
+	const int32_t resolvedSlot = tmclient_w11_resolve_short_skill(
+		static_cast<uint8_t>(static_cast<unsigned char>(iCharCode)),
+		belt3Vis);
+	if (resolvedSlot < 0)
 		return 0;
-	}
 
 	if (m_bNumPad == 1)
 	{
@@ -1758,60 +1748,18 @@ int TMFieldScene::OnKeyShortSkill(char iCharCode, int lParam)
 		return 1;
 	}
 
-	if (iCharCode >= '0' && iCharCode <= '9')
-	{
-		g_pObjectManager->m_cSelectShortSkill = iCharCode - '1';
-		if (iCharCode == 48)
-			g_pObjectManager->m_cSelectShortSkill = 9;
-	}
-	else
-	{
-		switch (iCharCode)
-		{
-		case '!':
-			g_pObjectManager->m_cSelectShortSkill = 0;
-			break;
-		case '@':
-			g_pObjectManager->m_cSelectShortSkill = 1;
-			break;
-		case '#':
-			g_pObjectManager->m_cSelectShortSkill = 2;
-			break;
-		case '$':
-			g_pObjectManager->m_cSelectShortSkill = 3;
-			break;
-		case '%':
-			g_pObjectManager->m_cSelectShortSkill = 4;
-			break;
-		case '¨':
-			g_pObjectManager->m_cSelectShortSkill = 5;
-			break;
-		case '&':
-			g_pObjectManager->m_cSelectShortSkill = 6;
-			break;
-		case '*':
-			g_pObjectManager->m_cSelectShortSkill = 7;
-			break;
-		case '(':
-			g_pObjectManager->m_cSelectShortSkill = 8;
-			break;
-		case ')':
-			g_pObjectManager->m_cSelectShortSkill = 9;
-			break;
-		}
-	}
-	if (m_pGridSkillBelt3->IsVisible())
-		g_pObjectManager->m_cSelectShortSkill += 10;
+	g_pObjectManager->m_cSelectShortSkill = static_cast<char>(resolvedSlot);
+	const int selIdx = static_cast<int>(resolvedSlot);
 
-	if (g_pObjectManager->m_cSelectShortSkill < 10)
+	if (selIdx < 10)
 	{
 		auto pBeltGrid2 = m_pGridSkillBelt2;
 		for (int i = 0; i < 10; ++i)
 		{
-			auto ipCtrlItem2 = pBeltGrid2->GetItem(i, 0);
+			auto ipCtrlItem2 = pBeltGrid2 ? pBeltGrid2->GetItem(i, 0) : nullptr;
 			if (ipCtrlItem2)
 			{
-				if (i == g_pObjectManager->m_cSelectShortSkill)
+				if (i == selIdx)
 					ipCtrlItem2->m_GCObj.nTextureSetIndex = 200;
 				else
 					ipCtrlItem2->m_GCObj.nTextureSetIndex = 199;
@@ -1823,35 +1771,37 @@ int TMFieldScene::OnKeyShortSkill(char iCharCode, int lParam)
 		auto pBeltGrid3 = m_pGridSkillBelt3;
 		for (int j = 0; j < 10; ++j)
 		{
-			auto ipCtrlItem3 = pBeltGrid3->GetItem(j, 0);
-			if (j + 10 == g_pObjectManager->m_cSelectShortSkill && ipCtrlItem3)
+			auto ipCtrlItem3 = pBeltGrid3 ? pBeltGrid3->GetItem(j, 0) : nullptr;
+			if (j + 10 == selIdx && ipCtrlItem3)
 				ipCtrlItem3->m_GCObj.nTextureSetIndex = 200;
 			else if (ipCtrlItem3)
 				ipCtrlItem3->m_GCObj.nTextureSetIndex = 199;
 		}
 	}
 
-	int cSkillIndex = g_pObjectManager->m_cShortSkill[g_pObjectManager->m_cSelectShortSkill];
+	int cSkillIndex = (selIdx >= 0 && selIdx < 20) ? g_pObjectManager->m_cShortSkill[selIdx] : -1;
 	if (cSkillIndex >= 105)
 		cSkillIndex += 95;
 	if (cSkillIndex >= 0 && cSkillIndex < 248)
 	{
 		SetMyHumanMagic();
 
-		int nIdx = g_pObjectManager->m_stMobData.Equip[6].sIndex;
 		auto pMobData = &g_pObjectManager->m_stMobData;
 		int nWeather = g_nWeather;
 		if (g_nWeather == 3)
 			nWeather = 2;
 
-		if ((int)m_pMyHuman->m_vecPosition.x >> 7 > 26 && (int)m_pMyHuman->m_vecPosition.x >> 7 < 31 && 
+		if ((int)m_pMyHuman->m_vecPosition.x >> 7 > 26 && (int)m_pMyHuman->m_vecPosition.x >> 7 < 31 &&
 			(int)m_pMyHuman->m_vecPosition.y >> 7 > 20 && (int)m_pMyHuman->m_vecPosition.y >> 7 < 25)
 		{
 			nWeather = 2;
 		}
 
-		int nSkillDam = BASE_GetSkillDamage(cSkillIndex, pMobData, nWeather, GetWeaponDamage(), 
-			g_pObjectManager->m_stSelCharData.Equip[g_pObjectManager->m_cCharacterSlot][0].sIndex);
+		const int charSlot = static_cast<int>(g_pObjectManager->m_cCharacterSlot);
+		const short faceEquip = tmclient_w11_validate_char_slot(charSlot)
+			? g_pObjectManager->m_stSelCharData.Equip[charSlot][0].sIndex
+			: pMobData->Equip[0].sIndex;
+		int nSkillDam = BASE_GetSkillDamage(cSkillIndex, pMobData, nWeather, GetWeaponDamage(), faceEquip);
 		auto pSkillDam = (SText*)m_pControlContainer->FindControl(65735);
 
 		char szStr[128]{};
@@ -1871,7 +1821,7 @@ int TMFieldScene::OnKeyShortSkill(char iCharCode, int lParam)
 	else
 	{
 		auto pText = static_cast<SText*>(m_pControlContainer->FindControl(65735));
-		
+
 		char szStr[128]{};
 		sprintf(szStr, "%d", 0);
 		pText->SetText(szStr, 0);
@@ -2046,65 +1996,25 @@ int TMFieldScene::OnKeyNumPad(unsigned int iKeyCode)
 		return 1;
 	}
 
-	if (m_pMyHuman->m_cMount)
+	if (dwServerTime < m_dwKeyTime + 500 || !m_pMyHuman)
 		return 1;
 
-	if (m_pMyHuman->m_cDie == 1)
+	const int32_t motionId = tmclient_w11_resolve_numpad_emote(
+		iKeyCode,
+		m_pMyHuman->m_cMount != 0 ? 1 : 0,
+		m_pMyHuman->m_cDie == 1 ? 1 : 0,
+		static_cast<int32_t>(m_pMyHuman->m_SendeMotion),
+		static_cast<int32_t>(m_pMyHuman->m_eMotion));
+	if (motionId < 0)
 		return 1;
-
-	if (dwServerTime < m_dwKeyTime + 500)
-		return 1;
-
-	if (m_pMyHuman->m_SendeMotion != ECHAR_MOTION::ECMOTION_NONE)
-		return 1;
-
-	if (m_pMyHuman->m_eMotion == ECHAR_MOTION::ECMOTION_SEAT ||
-		m_pMyHuman->m_eMotion == ECHAR_MOTION::ECMOTION_PUNISH ||
-		m_pMyHuman->m_eMotion == ECHAR_MOTION::ECMOTION_STAND03 ||
-		m_pMyHuman->m_eMotion == ECHAR_MOTION::ECMOTION_PUNEND)
-	{
-		return 1;
-	}
 
 	MSG_Motion stMotion{};
-	
 	stMotion.Header.ID = g_pObjectManager->m_dwCharID;
 	stMotion.Header.Type = MSG_Motion_Opcode;
-	stMotion.Motion = iKeyCode - 81;
-
-	if (iKeyCode == VK_NUMPAD9)
-	{
-		if (m_pMyHuman->m_eMotion == ECHAR_MOTION::ECMOTION_SEATING)
-		{
-			stMotion.Motion = 25;
-		}
-		else
-		{
-			if (m_pMyHuman->m_eMotion == ECHAR_MOTION::ECMOTION_PUNISHING)
-				return 1;
-
-			stMotion.Motion = 13;
-		}
-	}
-	else if (iKeyCode == VK_NUMPAD0)
-	{
-		if (m_pMyHuman->m_eMotion == ECHAR_MOTION::ECMOTION_PUNISHING)
-		{
-			stMotion.Motion = 27;
-		}
-		else
-		{
-			if (m_pMyHuman->m_eMotion == ECHAR_MOTION::ECMOTION_SEATING)
-				return 1;
-
-			stMotion.Motion = 15;
-		}
-	}
-
-	m_pMyHuman->m_SendeMotion = static_cast<ECHAR_MOTION>(stMotion.Motion);
-
+	stMotion.Motion = static_cast<short>(motionId);
 	stMotion.Direction = 0.0f;
 
+	m_pMyHuman->m_SendeMotion = static_cast<ECHAR_MOTION>(stMotion.Motion);
 	SendOneMessage((char*)&stMotion, sizeof(stMotion));
 
 	m_dwKeyTime = dwServerTime;
@@ -2124,30 +2034,34 @@ int TMFieldScene::OnKeyTotoEnter(char iCharCode, int lParam)
 
 int TMFieldScene::MouseClick_MixNPC(TMHuman* pOver)
 {
-	if (pOver->m_dwID <= 0 || pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 67 && 
-		m_pGround->m_vecOffsetIndex.x == 13 && m_pGround->m_vecOffsetIndex.y == 13)
+	const auto nextMixShow = [this]() -> int {
+		return (m_ItemMixClass.m_pMixPanel == nullptr || m_ItemMixClass.m_pMixPanel->m_bVisible == 0) ? 1 : 0;
+	};
+
+	if (pOver->m_dwID == 0 || (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 67 &&
+		m_pGround->m_vecOffsetIndex.x == 13 && m_pGround->m_vecOffsetIndex.y == 13))
 	{
 		m_ItemMixClass.ResultItemListSet(67, 13, 13);
-		SetVisibleMixPanel(m_ItemMixClass.m_pMixPanel->m_bVisible == 0);
+		SetVisibleMixPanel(nextMixShow());
 		return 1;
 	}
 
-	if (pOver->m_dwID <= 0 || pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 67 && 
-		m_pGround->m_vecOffsetIndex.x == 28 && m_pGround->m_vecOffsetIndex.y == 24 && pOver->m_dwID != 1033)
+	if (pOver->m_dwID == 0 || (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 67 &&
+		m_pGround->m_vecOffsetIndex.x == 28 && m_pGround->m_vecOffsetIndex.y == 24 && pOver->m_dwID != 1033))
 	{
 		m_ItemMixClass.ResultItemListSet(67, 28, 24);
-		SetVisibleMixPanel(m_ItemMixClass.m_pMixPanel->m_bVisible == 0);
+		SetVisibleMixPanel(nextMixShow());
 		return 1;
 	}
-	if (pOver->m_dwID <= 0 || pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 54 && 
-		m_pGround->m_vecOffsetIndex.x == 19 && m_pGround->m_vecOffsetIndex.y == 13)
+	if (pOver->m_dwID == 0 || (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 54 &&
+		m_pGround->m_vecOffsetIndex.x == 19 && m_pGround->m_vecOffsetIndex.y == 13))
 	{
 		m_ItemMixClass.ResultItemListSet(54, 19, 13);
-		SetVisibleMixPanel(m_ItemMixClass.m_pMixPanel->m_bVisible == 0);
+		SetVisibleMixPanel(nextMixShow());
 		return 1;
 	}
-	if (pOver->m_dwID <= 0 || pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 54 && 
-		m_pGround->m_vecOffsetIndex.x == 25 && m_pGround->m_vecOffsetIndex.y == 13)
+	if (pOver->m_dwID == 0 || (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 54 &&
+		m_pGround->m_vecOffsetIndex.x == 25 && m_pGround->m_vecOffsetIndex.y == 13))
 	{
 		g_nCombineMode = 1;
 		if (m_pItemMixPanel)
@@ -2155,44 +2069,45 @@ int TMFieldScene::MouseClick_MixNPC(TMHuman* pOver)
 
 		return 1;
 	}
-	if (pOver->m_dwID <= 0 || pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 55)
+	if (pOver->m_dwID == 0 || (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 55))
 	{
 		m_ItemMixClass.ResultItemListSet(55, 19, 13);
-		SetVisibleMixPanel(m_ItemMixClass.m_pMixPanel->m_bVisible == 0);
+		SetVisibleMixPanel(nextMixShow());
 		return 1;
 	}
-	if (pOver->m_dwID <= 0 || pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 56)
+	if (pOver->m_dwID == 0 || (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 56))
 	{
 		m_ItemMixClass.ResultItemListSet(56, 19, 13);
-		SetVisibleMixPanel(m_ItemMixClass.m_pMixPanel->m_bVisible == 0);
+		SetVisibleMixPanel(nextMixShow());
 		return 1;
 	}
-	if (pOver->m_dwID <= 0 || pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 66 && 
-		m_pGround->m_vecOffsetIndex.x == 25 && m_pGround->m_vecOffsetIndex.y == 13)
+	if (pOver->m_dwID == 0 || (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 66 &&
+		m_pGround->m_vecOffsetIndex.x == 25 && m_pGround->m_vecOffsetIndex.y == 13))
 	{
 		m_ItemMixClass.ResultItemListSet(66, 25, 13);
-		SetVisibleMixPanel(m_ItemMixClass.m_pMixPanel->m_bVisible == 0);
+		SetVisibleMixPanel(nextMixShow());
 		return 1;
 	}
-	if (pOver->m_dwID <= 0 || pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 68 && 
-		m_pGround->m_vecOffsetIndex.x == 19 && m_pGround->m_vecOffsetIndex.y == 15)
+	if (pOver->m_dwID == 0 || (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 68 &&
+		m_pGround->m_vecOffsetIndex.x == 19 && m_pGround->m_vecOffsetIndex.y == 15))
 	{
 		g_nCombineMode = 1;
 		m_ItemMixClass.ResultItemListSet(68, 19, 15);
-		SetVisibleMixPanel(m_ItemMixClass.m_pMixPanel->m_bVisible == 0);
+		SetVisibleMixPanel(nextMixShow());
 		return 1;
 	}
-	if (pOver->m_dwID <= 0 || pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 68)
-	{		
-		SetVisibleMixItemTiini(m_pItemMixPanel4->m_bVisible == 0);
+	if (pOver->m_dwID == 0 || (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 68))
+	{
+		if (m_pItemMixPanel4)
+			SetVisibleMixItemTiini(m_pItemMixPanel4->m_bVisible == 0);
 		return 1;
 	}
-	if (pOver->m_dwID <= 0 || pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 67 && 
-		(pOver->m_stScore.Merchant & 0xF) == 8 && 
-		m_pGround->m_vecOffsetIndex.x == 25 && m_pGround->m_vecOffsetIndex.y == 13)
+	if (pOver->m_dwID == 0 || (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 67 &&
+		(pOver->m_stScore.Merchant & 0xF) == 8 &&
+		m_pGround->m_vecOffsetIndex.x == 25 && m_pGround->m_vecOffsetIndex.y == 13))
 	{
 		m_ItemMixClass.ResultItemListSet(67, 25, 13);
-		SetVisibleMixPanel(m_ItemMixClass.m_pMixPanel->m_bVisible == 0);
+		SetVisibleMixPanel(nextMixShow());
 		return 1;
 	}
 
@@ -2246,8 +2161,8 @@ int TMFieldScene::MouseClick_QuestNPC(unsigned int dwServerTime, TMHuman* pOver)
 		if (pOver->m_cMantua > 0 && m_pMyHuman->m_cMantua > 0 && pOver->m_cMantua != m_pMyHuman->m_cMantua && m_pMyHuman->m_cMantua != 3)
 			return 1;
 
-		if (m_pMyHuman->m_pMantua && 
-			((int)m_pMyHuman->m_pMantua->m_Look.Skin0 < 2 || (int)m_pMyHuman->m_pMantua->m_Look.Skin0 >= 8	&& (int)m_pMyHuman->m_pMantua->m_Look.Skin0 <= 14))
+		if (m_pMyHuman->m_pMantua &&
+			((int)m_pMyHuman->m_pMantua->m_Look.Skin0 < 2 || ((int)m_pMyHuman->m_pMantua->m_Look.Skin0 >= 8 && (int)m_pMyHuman->m_pMantua->m_Look.Skin0 <= 14)))
 		{
 			if (g_pObjectManager->m_stMobData.Equip[10].sIndex == 1742 && (g_pObjectManager->m_stMobData.Equip[11].sIndex < 1760 || 
 				g_pObjectManager->m_stMobData.Equip[11].sIndex > 1763))
@@ -2322,7 +2237,7 @@ int TMFieldScene::MouseClick_QuestNPC(unsigned int dwServerTime, TMHuman* pOver)
 		return 1;
 	}
 
-	if (pOver->m_dwID <= 0 || pOver->m_dwID >= 1000 && (pOver->m_stScore.Merchant & 0xF) == 9 && pOver->m_sHeadIndex == 51)
+	if (pOver->m_dwID == 0 || (pOver->m_dwID >= 1000 && (pOver->m_stScore.Merchant & 0xF) == 9 && pOver->m_sHeadIndex == 51))
 	{
 		m_pInputGoldPanel->SetVisible(1);
 		auto pText = (SText*)m_pControlContainer->FindControl(65888);
@@ -2334,7 +2249,7 @@ int TMFieldScene::MouseClick_QuestNPC(unsigned int dwServerTime, TMHuman* pOver)
 			m_pControlContainer->SetFocusedControl((SControl*)pEdit);
 		}
 	}
-	else if (pOver->m_dwID <= 0 || pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 58 && (pOver->m_stScore.Merchant & 0xF) == 11)
+	else if (pOver->m_dwID == 0 || (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 58 && (pOver->m_stScore.Merchant & 0xF) == 11))
 	{
 		if (!m_pMessageBox->IsVisible())
 		{
@@ -2344,7 +2259,7 @@ int TMFieldScene::MouseClick_QuestNPC(unsigned int dwServerTime, TMHuman* pOver)
 		}
 		return 1;
 	}
-	else if (pOver->m_dwID <= 0 || pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 58 && pOver->m_stScore.Merchant == 76)
+	else if (pOver->m_dwID == 0 || (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 58 && pOver->m_stScore.Merchant == 76))
 	{
 		if (!m_pMessageBox->IsVisible())
 		{
