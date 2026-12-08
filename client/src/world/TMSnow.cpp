@@ -1,13 +1,16 @@
 #include "core/pch.h"
 #include "world/TMSnow.h"
+#include "world/tmclient_world_env_ffi.h"
 #include "core/TMGlobal.h"
 #include "render/TMCamera.h"
 #include "core/TMUtil.h"
 #include "scene/TMObject.h"
 
-TMSnow::TMSnow(float fScale) : 
-	TMEffect(),
-	m_vecSnowPosition{}
+static_assert(sizeof(TMVector3) == sizeof(float) * 3, "TMVector3 must pack 3 contiguous floats");
+
+TMSnow::TMSnow(float fScale) :
+    TMEffect(),
+    m_vecSnowPosition{}
 {
     m_fScale = fScale * 0.05f;
     m_dwOldServerTime = 0;
@@ -29,15 +32,11 @@ TMSnow::TMSnow(float fScale) :
     m_vertex[2].diffuse = 0xAAAAAAAA;
     m_vertex[3].diffuse = 0xAAAAAAAA;
 
-    for (int i = 0; i < 200; ++i)
-    {
-        m_vecSnowPosition[i].x = 6.0f - ((float)(rand() % 24) / 2.0f);
-        m_vecSnowPosition[i].z = 6.0f - ((float)(rand() % 24) / 2.0f);
-        m_vecSnowPosition[i].y = (float)(rand() % 10);
-        m_fSpeed[i] = (float)(rand() % 3) * 0.039999999f;
-        if (m_fSpeed[i] == 0.0f)
-            m_fSpeed[i] = 0.23999999f;
-    }
+    uint32_t rands[800];
+    for (int i = 0; i < 800; ++i)
+        rands[i] = static_cast<uint32_t>(rand());
+
+    tmclient_world_snow_init(&m_vecSnowPosition[0].x, m_fSpeed, rands);
 }
 
 TMSnow::~TMSnow()
@@ -48,11 +47,8 @@ int TMSnow::Render()
 {
     if (g_bHideEffect == 1)
         return 1;
-    if (m_fScale <= 0.07f)
-    {
-        if (!m_bVisible)
-            return 1;
-    }
+    if (m_fScale <= 0.07f && !m_bVisible)
+        return 1;
 
     if (!m_bVisible)
     {
@@ -77,27 +73,9 @@ int TMSnow::Render()
     g_pDevice->SetRenderState(D3DRS_ZWRITEENABLE, 0);
     g_pDevice->SetRenderState(D3DRS_LIGHTING, 0);
 
-    TMVector2 vecCam{ 0.0f, 0.0f };
     auto* pObj = g_pObjectManager->m_pCamera->GetFocusedObject();
-    if (g_pCurrentScene && g_pCurrentScene->GetSceneType() == ESCENE_TYPE::ESCENE_SELECT_SERVER)
-    {
-        vecCam.x = g_pObjectManager->m_pCamera->m_cameraPos.x - 0.5f;
-        vecCam.y = g_pObjectManager->m_pCamera->m_cameraPos.z + 4.5f;
-    }
-    else if (pObj)
-    {
-        vecCam.x = pObj->m_vecPosition.x;
-        vecCam.y = pObj->m_vecPosition.y;
-    }
-    else
-    {
-        vecCam.x = g_pObjectManager->m_pCamera->m_vecCamPos.x + 2.5f;
-        vecCam.y = g_pObjectManager->m_pCamera->m_vecCamPos.y + 2.5f;
-    }
-
     g_pDevice->SetTexture(0, g_pTextureManager->GetEffectTexture(2, 5000));
 
-    auto matView = g_pDevice->m_matView;
     TMVector3 vecPosXAxis{ g_pDevice->m_matView._11, g_pDevice->m_matView._21, g_pDevice->m_matView._31 };
     TMVector3 vecPosYAxis{ g_pDevice->m_matView._12, g_pDevice->m_matView._22, g_pDevice->m_matView._32 };
     TMVector3 vecNegXAxis{ -vecPosXAxis.x, -vecPosXAxis.y, -vecPosXAxis.z };
@@ -114,30 +92,24 @@ int TMSnow::Render()
     else if (pObj)
         fCamHeight = pObj->m_fHeight;
 
+    uint8_t vis[200]{};
+    uint32_t diffuses[200]{};
+    tmclient_world_snow_prepare_render(
+        &m_vecSnowPosition[0].x,
+        fCamHeight,
+        reinterpret_cast<const uint8_t*>(&g_pAttribute[0][0]),
+        vis,
+        diffuses);
+
     for (int i = 0; i < 200; ++i)
     {
-        int nX4 = (int)m_vecSnowPosition[i].x / 4;
-        int nY4 = (int)m_vecSnowPosition[i].z / 4;
-        if (nX4 >= 1024 || nX4 < 0)
-            nX4 = 0;
-        if (nY4 >= 1024 || nY4 < 0)
-            nY4 = 0;
-
-        int bValue = g_pAttribute[nY4][nX4];
-        if (!(bValue & 8))
+        if (vis[i] != 0)
         {
-            char cCol = (char)((m_vecSnowPosition[i].y - fCamHeight) * 24.0f);
-            if (m_vecSnowPosition[i].y > (fCamHeight + 7.0f))
-                cCol = -86;
-            if (fCamHeight > m_vecSnowPosition[i].y)
-                cCol = 0;
+            m_vertex[0].diffuse = diffuses[i];
+            m_vertex[1].diffuse = diffuses[i];
+            m_vertex[2].diffuse = diffuses[i];
+            m_vertex[3].diffuse = diffuses[i];
 
-            m_vertex[0].diffuse = (unsigned char)cCol | ((unsigned char)cCol << 8) | ((unsigned char)cCol << 16) | ((unsigned char)cCol << 24);
-            m_vertex[3].diffuse = m_vertex[0].diffuse;
-            m_vertex[2].diffuse = m_vertex[3].diffuse;
-            m_vertex[1].diffuse = m_vertex[2].diffuse;
-
-            float fAngle = -g_pObjectManager->m_pCamera->m_fVerticalAngle;
             D3DXMATRIX matTrans{};
             D3DXMatrixTranslation(&matTrans, m_vecSnowPosition[i].x, m_vecSnowPosition[i].y, m_vecSnowPosition[i].z);
             g_pDevice->m_pd3dDevice->SetTransform(D3DTS_WORLD, &matTrans);
@@ -160,11 +132,10 @@ int TMSnow::FrameMove(unsigned int dwServerTime)
     if (!this->m_bVisible)
         return 1;
 
-    float fElapsedTime = (float)((int)dwServerTime - m_dwOldServerTime) * 0.02f;
-
     TMVector2 vecCam{};
-    auto pObj = g_pObjectManager->m_pCamera->GetFocusedObject();
-    if (g_pCurrentScene && g_pCurrentScene->GetSceneType() == ESCENE_TYPE::ESCENE_SELECT_SERVER)
+    auto* pObj = g_pObjectManager->m_pCamera->GetFocusedObject();
+    const bool isSelectServer = g_pCurrentScene && g_pCurrentScene->GetSceneType() == ESCENE_TYPE::ESCENE_SELECT_SERVER;
+    if (isSelectServer)
     {
         vecCam.x = g_pObjectManager->m_pCamera->m_cameraPos.x - 0.5f;
         vecCam.y = g_pObjectManager->m_pCamera->m_cameraPos.z + 4.5f;
@@ -181,35 +152,24 @@ int TMSnow::FrameMove(unsigned int dwServerTime)
     }
 
     float fCamHeight = 0.0f;
-    if (g_pCurrentScene && g_pCurrentScene->GetSceneType() == ESCENE_TYPE::ESCENE_SELECT_SERVER)
+    if (isSelectServer)
         fCamHeight = g_pObjectManager->m_pCamera->m_cameraPos.y - 2.0f;
     else if (pObj)
         fCamHeight = pObj->m_fHeight;
 
-    for (int i = 0; i < 200; ++i)
-    {
-        float fSin = sinf(((((float)i * 2.0f) / 200.0f) * D3DXToRadian(180)) * 2.0f);
-        if (m_vecSnowPosition[i].y > fCamHeight)
-        {
-            m_vecSnowPosition[i].y = m_vecSnowPosition[i].y - (m_fSpeed[i] * fElapsedTime);
-            m_vecSnowPosition[i].x = (fSin * 0.0099999998f) + m_vecSnowPosition[i].x;
-        }
-        else if (pObj)
-        {
-            m_vecSnowPosition[i].y = (pObj->m_fHeight + 7.0f) + ((float)(rand() % 10) * 0.5f);
-            m_vecSnowPosition[i].x = (4.0f - ((float)(rand() % 32) / 3.0f)) + vecCam.x;
-            m_vecSnowPosition[i].z = (4.0f - ((float)(rand() % 32) / 3.0f)) + vecCam.y;
-        }
-        else if (g_pCurrentScene)
-        {
-            if (g_pCurrentScene->GetSceneType() == ESCENE_TYPE::ESCENE_SELECT_SERVER)
-            {
-                m_vecSnowPosition[i].y = (fCamHeight + 7.0f) + ((float)(rand() % 10) * 0.5f);
-                m_vecSnowPosition[i].x = (4.0f - ((float)(rand() % 32) / 3.0f)) + vecCam.x;
-                m_vecSnowPosition[i].z = (4.0f - ((float)(rand() % 32) / 3.0f)) + vecCam.y;
-            }
-        }
-    }
+    uint32_t rands[600];
+    for (int i = 0; i < 600; ++i)
+        rands[i] = static_cast<uint32_t>(rand());
+
+    const TmSnowStepParamsC params{
+        dwServerTime,
+        m_dwOldServerTime,
+        vecCam.x,
+        vecCam.y,
+        fCamHeight,
+        (pObj != nullptr || isSelectServer) ? 1 : 0,
+    };
+    tmclient_world_snow_step(&m_vecSnowPosition[0].x, m_fSpeed, &params, rands, 600u);
 
     m_dwOldServerTime = dwServerTime;
     return 1;

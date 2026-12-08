@@ -4908,17 +4908,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "tmclient-entities"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "tmclient-ffi"
 version = "0.1.0"
 dependencies = [
  "tmclient-assets",
  "tmclient-combat",
  "tmclient-common",
+ "tmclient-entities",
  "tmclient-gameplay",
  "tmclient-inventory",
  "tmclient-net",
  "tmclient-scene",
  "tmclient-ui",
+ "tmclient-vfx",
  "tmclient-world",
 ]
 
@@ -4963,6 +4972,13 @@ dependencies = [
  "tmclient-combat",
  "tmclient-common",
  "tmclient-inventory",
+]
+
+[[package]]
+name = "tmclient-vfx"
+version = "0.1.0"
+dependencies = [
+ "proptest",
 ]
 
 [[package]]

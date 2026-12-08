@@ -2,6 +2,7 @@
 #include "effects/TMEffectBillBoard3.h"
 #include "effects/TMEffectMesh.h"
 #include "entities/TMArrow.h"
+#include "entities/tmclient_entities_ffi.h"
 #include "core/TMGlobal.h"
 #include "core/TMUtil.h"
 #include "effects/TMEffectBillBoard3.h"
@@ -39,7 +40,7 @@ TMArrow::TMArrow(TMVector3 vecStart, TMVector3 vecTarget, int nLevel, int nType,
 	m_vecRotatePos3.y = 0.0f;
 
 	auto vecD = vecTarget - vecStart;
-	float fLength = vecD.Length();
+	m_dwLifeTime = tmclient_entities_arrow_lifetime_ms(vecD.x, vecD.y, vecD.z, m_nType, nLevel);
 
     switch (m_nType)
     {
@@ -47,10 +48,10 @@ TMArrow::TMArrow(TMVector3 vecStart, TMVector3 vecTarget, int nLevel, int nType,
     {
         m_nMeshIndex = 800;
         m_fRotAngle = 0.0;
-        if (nLevel > 0)
+        uint32_t dwEffectColor = 0;
+        if (tmclient_entities_arrow_type151_color(nLevel, &dwEffectColor))
         {
-            const static unsigned int dwColor[3]{ 0x00885522, 0x0AA00, 0x00AA00FF };
-            m_pEffectMesh = new TMEffectMesh(28, dwColor[(nLevel % 3) - 1], m_fRotAngle, 1);;
+            m_pEffectMesh = new TMEffectMesh(28, dwEffectColor, m_fRotAngle, 1);
             if (m_pEffectMesh)
             {
                 m_pEffectMesh->m_fScaleH = 1.3f;
@@ -59,12 +60,10 @@ TMArrow::TMArrow(TMVector3 vecStart, TMVector3 vecTarget, int nLevel, int nType,
         }
 
         GetSoundAndPlay(133, 0, 0);
-        m_dwLifeTime = 50 * (unsigned int)fLength;
     }
     break;
     case 152:
     {
-        m_dwLifeTime = 50 * (unsigned int)fLength;
         if (!nLevel)
             m_nMeshIndex = 871;
         if (nLevel == 1)
@@ -78,7 +77,6 @@ TMArrow::TMArrow(TMVector3 vecStart, TMVector3 vecTarget, int nLevel, int nType,
                 m_pEffectMesh->m_fScaleH = 2.0f;
                 m_pEffectMesh->m_fScaleV = 2.0f;
             }
-            m_dwLifeTime = 70 * (unsigned int)fLength;
         }
         GetSoundAndPlay(134, 0, 0);
     }
@@ -112,44 +110,32 @@ TMArrow::TMArrow(TMVector3 vecStart, TMVector3 vecTarget, int nLevel, int nType,
         if (nLevel == 99)
             m_nMeshIndex = 2921;
         m_fRotAngle = 0.0;
-        m_dwLifeTime = 100 * (unsigned int)fLength;
     }
     break;
     case 104:
         m_nMeshIndex = 879;
-        m_dwLifeTime = 150 * (unsigned int)fLength;
         break;
     case 105:
         if (!nLevel)
             m_nMeshIndex = 885;
         if (nLevel == 1)
             m_nMeshIndex = 919;
-        m_dwLifeTime = 100 * (unsigned int)fLength;
         break;
     case 10000:
-        m_dwLifeTime = 50 * (unsigned int)fLength;
         break;
     case 10001:
-        m_dwLifeTime = 100 * (unsigned int)fLength;
         m_nMeshIndex = 2840;
         nColor = 5;
         break;
     case 10002:
-        m_dwLifeTime = 1000;
         m_nMeshIndex = 2840;
         nColor = 5;
         break;
     case 10003:
-        m_dwLifeTime = 800;
         m_nMeshIndex = 800;
         nColor = 5;
         break;
     }
-
-    if (!m_dwLifeTime)
-        m_dwLifeTime = 1;
-    if (m_dwLifeTime > 5000)
-        m_dwLifeTime = 5000;
     if (nColor == 8 || nColor == 7 || nColor == 6 || nColor == 5)
         m_nColor = nColor;
     else
@@ -464,75 +450,56 @@ int TMArrow::FrameMove(unsigned int dwServerTime)
 
     IsVisible();
 
-    float fProgress = 0.0f;
-    if (m_dwStartTime <= dwServerTime)
-        fProgress = (float)((int)(dwServerTime - m_dwStartTime)) / (float)(m_dwLifeTime);
-    else
-        fProgress = 0.0f;
+    TmArrowStepInput stepIn{};
+    stepIn.start_pos[0] = m_vecStartPos.x;
+    stepIn.start_pos[1] = m_vecStartPos.y;
+    stepIn.start_pos[2] = m_vecStartPos.z;
+    stepIn.target_pos[0] = m_vecTargetPos.x;
+    stepIn.target_pos[1] = m_vecTargetPos.y;
+    stepIn.target_pos[2] = m_vecTargetPos.z;
+    stepIn.arc_height = 0.0f;
+    stepIn.start_time_ms = m_dwStartTime;
+    stepIn.server_time_ms = dwServerTime;
+    stepIn.lifetime_ms = m_dwLifeTime;
+    stepIn.proj_type = m_nType;
+    stepIn.level = m_nLevel;
 
-    if (m_nType == 10002)
+    TmArrowStepOutput stepOut{};
+    tmclient_entities_step_arrow(&stepIn, &stepOut);
+
+    if (stepOut.is_spiral_mode != 0)
     {
-        m_vecRotatePos1.x = sinf(fProgress * 4.0f) * (1.5f - fProgress);
-        m_vecRotatePos1.y = cosf(fProgress * 4.0f) * (1.5f - fProgress);
-        m_vecRotatePos2.x = sinf((fProgress - 0.5f) * 4.0f) * (1.5f - fProgress);
-        m_vecRotatePos2.y = cosf((fProgress - 0.5f) * 4.0f) * (1.5f - fProgress);
-        m_vecRotatePos3.x = sinf((fProgress - 1.0f) * 4.0f) * (1.5f - fProgress);
-        m_vecRotatePos3.y = cosf((fProgress - 1.0f) * 4.0f) * (1.5f - fProgress);
-
-        if (fProgress > 1.0f)
+        m_vecRotatePos1 = { stepOut.rot_pos1[0], stepOut.rot_pos1[1] };
+        m_vecRotatePos2 = { stepOut.rot_pos2[0], stepOut.rot_pos2[1] };
+        m_vecRotatePos3 = { stepOut.rot_pos3[0], stepOut.rot_pos3[1] };
+        if (stepOut.arrived != 0)
         {
             ReleaseEffect();
             g_pObjectManager->DeleteObject(this);
         }
-
-        return 0;
-    }
-    if (m_nType == 10003)
-    {
-        m_vecRotatePos1.x = sinf(fProgress * 4.0f) * (1.9f - fProgress);
-        m_vecRotatePos1.y = cosf(fProgress * 4.0f) * (1.9f - fProgress);
-        m_vecRotatePos2.x = sinf((fProgress - 0.5f) * 4.0f) * (1.9f - fProgress);
-        m_vecRotatePos2.y = cosf((fProgress - 0.5f) * 4.0f) * (1.9f - fProgress);
-        m_vecRotatePos3.x = sinf((fProgress - 1.0f) * 4.0f) * (1.9f - fProgress);
-        m_vecRotatePos3.y = cosf((fProgress - 1.0f) * 4.0f) * (1.9f - fProgress);
-        if (fProgress > 1.0f)
-        {
-            ReleaseEffect();
-            g_pObjectManager->DeleteObject(this);
-        }
-
         return 0;
     }
 
-    auto vecDPos = m_vecTargetPos - m_vecStartPos;
-    m_fAngle = atan2f(vecDPos.x, vecDPos.z) + D3DXToRadian(90);
-    m_fRotAngle = atan2f(vecDPos.x, vecDPos.y);
-    if (m_nType == 153)
-        m_fAngle = (((float)(dwServerTime % 300) / 300.0f) * D3DXToRadian(180)) * 2.0f;
-   
-    if (fProgress >= 1.0)
+    m_fAngle = stepOut.yaw_angle;
+    m_fRotAngle = stepOut.pitch_angle;
+    if (stepOut.arrived != 0)
     {
         ReleaseEffect();
         g_pObjectManager->DeleteObject(this);
         return 1;
     }
 
-    m_vecCurrentPos = (m_vecStartPos * (1.0f - fProgress)) + (m_vecTargetPos * fProgress);
-    if (m_nType == 152 && m_nLevel == 2)
-        m_vecCurrentPos.y = (sinf((fProgress * D3DXToRadian(180)) * 4.0f) * 0.1f) + m_vecCurrentPos.y;
+    const float fProgress = stepOut.progress;
+    m_vecCurrentPos = { stepOut.current_pos[0], stepOut.current_pos[1], stepOut.current_pos[2] };
     if (m_pEffectMesh)
     {
         m_pEffectMesh->m_fAngle = m_fAngle + D3DXToRadian(180);
         m_pEffectMesh->m_vecPosition = m_vecCurrentPos;
-        m_pEffectMesh->m_nTextureIndex = m_nType == 152 ? (dwServerTime % 320 / 80 + 101) : (dwServerTime % 320 / 80 + 11);
+        m_pEffectMesh->m_nTextureIndex = static_cast<int>(stepOut.effect_tex_index);
         m_pEffectMesh->FrameMove(dwServerTime);
     }
-    
-    unsigned int dwColor = 0xFFAAAAEE;
-    if (m_nType == 151 && m_nLevel == 1)
-        dwColor = 0xFFFFAA00;
-    if (m_nType == 151 && m_nLevel == 2)
-        dwColor = 0xFF00AA00;
+
+    const unsigned int dwColor = stepOut.trail_color_argb;
 
     int nRand = rand() % 5;
     if (m_nType != 10000)
@@ -552,7 +519,7 @@ int TMArrow::FrameMove(unsigned int dwServerTime)
         pBill->SetColor(dwColor);
         g_pCurrentScene->m_pEffectContainer->AddChild(pBill);
     }
-    if (m_nMeshIndex == 919 && fProgress > 0.2)
+    if (m_nMeshIndex == 919 && fProgress > 0.2f)
     {
         float fRand = (float)(rand() % 5);
         float fBase = 0.3f;
@@ -574,16 +541,11 @@ int TMArrow::FrameMove(unsigned int dwServerTime)
         pFire->m_vecStartPos = pFire->m_vecPosition;
         g_pCurrentScene->m_pEffectContainer->AddChild(pFire);
     }
-    if (m_pBeam && fProgress > 0.2f && m_dwStartTime + m_dwLifeTime + 2000 > dwServerTime)
+    if (m_pBeam && stepOut.beam_active != 0 && m_dwStartTime + m_dwLifeTime + 2000 > dwServerTime)
     {
-        D3DXVECTOR3 vecMyToTarget{ m_vecStartPos.x - m_vecTargetPos.x, m_vecStartPos.y - m_vecTargetPos.y, m_vecStartPos.z - m_vecTargetPos.z };
-        D3DXVec3Normalize(&vecMyToTarget, &vecMyToTarget);
-        
-        auto vecMyVec = ((m_vecStartPos * 2.0f) + m_vecTargetPos) / 3.0f;
-        if (m_nType == 10001)
-            vecMyVec = m_vecStartPos;
-
-        m_pBeam->SetPosition(m_vecCurrentPos, {(m_vecStartPos * (1.0f - fProgress) + (vecMyVec * fProgress))});
+        m_pBeam->SetPosition(
+            m_vecCurrentPos,
+            { stepOut.beam_tail_pos[0], stepOut.beam_tail_pos[1], stepOut.beam_tail_pos[2] });
     }
 
     return 1;
@@ -670,8 +632,6 @@ void TMArrow::ReleaseEffect()
 
     GetSoundAndPlay(24, 0, 0);
 
-    float fWeaponLen = 1.0f;
-    float fLevel = 0.5f;
     TMVector3 vec{ m_vecCurrentPos.x, m_vecCurrentPos.y, m_vecCurrentPos.z };
     
     D3DXVECTOR3 vecMyToTarget{ m_vecTargetPos.x - m_vecCurrentPos.x, 0.0f, m_vecTargetPos.z - m_vecCurrentPos.z };

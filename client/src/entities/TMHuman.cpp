@@ -12,6 +12,7 @@
 #include "entities/TMButterFly.h"
 #include "entities/TMShade.h"
 #include "entities/TMHuman.h"
+#include "entities/tmclient_entities_auras_ffi.h"
 #include "core/TMGlobal.h"
 #include "ui/SControlContainer.h"
 #include "effects/TMEffectSWSwing.h"
@@ -56,6 +57,24 @@
 
 /// @file TMHuman.cpp
 /// @brief Ciclo de vida, renderizacao base, FrameMove, rotulos (labels) e estado da entidade TMHuman.
+
+namespace {
+inline TMVector2 SafeHumanPickSize(int nSkinMeshType, const HUMAN_LOOKINFO& look)
+{
+    float xy[2]{ 1.0f, 2.0f };
+    const uint8_t bSingle55 = (nSkinMeshType == 55 && look.FaceMesh == 1) ? 1u : 0u;
+    tmclient_entities_human_pick_size(nSkinMeshType, bSingle55, xy);
+    return TMVector2(xy[0], xy[1]);
+}
+
+inline TMVector2 SafeHumanPickSize(int nSkinMeshType, const LOOK_INFO& look)
+{
+    float xy[2]{ 1.0f, 2.0f };
+    const uint8_t bSingle55 = (nSkinMeshType == 55 && look.Mesh0 == 1) ? 1u : 0u;
+    tmclient_entities_human_pick_size(nSkinMeshType, bSingle55, xy);
+    return TMVector2(xy[0], xy[1]);
+}
+} // namespace
 
 TMVector2 TMHuman::m_vecPickSize[100] = {
   { 0.40000001f, 2.0f },
@@ -388,7 +407,6 @@ TMHuman::TMHuman(TMScene* pParentScene)
 
 TMHuman::~TMHuman()
 {
-    TMScene* pScene = m_pParentScene;
     --g_nMobCount;
     if (m_sDelayDel == 0)
         ++g_nUnDelMobCount;
@@ -502,8 +520,17 @@ int TMHuman::InitObject()
 
     if (m_cShadow == 1)
     {
-        memset(&m_stSancInfo, 0, sizeof(m_stSancInfo));
-        memset(&m_stMountSanc, 0, sizeof(m_stMountSanc));
+        TmRefineAuraInput auraIn{};
+        auraIn.sanc_level = static_cast<uint8_t>(m_stSancInfo.Sanc0);
+        auraIn.legend_type = static_cast<uint8_t>(m_stSancInfo.Legend0);
+        auraIn.is_shadow_or_hidden = 1;
+        TmRefineAuraOutput auraOut{};
+        tmclient_entities_resolve_refine_aura(&auraIn, &auraOut);
+        if (!auraOut.enable_multi_tex)
+        {
+            memset(&m_stSancInfo, 0, sizeof(m_stSancInfo));
+            memset(&m_stMountSanc, 0, sizeof(m_stMountSanc));
+        }
     }
 
     if (m_nClass == 26 || m_nClass == 33 || m_nClass == 40 || m_nClass == 63)
@@ -674,7 +701,8 @@ int TMHuman::InitObject()
 /// @note Extraído de `TMHuman::InitObject` (Fase 3); locais passadas por referência.
 void TMHuman::InitObject_CostumeLook(int& nCos)
 {
-    if (m_sCostume >= 4150 && m_sCostume < 4200 || m_sCostume >= 6301 && m_sCostume <= 6400 && m_nClass != 29)
+    if (((m_sCostume >= 4150 && m_sCostume < 4200) || (m_sCostume >= 6301 && m_sCostume <= 6400 && m_nClass != 29))
+        && tmclient_entities_is_valid_item_index(m_sCostume))
     {
         m_stLookInfo.CoatMesh = g_pItemList[m_sCostume].nIndexMesh;
         m_stLookInfo.PantsMesh = m_stLookInfo.CoatMesh;
@@ -908,9 +936,6 @@ void TMHuman::InitObject_SingleMeshLook(int& nCos)
             m_stSancInfo.Sanc0 = 0;
             m_stSancInfo.Sanc1 = 13;
             m_stSancInfo.Sanc0 = 13;
-
-            TMHuman::m_vecPickSize[55].y = 0.449f;
-            TMHuman::m_vecPickSize[55].x = 0.449f;
         }
     }
 }
@@ -1000,12 +1025,7 @@ void TMHuman::InitObject_Class39Look()
 /// @note Extraído de `TMHuman::InitObject` (Fase 3); locais passadas por referência.
 void TMHuman::InitObject_Mantua(int& nCos)
 {
-    if (m_cMantua > 0
-        && (!m_nSkinMeshType
-            || m_nSkinMeshType == 1
-            || m_nSkinMeshType == 8
-            || m_nSkinMeshType == 3
-            || m_nSkinMeshType == 2))
+    if (tmclient_entities_should_enable_mantua(m_cMantua, m_nSkinMeshType))
     {
         LOOK_INFO stLook{};
         SANC_INFO stSanc{};
@@ -1020,11 +1040,11 @@ void TMHuman::InitObject_Mantua(int& nCos)
         }
         else if (nCos == 100)
         {
-            if (m_sMantuaIndex == 545 || m_sMantuaIndex == 3197 || m_sMantuaIndex >= 1766 && m_sMantuaIndex <= 1768)
+            if (m_sMantuaIndex == 545 || m_sMantuaIndex == 3197 || (m_sMantuaIndex >= 1766 && m_sMantuaIndex <= 1768))
                 stLook.Skin0 = 0;
             if (m_sMantuaIndex == 546 || m_sMantuaIndex == 3198 || m_sMantuaIndex == 1770 || m_sMantuaIndex == 1769)
                 stLook.Skin0 = 1;
-            if (m_sMantuaIndex == 548 || m_sMantuaIndex == 3199 || m_sMantuaIndex >= 572 && m_sMantuaIndex <= 574)
+            if (m_sMantuaIndex == 548 || m_sMantuaIndex == 3199 || (m_sMantuaIndex >= 572 && m_sMantuaIndex <= 574))
                 stLook.Skin0 = 2;
 
             stSanc.Sanc0 = static_cast<char>(m_citizen);
@@ -1052,93 +1072,59 @@ void TMHuman::InitObject_Class36Wings()
 {
     if (m_nClass == 36 || m_nClass == 37)
     {
-        int nSkelType = 0;
-        if (m_nClass == 37)
-            nSkelType = 3;
-        if (m_stLookInfo.HelmMesh == 11)
-            nSkelType = 1;
-        if (m_stLookInfo.HelmMesh == 10)
-            nSkelType = 2;
-
-        unsigned int dwColor[4]{};
-        dwColor[0] = 0xFF005555;
-        dwColor[1] = 0xFF885500;
-        dwColor[2] = 0xFF550000;
-        dwColor[3] = 0xFF005500;
-
-        if (nSkelType == 2 && m_stLookInfo.LeftMesh != 930)
+        if (m_stLookInfo.HelmMesh == 10 && m_stLookInfo.LeftMesh != 930)
         {
-            int nMeshIndex[7]{};
-            nMeshIndex[0] = 3;
-            nMeshIndex[1] = 6;
-            nMeshIndex[2] = 4;
-            nMeshIndex[3] = 7;
-            nMeshIndex[4] = 5;
-            nMeshIndex[5] = 6;
-            nMeshIndex[6] = 7;
-
+            const int nMeshIndex[7]{ 3, 6, 4, 7, 5, 6, 7 };
             for (int j = 0; j < 7; ++j)
             {
-                m_pRotateBone[j] = nullptr;
-                m_pRotateBone[j] = new TMEffectMeshRotate(TMVector3(m_vecPosition.x, (float)(m_fHeight + 0.80000001f) + (float)((float)j * 0.2f), m_vecPosition.y), 0, this, 1, 0);
-
+                m_pRotateBone[j] = new TMEffectMeshRotate(
+                    TMVector3(m_vecPosition.x, (m_fHeight + 0.80000001f) + (static_cast<float>(j) * 0.2f), m_vecPosition.y),
+                    0,
+                    this,
+                    1,
+                    0);
                 if (m_pRotateBone[j])
                 {
                     m_pRotateBone[j]->m_dwStartTime = 150 * j;
                     m_pRotateBone[j]->m_nMeshIndex = nMeshIndex[j];
-                    g_pCurrentScene->m_pEffectContainer->AddChild(m_pRotateBone[j]);
+                    if (g_pCurrentScene && g_pCurrentScene->m_pEffectContainer)
+                        g_pCurrentScene->m_pEffectContainer->AddChild(m_pRotateBone[j]);
                 }
             }
         }
 
-        int nPosIndex[7]{};
-        nPosIndex[0] = 8;
-        nPosIndex[1] = 9;
-        nPosIndex[2] = 1;
-        nPosIndex[3] = 6;
-        nPosIndex[4] = 7;
-        nPosIndex[5] = 2;
-        nPosIndex[6] = 3;
-
-        float fSizeX[4][7] = {
-            { 0.2f, 0.8f, 0.2f, 0.6f, 0.8f, 0.6f, 0.8f },
-            { 0.2f, 0.8f, 0.2f, 0.6f, 0.8f, 0.6f, 0.8f },
-            { 0.2f, 0.8f, 0.2f, 0.6f, 0.8f, 0.6f, 0.8f },
-            { 0.2f, 0.8f, 0.2f, 0.6f, 0.8f, 0.6f, 0.8f },
-        };
-
-        float fSizeY[4][7] = {
-            { 0.3f, 1.0f, 0.3f, 0.8f, 1.0f, 0.8f, 1.0f },
-            { 0.3f, 1.0f, 0.3f, 0.8f, 1.0f, 0.8f, 1.0f },
-            { 0.3f, 1.0f, 0.3f, 0.8f, 1.0f, 0.8f, 1.0f },
-            { 0.3f, 1.0f, 0.3f, 0.8f, 1.0f, 0.8f, 1.0f },
-        };
+        TmEyeFireSetupInput efIn{};
+        efIn.class_id = m_nClass;
+        efIn.scale = m_fScale;
+        efIn.helm_mesh = m_stLookInfo.HelmMesh;
+        efIn.left_mesh = m_stLookInfo.LeftMesh;
+        TmEyeFireSetupOutput efOut{};
+        tmclient_entities_resolve_eye_fire_setup(&efIn, &efOut);
 
         for (int k = 0; k < 7; ++k)
         {
-            if (k != 2 || nSkelType != 1 && nSkelType != 2)
+            if ((efOut.active_mask & (1u << k)) == 0)
+                continue;
+
+            m_pEyeFire[k] = new TMEffectBillBoard(
+                efOut.tex_index[k],
+                0,
+                efOut.size_x[k],
+                efOut.size_y[k],
+                efOut.size_x[k],
+                0.0f,
+                efOut.tex_count[k],
+                80);
+            if (m_pEyeFire[k])
             {
-                if (k >= 5 && nSkelType != 2)
-                    break;
-
-                m_pEyeFire[k] = new TMEffectBillBoard(101,
-                    0,
-                    fSizeX[nSkelType][k] * m_fScale,
-                    fSizeY[nSkelType][k] * m_fScale,
-                    fSizeX[nSkelType][k] * m_fScale,
-                    0.0,
-                    8,
-                    80);
-
-                if (m_pEyeFire[k])
-                {
-                    m_pEyeFire[k]->SetColor(dwColor[nSkelType]);
-                    m_pEyeFire[k]->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
-                    m_pEyeFire[k]->m_nFade = 0;
-                    m_pEyeFire[k]->m_vecPosition = m_vecTempPos[nPosIndex[k]];
-                    m_pEyeFire[k]->m_bFrameMove = 0;
+                m_pEyeFire[k]->SetColor(efOut.color_argb);
+                m_pEyeFire[k]->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
+                m_pEyeFire[k]->m_nFade = efOut.fade_mode;
+                const int nSlot = tmclient_entities_clamp_bone_slot(efOut.bone_slot[k]);
+                m_pEyeFire[k]->m_vecPosition = m_vecTempPos[nSlot];
+                m_pEyeFire[k]->m_bFrameMove = 0;
+                if (g_pCurrentScene && g_pCurrentScene->m_pEffectContainer)
                     g_pCurrentScene->m_pEffectContainer->AddChild(m_pEyeFire[k]);
-                }
             }
         }
     }
@@ -1148,16 +1134,17 @@ void TMHuman::InitObject_Class36Wings()
 /// @note Extraído de `TMHuman::InitObject` (Fase 3); locais passadas por referência.
 void TMHuman::InitObject_FlyEffects()
 {
-    if (m_nClass == 21 && m_stLookInfo.FaceMesh == 10
-     || m_nClass == 28 && m_stLookInfo.FaceMesh == 2
-     || m_nClass == 25 && m_stLookInfo.FaceMesh == 3 && m_stLookInfo.FaceSkin == 8
-     || m_nClass == 25 && m_stLookInfo.FaceMesh == 12)
+    if ((m_nClass == 21 && m_stLookInfo.FaceMesh == 10)
+     || (m_nClass == 28 && m_stLookInfo.FaceMesh == 2)
+     || (m_nClass == 25 && m_stLookInfo.FaceMesh == 3 && m_stLookInfo.FaceSkin == 8)
+     || (m_nClass == 25 && m_stLookInfo.FaceMesh == 12))
     {
         for (int l = 0; l < 4; ++l)
         {
             if (m_pFly[l])
             {
-                g_pObjectManager->DeleteObject(m_pFly[l]);
+                if (g_pObjectManager)
+                    g_pObjectManager->DeleteObject(m_pFly[l]);
                 m_pFly[l] = nullptr;
             }
 
@@ -1165,19 +1152,18 @@ void TMHuman::InitObject_FlyEffects()
             if (m_pFly[l])
             {
                 m_pFly[l]->InitObject();
-                m_pFly[l]->InitAngle(0.0f,
-                    (float)((float)l * 3.1415927f) / 6.0f,
-                    0.0f);
+                m_pFly[l]->InitAngle(0.0f, (static_cast<float>(l) * 3.1415927f) / 6.0f, 0.0f);
                 m_pFly[l]->InitPosition(
-                    (float)((float)l * 0.2f) + m_vecPosition.x,
-                    (float)(m_fHeight + 1.5f) + (float)((float)l * 0.2f),
-                    (float)((float)l * 0.2f) + m_vecPosition.y);
+                    (static_cast<float>(l) * 0.2f) + m_vecPosition.x,
+                    (m_fHeight + 1.5f) + (static_cast<float>(l) * 0.2f),
+                    (static_cast<float>(l) * 0.2f) + m_vecPosition.y);
 
                 m_pFly[l]->m_fParticleH = m_pFly[l]->m_fParticleH * 0.5f;
                 m_pFly[l]->m_fParticleV = m_pFly[l]->m_fParticleV * 0.5f;
-                m_pFly[l]->m_fCircleSpeed = (float)l + 8.0f;
+                m_pFly[l]->m_fCircleSpeed = static_cast<float>(l) + 8.0f;
 
-                g_pCurrentScene->m_pEffectContainer->AddChild(m_pFly[l]);
+                if (g_pCurrentScene && g_pCurrentScene->m_pEffectContainer)
+                    g_pCurrentScene->m_pEffectContainer->AddChild(m_pFly[l]);
             }
         }
     }
@@ -1187,42 +1173,39 @@ void TMHuman::InitObject_FlyEffects()
 /// @note Extraído de `TMHuman::InitObject` (Fase 3); locais passadas por referência.
 void TMHuman::InitObject_DodgeGlow()
 {
-    if (m_nClass == 34 || m_nClass == 23 || m_nClass == 21 && m_stLookInfo.FaceMesh == 10)
+    if (m_nClass == 34 || m_nClass == 23 || (m_nClass == 21 && m_stLookInfo.FaceMesh == 10))
     {
-        m_cDodge = 1;
-        int nCount = 1;
-        int nTexIndex = 71;
-        int dwColor = 0x0FFFFAAFF;
-        if (m_nClass == 23)
-        {
-            nCount = 2;
-            m_cDodge = 0;
-            dwColor = 0x0FF33FF66;
-        }
-        else if (m_nClass == 21)
-        {
-            nTexIndex = 60;
-            dwColor = 0x0FFEE8800;
-        }
+        TmEyeFireSetupInput efIn{};
+        efIn.class_id = m_nClass;
+        efIn.scale = m_fScale;
+        efIn.face_mesh = m_stLookInfo.FaceMesh;
+        TmEyeFireSetupOutput efOut{};
+        tmclient_entities_resolve_eye_fire_setup(&efIn, &efOut);
+        if (efOut.dodge_flag >= 0)
+            m_cDodge = efOut.dodge_flag;
 
-        for (int m = 0; m < nCount; ++m)
+        for (int m = 0; m < 7; ++m)
         {
+            if ((efOut.active_mask & (1u << m)) == 0)
+                continue;
             if (m_pEyeFire[m])
             {
-                g_pObjectManager->DeleteObject(m_pEyeFire[m]);
+                if (g_pObjectManager)
+                    g_pObjectManager->DeleteObject(m_pEyeFire[m]);
                 m_pEyeFire[m] = nullptr;
             }
 
-            m_pEyeFire[m] = new TMEffectBillBoard(nTexIndex, 0, 1.0f, 1.0f, 1.0f, 0.0f, 1, 80);
+            m_pEyeFire[m] = new TMEffectBillBoard(efOut.tex_index[m], 0, efOut.size_x[m], efOut.size_y[m], efOut.size_x[m], 0.0f, efOut.tex_count[m], 80);
 
             if (m_pEyeFire[m])
             {
-                m_pEyeFire[m]->SetColor(dwColor);
+                m_pEyeFire[m]->SetColor(efOut.color_argb);
                 m_pEyeFire[m]->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
-                m_pEyeFire[m]->m_nFade = 0;
+                m_pEyeFire[m]->m_nFade = efOut.fade_mode;
                 m_pEyeFire[m]->m_vecPosition = m_vecTempPos[0];
                 m_pEyeFire[m]->m_bFrameMove = 0;
-                g_pCurrentScene->m_pEffectContainer->AddChild(m_pEyeFire[m]);
+                if (g_pCurrentScene && g_pCurrentScene->m_pEffectContainer)
+                    g_pCurrentScene->m_pEffectContainer->AddChild(m_pEyeFire[m]);
             }
         }
     }
@@ -1232,33 +1215,43 @@ void TMHuman::InitObject_DodgeGlow()
 /// @note Extraído de `TMHuman::InitObject` (Fase 3); locais passadas por referência.
 void TMHuman::InitObject_Class32EyeFire()
 {
-    if (m_nClass == 32 && m_stLookInfo.FaceMesh == 2)
+    TmEyeFireSetupInput efIn{};
+    efIn.class_id = m_nClass;
+    efIn.scale = m_fScale;
+    efIn.face_mesh = m_stLookInfo.FaceMesh;
+    TmEyeFireSetupOutput efOut{};
+    if (m_nClass == 32 && tmclient_entities_resolve_eye_fire_setup(&efIn, &efOut))
     {
         for (int i = 0; i < 6; ++i)
         {
+            if ((efOut.active_mask & (1u << i)) == 0)
+                continue;
             if (m_pEyeFire[i])
             {
-                g_pObjectManager->DeleteObject(m_pEyeFire[i]);
-                m_pEyeFire[i] = 0;
+                if (g_pObjectManager)
+                    g_pObjectManager->DeleteObject(m_pEyeFire[i]);
+                m_pEyeFire[i] = nullptr;
             }
 
-            m_pEyeFire[i] = new TMEffectBillBoard(11,
+            m_pEyeFire[i] = new TMEffectBillBoard(
+                efOut.tex_index[i],
                 0,
-                1.2f * m_fScale,
-                1.8f * m_fScale,
-                1.2f * m_fScale,
-                0.0,
-                8,
+                efOut.size_x[i],
+                efOut.size_y[i],
+                efOut.size_x[i],
+                0.0f,
+                efOut.tex_count[i],
                 80);
 
             if (m_pEyeFire[i])
             {
-                m_pEyeFire[i]->SetColor(0x0FFAA8800);
+                m_pEyeFire[i]->SetColor(efOut.color_argb);
                 m_pEyeFire[i]->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
-                m_pEyeFire[i]->m_nFade = 0;
-                m_pEyeFire[i]->m_vecPosition = m_vecTempPos[i];
+                m_pEyeFire[i]->m_nFade = efOut.fade_mode;
+                m_pEyeFire[i]->m_vecPosition = m_vecTempPos[tmclient_entities_clamp_bone_slot(efOut.bone_slot[i])];
                 m_pEyeFire[i]->m_bFrameMove = 0;
-                g_pCurrentScene->m_pEffectContainer->AddChild(m_pEyeFire[i]);
+                if (g_pCurrentScene && g_pCurrentScene->m_pEffectContainer)
+                    g_pCurrentScene->m_pEffectContainer->AddChild(m_pEyeFire[i]);
             }
         }
     }
@@ -1268,38 +1261,45 @@ void TMHuman::InitObject_Class32EyeFire()
 /// @note Extraído de `TMHuman::InitObject` (Fase 3); locais passadas por referência.
 void TMHuman::InitObject_Class16EyeFire()
 {
-    if (m_nClass == 16 && !m_stLookInfo.FaceMesh && m_stLookInfo.FaceSkin == 1 && m_cLegend != 4)
+    TmEyeFireSetupInput efIn{};
+    efIn.class_id = m_nClass;
+    efIn.scale = m_fScale;
+    efIn.face_mesh = m_stLookInfo.FaceMesh;
+    efIn.face_skin = m_stLookInfo.FaceSkin;
+    efIn.legend = m_cLegend;
+    TmEyeFireSetupOutput efOut{};
+    if (m_nClass == 16 && tmclient_entities_resolve_eye_fire_setup(&efIn, &efOut) && efOut.use_secondary_bank)
     {
-        float fSize = 0.4f;
-        // Olhos 8 e 9 ficam em m_pEyeFire2[1] e [2] (atualizados em RenderEffect_EmeraldDragon com
-        // m_vecTempPos[i + 7]). A decompilação escrevia m_pEyeFire[8]/[9], além do fim do vetor de 7,
-        // que caíam nessa mesma memória.
-        for (int i = 8; i < 10; ++i)
+        for (int s = 1; s <= 2; ++s)
         {
-            if (m_pEyeFire2[i - 7])
+            if ((efOut.active_mask & (1u << s)) == 0)
+                continue;
+            if (m_pEyeFire2[s])
             {
-                g_pObjectManager->DeleteObject(m_pEyeFire2[i - 7]);
-                m_pEyeFire2[i - 7] = 0;
+                if (g_pObjectManager)
+                    g_pObjectManager->DeleteObject(m_pEyeFire2[s]);
+                m_pEyeFire2[s] = nullptr;
             }
 
-            m_pEyeFire2[i - 7] = new TMEffectBillBoard(
-                101,
+            m_pEyeFire2[s] = new TMEffectBillBoard(
+                efOut.tex_index[s],
                 0,
-                fSize * m_fScale,
-                fSize * m_fScale,
-                fSize * m_fScale,
-                0.0,
-                8,
+                efOut.size_x[s],
+                efOut.size_y[s],
+                efOut.size_x[s],
+                0.0f,
+                efOut.tex_count[s],
                 80);
 
-            if (m_pEyeFire2[i - 7])
+            if (m_pEyeFire2[s])
             {
-                m_pEyeFire2[i - 7]->SetColor(0x0FF88FFAA);
-                m_pEyeFire2[i - 7]->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
-                m_pEyeFire2[i - 7]->m_nFade = 0;
-                m_pEyeFire2[i - 7]->m_vecPosition = m_vecTempPos[i];
-                m_pEyeFire2[i - 7]->m_bFrameMove = 0;
-                g_pCurrentScene->m_pEffectContainer->AddChild(m_pEyeFire2[i - 7]);
+                m_pEyeFire2[s]->SetColor(efOut.color_argb);
+                m_pEyeFire2[s]->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
+                m_pEyeFire2[s]->m_nFade = efOut.fade_mode;
+                m_pEyeFire2[s]->m_vecPosition = m_vecTempPos[tmclient_entities_clamp_bone_slot(efOut.bone_slot[s])];
+                m_pEyeFire2[s]->m_bFrameMove = 0;
+                if (g_pCurrentScene && g_pCurrentScene->m_pEffectContainer)
+                    g_pCurrentScene->m_pEffectContainer->AddChild(m_pEyeFire2[s]);
             }
         }
     }
@@ -1309,46 +1309,40 @@ void TMHuman::InitObject_Class16EyeFire()
 /// @note Extraído de `TMHuman::InitObject` (Fase 3); locais passadas por referência.
 void TMHuman::InitObject_Class39EyeFire()
 {
-    if (m_nClass == 39)
+    TmEyeFireSetupInput efIn{};
+    efIn.class_id = m_nClass;
+    efIn.scale = m_fScale;
+    TmEyeFireSetupOutput efOut{};
+    if (m_nClass == 39 && tmclient_entities_resolve_eye_fire_setup(&efIn, &efOut))
     {
-        int nTextureIndex[4]{};
-        nTextureIndex[0] = 56;
-        nTextureIndex[1] = 56;
-        nTextureIndex[2] = 101;
-        nTextureIndex[3] = 101;
-
-        int nTexCount[4]{};
-        nTexCount[0] = 1;
-        nTexCount[1] = 1;
-        nTexCount[2] = 8;
-        nTexCount[3] = 8;
-
         for (int i = 0; i < 4; ++i)
         {
             if (m_pEyeFire[i])
             {
-                g_pObjectManager->DeleteObject(m_pEyeFire[i]);
-                m_pEyeFire[i] = 0;
+                if (g_pObjectManager)
+                    g_pObjectManager->DeleteObject(m_pEyeFire[i]);
+                m_pEyeFire[i] = nullptr;
             }
 
             m_pEyeFire[i] = new TMEffectBillBoard(
-                nTextureIndex[i],
+                efOut.tex_index[i],
                 0,
-                1.0f * m_fScale,
-                1.0f * m_fScale,
-                1.0f * m_fScale,
-                0.0,
-                nTexCount[i],
+                efOut.size_x[i],
+                efOut.size_y[i],
+                efOut.size_x[i],
+                0.0f,
+                efOut.tex_count[i],
                 80);
 
             if (m_pEyeFire[i])
             {
-                m_pEyeFire[i]->SetColor(0x0FFFF5500);
+                m_pEyeFire[i]->SetColor(efOut.color_argb);
                 m_pEyeFire[i]->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
-                m_pEyeFire[i]->m_nFade = 0;
+                m_pEyeFire[i]->m_nFade = efOut.fade_mode;
                 m_pEyeFire[i]->m_vecPosition = m_vecTempPos[0];
                 m_pEyeFire[i]->m_bFrameMove = 0;
-                g_pCurrentScene->m_pEffectContainer->AddChild(m_pEyeFire[i]);
+                if (g_pCurrentScene && g_pCurrentScene->m_pEffectContainer)
+                    g_pCurrentScene->m_pEffectContainer->AddChild(m_pEyeFire[i]);
             }
         }
     }
@@ -1358,58 +1352,37 @@ void TMHuman::InitObject_Class39EyeFire()
 /// @note Extraído de `TMHuman::InitObject` (Fase 3); locais passadas por referência.
 void TMHuman::InitObject_Class38EyeFire()
 {
-    if (m_nClass == 38 && m_cMantua > 0 && !m_pEyeFire[1])
+    TmEyeFireSetupInput efIn{};
+    efIn.class_id = m_nClass;
+    efIn.scale = m_fScale;
+    efIn.left_mesh = m_stLookInfo.LeftMesh;
+    efIn.mantua = m_cMantua;
+    TmEyeFireSetupOutput efOut{};
+    if (m_nClass == 38 && !m_pEyeFire[1] && tmclient_entities_resolve_eye_fire_setup(&efIn, &efOut))
     {
-        int nPosIndex[7]{};
-        nPosIndex[0] = 8;
-        nPosIndex[1] = 9;
-        nPosIndex[2] = 1;
-        nPosIndex[3] = 6;
-        nPosIndex[4] = 7;
-        nPosIndex[5] = 2;
-        nPosIndex[6] = 3;
-
-        float fSizeX[7]{};
-        fSizeX[0] = 0.2f;
-        fSizeX[1] = 0.2f;
-        fSizeX[2] = 0.8f;
-        fSizeX[3] = 0.6f;
-        fSizeX[4] = 0.6f;
-        fSizeX[5] = 0.8f;
-        fSizeX[6] = 0.8f;
-
-        float fSizeY[7]{};
-        fSizeY[0] = 0.3f;
-        fSizeY[1] = 0.3f;
-        fSizeY[2] = 1.0f;
-        fSizeY[3] = 0.8f;
-        fSizeY[4] = 0.8f;
-        fSizeY[5] = 1.0f;
-        fSizeY[6] = 1.0f;
-
-        unsigned int dwColor = 0xFF005588;
-        if (m_stLookInfo.LeftMesh == 930)
-            dwColor = 0xFF008855;
-
         for (int i = 1; i < 7; ++i)
         {
-            m_pEyeFire[i] = new TMEffectBillBoard(123,
+            if ((efOut.active_mask & (1u << i)) == 0)
+                continue;
+            m_pEyeFire[i] = new TMEffectBillBoard(
+                efOut.tex_index[i],
                 0,
-                fSizeX[i] * m_fScale,
-                fSizeY[i] * m_fScale,
-                fSizeX[i] * m_fScale,
+                efOut.size_x[i],
+                efOut.size_y[i],
+                efOut.size_x[i],
                 0.0f,
-                1,
+                efOut.tex_count[i],
                 80);
 
             if (m_pEyeFire[i])
             {
-                m_pEyeFire[i]->SetColor(dwColor);
+                m_pEyeFire[i]->SetColor(efOut.color_argb);
                 m_pEyeFire[i]->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
-                m_pEyeFire[i]->m_nFade = 2;
-                m_pEyeFire[i]->m_vecPosition = m_vecTempPos[nPosIndex[i]];
+                m_pEyeFire[i]->m_nFade = efOut.fade_mode;
+                m_pEyeFire[i]->m_vecPosition = m_vecTempPos[tmclient_entities_clamp_bone_slot(efOut.bone_slot[i])];
                 m_pEyeFire[i]->m_bFrameMove = 0;
-                g_pCurrentScene->m_pEffectContainer->AddChild(m_pEyeFire[i]);
+                if (g_pCurrentScene && g_pCurrentScene->m_pEffectContainer)
+                    g_pCurrentScene->m_pEffectContainer->AddChild(m_pEyeFire[i]);
             }
         }
     }
@@ -1419,30 +1392,35 @@ void TMHuman::InitObject_Class38EyeFire()
 /// @note Extraído de `TMHuman::InitObject` (Fase 3); locais passadas por referência.
 void TMHuman::InitObject_Class33EyeFire()
 {
-    if (m_nClass == 33 && m_stLookInfo.FaceMesh == 1 && RenderDevice::m_bDungeon == 2 && !m_pEyeFire[0])
+    TmEyeFireSetupInput efIn{};
+    efIn.class_id = m_nClass;
+    efIn.scale = m_fScale;
+    efIn.dungeon_mode = RenderDevice::m_bDungeon;
+    efIn.face_mesh = m_stLookInfo.FaceMesh;
+    TmEyeFireSetupOutput efOut{};
+    if (m_nClass == 33 && !m_pEyeFire[0] && tmclient_entities_resolve_eye_fire_setup(&efIn, &efOut))
     {
-        unsigned int dwColor = 0xFF005588;
-
         for (int i = 0; i < 7; ++i)
         {
             m_pEyeFire[i] = new TMEffectBillBoard(
-                101,
+                efOut.tex_index[i],
                 0,
-                2.0f * m_fScale,
-                3.0f * m_fScale,
-                2.0f * m_fScale,
+                efOut.size_x[i],
+                efOut.size_y[i],
+                efOut.size_x[i],
                 0.0f,
-                8,
+                efOut.tex_count[i],
                 80);
 
             if (m_pEyeFire[i])
             {
-                m_pEyeFire[i]->SetColor(0xFFFF5500);
+                m_pEyeFire[i]->SetColor(efOut.color_argb);
                 m_pEyeFire[i]->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
-                m_pEyeFire[i]->m_nFade = 2;
-                m_pEyeFire[i]->m_vecPosition = m_vecTempPos[i];
+                m_pEyeFire[i]->m_nFade = efOut.fade_mode;
+                m_pEyeFire[i]->m_vecPosition = m_vecTempPos[tmclient_entities_clamp_bone_slot(efOut.bone_slot[i])];
                 m_pEyeFire[i]->m_bFrameMove = 0;
-                g_pCurrentScene->m_pEffectContainer->AddChild(m_pEyeFire[i]);
+                if (g_pCurrentScene && g_pCurrentScene->m_pEffectContainer)
+                    g_pCurrentScene->m_pEffectContainer->AddChild(m_pEyeFire[i]);
             }
         }
     }
@@ -1454,83 +1432,18 @@ void TMHuman::InitObject_Shade()
 {
     if (!g_bHideEffect && !g_pDevice->m_bSavage && !g_pDevice->m_bIntel)
     {
-        switch (m_nSkinMeshType)
+        int nGrid = 0;
+        int nTex = 0;
+        if (tmclient_entities_resolve_human_shade_spec(m_nSkinMeshType, m_stLookInfo.HelmMesh, m_cMount, &nGrid, &nTex))
         {
-        case 0:
-        case 1:
-        case 2:
-        case 3:
-        case 4:
-        case 5:
-            if (m_cMount <= 0)
-                m_pShade = new TMShade(3, 4, m_fScale);
-            else
-                m_pShade = new TMShade(5, 4, m_fScale);
-            break;
-        case 6:
-        case 8:
-        case 9:
-        case 10:
-        case 13:
-        case 14:
-        case 15:
-        case 16:
-        case 17:
-        case 18:
-        case 19:
-        case 21:
-        case 22:
-        case 23:
-        case 25:
-        case 26:
-        case 27:
-        case 28:
-        case 30:
-        case 31:
-        case 33:
-        case 40:
-        case 41:
-        case 43:
-            m_pShade = new TMShade(3, 4, m_fScale);
-            break;
-        case 7:
-        case 29:
-            m_pShade = new TMShade(4, 4, m_fScale);
-            break;
-        case 11:
-        case 35:
-        case 42:
-            m_pShade = new TMShade(6, 4, m_fScale);
-            break;
-        case 12:
-        case 24:
-        case 32:
-            m_pShade = new TMShade(2, 4, m_fScale);
-            break;
-        case 20:
-            if (!m_stLookInfo.HelmMesh)
-                m_pShade = new TMShade(6, 4, m_fScale);
-            break;
-        case 34:
-        case 36:
-        case 44:
-            m_pShade = new TMShade(8, 4, m_fScale);
-            break;
-        case 37:
-            m_pShade = new TMShade(2, 203, m_fScale);
-            break;
-        case 38:
-            m_pShade = new TMShade(5, 4, m_fScale);
-            break;
-        case 39:
-            m_pShade = new TMShade(6, 4, m_fScale);
-            break;
+            m_pShade = new TMShade(nGrid, nTex, m_fScale);
         }
 
         if (m_pShade)
         {
             m_pShade->SetPosition(TMVector2(0.0f, 0.0f));
-            g_pCurrentScene->m_pShadeContainer->AddChild(m_pShade);
+            if (g_pCurrentScene && g_pCurrentScene->m_pShadeContainer)
+                g_pCurrentScene->m_pShadeContainer->AddChild(m_pShade);
         }
     }
 }
@@ -1599,9 +1512,9 @@ void TMHuman::SetPosition(float fX, float fY, float fZ)
     m_vecPosition.y = fZ;
     m_fHeight = fY;
 
-    float fHSize = (TMHuman::m_vecPickSize[m_nSkinMeshType].x * m_fScale) / 2.0f;
+    float fHSize = (SafeHumanPickSize(m_nSkinMeshType, m_stLookInfo).x * m_fScale) / 2.0f;
     if (m_cMount)
-        fHSize = (TMHuman::m_vecPickSize[m_nMountSkinMeshType].x * m_fScale) / 2.0f;
+        fHSize = (SafeHumanPickSize(m_nMountSkinMeshType, m_stMountLook).x * m_fScale) / 2.0f;
 
     float fDX = cosf(m_fAngle) * fHSize;
     float fDY = sinf(m_fAngle) * fHSize;
@@ -1706,7 +1619,7 @@ void TMHuman::RestoreDeviceObjects()
         m_pSkinMesh->m_vScale.z = m_fScale;
     }
 
-    if (m_cMantua > 0 && !m_nSkinMeshType || m_nSkinMeshType == 1 || m_nSkinMeshType == 8 || m_nSkinMeshType == 3 || m_nSkinMeshType == 2)
+    if (tmclient_entities_should_enable_mantua(m_cMantua, m_nSkinMeshType))
     {
         if (!m_pMantua)
         {
@@ -1718,15 +1631,18 @@ void TMHuman::RestoreDeviceObjects()
             stSanc.Legend0 = m_ucMantuaLegend;
 
             m_pMantua = new TMSkinMesh(&stLook, &stSanc, 85, 0, 0, 1, 0, 0);
-
-            m_pMantua->m_pOwner = 0;
-            m_pMantua->m_dwFPS = 40;
-            m_pMantua->m_vScale.x = m_fScale;
-            m_pMantua->m_vScale.y = m_fScale;
-            m_pMantua->m_vScale.z = m_fScale;
-            m_pMantua->SetVecMantua(1, m_nMountSkinMeshType);
+            if (m_pMantua)
+            {
+                m_pMantua->m_pOwner = 0;
+                m_pMantua->m_dwFPS = 40;
+                m_pMantua->m_vScale.x = m_fScale;
+                m_pMantua->m_vScale.y = m_fScale;
+                m_pMantua->m_vScale.z = m_fScale;
+                m_pMantua->SetVecMantua(1, m_nMountSkinMeshType);
+            }
         }
-        m_pMantua->RestoreDeviceObjects();
+        if (m_pMantua)
+            m_pMantua->RestoreDeviceObjects();
     }
 
     UpdateMount();
@@ -1751,13 +1667,7 @@ int TMHuman::OnCharEvent(char iCharCode, int lParam)
 
 int TMHuman::IsMerchant()
 {
-    if ((m_stScore.Merchant & 0xF) >= 1 && (m_stScore.Merchant & 0xF) <= 14)
-        return 1;
-
-    if (m_sHeadIndex == 54 || m_sHeadIndex == 55 || m_sHeadIndex == 56 || m_sHeadIndex == 57 || m_sHeadIndex == 51 || m_sHeadIndex == 68 || m_sHeadIndex == 67)
-        return 1;
-    
-    return 0;
+    return tmclient_entities_is_merchant(m_stScore.Merchant, m_sHeadIndex);
 }
 
 void TMHuman::Init()
@@ -1877,8 +1787,8 @@ void TMHuman::Init()
     memset(m_szName, 0, sizeof(m_szName));
     memset(m_szNickName, 0, sizeof(m_szNickName));
     memset(&m_stScore, 0, sizeof(m_stScore));
-    memset(&m_stPunchEvent, 0, sizeof(m_stPunchEvent));
-    memset(&m_stEffectEvent, 0, sizeof(m_stEffectEvent));
+    m_stPunchEvent = {};
+    m_stEffectEvent = {};
     memset(&m_dsBufferParams, 0, sizeof(m_dsBufferParams));
 
     m_dsBufferParams.dwSize = 64;
@@ -1901,6 +1811,9 @@ void TMHuman::UpdateScore(int nGuildLevel)
             {
                 m_pProgressBar->SetMaxProgress(m_stScore.MaxHp);
                 m_pProgressBar->SetCurrentProgress(m_stScore.Hp);
+            }
+            if (m_pTitleProgressBar)
+            {
                 m_pTitleProgressBar->SetMaxProgress(m_stScore.MaxHp);
                 m_pTitleProgressBar->SetCurrentProgress(m_stScore.Hp);
             }
@@ -1909,10 +1822,16 @@ void TMHuman::UpdateScore(int nGuildLevel)
         }
         else
         {
-            m_pProgressBar->SetMaxProgress(m_MaxBigHp);
-            m_pProgressBar->SetCurrentProgress(m_BigHp);
-            m_pTitleProgressBar->SetMaxProgress(m_MaxBigHp);
-            m_pTitleProgressBar->SetCurrentProgress(m_BigHp);
+            if (m_pProgressBar)
+            {
+                m_pProgressBar->SetMaxProgress(m_MaxBigHp);
+                m_pProgressBar->SetCurrentProgress(m_BigHp);
+            }
+            if (m_pTitleProgressBar)
+            {
+                m_pTitleProgressBar->SetMaxProgress(m_MaxBigHp);
+                m_pTitleProgressBar->SetCurrentProgress(m_BigHp);
+            }
 
             SetGuildBattleHPBar(m_BigHp);
         }
@@ -1920,7 +1839,7 @@ void TMHuman::UpdateScore(int nGuildLevel)
         SetGuildBattleLifeCount();
 
         TMFieldScene* pScene = static_cast<TMFieldScene*>(g_pCurrentScene);
-        if (g_pCurrentScene->GetSceneType() == ESCENE_TYPE::ESCENE_FIELD && pScene->m_pMyHuman == this)
+        if (pScene && pScene->GetSceneType() == ESCENE_TYPE::ESCENE_FIELD && pScene->m_pMyHuman == this)
         {
             auto pHPBar = pScene->m_pHPBar;
             auto pMPBar = pScene->m_pMPBar;
@@ -1928,8 +1847,6 @@ void TMHuman::UpdateScore(int nGuildLevel)
             auto pMaxHPText = pScene->m_pMaxHPText;
             auto pCurrentMPText = pScene->m_pCurrentMPText;
             auto pMaxMPText = pScene->m_pMaxMPText;
-            auto pCurrentMHPText = pScene->m_pCurrentMHPText;
-            auto pMaxMHPText = pScene->m_pMaxMHPText;
 
             memcpy(&g_pObjectManager->m_stMobData.CurrentScore, &m_stScore, sizeof m_stScore);
             if (pCurrentHPText)
@@ -1991,14 +1908,14 @@ void TMHuman::UpdateScore(int nGuildLevel)
                 m_pNickNameLabel->SetTextColor(0xFFCCCCCC);
             }
 
-            if (pScene->GetSceneType() == ESCENE_TYPE::ESCENE_FIELD)
+            if (pScene && pScene->GetSceneType() == ESCENE_TYPE::ESCENE_FIELD)
             {
-                if ((m_dwID >= 0 && m_dwID < 1000) && (m_nCurrentKill || m_nTotalKill > 0))
+                if (m_dwID < 1000 && (m_nCurrentKill || m_nTotalKill > 0))
                 {
-                    bool isInPos = (int)m_vecPosition.x >> 7 <= 16 || (int)m_vecPosition.x >> 7 >= 20 || 
-                        (int)m_vecPosition.y >> 7 <= 29 ? 0 : 1;
+                    bool isInPos = ((int)m_vecPosition.x >> 7 <= 16 || (int)m_vecPosition.x >> 7 >= 20 ||
+                        (int)m_vecPosition.y >> 7 <= 29) ? false : true;
 
-                    if (isInPos == 1 ? pScene->m_pMyHuman == this : 1)
+                    if (isInPos ? (pScene->m_pMyHuman == this) : true)
                     {
                         char szTemp[128] = { 0 };
                         sprintf_s(szTemp, "%d", m_nCurrentKill);
@@ -2009,53 +1926,41 @@ void TMHuman::UpdateScore(int nGuildLevel)
                 }
             }
 
-            // this && was added to prevent null dereferencing
-            if (m_ucChaosLevel < 10 && m_pNameLabel)
+            TmChaosNameStyle chaosStyle{};
+            tmclient_entities_resolve_chaos_name_color(m_ucChaosLevel, m_dwID, &chaosStyle);
+            m_ucChaosLevel = chaosStyle.clamped_chaos;
+
+            if (m_pNameLabel)
             {
-                m_pNameLabel->m_cBorder = 1;
-                m_pNameLabel->SetTextColor(0xFF000000);
-            }
-            else
-            {
-                if (m_ucChaosLevel > 150)
-                    m_ucChaosLevel = 150;
-                else if (m_ucChaosLevel < 10)
-                    m_ucChaosLevel = 5;
-
-                int nIndex = (m_ucChaosLevel - 5) / 20;
-                float fPos = (float)(m_ucChaosLevel - (20 * nIndex + 5)) / 20.0f;
-
-                unsigned int dwR = (unsigned int)(((float)(((unsigned int)0xFF0000 & TMHuman::m_dwNameColor[nIndex]) >> 16) * (1.0f - fPos)) + 
-                    ((float)(((unsigned int)0xFF0000 & TMHuman::m_dwNameColor[nIndex + 1]) >> 16) * fPos)) << 16;
-                unsigned int dwG = (unsigned int)(((float)((TMHuman::m_dwNameColor[nIndex] & 0xFF00) >> 8) * (1.0f - fPos)) + 
-                    ((float)((TMHuman::m_dwNameColor[nIndex + 1] & 0xFF00) >> 8) * fPos)) << 8;
-                unsigned int dwB = (unsigned int)(((float)(TMHuman::m_dwNameColor[nIndex] & 0xFF) * (1.0f - fPos)) + 
-                    ((float)(TMHuman::m_dwNameColor[nIndex + 1] & 0xFF) * fPos));
-
-                m_pNameLabel->SetTextColor(dwB | dwG | dwR | 0xFF000000);
-
-                // this && was added to prevent null dereferencing
-                if (m_dwID > 0 && m_dwID < 1000 && m_pNameLabel)
+                if (chaosStyle.border_action == 1)
+                    m_pNameLabel->m_cBorder = 1;
+                else if (chaosStyle.border_action == 0)
                     m_pNameLabel->m_cBorder = 0;
+
+                m_pNameLabel->SetTextColor(chaosStyle.color_argb);
+                m_pNameLabel->SetSize(strlen(m_szName) * 6.0f + 18.0f, 16.0f);
+
+                if (chaosStyle.clear_summons_if_bordered && m_pNameLabel->m_cBorder)
+                    m_cSummons = 0;
             }
-
-            m_pNameLabel->SetSize(strlen(m_szName) * 6.0f + 18.0f, 16.0f);
-
-            if (m_pNameLabel && m_pNameLabel->m_cBorder)
-                m_cSummons = 0;
         }
         else
         {
             char szMyMob[64] = { 0 };
-            memcpy(szMyMob, m_szName, pDest - m_szName);
+            const size_t nPrefixLen = static_cast<size_t>(pDest - m_szName);
+            const size_t nCopyLen = nPrefixLen < (sizeof(szMyMob) - 1) ? nPrefixLen : (sizeof(szMyMob) - 1);
+            memcpy(szMyMob, m_szName, nCopyLen);
+            szMyMob[nCopyLen] = '\0';
 
             m_cSummons = 1;
-            m_pNameLabel->SetText(szMyMob, 0);
+            if (m_pNameLabel)
+            {
+                m_pNameLabel->SetText(szMyMob, 0);
+                m_pNameLabel->SetSize(strlen(szMyMob) * 6.0f + 18.0f, 16.0f);
+            }
 
             if (m_pTitleNameLabel)
                 m_pTitleNameLabel->SetText(szMyMob, 0);
-
-            m_pNameLabel->SetSize(strlen(szMyMob) * 6.0f + 18.0f, 16.0f);
         }
 
         if (m_pSkinMesh)
@@ -2069,19 +1974,8 @@ void TMHuman::UpdateScore(int nGuildLevel)
 
 void TMHuman::SetCharHeight(float fCon)
 {
-    float fRatio = 0.0f;
-    if (m_dwID >= 0 && m_dwID < 1000 || g_pCurrentScene->m_eSceneType == ESCENE_TYPE::ESCENE_SELCHAR)
-    {
-        fRatio = 4000.0f;
-        if (fCon > 500.0f && m_stScore.Level < 500)
-            fCon = 500.0f;
-    }
-    else
-    {
-        fRatio = 2000.0;
-    }
-
-    m_fScale = ((fCon / fRatio) + 1.0f) * 0.89999998f;
+    const uint8_t bSelChar = (g_pCurrentScene && g_pCurrentScene->m_eSceneType == ESCENE_TYPE::ESCENE_SELCHAR) ? 1u : 0u;
+    m_fScale = tmclient_entities_compute_char_height_scale(m_dwID, bSelChar, fCon, m_stScore.Level);
 }
 
 float TMHuman::GetMyHeight()
@@ -2105,12 +1999,12 @@ float TMHuman::GetMyHeight()
         || m_nSkinMeshType == 20
         || m_nSkinMeshType == 39
         || m_nSkinMeshType == 8
-        || m_cMount && (m_nMountSkinMeshType == 40
+        || (m_cMount && (m_nMountSkinMeshType == 40
             || m_nMountSkinMeshType == 20
             || m_nMountSkinMeshType == 39
             || m_nMountSkinMeshType == 45
             || m_nMountSkinMeshType == 46
-            || m_nMountSkinMeshType == 47))
+            || m_nMountSkinMeshType == 47)))
     {
         if (fabsf(m_fHeight - m_fWantHeight) <= 0.1f)
             return m_fWantHeight;
@@ -2148,8 +2042,6 @@ void TMHuman::SetGuildBattleLifeCount()
 
 int TMHuman::Is2stClass()
 {
-    int mantua = g_pObjectManager->m_stMobData.Equip[15].sIndex;
-    
     if (!g_pObjectManager->m_stMobData.Equip[0].stEffect[1].cValue)
         return 0;
 

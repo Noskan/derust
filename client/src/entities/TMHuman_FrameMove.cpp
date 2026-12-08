@@ -12,6 +12,7 @@
 #include "entities/TMButterFly.h"
 #include "entities/TMShade.h"
 #include "entities/TMHuman.h"
+#include "entities/tmclient_entities_auras_ffi.h"
 #include "core/TMGlobal.h"
 #include "ui/SControlContainer.h"
 #include "effects/TMEffectSWSwing.h"
@@ -59,6 +60,16 @@
 ///
 /// Extraído de `TMHuman.cpp` na Fase 2 (Onda 4) sem alteração de comportamento.
 
+namespace {
+inline TMVector2 SafeHumanPickSize(int nSkinMeshType, const HUMAN_LOOKINFO& look)
+{
+    float xy[2]{ 1.0f, 2.0f };
+    const uint8_t bSingle55 = (nSkinMeshType == 55 && look.FaceMesh == 1) ? 1u : 0u;
+    tmclient_entities_human_pick_size(nSkinMeshType, bSingle55, xy);
+    return TMVector2(xy[0], xy[1]);
+}
+} // namespace
+
 /// Atualiza estado por quadro: interpolacao de movimento, animacao, combate e buffs.
 int TMHuman::FrameMove(unsigned int dwServerTime)
 {
@@ -67,14 +78,13 @@ int TMHuman::FrameMove(unsigned int dwServerTime)
     if (m_pAutoTradePanel)
         m_pAutoTradePanel->SetVisible(0);
 
-    int a = 10;
-
     if (m_dwDelayDel && m_cDeleted != 1)
     {
-        if (m_dwDelayDel + 10000 < g_pTimerManager->GetServerTime())
+        if (g_pTimerManager && m_dwDelayDel + 10000 < g_pTimerManager->GetServerTime())
         {
             m_dwDelayDel = 0;
-            g_pObjectManager->DeleteObject(this);
+            if (g_pObjectManager)
+                g_pObjectManager->DeleteObject(this);
         }
         return 1;
     }
@@ -82,7 +92,8 @@ int TMHuman::FrameMove(unsigned int dwServerTime)
     if (m_cDeleted == 1)
         return 1;
 
-    dwServerTime = g_pTimerManager->GetServerTime();
+    if (g_pTimerManager)
+        dwServerTime = g_pTimerManager->GetServerTime();
 
     if (dwServerTime > m_dwPunchEffectTime + 100)
         m_bPunchEffect = 0;
@@ -93,42 +104,42 @@ int TMHuman::FrameMove(unsigned int dwServerTime)
         {
             if (dwServerTime - m_dwStartChatMsgTime < m_dwChatDelayTime)
             {
-                if (!m_pChatMsg->m_bVisible)
+                if (m_pChatMsg && !m_pChatMsg->m_bVisible)
                     m_pChatMsg->SetVisible(1);
-                if (!m_pNameLabel->m_bVisible)
+                if (m_pNameLabel && !m_pNameLabel->m_bVisible)
                     m_pNameLabel->SetVisible(1);
             }
         }
     }
-    if (m_pInMiniMap)
+    if (m_pInMiniMap && g_pObjectManager && g_pObjectManager->m_pCamera)
     {
         TMObject* pFocusedObject = g_pObjectManager->m_pCamera->m_pFocusedObject;
-        float temp = 86.0f;
-        if (TMGround::m_fMiniMapScale < 1.0f)
-            temp = 74.0f;
-
         if (pFocusedObject)
         {
-            float fX = pFocusedObject->m_vecPosition.x - m_vecPosition.x;
-            float fY = pFocusedObject->m_vecPosition.y - m_vecPosition.y;
-            float fX2 = (((-(float)((0.70710701f * fX) + (-0.70710701f * fY)) * 2.0f) + temp)
-                + TMGround::m_fMiniMapScale * 120.0f);
-            float fY2 = (((((0.70710701f * fX) + (0.70710701f * fY)) * 2.0f) + temp)
-                + TMGround::m_fMiniMapScale * 120.0f);
-
-            m_pInMiniMap->SetPos(fX2, fY2);
+            float mmXY[2]{ 0.0f, 0.0f };
+            tmclient_entities_compute_minimap_pos(
+                pFocusedObject->m_vecPosition.x,
+                pFocusedObject->m_vecPosition.y,
+                m_vecPosition.x,
+                m_vecPosition.y,
+                TMGround::m_fMiniMapScale,
+                mmXY);
+            m_pInMiniMap->SetPos(mmXY[0], mmXY[1]);
         }
     }
 
     if (!m_bVisible)
     {
-        m_pNameLabel->SetVisible(0);
-        m_pProgressBar->SetVisible(0);
+        if (m_pNameLabel)
+            m_pNameLabel->SetVisible(0);
+        if (m_pProgressBar)
+            m_pProgressBar->SetVisible(0);
         if (m_stGuildMark.pGuildMark)
             m_stGuildMark.pGuildMark->SetVisible(0);
-
-        m_pChatMsg->SetVisible(0);
-        m_pNickNameLabel->SetVisible(0);
+        if (m_pChatMsg)
+            m_pChatMsg->SetVisible(0);
+        if (m_pNickNameLabel)
+            m_pNickNameLabel->SetVisible(0);
         if (!m_nWillDie)
         {
             DelayDelete();
@@ -138,46 +149,61 @@ int TMHuman::FrameMove(unsigned int dwServerTime)
 
     if (m_dwStartChatMsgTime && dwServerTime - m_dwStartChatMsgTime > m_dwChatDelayTime)
     {
-        m_pChatMsg->SetVisible(0);
+        if (m_pChatMsg)
+            m_pChatMsg->SetVisible(0);
         m_dwStartChatMsgTime = 0;
         m_dwChatDelayTime = 3000;
     }
 
     TMScene* pScene = g_pCurrentScene;
-    float fDieHeight = 0.0f;
-    unsigned int dwWillDieTime = 10000;
-    if (m_nClass == 56 && !m_stLookInfo.FaceMesh)
-        dwWillDieTime = 600000;
-    if (m_dwDeadTime && dwServerTime > dwWillDieTime + m_dwDeadTime && (m_nWillDie == 1 || m_nWillDie == 2))
+    TmHumanFrameStepInput stepIn{};
+    stepIn.server_time_ms = dwServerTime;
+    stepIn.start_move_time_ms = m_dwStartMoveTime;
+    stepIn.move_to_time_ms = m_dwMoveToTime;
+    stepIn.dead_time_ms = m_dwDeadTime;
+    stepIn.char_id = m_dwID;
+    stepIn.class_id = m_nClass;
+    stepIn.skin_mesh_type = m_nSkinMeshType;
+    stepIn.mount_skin_mesh_type = m_nMountSkinMeshType;
+    stepIn.motion = static_cast<int32_t>(m_eMotion);
+    stepIn.max_route_index = m_nMaxRouteIndex;
+    stepIn.will_die = m_nWillDie;
+    stepIn.scene_type = pScene ? static_cast<int32_t>(pScene->m_eSceneType) : 0;
+    stepIn.max_speed = m_fMaxSpeed;
+    stepIn.scale = m_fScale;
+    stepIn.current_angle = m_fAngle;
+    stepIn.want_angle = m_fWantAngle;
+    stepIn.move_to_angle = m_fMoveToAngle;
+    stepIn.current_height = m_fHeight;
+    stepIn.start_tile[0] = m_vecStartPos.x;
+    stepIn.start_tile[1] = m_vecStartPos.y;
+    stepIn.target_tile[0] = m_vecTargetPos.x;
+    stepIn.target_tile[1] = m_vecTargetPos.y;
+    stepIn.face_mesh = m_stLookInfo.FaceMesh;
+    stepIn.helm_mesh = m_stLookInfo.HelmMesh;
+    stepIn.die_flag = m_cDie;
+    stepIn.same_height = m_cSameHeight;
+    stepIn.forced_rotation = static_cast<uint8_t>(m_bForcedRotation != 0 ? 1 : 0);
+    stepIn.is_party = static_cast<uint8_t>(m_bParty != 0 ? 1 : 0);
+    stepIn.mount = m_cMount;
+    stepIn.single_mesh_55 = static_cast<uint8_t>((m_nSkinMeshType == 55 && m_stLookInfo.FaceMesh == 1) ? 1 : 0);
+
+    TmHumanFrameStepOutput stepOut{};
+    tmclient_entities_step_human_frame_move(&stepIn, &stepOut);
+
+    if (stepOut.corpse_expired)
     {
         m_dwDeadTime = 0;
         DelayDelete();
         return 1;
     }
 
-    if (m_dwDeadTime && (m_nWillDie == 1 || m_nWillDie == 2) && m_cDie == 1)
-    {
-        float fRatio = 1.0f;
-        if (m_nClass == 44)
-            fRatio = 4.0f;
-        if (m_nClass != 56 || m_stLookInfo.FaceMesh)
-        {
-            fDieHeight = (((((float)(m_dwDeadTime + 10000 - dwServerTime) / 10000.0f) - 1.0f) * m_fScale)
-                * TMHuman::m_vecPickSize[m_nSkinMeshType].y)
-                * fRatio;
-        }
-        else
-            fDieHeight = 0.0f;
-
-        if (m_nClass == 68)
-            fDieHeight = 0.0;
-    }
+    float fDieHeight = stepOut.die_sink_height;
 
     if (m_stPunchEvent.dwTime && dwServerTime > m_stPunchEvent.dwTime + 200)
     {
         Punched(m_stPunchEvent.nDamage, m_stPunchEvent.vecFrom);
-        memset(&m_stPunchEvent, 0, sizeof(m_stPunchEvent));
-        m_stPunchEvent.dwTime = 0;
+        m_stPunchEvent = {};
     }
 
     FrameMove_EarthQuakeEnd(dwServerTime, pScene);
@@ -195,76 +221,58 @@ int TMHuman::FrameMove(unsigned int dwServerTime)
         }
     }
 
-    unsigned int dwUnitTime = 1000;
-    if (m_fMaxSpeed > 0.0f)
-        dwUnitTime = (unsigned int)(1000.0f / m_fMaxSpeed);
-
-    unsigned int dwElapsedStartTime = dwServerTime - m_dwStartMoveTime;
-    if (!dwUnitTime)
+    if (!stepOut.unit_time_ms)
     {
-        pScene->m_pMessagePanel->SetMessage("Crashed Character Unit Time", 0);
-        pScene->m_pMessagePanel->SetVisible(1, 1);
+        if (pScene && pScene->m_pMessagePanel)
+        {
+            pScene->m_pMessagePanel->SetMessage("Crashed Character Unit Time", 0);
+            pScene->m_pMessagePanel->SetVisible(1, 1);
+        }
         return 1;
     }
 
-    int nRouteIndex = (int)(dwElapsedStartTime / dwUnitTime);
-    float fProgressRate = (float)(dwElapsedStartTime - (nRouteIndex * dwUnitTime)) / (float)dwUnitTime;
-    if (nRouteIndex < m_nMaxRouteIndex)
-        m_bMoveing = 1;
-    else
-    {
-        nRouteIndex = m_nMaxRouteIndex;
-        fProgressRate = 1.0f;
-        m_bMoveing = 0;
-    }
+    int nRouteIndex = stepOut.route_index;
+    int nNextRouteIndex = stepOut.next_route_index;
+    m_bMoveing = stepOut.is_moving;
 
-    if (m_nMaxRouteIndex + 1 < 48 && 
-        (m_vecRouteBuffer[m_nMaxRouteIndex].x != m_vecRouteBuffer[m_nMaxRouteIndex + 1].x || 
+    if (m_nMaxRouteIndex >= 0 && m_nMaxRouteIndex + 1 < 48 &&
+        (m_vecRouteBuffer[m_nMaxRouteIndex].x != m_vecRouteBuffer[m_nMaxRouteIndex + 1].x ||
          m_vecRouteBuffer[m_nMaxRouteIndex].y != m_vecRouteBuffer[m_nMaxRouteIndex + 1].y))
     {
         ++m_nMaxRouteIndex;
     }
     if (nRouteIndex != m_nLastRouteIndex)
     {
-        MoveTo(m_vecRouteBuffer[(nRouteIndex + 1) % 48]);
-        m_nLastRouteIndex = nRouteIndex % 48;
+        MoveTo(m_vecRouteBuffer[nNextRouteIndex]);
+        m_nLastRouteIndex = nRouteIndex;
     }
-
-    float fElapsedAngleToTime = (float)(dwServerTime - m_dwMoveToTime) * 0.0049999999f;
-    if (fElapsedAngleToTime > 1.0f)
-        fElapsedAngleToTime = 1.0f;
 
     float fDAngle = 0.0f;
     FrameMove_TurnAngle(fDAngle);
 
-    if (fabsf(m_fAngle - m_fWantAngle) > 0.017453292f)
-    {
-        if (m_bForcedRotation)
-            m_fAngle = fElapsedAngleToTime * fDAngle;
-        else
-            m_fAngle = (fElapsedAngleToTime * fDAngle) + m_fMoveToAngle;
+    stepIn.move_to_time_ms = m_dwMoveToTime;
+    stepIn.want_angle = m_fWantAngle;
+    stepIn.move_to_angle = m_fMoveToAngle;
+    stepIn.turn_delta_angle = fDAngle;
+    stepIn.forced_rotation = static_cast<uint8_t>(m_bForcedRotation != 0 ? 1 : 0);
+    stepIn.route_curr[0] = m_vecRouteBuffer[nRouteIndex].x;
+    stepIn.route_curr[1] = m_vecRouteBuffer[nRouteIndex].y;
+    stepIn.route_next[0] = m_vecRouteBuffer[nNextRouteIndex].x;
+    stepIn.route_next[1] = m_vecRouteBuffer[nNextRouteIndex].y;
+    tmclient_entities_step_human_frame_move(&stepIn, &stepOut);
 
+    if (stepOut.angle_changed)
+    {
+        m_fAngle = stepOut.new_angle;
         SetAngle(0.0f, m_fAngle, 0.0f);
     }
 
+    float fProgressRate = stepOut.progress_rate;
     m_fProgressRate = fProgressRate;
-    TMVector2 vecCurrent = (m_vecRouteBuffer[nRouteIndex] * (1.0f - fProgressRate)) + (m_vecRouteBuffer[nRouteIndex + 1] * fProgressRate);
-
-    if (m_cSameHeight == 1)
-    {
-        fProgressRate = (float)(dwServerTime - m_dwStartMoveTime) / 2000.0f;
-        vecCurrent.x = (float)((float)((float)m_vecStartPos.x * (float)(1.0f - fProgressRate))
-            + (float)((float)m_vecTargetPos.x * fProgressRate))
-            + 0.5f;
-        vecCurrent.y = (float)((float)((float)m_vecStartPos.y * (float)(1.0f - fProgressRate))
-            + (float)((float)m_vecTargetPos.y * fProgressRate))
-            + 0.5f;
-    }
-
-    if (fProgressRate > 1.0f)
+    if (stepOut.clear_same_height)
         m_cSameHeight = 0;
 
-    m_vecPosition = vecCurrent;
+    m_vecPosition = TMVector2(stepOut.pos_xz[0], stepOut.pos_xz[1]);
     FrameMoveEffect(dwServerTime);
 
     FrameMove_RouteHeight(pScene, fDieHeight, nRouteIndex, fProgressRate);
@@ -277,13 +285,11 @@ int TMHuman::FrameMove(unsigned int dwServerTime)
     else
         SetPosition(m_vecPosition.x, m_fHeight, m_vecPosition.y);
 
-    TMHuman* pFocused = nullptr;
-    if(pScene)
-        pFocused = g_pCurrentScene->m_pMyHuman;
+    TMHuman* pFocused = pScene ? pScene->m_pMyHuman : nullptr;
 
-    if (pFocused != this && g_pCurrentScene->m_eSceneType == ESCENE_TYPE::ESCENE_FIELD)
+    if (pScene && pFocused && pFocused != this && pScene->m_eSceneType == ESCENE_TYPE::ESCENE_FIELD)
     {
-        TMFieldScene* pFieldScene = (TMFieldScene*)g_pCurrentScene;
+        TMFieldScene* pFieldScene = static_cast<TMFieldScene*>(pScene);
         SListBox* pPartyList = pFieldScene->m_pPartyList;
 
         TMVector2 vecD;
@@ -291,8 +297,8 @@ int TMHuman::FrameMove(unsigned int dwServerTime)
         {
             for (int j = 0; j < pPartyList->m_nNumItem; ++j)
             {
-                SListBoxPartyItem* pPartyItem = (SListBoxPartyItem*)pPartyList->m_pItemList[j];
-                if (pPartyItem->m_dwCharID == m_dwID)
+                SListBoxPartyItem* pPartyItem = reinterpret_cast<SListBoxPartyItem*>(pPartyList->m_pItemList[j]);
+                if (pPartyItem && pPartyItem->m_dwCharID == m_dwID)
                 {
                     vecD = pFocused->m_vecPosition - m_vecPosition;
                     break;
@@ -301,16 +307,8 @@ int TMHuman::FrameMove(unsigned int dwServerTime)
         }
     }
 
-    TMVector2 vecNow = TMVector2(m_vecRouteBuffer[nRouteIndex].x, m_vecRouteBuffer[nRouteIndex].y);
-    TMVector2 vecNext = TMVector2(m_vecRouteBuffer[nRouteIndex + 1].x, m_vecRouteBuffer[nRouteIndex + 1].y);
-    
-    if (m_cSameHeight != 2)
-    {
-        vecNow.x = m_vecRouteBuffer[nRouteIndex].x;
-        vecNow.y = m_vecRouteBuffer[nRouteIndex].y;
-        vecNext.x = m_vecRouteBuffer[nRouteIndex + 1].x;
-        vecNext.y = m_vecRouteBuffer[nRouteIndex + 1].y;
-    }
+    TMVector2 vecNow = m_vecRouteBuffer[nRouteIndex];
+    TMVector2 vecNext = m_vecRouteBuffer[nNextRouteIndex];
 
     {
         int nReturnValue = 0;
@@ -325,12 +323,12 @@ int TMHuman::FrameMove(unsigned int dwServerTime)
         return 1;
     }
 
-    int nWalkSndIndex = g_pCurrentScene->GroundGetTileType(m_vecPosition);
+    int nWalkSndIndex = pScene ? pScene->GroundGetTileType(m_vecPosition) : 0;
     if (pScene && pScene->m_eSceneType == ESCENE_TYPE::ESCENE_FIELD)
     {
         if (nWalkSndIndex == 8)
             nWalkSndIndex = 8;
-        else if (nWalkSndIndex)
+        else if (nWalkSndIndex && pScene->m_pGround)
         {
             if ((int)m_fHeight != (int)pScene->m_pGround->GetHeight(m_vecPosition))
                 nWalkSndIndex = 0;
@@ -457,9 +455,9 @@ void TMHuman::FrameMove_TurnAngle(float& fDAngle)
         {
             m_dwForcedRotCurTime = g_pTimerManager->GetServerTime();
 
-            if (!m_cMotionLoopCnt && m_dwForcedRotMaxTime - m_dwForcedRotCurTime < 6000
-              || m_cMotionLoopCnt == 1 && m_dwForcedRotMaxTime - m_dwForcedRotCurTime < 4000
-              || m_cMotionLoopCnt == 2 && m_dwForcedRotMaxTime - m_dwForcedRotCurTime < 2000)
+            if ((!m_cMotionLoopCnt && m_dwForcedRotMaxTime - m_dwForcedRotCurTime < 6000)
+              || (m_cMotionLoopCnt == 1 && m_dwForcedRotMaxTime - m_dwForcedRotCurTime < 4000)
+              || (m_cMotionLoopCnt == 2 && m_dwForcedRotMaxTime - m_dwForcedRotCurTime < 2000))
             {
                 ++m_cMotionLoopCnt;
                 SetAnimation(m_eMotion, 10);
@@ -475,15 +473,20 @@ void TMHuman::FrameMove_RouteHeight(TMScene*& pScene, float& fDieHeight, int& nR
 {
     if (pScene && pScene->m_pGround)
     {
-        float fCurrent = (float)pScene->GroundGetMask(m_vecRouteBuffer[nRouteIndex]) * 0.1f;
-        float fNext = (float)pScene->GroundGetMask(m_vecRouteBuffer[nRouteIndex + 1]) * 0.1f;
+        int nSafeIdx = 0;
+        int nSafeNext = 0;
+        tmclient_entities_clamp_route_pair(nRouteIndex, m_nMaxRouteIndex, &nSafeIdx, &nSafeNext);
+        nRouteIndex = nSafeIdx;
+
+        float fCurrent = static_cast<float>(pScene->GroundGetMask(m_vecRouteBuffer[nSafeIdx])) * 0.1f;
+        float fNext = static_cast<float>(pScene->GroundGetMask(m_vecRouteBuffer[nSafeNext])) * 0.1f;
         if (m_cSameHeight == 1)
         {
-            fCurrent = (float)pScene->GroundGetMask(m_vecStartPos) * 0.1f;
-            fNext = (float)pScene->GroundGetMask(m_vecTargetPos) * 0.1f;
+            fCurrent = static_cast<float>(pScene->GroundGetMask(m_vecStartPos)) * 0.1f;
+            fNext = static_cast<float>(pScene->GroundGetMask(m_vecTargetPos)) * 0.1f;
         }
 
-        m_fWantHeight = ((1.0f - fProgressRate) * fCurrent) + (float)(fNext * fProgressRate);
+        m_fWantHeight = ((1.0f - fProgressRate) * fCurrent) + (fNext * fProgressRate);
         if (pScene->m_eSceneType == ESCENE_TYPE::ESCENE_SELCHAR)
         {
             if (m_vecPosition.y >= 2060.0f)
@@ -492,7 +495,7 @@ void TMHuman::FrameMove_RouteHeight(TMScene*& pScene, float& fDieHeight, int& nR
                 m_fWantHeight = 0.1f;
         }
 
-        if (m_dwID < 0 || m_dwID > 1000)
+        if (m_dwID > 1000)
             m_fWantHeight = m_fWantHeight + fDieHeight;
 
         if (m_nSkinMeshType == 20)
@@ -504,14 +507,14 @@ void TMHuman::FrameMove_RouteHeight(TMScene*& pScene, float& fDieHeight, int& nR
         }
         else if (m_nSkinMeshType == 24)
         {
-            if (m_eMotion == ECHAR_MOTION::ECMOTION_RUN || m_eMotion == ECHAR_MOTION::ECMOTION_WALK && m_bParty == 1)
+            if (m_eMotion == ECHAR_MOTION::ECMOTION_RUN || (m_eMotion == ECHAR_MOTION::ECMOTION_WALK && m_bParty == 1))
                 m_fWantHeight = m_fWantHeight + 1.2f;
             else if (m_eMotion == ECHAR_MOTION::ECMOTION_STAND01 || m_eMotion == ECHAR_MOTION::ECMOTION_STAND02)
             {
                 if (m_fMaxSpeed > 2.0f || m_bParty == 1)
                     m_fWantHeight = m_fWantHeight + 1.2f;
             }
-            else if ((int)m_eMotion >= 4 && (int)m_eMotion <= 9 && (m_fMaxSpeed > 2.0f || m_bParty == 1))
+            else if (static_cast<int>(m_eMotion) >= 4 && static_cast<int>(m_eMotion) <= 9 && (m_fMaxSpeed > 2.0f || m_bParty == 1))
                 m_fWantHeight = m_fWantHeight + 1.1f;
         }
     }
@@ -598,7 +601,7 @@ bool TMHuman::FrameMove_RouteArrival(unsigned int& dwServerTime, TMScene*& pScen
         && !m_bSliding)
     {
         int nWalk = 2;
-        if (m_nSkinMeshType == 31 && m_fScale > 0.69999999f || m_cMount == 1 && m_nMountSkinMeshType == 31 && m_fMountScale > 0.69999999f)
+        if ((m_nSkinMeshType == 31 && m_fScale > 0.69999999f) || (m_cMount == 1 && m_nMountSkinMeshType == 31 && m_fMountScale > 0.69999999f))
             nWalk = 3;
         if (m_nMountSkinMeshType == 40 || m_nMountSkinMeshType == 20 || m_nMountSkinMeshType == 39)
             nWalk = 3;
@@ -628,13 +631,8 @@ void TMHuman::FrameMove_Dust(unsigned int& dwServerTime, TMScene*& pScene, int& 
 
         if (m_cAvatar == 1 && !m_cDie)
         {
-            int nTextureIndex = 0;
-            if (nWalkSndIndex == 8)
-                nTextureIndex = 193;
-
-            float fSpeed = 0.0392f;
-            fSpeed = (float)(m_fScale * TMHuman::m_vecPickSize[m_nSkinMeshType].x) * 0.0392f;
-            if (!m_cMount && m_nSkinMeshType != 40 || m_cMount && m_nMountSkinMeshType != 40)
+            const float fSpeed = (m_fScale * SafeHumanPickSize(m_nSkinMeshType, m_stLookInfo).x) * 0.0392f;
+            if ((!m_cMount && m_nSkinMeshType != 40) || (m_cMount && m_nMountSkinMeshType != 40))
             {
                 TMEffectBillBoard* pChild = new TMEffectBillBoard(10, 450, 0.1f, 0.1f, 0.1f, fSpeed, 1, 80);
 
@@ -645,25 +643,25 @@ void TMHuman::FrameMove_Dust(unsigned int& dwServerTime, TMScene*& pScene, int& 
                     pChild->m_vecPosition = TMVector3(m_vecPosition.x,
                         m_fHeight - 0.89999998f,
                         m_vecPosition.y);
+                    pChild->SetColor(0x30101010);
 
-                    g_pCurrentScene->m_pEffectContainer->AddChild(pChild);
+                    if (g_pCurrentScene && g_pCurrentScene->m_pEffectContainer)
+                        g_pCurrentScene->m_pEffectContainer->AddChild(pChild);
                     m_dwLastDustTime = dwServerTime;
                 }
-
-                pChild->SetColor(0x30101010);
             }
         }
-        else if (nDust && (!g_pDevice->m_bSavage && !g_pDevice->m_bIntel && m_eMotion == ECHAR_MOTION::ECMOTION_RUN && !m_cHide
-                || (m_nClass == 22 || m_nClass == 20) && m_eMotion == ECHAR_MOTION::ECMOTION_WALK) && 
-            dwServerTime - m_dwLastDustTime > (unsigned int)(1000.0f / m_fMaxSpeed))
+        else if (nDust && ((!g_pDevice->m_bSavage && !g_pDevice->m_bIntel && m_eMotion == ECHAR_MOTION::ECMOTION_RUN && !m_cHide)
+                || ((m_nClass == 22 || m_nClass == 20) && m_eMotion == ECHAR_MOTION::ECMOTION_WALK)) &&
+            m_fMaxSpeed > 0.0f &&
+            dwServerTime - m_dwLastDustTime > static_cast<unsigned int>(1000.0f / m_fMaxSpeed))
         {
             int nTextureIndex = 0;
             if (nWalkSndIndex == 8)
                 nTextureIndex = 193;
 
-            float fVelocity = 0.0012f;
-            fVelocity = (float)(m_fScale * TMHuman::m_vecPickSize[m_nSkinMeshType].x) * 0.0012000001f;
-            if (!m_cMount && m_nSkinMeshType != 40 || m_cMount && m_nMountSkinMeshType != 40)
+            const float fVelocity = (m_fScale * SafeHumanPickSize(m_nSkinMeshType, m_stLookInfo).x) * 0.0012000001f;
+            if ((!m_cMount && m_nSkinMeshType != 40) || (m_cMount && m_nMountSkinMeshType != 40))
             {
                 TMEffectBillBoard* pChild = new TMEffectBillBoard(nTextureIndex, 2000, 0.5f, 0.5f, 0.5f, fVelocity, 1, 80);
 
@@ -674,7 +672,8 @@ void TMHuman::FrameMove_Dust(unsigned int& dwServerTime, TMScene*& pScene, int& 
                     pChild->SetColor(0x0FFFFFFFF);
                     pChild->m_vecPosition = TMVector3(m_vecPosition.x, m_fHeight, m_vecPosition.y);
 
-                    g_pCurrentScene->m_pEffectContainer->AddChild(pChild);
+                    if (g_pCurrentScene && g_pCurrentScene->m_pEffectContainer)
+                        g_pCurrentScene->m_pEffectContainer->AddChild(pChild);
                     m_dwLastDustTime = dwServerTime;
                 }
             }
@@ -765,7 +764,7 @@ void TMHuman::FrameMove_Footsteps(unsigned int& dwServerTime, int& nWalkSndIndex
 /// @note Extraído de `TMHuman::FrameMove` (Fase 3); locais passadas por referência.
 void TMHuman::FrameMove_SkinMesh20Effect(unsigned int& dwServerTime)
 {
-    if (m_nSkinMeshType == 20 && (m_stLookInfo.HelmMesh == 2 || m_stLookInfo.HelmMesh == 4 && m_stLookInfo.HelmSkin == 1))
+    if (m_nSkinMeshType == 20 && (m_stLookInfo.HelmMesh == 2 || (m_stLookInfo.HelmMesh == 4 && m_stLookInfo.HelmSkin == 1)))
     {
         unsigned int dwTime = 1000;
         int nParts = 2;
@@ -820,8 +819,8 @@ void TMHuman::FrameMove_HiddenDoubleAttack(unsigned int& dwServerTime, int& nWal
     if (!m_bVisible && m_bDoubleAttack == 1)
     {
         unsigned int dwFPS = m_pSkinMesh->m_dwFPS;
-        int nSkinMeshType = m_nSkinMeshType;
-        int nAniIndex = m_pSkinMesh->m_nAniIndex;
+        int nSkinMeshType = (m_nSkinMeshType >= 0 && m_nSkinMeshType < MAX_BONE_ANIMATION_LIST) ? m_nSkinMeshType : 0;
+        int nAniIndex = (m_pSkinMesh->m_nAniIndex >= 0 && m_pSkinMesh->m_nAniIndex < 56) ? m_pSkinMesh->m_nAniIndex : 0;
         unsigned int dwMod = MeshManager::m_BoneAnimationList[nSkinMeshType].numAniCut[nAniIndex];
 
         if (dwServerTime > m_dwStartAnimationTime + 4 * dwMod * dwFPS)
@@ -868,7 +867,9 @@ void TMHuman::FrameMove_HiddenDoubleAttack(unsigned int& dwServerTime, int& nWal
         if (m_cMantua > 0 && m_pMantua)
             m_pMantua->FrameMove(dwServerTime);
 
-        unsigned int dwMod = MeshManager::m_BoneAnimationList[nSkinMeshType].numAniCut[nAniIndex];
+        const int nSafeSkin = (nSkinMeshType >= 0 && nSkinMeshType < MAX_BONE_ANIMATION_LIST) ? nSkinMeshType : 0;
+        const int nSafeAni = (nAniIndex >= 0 && nAniIndex < 56) ? nAniIndex : 0;
+        unsigned int dwMod = MeshManager::m_BoneAnimationList[nSafeSkin].numAniCut[nSafeAni];
         if (dwMod > 2)
             dwMod -= 2;
 
@@ -910,7 +911,7 @@ void TMHuman::FrameMove_HiddenDoubleAttack(unsigned int& dwServerTime, int& nWal
                     }
                     else
                     {
-                        if (m_dwID >= 0 && m_dwID < 1000)
+                        if (m_dwID < 1000)
                         {
                             if (!m_dwDeadTime)
                                 m_dwDeadTime = dwServerTime;
@@ -1075,7 +1076,7 @@ void TMHuman::DelayDelete()
     g_pObjectManager->DisconnectEffectFromMob(this);
 
     auto pScene = static_cast<TMFieldScene*>(m_pParentScene);
-    if (pScene->m_eSceneType == ESCENE_TYPE::ESCENE_FIELD)
+    if (pScene && pScene->m_eSceneType == ESCENE_TYPE::ESCENE_FIELD)
     {
         m_sDelayDel = 1;
 
@@ -1107,11 +1108,14 @@ void TMHuman::DelayDelete()
             pScene->m_pMyHuman = nullptr;
     }
 
-    if (g_pCurrentScene->m_pMouseOverHuman == this)
+    if (g_pCurrentScene && g_pCurrentScene->m_pMouseOverHuman == this)
         g_pCurrentScene->m_pMouseOverHuman = nullptr;
 
-    if (static_cast<TMHuman*>(g_pObjectManager->m_pCamera->m_pFocusedObject) == this)
+    if (g_pObjectManager && g_pObjectManager->m_pCamera
+        && static_cast<TMHuman*>(g_pObjectManager->m_pCamera->m_pFocusedObject) == this)
+    {
         g_pObjectManager->m_pCamera->m_pFocusedObject = nullptr;
+    }
 
     if (m_pSkinMesh)
     {
@@ -1283,7 +1287,6 @@ void TMHuman::DelayDelete()
     if (m_pChatMsg)
         m_pChatMsg->SetVisible(0);
 
-    int result = 0;
     if (m_pNameLabel)
         m_pNameLabel->SetVisible(0);
     if (m_pKillLabel)

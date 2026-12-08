@@ -4,6 +4,7 @@
 #include "effects/TMEffectBillBoard2.h"
 #include "entities/TMShade.h"
 #include "core/TMGlobal.h"
+#include "effects/tmclient_vfx_wave13_ffi.h"
 
 TMSkillSpeedUp::TMSkillSpeedUp(TMVector3 vecPosition, int nType)
 {
@@ -11,13 +12,17 @@ TMSkillSpeedUp::TMSkillSpeedUp(TMVector3 vecPosition, int nType)
     m_vecPosition = vecPosition;
     m_dwStartTime = g_pTimerManager->GetServerTime();
     m_dwLifeTime = 1000;
-    
+
+    float ringScale = 0.0f;
+    float flareScale = 0.0f;
+    const int nSoundIndex = tmclient_vfx13_resolve_speed_up(m_nType, &ringScale, &flareScale);
+
     auto pEffect2 = new TMEffectBillBoard2(
         8,
         1000,
-        ((float)m_nType * 1.5f) + 0.0099999998f,
-        ((float)m_nType * 1.5f) + 0.0099999998f,
-        ((float)m_nType * 1.5f) + 0.0099999998f,
+        ringScale,
+        ringScale,
+        ringScale,
         0.003f,
         0);
 
@@ -28,13 +33,13 @@ TMSkillSpeedUp::TMSkillSpeedUp(TMVector3 vecPosition, int nType)
         pEffect2->m_vecPosition.y -= 0.60000002f;
         g_pCurrentScene->m_pEffectContainer->AddChild(pEffect2);
     }
-   
+
     auto pEffect = new TMEffectBillBoard(
         33,
         1000,
-        ((float)m_nType * 1.5f) + 1.5f,
-        ((float)m_nType * 1.5f) + 1.5f,
-        ((float)m_nType * 1.5f) + 1.5f,
+        flareScale,
+        flareScale,
+        flareScale,
         0.0f,
         9,
         111);
@@ -47,9 +52,8 @@ TMSkillSpeedUp::TMSkillSpeedUp(TMVector3 vecPosition, int nType)
         pEffect->m_vecPosition.y -= 0.5f;
         g_pCurrentScene->m_pEffectContainer->AddChild(pEffect);
     }
-    
-    auto pLightMap = new TMShade(4, 7, 1.0f);
 
+    auto pLightMap = new TMShade(4, 7, 1.0f);
     if (pLightMap != nullptr)
     {
         pLightMap->SetColor(0x70704000);
@@ -59,15 +63,9 @@ TMSkillSpeedUp::TMSkillSpeedUp(TMVector3 vecPosition, int nType)
         g_pCurrentScene->m_pEffectContainer->AddChild(pLightMap);
     }
 
-    int nSoundIndex = 166;
-
-    if (m_nType == 1)
-        nSoundIndex = 154;
-
     if (g_pSoundManager != nullptr)
     {
         auto pSoundData = g_pSoundManager->GetSoundData(nSoundIndex);
-
         if (pSoundData)
             pSoundData->Play(0, 0);
     }
@@ -84,7 +82,7 @@ int TMSkillSpeedUp::FrameMove(unsigned int dwServerTime)
     if (!IsVisible())
         return 0;
 
-    if (((float)(dwServerTime - m_dwStartTime) / (float)m_dwLifeTime) > 1.0f)
+    if (tmclient_vfx13_is_lifetime_expired(dwServerTime, m_dwStartTime, m_dwLifeTime) != 0)
         g_pObjectManager->DeleteObject(this);
 
     return 1;

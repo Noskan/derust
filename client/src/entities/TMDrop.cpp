@@ -1,5 +1,6 @@
 #include "core/pch.h"
 #include "entities/TMDrop.h"
+#include "entities/tmclient_entities_auras_ffi.h"
 #include "render/TMCamera.h"
 #include "scene/TMObject.h"
 #include "effects/TMEffectBillBoard2.h"
@@ -28,11 +29,11 @@ TMDrop::TMDrop(TMVector2 vec)
 
     for (int i = 0; i < 10; ++i)
     {
-        m_vecDropPosition[i].x = (m_vecPos.x + 1.0f) - ((float)(rand() % 5) / 4.0f);
-        m_vecDropPosition[i].z = m_vecPos.y - ((float)(rand() % 5) / 4.0f);
-        m_vecDropPosition[i].y = (float)(rand() % 10);
+        m_vecDropPosition[i].x = (m_vecPos.x + 1.0f) - (static_cast<float>(rand() % 5) / 4.0f);
+        m_vecDropPosition[i].z = m_vecPos.y - (static_cast<float>(rand() % 5) / 4.0f);
+        m_vecDropPosition[i].y = static_cast<float>(rand() % 10);
 
-        m_fSpeed[i] = (float)(rand() % 3) * 0.079999998f;
+        m_fSpeed[i] = static_cast<float>(rand() % 3) * 0.079999998f;
 
         if (m_fSpeed[i] == 0.0f)
             m_fSpeed[i] = 0.23999999f;
@@ -59,7 +60,7 @@ int TMDrop::Render()
     for (int i = 0; i < 10; ++i)
     {
         D3DXMatrixTranslation(&m_matEffect, m_vecDropPosition[i].x, m_vecDropPosition[i].y, m_vecDropPosition[i].z);
-        g_pDevice->m_pd3dDevice->SetTransform((D3DTRANSFORMSTATETYPE)256, &m_matEffect);
+        g_pDevice->m_pd3dDevice->SetTransform(static_cast<D3DTRANSFORMSTATETYPE>(256), &m_matEffect);
         g_pDevice->m_pd3dDevice->SetFVF(322u);
         g_pDevice->m_pd3dDevice->DrawPrimitiveUP(D3DPT_TRIANGLEFAN, 2u, m_vertex, 24u);
     }
@@ -79,13 +80,18 @@ int TMDrop::FrameMove(unsigned int dwServerTime)
     if (!m_bVisible)
         return 1;
 
-    float fElapsedTime = (float)(dwServerTime - m_dwOldServerTime) * 0.1f;
+    float heights[10]{};
+    for (int i = 0; i < 10; ++i)
+        heights[i] = m_vecDropPosition[i].y;
+
+    const uint16_t splashMask = tmclient_entities_step_drop_heights(heights, m_fSpeed, dwServerTime - m_dwOldServerTime);
 
     for (int i = 0; i < 10; ++i)
     {
-        if (m_vecDropPosition[i].y <= 0.0f)
+        m_vecDropPosition[i].y = heights[i];
+        if ((splashMask & (1u << i)) != 0)
         {
-            if (!(rand() % 5))
+            if (!(rand() % 5) && g_pCurrentScene)
             {
                 auto pEffect = new TMEffectBillBoard2(10, 700, 0.0099999998f, 0.0099999998f, 0.0099999998f, 0.00079999998f, 0);
 
@@ -97,7 +103,7 @@ int TMDrop::FrameMove(unsigned int dwServerTime)
 
                     TMVector2 vec{ pEffect->m_vecPosition.x, pEffect->m_vecPosition.z };
 
-                    float fHeight = (float)g_pCurrentScene->GroundGetMask(vec);
+                    float fHeight = static_cast<float>(g_pCurrentScene->GroundGetMask(vec));
                     if (fHeight == 127.0f)
                         fHeight = 0.0f;
 
@@ -105,31 +111,33 @@ int TMDrop::FrameMove(unsigned int dwServerTime)
                         fHeight += 0.25f;
 
                     pEffect->m_vecPosition.y = (fHeight * 0.1f) + 0.25f;
-                    g_pCurrentScene->m_pEffectContainer->AddChild(pEffect);
+                    if (g_pCurrentScene->m_pEffectContainer)
+                        g_pCurrentScene->m_pEffectContainer->AddChild(pEffect);
 
-                    float fDis = g_pObjectManager->m_pCamera->m_pFocusedObject->m_vecPosition.DistanceFrom(vec);
-
-                    if (fDis < 4.0f && g_pSoundManager != nullptr)
+                    if (g_pObjectManager && g_pObjectManager->m_pCamera && g_pObjectManager->m_pCamera->m_pFocusedObject)
                     {
-                        auto pSoundData = g_pSoundManager->GetSoundData(8);
+                        float fDis = g_pObjectManager->m_pCamera->m_pFocusedObject->m_vecPosition.DistanceFrom(vec);
 
-                        if (pSoundData)
-                            pSoundData->Play(0, 0);
+                        if (fDis < 4.0f && g_pSoundManager != nullptr)
+                        {
+                            auto pSoundData = g_pSoundManager->GetSoundData(8);
+
+                            if (pSoundData)
+                                pSoundData->Play(0, 0);
+                        }
                     }
                 }
             }
-            TMObject* pObj = g_pObjectManager->m_pCamera->GetFocusedObject();
+            TMObject* pObj = (g_pObjectManager && g_pObjectManager->m_pCamera)
+                ? g_pObjectManager->m_pCamera->GetFocusedObject()
+                : nullptr;
 
             if (pObj != nullptr)
             {
                 m_vecDropPosition[i].y = pObj->m_fHeight + 10.0f;
-                m_vecDropPosition[i].x = (m_vecPos.x + 1.0f) - ((float)(rand() % 5) / 4.0f);
-                m_vecDropPosition[i].z = m_vecPos.y - ((float)(rand() % 5) / 4.0f);
+                m_vecDropPosition[i].x = (m_vecPos.x + 1.0f) - (static_cast<float>(rand() % 5) / 4.0f);
+                m_vecDropPosition[i].z = m_vecPos.y - (static_cast<float>(rand() % 5) / 4.0f);
             }
-        }
-        else
-        {
-            m_vecDropPosition[i].y -= ((m_fSpeed[i] * fElapsedTime) * 0.5f);
         }
     }
     m_dwOldServerTime = dwServerTime;

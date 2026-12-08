@@ -1,6 +1,7 @@
 #include "core/pch.h"
 #include "effects/TMEffectBillBoard3.h"
 #include "core/TMGlobal.h"
+#include "effects/tmclient_vfx_wave13_ffi.h"
 
 TMEffectBillBoard3::TMEffectBillBoard3(TMVector3 vecStart, TMVector3 vecEnd, int nTextureIndex, unsigned int dwColor, unsigned int dwLifeTime, float fScaleH, float fScaleV) :
 	m_vecStartPos{},
@@ -118,51 +119,51 @@ void TMEffectBillBoard3::SetColor(unsigned int dwColor)
 int TMEffectBillBoard3::FrameMove(unsigned int dwServerTime)
 {
 	dwServerTime = g_pTimerManager->GetServerTime();
-
 	m_vecPosition = m_vertex1[0].position;
-
 	IsVisible();
 
-	float fProgress = 0.0f;
+	TmVfx13Billboard3Input bbIn{};
+	bbIn.server_time = dwServerTime;
+	bbIn.create_time = m_dwCreateTime;
+	bbIn.life_time = m_dwLifeTime;
+	bbIn.short_time = m_dwShortTime;
+	bbIn.fade_mode = m_nFade;
+	bbIn.scale_v = m_fScaleV;
+	bbIn.cur_diffuse = m_vertex1[0].diffuse;
+	bbIn.v0_pos[0] = m_vecPosition.x;
+	bbIn.v0_pos[1] = m_vecPosition.y;
+	bbIn.v0_pos[2] = m_vecPosition.z;
+	bbIn.v1_pos[0] = m_vertex1[1].position.x;
+	bbIn.v1_pos[1] = m_vertex1[1].position.y;
+	bbIn.v1_pos[2] = m_vertex1[1].position.z;
+	bbIn.rgba[0] = m_dwA;
+	bbIn.rgba[1] = m_dwR;
+	bbIn.rgba[2] = m_dwG;
+	bbIn.rgba[3] = m_dwB;
 
-	if (m_dwLifeTime)
-		fProgress = (float)(dwServerTime - m_dwCreateTime) / (float)m_dwLifeTime;
-	else
-		fProgress = (float)(dwServerTime % 1000) / 1000.0f;
-	
-	if (m_dwLifeTime && (dwServerTime - m_dwCreateTime) > m_dwLifeTime)
+	TmVfx13Billboard3Output bbOut{};
+	tmclient_vfx13_step_billboard3(&bbIn, &bbOut);
+
+	if (bbOut.expired != 0)
 	{
 		m_bVisible = 0;
 		g_pObjectManager->DeleteObject(this);
 	}
 
-	if (m_nFade == 1 && fProgress < 1.0f)
+	if (bbOut.update_diffuse != 0)
 	{
-		float fAlpha = sinf(fProgress * 3.1415927f);
-		unsigned int dwA = (unsigned int)((float)m_dwA * fAlpha);
-		unsigned int dwR = (unsigned int)((float)m_dwR * fAlpha);
-		unsigned int dwG = (unsigned int)((float)m_dwG * fAlpha);
-		unsigned int dwB = (unsigned int)((float)m_dwB * fAlpha);
-
 		for (int i = 0; i < 4; ++i)
 		{
-			m_vertex1[i].diffuse = dwB | (dwG << 8) | (dwR << 16) | (dwA << 24);
-			m_vertex2[i].diffuse = dwB | (dwG << 8) | (dwR << 16) | (dwA << 24);
+			m_vertex1[i].diffuse = bbOut.diffuse;
+			m_vertex2[i].diffuse = bbOut.diffuse;
 		}
 	}
 
-	if (m_dwShortTime)
+	if (bbOut.update_positions != 0)
 	{
-		float fShort = (float)(dwServerTime - m_dwShortTime) / (float)(m_dwLifeTime + m_dwCreateTime - m_dwShortTime);
-		
-		TMVector3 vecStartPos{ m_vecPosition.x, m_vecPosition.y + m_fScaleV, m_vecPosition.z };
-		TMVector3 vecEndPos
-		{	m_vertex1[1].position.x,
-			m_vertex1[1].position.y + m_fScaleV,
-			m_vertex1[1].position.z 
-		};
-
-		SetPosition(vecStartPos, (vecEndPos * (1.0f - fShort)) + (vecStartPos * fShort));
+		SetPosition(
+			TMVector3{ bbOut.new_start[0], bbOut.new_start[1], bbOut.new_start[2] },
+			TMVector3{ bbOut.new_end[0], bbOut.new_end[1], bbOut.new_end[2] });
 	}
 	return 1;
 }

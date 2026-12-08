@@ -4,6 +4,7 @@
 #include "entities/TMHuman.h"
 #include "core/TMGlobal.h"
 #include "render/TMMesh.h"
+#include "effects/tmclient_vfx_wave13_ffi.h"
 
 TMSkillMagicShield::TMSkillMagicShield(TMObject* pParent, int nType)
 	:TMEffect()
@@ -15,10 +16,14 @@ TMSkillMagicShield::TMSkillMagicShield(TMObject* pParent, int nType)
 	m_fCancelScale = 1.0f;
 	m_pOwner = pParent;
 
-	if (m_pOwner)
-		m_vecPosition = { m_pOwner->m_vecPosition.x, m_pOwner->m_fHeight, m_vecPosition.y };
-	else
-		m_vecPosition = TMVector3{};
+	float spawnPos[3]{};
+	tmclient_vfx13_resolve_magic_shield_spawn_pos(
+		(m_pOwner != nullptr) ? 1 : 0,
+		(m_pOwner != nullptr) ? m_pOwner->m_vecPosition.x : 0.0f,
+		(m_pOwner != nullptr) ? m_pOwner->m_vecPosition.y : 0.0f,
+		(m_pOwner != nullptr) ? m_pOwner->m_fHeight : 0.0f,
+		spawnPos);
+	m_vecPosition = TMVector3{ spawnPos[0], spawnPos[1], spawnPos[2] };
 
 	m_nType = nType;
 	m_fVectorH = 0.0f;
@@ -305,98 +310,72 @@ int TMSkillMagicShield::FrameMove(unsigned int dwServerTime)
 	if (!IsVisible())
 		return 0;
 
-	m_fProgress = static_cast<float>(static_cast<int>(g_pTimerManager->GetServerTime() - m_dwStartTime)) / static_cast<float>(m_dwVisibleTime);
+	dwServerTime = g_pTimerManager->GetServerTime();
 
-	if (m_fProgress > 1.0f)
+	TmVfx13MagicShieldInput msIn{};
+	msIn.server_time = dwServerTime;
+	msIn.start_time = m_dwStartTime;
+	msIn.visible_time = m_dwVisibleTime;
+	msIn.n_type = m_nType;
+	msIn.has_owner = (m_pOwner != nullptr) ? 1 : 0;
+	msIn.cur_pos[0] = m_vecPosition.x;
+	msIn.cur_pos[1] = m_vecPosition.y;
+	msIn.cur_pos[2] = m_vecPosition.z;
+	if (m_pOwner != nullptr)
+	{
+		if (m_pOwner->m_dwObjType == 3 && static_cast<TMHuman*>(m_pOwner)->m_cMount == 1)
+		{
+			const auto* pHuman = static_cast<TMHuman*>(m_pOwner);
+			msIn.owner_pos[0] = pHuman->m_vecSkinPos.x;
+			msIn.owner_pos[1] = pHuman->m_vecSkinPos.y;
+			msIn.owner_pos[2] = pHuman->m_vecSkinPos.z;
+		}
+		else
+		{
+			msIn.owner_pos[0] = m_pOwner->m_vecPosition.x;
+			msIn.owner_pos[1] = m_pOwner->m_fHeight;
+			msIn.owner_pos[2] = m_pOwner->m_vecPosition.y;
+		}
+	}
+	msIn.rgba[0] = m_dwA;
+	msIn.rgba[1] = m_dwR;
+	msIn.rgba[2] = m_dwG;
+	msIn.rgba[3] = m_dwB;
+
+	TmVfx13MagicShieldOutput msOut{};
+	tmclient_vfx13_step_magic_shield(&msIn, &msOut);
+	m_fProgress = msOut.progress;
+
+	if (msOut.hide_now != 0)
 	{
 		m_bView = 0;
 		m_bVisible = 0;
-
 		return 1;
 	}
 
-	if (m_pOwner)
-	{
-		if (m_pOwner->m_dwObjType == 3)
-		{
-			auto pOwner = static_cast<TMHuman*>(m_pOwner);
-			if (pOwner->m_cMount == 1)
-				m_vecPosition = pOwner->m_vecSkinPos;
-			else
-				m_vecPosition = { m_pOwner->m_vecPosition.x, m_pOwner->m_fHeight, m_pOwner->m_vecPosition.y };
-		}
-		else
-			m_vecPosition = { m_pOwner->m_vecPosition.x, m_pOwner->m_fHeight, m_pOwner->m_vecPosition.y };
-	}
-
+	m_vecPosition = TMVector3{ msOut.pos[0], msOut.pos[1], msOut.pos[2] };
 	IsVisible();
 
-	if (m_fProgress <= 1.0f)
+	const int meshIds[2]{ msOut.mesh_idx1, msOut.mesh_idx2 };
+	for (int i = 0; i < 2; ++i)
 	{
-		float fDif = fabsf(sinf(m_fProgress * D3DXToRadian(180)));
+		auto pMesh = g_pMeshManager->GetCommonMesh(meshIds[i], 1, 180000u);
+		if (!pMesh || !pMesh->m_pVB)
+			return 0;
 
-		if (m_nType == 2)
-			m_vecPosition.y = m_vecPosition.y - 0.30000001f;
-		
-		if (m_nType == 3)
-			m_vecPosition.y = m_vecPosition.y + fDif;
-
-		auto nIndex1 = 704;
-		auto nIndex2 = 705;
-
-		if (m_nType == 4)
+		D3DVERTEXBUFFER_DESC vDesc{};
+		RDLVERTEX* pVertex = nullptr;
+		pMesh->m_pVB->GetDesc(&vDesc);
+		if (SUCCEEDED(pMesh->m_pVB->Lock(0, 0, reinterpret_cast<void**>(&pVertex), 0)) && pVertex != nullptr)
 		{
-			nIndex1 = 501;
-			nIndex2 = 502;
-
-			fDif *= 0.5f;
-		}
-
-		for (int i = 0; i < 2; ++i) // this loop is not original ok
-		{
-			int nMeshIndex = nIndex1;
-			if (i == 1)
-				nMeshIndex = nIndex2;
-
-			auto pMesh = g_pMeshManager->GetCommonMesh(nMeshIndex, 1, 180000u);
-			if (!pMesh || !pMesh->m_pVB)
-				return 0;
-
-			D3DVERTEXBUFFER_DESC vDesc;
-			RDLVERTEX* pVertex;
-
-			pMesh->m_pVB->GetDesc(&vDesc);
-			pMesh->m_pVB->Lock(0, 0, (void**)&pVertex, 0);
-
-			auto nCount = vDesc.Size / sizeof(RDLVERTEX);
-
+			const size_t nCount = vDesc.Size / sizeof(RDLVERTEX);
 			for (size_t v = 0; v < nCount; ++v)
-			{
-				if (m_nType == 4)
-				{
-					auto dwA = static_cast<unsigned int>(static_cast<float>(m_dwA) * fDif) << 24;
-					auto dwR = static_cast<unsigned int>(static_cast<float>(m_dwR) * fDif) << 16;
-					auto dwG = static_cast<unsigned int>(static_cast<float>(m_dwG) * fDif) << 8;
-					auto dwB = static_cast<unsigned int>(static_cast<float>(m_dwB) * fDif);
-
-					pVertex[v].diffuse = dwB | dwG | dwR | dwA;
-				}
-				else
-				{
-					auto dwR = static_cast<unsigned int>(static_cast<float>(m_dwR) * fDif) << 16;
-					auto dwG = static_cast<unsigned int>(static_cast<float>(m_dwG) * fDif) << 8;
-					auto dwB = static_cast<unsigned int>(static_cast<float>(m_dwB) * fDif);
-
-					pVertex[v].diffuse = dwB | dwG | dwR;
-				}
-			}
-
+				pVertex[v].diffuse = msOut.diffuse;
 			pMesh->m_pVB->Unlock();
 		}
-
-		m_fAngle = (float)(m_fProgress * D3DXToRadian(180)) * 2.0f;
 	}
 
+	m_fAngle = msOut.angle;
 	return 1;
 }
 

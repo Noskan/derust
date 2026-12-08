@@ -37,17 +37,21 @@
 
 #![forbid(unsafe_code)]
 
+pub mod camera_batch_soa;
 pub mod camera_preset;
 pub mod cc_macro;
 pub mod chat_router;
 pub mod chat_slash;
 pub mod controls_dispatch;
 pub mod exp_tables;
+pub mod field_input_router;
 pub mod hud_batch_soa;
 pub mod hud_score;
 pub mod input_coin;
+pub mod key_tracker;
 pub mod listbox_model;
 pub mod msgbox_dispatch;
+pub mod panel_coordinator;
 pub mod player_menu;
 pub mod text_format;
 pub mod ui_types;
@@ -58,3 +62,4 @@ pub mod workload_coin;
 pub mod workload_ctrl_msg;
 pub mod workload_hud;
 pub mod workload_text_list;
+pub mod workload_wave11;

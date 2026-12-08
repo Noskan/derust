@@ -2,6 +2,7 @@
 #include "effects/TMEffectBillBoard2.h"
 #include "core/TMGlobal.h"
 #include "scene/TMObject.h"
+#include "effects/tmclient_vfx_wave13_ffi.h"
 
 TMEffectBillBoard2::TMEffectBillBoard2(int nTextureIndex, unsigned int dwLifeTime, float fScaleX, float fScaleY, float fScaleZ, float fVelocity, unsigned int dwVel) :
 	TMEffect(),
@@ -113,118 +114,57 @@ int TMEffectBillBoard2::FrameMove(unsigned int dwServerTime)
 {
 	dwServerTime = g_pTimerManager->GetServerTime();
 
-	if (!m_dwCreateTime)
-		m_dwCreateTime = dwServerTime;
+	TmVfx13Billboard2Input bbIn{};
+	bbIn.server_time = dwServerTime;
+	bbIn.create_time = m_dwCreateTime;
+	bbIn.life_time = m_dwLifeTime;
+	bbIn.rot_vel = m_dwRotVel;
+	bbIn.phase_mod_10 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(this) % 10u);
+	bbIn.phase_mod_100 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(this) % 100u);
+	bbIn.fade_mode = m_nFade;
+	bbIn.is_bright = (m_efAlphaType == EEFFECT_ALPHATYPE::EF_BRIGHT) ? 1 : 0;
+	bbIn.has_owner = (m_pOwner != nullptr) ? 1 : 0;
+	bbIn.local_height = m_fLocalHeight;
+	bbIn.scale_vel = m_fScaleVel;
+	bbIn.cur_axis_angle = m_fAxisAngle;
+	bbIn.cur_diffuse = m_vertex[0].diffuse;
+	bbIn.cur_pos[0] = m_vecPosition.x;
+	bbIn.cur_pos[1] = m_vecPosition.y;
+	bbIn.cur_pos[2] = m_vecPosition.z;
+	if (m_pOwner != nullptr)
+	{
+		bbIn.owner_xhy[0] = m_pOwner->m_vecPosition.x;
+		bbIn.owner_xhy[1] = m_pOwner->m_fHeight;
+		bbIn.owner_xhy[2] = m_pOwner->m_vecPosition.y;
+	}
+	bbIn.base_scale[0] = m_vecScale.x;
+	bbIn.base_scale[1] = m_vecScale.y;
+	bbIn.base_scale[2] = m_vecScale.z;
+	bbIn.rgba[0] = m_dwA;
+	bbIn.rgba[1] = m_dwR;
+	bbIn.rgba[2] = m_dwG;
+	bbIn.rgba[3] = m_dwB;
 
-	int nTimeSpent{};
+	TmVfx13Billboard2Output bbOut{};
+	tmclient_vfx13_step_billboard2(&bbIn, &bbOut);
 
-	if (dwServerTime < m_dwCreateTime)
-		nTimeSpent = m_dwLifeTime;
-	else
-		nTimeSpent = dwServerTime - m_dwCreateTime;
-
-	if (m_dwLifeTime && static_cast<int>(m_dwLifeTime) < nTimeSpent)
+	m_dwCreateTime = bbOut.create_time;
+	if (bbOut.expired != 0)
 		g_pObjectManager->DeleteObject(static_cast<TreeNode*>(this));
 
-	if (m_pOwner)
-	{
-		m_vecPosition.x = m_pOwner->m_vecPosition.x;
-		m_vecPosition.z = m_pOwner->m_vecPosition.y;
-		m_vecPosition.y = m_pOwner->m_fHeight + m_fLocalHeight;
-	}
-
-	if (m_dwLifeTime)
-	{
-		m_fProgress = (float)nTimeSpent / (float)m_dwLifeTime;
-	}
-
-	if (!m_dwLifeTime)
-	{
-		if (m_efAlphaType == EEFFECT_ALPHATYPE::EF_BRIGHT)
-		{
-			m_fProgress = (float)((dwServerTime + (int)m_vecPosition.z + (int)m_vecPosition.x + 300 * ((unsigned int)this % 10)) % 1000) / 1000.0f;
-		}
-		else
-		{
-			m_fProgress = 0.30000001f;
-		}
-	}
-
-	switch (m_nFade)
-	{
-	case 1:
-	{
-		DWORD dwA = (unsigned int)((float)m_dwA * fabsf(sinf(m_fProgress * D3DXToRadian(180))));
-		DWORD dwR = (unsigned int)((float)m_dwR * fabsf(sinf(m_fProgress * D3DXToRadian(180))));
-		DWORD dwG = (unsigned int)((float)m_dwG * fabsf(sinf(m_fProgress * D3DXToRadian(180))));
-		DWORD dwB = (unsigned int)((float)m_dwB * fabsf(sinf(m_fProgress * D3DXToRadian(180))));
-
-		for (int i = 0; i < 4; ++i)
-		{
-			m_vertex[i].diffuse = (unsigned int)(dwB | (dwG << 8) | (dwR << 16) | (dwA << 24));
-		}
-	}
-	break;
-	case 2:
-	{
-		float fVel = (float)((dwServerTime + 200 * ((unsigned int)this % 100)) % 5000) / 5000.0f;
-
-		DWORD dwA = (unsigned int)(((0.2f * fabsf(sinf((fVel * D3DXToRadian(180)) * 2.0f))) + 0.80000001f) * (float)m_dwA);
-		DWORD dwR = (unsigned int)(((0.2f * fabsf(sinf((fVel * D3DXToRadian(180)) * 2.0f))) + 0.80000001f) * (float)m_dwR);
-		DWORD dwG = (unsigned int)(((0.2f * fabsf(sinf((fVel * D3DXToRadian(180)) * 2.0f))) + 0.80000001f) * (float)m_dwG);
-		DWORD dwB = (unsigned int)(((0.2f * fabsf(sinf((fVel * D3DXToRadian(180)) * 2.0f))) + 0.80000001f) * (float)m_dwB);
-
-		for (int j = 0; j < 4; ++j)
-		{
-			m_vertex[j].diffuse = (unsigned int)(dwB | (dwG << 8) | (dwR << 16) | (dwA << 24));
-		}
-	}
-	break;
-	case 3:
-	case 4:
-	{
-		float fVel = (float)((dwServerTime + 200 * ((unsigned int)this % 100)) % 5000) / 5000.0f;
-
-		DWORD dwA = (unsigned int)(((0.80000001f * fabsf(sinf((fVel * D3DXToRadian(180)) * 2.0f))) + 0.2f) * (float)m_dwA);
-		DWORD dwR = (unsigned int)(((0.80000001f * fabsf(sinf((fVel * D3DXToRadian(180)) * 2.0f))) + 0.2f) * (float)m_dwR);
-		DWORD dwG = (unsigned int)(((0.80000001f * fabsf(sinf((fVel * D3DXToRadian(180)) * 2.0f))) + 0.2f) * (float)m_dwG);
-		DWORD dwB = (unsigned int)(((0.80000001f * fabsf(sinf((fVel * D3DXToRadian(180)) * 2.0f))) + 0.2f) * (float)m_dwB);
-
-		for (int k = 0; k < 4; ++k)
-		{
-			m_vertex[k].diffuse = (unsigned int)(dwB | (dwG << 8) | (dwR << 16) | (dwA << 24));
-		}
-	}
-	break;
-	}
-
-	if (m_dwRotVel)
-	{
-		m_fAxisAngle = ((float)(dwServerTime % m_dwRotVel) / (float)m_dwRotVel) * D3DXToRadian(360);
-	}
+	m_vecPosition = TMVector3{ bbOut.pos[0], bbOut.pos[1], bbOut.pos[2] };
+	m_fProgress = bbOut.progress;
+	m_fAxisAngle = bbOut.axis_angle;
+	for (int i = 0; i < 4; ++i)
+		m_vertex[i].diffuse = bbOut.diffuse;
 
 	if (IsVisible() == 1)
 	{
 		D3DXMATRIX matTrans{};
 		D3DXMATRIX matScale{};
 
-		TMVector3 vecScale{ m_vecScale };
-
-		if (m_dwLifeTime)
-		{
-			vecScale.x = ((float)(dwServerTime - m_dwCreateTime) * m_fScaleVel) + m_vecScale.x;
-			vecScale.y = ((float)(dwServerTime - m_dwCreateTime) * m_fScaleVel) + m_vecScale.y;
-			vecScale.z = ((float)(dwServerTime - m_dwCreateTime) * m_fScaleVel) + m_vecScale.z;
-		}
-		else if (m_efAlphaType == EEFFECT_ALPHATYPE::EF_BRIGHT)
-		{
-			vecScale.x = ((m_fProgress * 500.0f) * m_fScaleVel) + m_vecScale.x;
-			vecScale.y = ((m_fProgress * 500.0f) * m_fScaleVel) + m_vecScale.y;
-			vecScale.z = ((m_fProgress * 500.0f) * m_fScaleVel) + m_vecScale.z;
-		}
-
 		D3DXMatrixIdentity(&m_matEffect);
-		D3DXMatrixScaling(&matScale, vecScale.x, vecScale.y, vecScale.z);
+		D3DXMatrixScaling(&matScale, bbOut.effective_scale[0], bbOut.effective_scale[1], bbOut.effective_scale[2]);
 		D3DXMatrixTranslation(&matTrans, m_vecPosition.x, m_vecPosition.y, m_vecPosition.z);
 		D3DXMatrixRotationYawPitchRoll(&m_matEffect, m_fAxisAngle + 0.78539819f, 0, 0);
 		D3DXMatrixMultiply(&m_matEffect, &m_matEffect, &matScale);

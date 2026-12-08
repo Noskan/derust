@@ -33,6 +33,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod mission_combine;
 pub mod mix_click;
 pub mod mix_combine;
 pub mod mix_inventory;
@@ -51,3 +52,4 @@ pub mod qol_packets;
 pub mod workload;
 pub mod workload_assets;
 pub mod workload_qol;
+pub mod workload_wave11;

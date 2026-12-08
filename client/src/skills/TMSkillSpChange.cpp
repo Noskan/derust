@@ -6,6 +6,7 @@
 #include "effects/TMEffectSkinMesh.h"
 #include "entities/TMHuman.h"
 #include "core/TMGlobal.h"
+#include "effects/tmclient_vfx_wave13_ffi.h"
 
 TMSkillSpChange::TMSkillSpChange(TMVector3 vecPosition, int nType, TMObject* pOwner)
 {
@@ -111,63 +112,51 @@ int TMSkillSpChange::FrameMove(unsigned int dwServerTime)
     if (!IsVisible())
         return 0;
 
-    float fProgress = (float)(dwServerTime - m_dwStartTime) / (float)m_dwLifeTime;
+    TmVfx13SpChangeInput spIn{};
+    spIn.server_time = dwServerTime;
+    spIn.start_time = m_dwStartTime;
+    spIn.life_time = m_dwLifeTime;
+    spIn.n_type = m_nType;
+    spIn.angle = m_fAngle;
+    spIn.particle_spawned = (m_pParticle != nullptr) ? 1 : 0;
 
-    if (fProgress > 1.0f)
+    TmVfx13SpChangeOutput spOut{};
+    tmclient_vfx13_step_sp_change(&spIn, &spOut);
+
+    if (spOut.expired != 0)
     {
         g_pObjectManager->DeleteObject(this);
     }
     else
     {
         if (m_pLightMap)
-        {
-            unsigned int dwA = 255;
-            unsigned int dwR = (unsigned int)(fProgress * 255.0f);
-            unsigned int dwG = 0;
-            unsigned int dwB = (unsigned int)((1.0f - fProgress) * 255.0f);
-            if (fProgress > 0.69999999f)
-            {
-                dwA -= (unsigned int)(((float)dwA * (fProgress - 0.69999999f)) / 0.30000001f);
-                dwR -= (unsigned int)(((float)dwR * (fProgress - 0.69999999f)) / 0.30000001f);
-                dwG -= (unsigned int)(((float)dwG * (fProgress - 0.69999999f)) / 0.30000001f);
-                dwB -= (unsigned int)(((float)dwB * (fProgress - 0.69999999f)) / 0.30000001f);
-            }
-            dwA <<= 24;
-            dwR <<= 16;
-            dwG <<= 8;
+            m_pLightMap->SetColor(spOut.lightmap_color);
 
-            m_pLightMap->SetColor(dwB | dwG | dwR | dwA);
-        }
-
-        if (fProgress > 0.5f && !m_pParticle && !m_nType)
+        if (spOut.spawn_burst_type0 != 0)
         {
-            TMVector3 vecDir{ cosf(m_fAngle), 0.0f, -sinf(m_fAngle) };
+            const TMVector3 vecDir{ spOut.burst_dir_xz[0], 0.0f, spOut.burst_dir_xz[1] };
             TMVector3 vecPos{ m_vecPosition };
-
             if (m_pOwner)
-            {
-                vecPos = { m_pOwner->m_vecPosition.x,  m_pOwner->m_fHeight + 2.0f, m_pOwner->m_vecPosition.y };
-            }
+                vecPos = { m_pOwner->m_vecPosition.x, m_pOwner->m_fHeight + 2.0f, m_pOwner->m_vecPosition.y };
 
-            m_pParticle = new TMEffectParticle(vecPos, 5, 20, 0.80000001f, 0xFF7777, 0, 231, 1.5, 1, vecDir, 2400);
-
+            m_pParticle = new TMEffectParticle(vecPos, 5, 20, 0.80000001f, 0xFF7777, 0, 231, 1.5f, 1, vecDir, 2400);
             if (m_pParticle != nullptr)
                 g_pCurrentScene->m_pEffectContainer->AddChild(m_pParticle);
         }
 
-        if (m_nType == 1)
+        if (spOut.spawn_stream_type1 != 0)
         {
             m_pParticle = new TMEffectParticle(
                 m_vecPosition,
                 5,
                 2,
                 0.30000001f,
-                (unsigned int)(4286019300.0f * fProgress),
+                spOut.stream_color,
                 0,
                 231,
                 1.1f,
                 1,
-                { cosf(fProgress * 14.0f), 0.0f, -sinf(fProgress * 14.0f) },
+                { spOut.burst_dir_xz[0], 0.0f, spOut.burst_dir_xz[1] },
                 700);
 
             if (m_pParticle != nullptr)

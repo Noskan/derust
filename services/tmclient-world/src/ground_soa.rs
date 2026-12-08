@@ -27,49 +27,27 @@ impl Default for AlignedF32Plane {
 /// 2D half-cell barycentric plane interpolation (`4` FMAs, `0` divisions).
 #[derive(Clone, Debug)]
 pub struct GroundChunkSoA {
-    /// NUL-terminated map name (`<= 127` chars).
     pub map_name: [u8; 128],
-    /// Length of `map_name` up to NUL.
     pub map_name_len: usize,
-    /// Chunk grid index `(nX, nY)`.
     pub offset_index: [i32; 2],
-    /// World-space chunk origin `(nX * 128.0, nY * 128.0)`.
     pub offset: [f32; 2],
-    /// Dungeon lighting zone (`0..=5`).
     pub dungeon: i32,
-    /// Minimap quadrant position (`0..=2`).
     pub minimap_pos: i32,
-    /// Seam attachment flags `[left, right, up, down]`.
     pub attach_enable: [i8; 4],
-    /// Pre-scaled elevation plane (`c_height as f32 * 0.1`, `16 KiB` aligned).
     pub heights: Box<AlignedF32Plane>,
-    /// Raw signed byte heights retained for lossless FFI/minimaps.
     pub raw_heights: Box<[i8; CHUNK_TILE_COUNT]>,
-    /// Pre-unpacked red diffuse plane (`((dw >> 16) & 0xFF) / 256.0`).
     pub color_r: Box<AlignedF32Plane>,
-    /// Pre-unpacked green diffuse plane (`((dw >> 8) & 0xFF) / 256.0`).
     pub color_g: Box<AlignedF32Plane>,
-    /// Pre-unpacked blue diffuse plane (`(dw & 0xFF) / 256.0`).
     pub color_b: Box<AlignedF32Plane>,
-    /// Packed `0xAARRGGBB` color plane for FFI sync.
     pub raw_colors: Box<[u32; CHUNK_TILE_COUNT]>,
-    /// Vertex normal X plane.
     pub normal_x: Box<AlignedF32Plane>,
-    /// Vertex normal Y plane.
     pub normal_y: Box<AlignedF32Plane>,
-    /// Vertex normal Z plane.
     pub normal_z: Box<AlignedF32Plane>,
-    /// Primary texture indices (`sTileIndex`).
     pub tile_indices: Box<[i16; CHUNK_TILE_COUNT]>,
-    /// Background texture indices (`sBackTileIndex`).
     pub back_tile_indices: Box<[i16; CHUNK_TILE_COUNT]>,
-    /// Packed `[byTileCoord, byBackTileCoord]` UV indices.
     pub tile_uv_coords: Box<[[u8; 2]; CHUNK_TILE_COUNT]>,
-    /// Sub-tile collision/elevation mask (`128 x 128`).
     pub mask_data: Box<[[i8; 128]; 128]>,
-    /// Dynamic attribute overlay (`128 x 128`).
     pub vattr_data: Box<[[i8; 128]; 128]>,
-    /// Attached water rectangles (up to 10 `TMSea` volumes).
     pub seas: [Option<SeaRect>; 10],
 }
 

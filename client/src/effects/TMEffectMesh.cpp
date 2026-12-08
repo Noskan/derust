@@ -3,6 +3,7 @@
 #include "effects/TMEffectMesh.h"
 #include "core/TMGlobal.h"
 #include "render/TMCamera.h"
+#include "effects/tmclient_vfx_wave13_ffi.h"
 
 TMEffectMesh::TMEffectMesh(int nMeshIndex, unsigned int dwColor, float fAngle, int nType)
 	: TMEffect()
@@ -34,16 +35,16 @@ TMEffectMesh::~TMEffectMesh()
 
 int TMEffectMesh::Render()
 {
-	if (m_dwKey != -1 &&
-		m_dwKey != TreeNode::m_VisualKey1 &&
-		m_dwKey != TreeNode::m_VisualKey2 &&
-		m_dwKey != TreeNode::m_VisualKey3 &&
-		m_dwKey != TreeNode::m_VisualKey4 &&
-		m_dwKey != TreeNode::m_VisualKey5 &&
-		m_dwKey != TreeNode::m_VisualKey6 &&
-		m_dwKey != TreeNode::m_VisualKey7 && 
-		m_dwKey != TreeNode::m_VisualKey8 && 
-		m_dwKey != TreeNode::m_VisualKey9)
+	if (m_dwKey != static_cast<unsigned int>(-1) &&
+		m_dwKey != static_cast<unsigned int>(TreeNode::m_VisualKey1) &&
+		m_dwKey != static_cast<unsigned int>(TreeNode::m_VisualKey2) &&
+		m_dwKey != static_cast<unsigned int>(TreeNode::m_VisualKey3) &&
+		m_dwKey != static_cast<unsigned int>(TreeNode::m_VisualKey4) &&
+		m_dwKey != static_cast<unsigned int>(TreeNode::m_VisualKey5) &&
+		m_dwKey != static_cast<unsigned int>(TreeNode::m_VisualKey6) &&
+		m_dwKey != static_cast<unsigned int>(TreeNode::m_VisualKey7) &&
+		m_dwKey != static_cast<unsigned int>(TreeNode::m_VisualKey8) &&
+		m_dwKey != static_cast<unsigned int>(TreeNode::m_VisualKey9))
 	{
 		if (m_nMeshIndex != 506)
 			return 0;
@@ -99,6 +100,23 @@ int TMEffectMesh::Render()
 			g_pDevice->SetRenderState(D3DRS_ZWRITEENABLE, 0);
 			g_pDevice->SetRenderState(D3DRS_LIGHTING, 0);
 
+			TmVfx13MeshRenderInput renderIn{};
+			renderIn.n_type = m_nType;
+			renderIn.server_time = g_pTimerManager->GetServerTime();
+			renderIn.progress = m_fProgress;
+			renderIn.scale_h = m_fScaleH;
+			renderIn.scale_v = m_fScaleV;
+			renderIn.base_angle = m_fAngle;
+			renderIn.rgba[0] = m_dwA;
+			renderIn.rgba[1] = m_dwR;
+			renderIn.rgba[2] = m_dwG;
+			renderIn.rgba[3] = m_dwB;
+			renderIn.base_color = m_dwColor;
+			renderIn.c_shine = static_cast<int8_t>(m_cShine);
+			renderIn.c_uscroll = static_cast<int8_t>(m_cUScroll);
+			TmVfx13MeshRenderParams renderOut{};
+			tmclient_vfx13_eval_effect_mesh_render(&renderIn, &renderOut);
+
 			if (m_efAlphaType == EEFFECT_ALPHATYPE::EF_ALPHA)
 			{
 				_D3DMATERIAL9 materials{};
@@ -142,91 +160,24 @@ int TMEffectMesh::Render()
 				D3DVERTEXBUFFER_DESC vDesc{};
 
 				pMesh->m_pVB->GetDesc(&vDesc);
-				pMesh->m_pVB->Lock(0, 0, (void**)&pVertex, 0);
-
-				int nCount = vDesc.Size / 0x18;
-
-				DWORD dwColor = m_dwColor;
-
-				if (m_cShine == 1)
+				if (SUCCEEDED(pMesh->m_pVB->Lock(0, 0, reinterpret_cast<void**>(&pVertex), 0)) && pVertex != nullptr)
 				{
-					float fAlpha = (float)((sinf((m_fProgress * 3.1415927f) * 2.0f)) * 0.2f) + 0.80000001f;
-	
-					DWORD dwA = (unsigned int)((float)m_dwA * fAlpha);
-					DWORD dwR = (unsigned int)((float)m_dwR * fAlpha);
-					DWORD dwG = (unsigned int)((float)m_dwG * fAlpha);
-					DWORD dwB = (unsigned int)((float)m_dwB * fAlpha);
-
-					dwColor = dwB | (dwG << 8) | (dwR << 16) | (dwA << 24);
-				}
-
-				if (m_nType == 4)
-				{
-					float fAlpha = sinf(m_fProgress * 3.1415927f);
-
-					DWORD dwA = (unsigned int)((float)m_dwA * fAlpha);
-					DWORD dwR = (unsigned int)((float)m_dwR * fAlpha);
-					DWORD dwG = (unsigned int)((float)m_dwG * fAlpha);
-					DWORD dwB = (unsigned int)((float)m_dwB * fAlpha);
-
-					dwColor = dwB | (dwG << 8) | (dwR << 16) | (dwA << 24);
-				}
-
-				for (int i = 0; i < nCount; ++i)
-				{
-					pVertex[i].diffuse = dwColor;
-
-					if (m_cUScroll == 1)
-						pVertex[i].tu += (m_fProgress * 0.001f);
-
-					if (m_cUScroll == 2)
+					const int nCount = static_cast<int>(vDesc.Size / sizeof(RDLVERTEX));
+					for (int i = 0; i < nCount; ++i)
 					{
-						DWORD dwServerTime = g_pTimerManager->GetServerTime();
-
-						float fPro = (float)(dwServerTime % 100) / 100.0f;
-
-						pVertex[i].tv += (fPro * 0.1f);
+						pVertex[i].diffuse = renderOut.diffuse;
+						pVertex[i].tu += renderOut.delta_tu;
+						pVertex[i].tv += renderOut.delta_tv;
 					}
+					pMesh->m_pVB->Unlock();
 				}
-
-				pMesh->m_pVB->Unlock();
 			}
 
-			pMesh->m_fScaleH = m_fScaleH;
-			pMesh->m_fScaleV = m_fScaleV;
-
-			switch (m_nType)
-			{
-			case 1:
+			pMesh->m_fScaleH = renderOut.mesh_scale_h;
+			pMesh->m_fScaleV = renderOut.mesh_scale_v;
+			m_fAngle = renderOut.render_angle;
+			if (renderOut.override_texture != 0)
 				pMesh->m_nTextureIndex[0] = m_nTextureIndex;
-				break;
-			case 2:
-				pMesh->m_fScaleV = (m_fScaleH * m_fProgress) * 3.0f;
-				m_fAngle = m_fProgress * 3.1415927f;
-				break;
-			case 3:
-				m_fAngle = m_fProgress * 3.1415927f;
-				break;
-			case 4:
-				pMesh->m_nTextureIndex[0] = m_nTextureIndex;
-
-				if (m_fProgress >= 0.2)
-				{
-					float fSin = sinf(((m_fProgress - 0.2f) * 3.1415927f) * 0.5f);
-
-					pMesh->m_fScaleH = (fSin + 1.5f) * m_fScaleH;
-					pMesh->m_fScaleV = (fSin + 1.5f) * m_fScaleV;
-				}
-				else
-				{
-					pMesh->m_fScaleH = ((m_fProgress * 5.0f) + 0.5f) * m_fScaleH;
-					pMesh->m_fScaleV = ((m_fProgress * 5.0f) + 0.5f) * m_fScaleV;
-				}
-				break;
-			case 5:
-				pMesh->m_nTextureIndex[0] = m_nTextureIndex;
-				break;
-			}
 
 			pMesh->Render(m_vecPosition.x, m_vecPosition.y, m_vecPosition.z, m_fAngle, m_fAngle2, m_fAngle3, 0, 0);
 
@@ -247,11 +198,11 @@ int TMEffectMesh::Render()
 
 int TMEffectMesh::FrameMove(unsigned int dwServerTime)
 {
-	if (m_dwKey != -1 &&
-		m_dwKey != TreeNode::m_VisualKey1 &&
-		m_dwKey != TreeNode::m_VisualKey2 && 
-		m_dwKey != TreeNode::m_VisualKey3 && 
-		m_dwKey != TreeNode::m_VisualKey4)
+	if (m_dwKey != static_cast<unsigned int>(-1) &&
+		m_dwKey != static_cast<unsigned int>(TreeNode::m_VisualKey1) &&
+		m_dwKey != static_cast<unsigned int>(TreeNode::m_VisualKey2) &&
+		m_dwKey != static_cast<unsigned int>(TreeNode::m_VisualKey3) &&
+		m_dwKey != static_cast<unsigned int>(TreeNode::m_VisualKey4))
 	{
 		if (m_nMeshIndex != 506)
 			return 0;
@@ -267,17 +218,12 @@ int TMEffectMesh::FrameMove(unsigned int dwServerTime)
 	if (pMesh)
 		m_fRadius = pMesh->m_fRadius;
 
-	IsVisible(); // ?
+	IsVisible();
 
-	m_fProgress = (float)((dwServerTime - m_dwCreateTime) % m_dwCycleTime) / (float)m_dwCycleTime;
-
-	if (m_dwLifeTime)
+	if (tmclient_vfx13_step_effect_mesh(dwServerTime, m_dwCreateTime, m_dwCycleTime, m_dwLifeTime, &m_fProgress) != 0)
 	{
-		if ((dwServerTime - m_dwCreateTime) > m_dwLifeTime)
-		{
-			m_bVisible = 0;
-			g_pObjectManager->DeleteObject(static_cast<TreeNode*>(this));
-		}
+		m_bVisible = 0;
+		g_pObjectManager->DeleteObject(static_cast<TreeNode*>(this));
 	}
 
 	return 1;
@@ -346,7 +292,6 @@ int TMEffectMesh::IsInView()
 	if (!pMesh)
 		return 0;
 
-	D3DXVECTOR3 vTemp{};
 	D3DXVECTOR3 vPosTransformed[9]{};
 	D3DXVECTOR3 vecPos[9]{};
 

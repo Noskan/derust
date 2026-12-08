@@ -6,6 +6,7 @@
 #include "render/TMCamera.h"
 #include "scene/TMObject.h"
 #include "core/TMGlobal.h"
+#include "effects/tmclient_vfx_wave13_ffi.h"
 
 TMEffectDust::TMEffectDust(TMVector3 vecPosition, float fRadius, int nDustType)
 {
@@ -80,11 +81,11 @@ TMEffectDust::~TMEffectDust()
 
 int TMEffectDust::FrameMove(unsigned int dwServerTime)
 {
-    if (m_dwKey != -1 &&
-        m_dwKey != TreeNode::m_VisualKey1 &&
-        m_dwKey != TreeNode::m_VisualKey2 &&
-        m_dwKey != TreeNode::m_VisualKey3 &&
-        m_dwKey != TreeNode::m_VisualKey4)
+    if (m_dwKey != static_cast<unsigned int>(-1) &&
+        m_dwKey != static_cast<unsigned int>(TreeNode::m_VisualKey1) &&
+        m_dwKey != static_cast<unsigned int>(TreeNode::m_VisualKey2) &&
+        m_dwKey != static_cast<unsigned int>(TreeNode::m_VisualKey3) &&
+        m_dwKey != static_cast<unsigned int>(TreeNode::m_VisualKey4))
     {
         return 0;
     }
@@ -92,15 +93,25 @@ int TMEffectDust::FrameMove(unsigned int dwServerTime)
     dwServerTime = g_pTimerManager->GetServerTime();
     IsVisible();
 
-    float fProgress = (float)(dwServerTime - m_dwStartTime) / (float)m_dwLifeTime;
-    if (fProgress > 1.0f)
+    TmVfx13DustInput dustIn{};
+    dustIn.server_time = dwServerTime;
+    dustIn.start_time = m_dwStartTime;
+    dustIn.life_time = m_dwLifeTime;
+    dustIn.base_y = m_vecPosition.y;
+    for (int i = 0; i < 4; ++i)
+        dustIn.dropped_in[i] = static_cast<uint8_t>(m_cDroped[i]);
+
+    TmVfx13DustOutput dustOut{};
+    tmclient_vfx13_step_dust_stones(&dustIn, &dustOut);
+
+    if (dustOut.expired != 0)
     {
         if (m_nDustType != 1)
         {
             for (int i = 0; i < 3; ++i)
             {
                 int nRand = rand() % 5;
-                
+
                 auto pEffect = new TMEffectBillBoard(
                     119,
                     100 * i + 3000,
@@ -125,12 +136,11 @@ int TMEffectDust::FrameMove(unsigned int dwServerTime)
     {
         for (int i = 0; i < 4; ++i)
         {
-            m_vecStonePos[i].y = ((m_vecPosition.y + 6.0f) + (float)(5 * i)) - (fProgress * 21.0f);
+            m_vecStonePos[i].y = dustOut.stone_y[i];
+            m_cDroped[i] = static_cast<char>(dustOut.dropped_out[i]);
 
-            if (m_vecPosition.y > m_vecStonePos[i].y && !m_cDroped[i])
+            if (dustOut.just_impacted[i] != 0)
             {
-                m_cDroped[i] = 1;
-
                 float fSpeed = 0.000099999997f;
                 float fWaterHeight = 0.0f;
                 float fRange = 0.15000001f;
@@ -210,8 +220,6 @@ int TMEffectDust::FrameMove(unsigned int dwServerTime)
                     }
                 }
             }
-            if (m_vecStonePos[i].y < m_vecPosition.y)
-                m_vecStonePos[i].y = m_vecPosition.y;
         }
     }
     return 1;
@@ -222,11 +230,11 @@ int TMEffectDust::Render()
     if (g_bHideEffect == 1)
         return 1;
 
-    if (m_dwKey != -1 &&
-        m_dwKey != TreeNode::m_VisualKey1 &&
-        m_dwKey != TreeNode::m_VisualKey2 && 
-        m_dwKey != TreeNode::m_VisualKey3 &&
-        m_dwKey != TreeNode::m_VisualKey4)
+    if (m_dwKey != static_cast<unsigned int>(-1) &&
+        m_dwKey != static_cast<unsigned int>(TreeNode::m_VisualKey1) &&
+        m_dwKey != static_cast<unsigned int>(TreeNode::m_VisualKey2) &&
+        m_dwKey != static_cast<unsigned int>(TreeNode::m_VisualKey3) &&
+        m_dwKey != static_cast<unsigned int>(TreeNode::m_VisualKey4))
     {
         return 0;
     }
@@ -261,11 +269,6 @@ int TMEffectDust::Render()
         }
         else
         {
-            D3DCOLORVALUE color{};
-
-            color.r = 0.69999999f;
-            color.g = 0.69999999f;
-            color.b = 0.69999999f;
             materials.Emissive.r = 0.30000001f;
             materials.Emissive.g = 0.30000001f;
             materials.Emissive.b = 0.30000001f;

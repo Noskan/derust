@@ -6,6 +6,7 @@
 #include "effects/TMEffectBillBoard.h"
 #include "skills/TMSkillFire.h"
 #include "skills/TMSkillPoison.h"
+#include "effects/tmclient_vfx_wave13_ffi.h"
 
 TMEffectSkinMesh::TMEffectSkinMesh(int nSkinMeshType, TMVector3 vecStart, TMVector3 vecTarget, int nLevel, TMObject* pOwner)
 	: TMObject()
@@ -38,16 +39,9 @@ TMEffectSkinMesh::TMEffectSkinMesh(int nSkinMeshType, TMVector3 vecStart, TMVect
 	m_vecTargetPos = vecTarget;
 
 	m_dwLastSpeedUp = 0;
-	auto vecD = vecTarget - vecStart;
-	auto fLength = vecD.Length();
-
-	m_dwLifeTime = 200 * (unsigned int)fLength;
-
-	if (!m_dwLifeTime)
-		m_dwLifeTime = 1;
-
-	if (m_dwLifeTime > 5000)
-		m_dwLifeTime = 5000;
+	const float startArr[3]{ vecStart.x, vecStart.y, vecStart.z };
+	const float targetArr[3]{ vecTarget.x, vecTarget.y, vecTarget.z };
+	m_dwLifeTime = tmclient_vfx13_calc_distance_lifetime(startArr, targetArr, 200u, 5000u);
 
 	m_stLookInfo = {};
 	m_stSancInfo = {};
@@ -128,18 +122,9 @@ int TMEffectSkinMesh::InitObject(int bExpand)
 			{
 				m_pSkinMesh2->RestoreDeviceObjects();
 				m_pSkinMesh2->m_dwFPS = 80;
-
-				if (m_nSkinMeshType != 20 || m_stLookInfo2.Mesh0 != 7)
-				{
-					if (m_nSkinMeshType == 20)
-						m_pSkinMesh2->SetVecMantua(3, m_nSkinMeshType);
-					else
-						m_pSkinMesh2->SetVecMantua(2, m_nSkinMeshType);
-				}
-				else
-				{
-					m_pSkinMesh2->SetVecMantua(4, m_nSkinMeshType);
-				}
+				m_pSkinMesh2->SetVecMantua(
+					tmclient_vfx13_resolve_skin_mantua(m_nSkinMeshType, m_stLookInfo2.Mesh0),
+					m_nSkinMeshType);
 			}
 		}
 
@@ -254,346 +239,174 @@ int TMEffectSkinMesh::FrameMove(unsigned int dwServerTime)
 {
 	dwServerTime = g_pTimerManager->GetServerTime();
 
-	if (!m_dwStartTime)
-		m_dwStartTime = dwServerTime;
+	TmVfx13SkinMeshInput smIn{};
+	smIn.server_time = dwServerTime;
+	smIn.start_time = m_dwStartTime;
+	smIn.life_time = m_dwLifeTime;
+	smIn.motion_type = m_nMotionType;
+	smIn.fade_mode = m_nFade;
+	smIn.level = m_nLevel;
+	smIn.has_owner = (m_pOwner != nullptr) ? 1 : 0;
+	smIn.cur_pos_2d[0] = m_vecPosition.x;
+	smIn.cur_pos_2d[1] = m_vecPosition.y;
+	smIn.cur_height = m_fHeight;
+	smIn.cur_angle = m_fAngle;
+	smIn.start_angle = m_fStartAngle;
+	smIn.start_pos[0] = m_vecStartPos.x;
+	smIn.start_pos[1] = m_vecStartPos.y;
+	smIn.start_pos[2] = m_vecStartPos.z;
+	smIn.target_pos[0] = m_vecTargetPos.x;
+	smIn.target_pos[1] = m_vecTargetPos.y;
+	smIn.target_pos[2] = m_vecTargetPos.z;
+	smIn.start_rgb[0] = m_StartColor.r;
+	smIn.start_rgb[1] = m_StartColor.g;
+	smIn.start_rgb[2] = m_StartColor.b;
+	smIn.end_rgb[0] = m_EndColor.r;
+	smIn.end_rgb[1] = m_EndColor.g;
+	smIn.end_rgb[2] = m_EndColor.b;
+	smIn.cur_rgb[0] = m_color.r;
+	smIn.cur_rgb[1] = m_color.g;
+	smIn.cur_rgb[2] = m_color.b;
+	smIn.cur_skin_scale = (m_pSkinMesh != nullptr) ? m_pSkinMesh->m_vScale.x : m_fScale;
+	if (m_pOwner != nullptr)
+	{
+		smIn.owner_xy[0] = m_pOwner->m_vecPosition.x;
+		smIn.owner_xy[1] = m_pOwner->m_vecPosition.y;
+		smIn.owner_height = m_pOwner->m_fHeight;
+		smIn.owner_angle = m_pOwner->m_fAngle;
+		smIn.owner_scale = m_pOwner->m_fScale;
+		smIn.owner_temp1[0] = m_pOwner->m_vecTempPos[1].x;
+		smIn.owner_temp1[1] = m_pOwner->m_vecTempPos[1].y;
+		smIn.owner_temp1[2] = m_pOwner->m_vecTempPos[1].z;
+		smIn.owner_temp2[0] = m_pOwner->m_vecTempPos[2].x;
+		smIn.owner_temp2[1] = m_pOwner->m_vecTempPos[2].y;
+		smIn.owner_temp2[2] = m_pOwner->m_vecTempPos[2].z;
+	}
 
-	if (dwServerTime < m_dwStartTime)
+	TmVfx13SkinMeshOutput smOut{};
+	tmclient_vfx13_step_skin_mesh(&smIn, &smOut);
+	m_dwStartTime = smOut.start_time;
+
+	if (smOut.waiting_delay != 0)
 		return 1;
-
-	if (m_dwLifeTime && m_dwLifeTime < dwServerTime - m_dwStartTime)
+	if (smOut.expired != 0)
 	{
 		g_pObjectManager->DeleteObject(this);
-
-		return 1;
-	}
-	if (m_dwLifeTime && dwServerTime - m_dwStartTime > 10000)
-	{
-		g_pObjectManager->DeleteObject(this);
-
 		return 1;
 	}
 
-	const static unsigned int dwCol[3]{ 0xFFFFAA00, 0xFFFF0000, 0xFFFFAAFF };
-	float fProgress = 0.0f;
+	m_vecPosition = TMVector2{ smOut.pos_2d[0], smOut.pos_2d[1] };
+	m_fHeight = smOut.height;
+	m_fAngle = smOut.angle;
+	m_vecTargetPos = TMVector3{ smOut.target_pos[0], smOut.target_pos[1], smOut.target_pos[2] };
+	m_color.r = smOut.color_rgb[0];
+	m_color.g = smOut.color_rgb[1];
+	m_color.b = smOut.color_rgb[2];
 
-	if (m_dwLifeTime)
-		fProgress = static_cast<float>(dwServerTime - m_dwStartTime) / static_cast<float>(m_dwLifeTime);
-	else
-		fProgress = 1.0f;
-
-	if (fProgress >= 0.0099999998f)
+	if (m_pSkinMesh != nullptr)
 	{
-		if (m_nFade == 1 && m_dwLifeTime)
+		if (smOut.update_skin_scale != 0)
 		{
-			m_color.r = cosf(fProgress * D3DXToRadian(180) / 2.0f) * m_StartColor.r;
-			m_color.g = cosf(fProgress * D3DXToRadian(180) / 2.0f) * m_StartColor.g;
-			m_color.b = cosf(fProgress * D3DXToRadian(180) / 2.0f) * m_StartColor.b;
+			m_pSkinMesh->m_vScale.x = smOut.skin_scale;
+			m_pSkinMesh->m_vScale.y = smOut.skin_scale;
+			m_pSkinMesh->m_vScale.z = smOut.skin_scale;
 		}
-		else if (m_nFade == 2 && m_dwLifeTime)
+		if (smOut.skin_fps != 0)
+			m_pSkinMesh->m_dwFPS = smOut.skin_fps;
+		if (smOut.ani_slot >= 0)
+			m_pSkinMesh->SetAnimation(g_MobAniTable[m_nSkinMeshType].dwAniTable[smOut.ani_slot]);
+	}
+
+	if (smOut.spawn_poison != 0)
+	{
+		auto pPoison = new TMSkillPoison({ m_vecPosition.x, m_fHeight, m_vecPosition.y }, smOut.poison_color, 2, 1, 0);
+		if (pPoison)
+			g_pCurrentScene->m_pEffectContainer->AddChild(pPoison);
+	}
+
+	const float fProgress = (m_dwLifeTime != 0)
+		? (static_cast<float>(dwServerTime - m_dwStartTime) / static_cast<float>(m_dwLifeTime))
+		: 1.0f;
+
+	if (fProgress >= 0.01f && !g_bHideEffect)
+	{
+		if ((m_nMotionType == 5 || m_nMotionType == 7) && m_pOwner != nullptr)
 		{
-			m_color.r = cosf((float)(fProgress * D3DXToRadian(180)) / 2.0f) * m_StartColor.r + (float)(cosf((float)((float)(1.0f - fProgress) * D3DXToRadian(180)) / 2.0f) * m_EndColor.r);
-			m_color.g = cosf((float)(fProgress * D3DXToRadian(180)) / 2.0f) * m_StartColor.g + (float)(cosf((float)((float)(1.0f - fProgress) * D3DXToRadian(180)) / 2.0f) * m_EndColor.g);
-			m_color.b = cosf((float)(fProgress * D3DXToRadian(180)) / 2.0f) * m_StartColor.b + (float)(cosf((float)((float)(1.0f - fProgress) * D3DXToRadian(180)) / 2.0f) * m_EndColor.b);
-		}
-
-		if (fProgress < 1.0f && m_pOwner)
-		{
-			m_vecTargetPos.x = m_pOwner->m_vecPosition.x;
-			// yes... according to original code, is z = y
-			m_vecTargetPos.z = m_pOwner->m_vecPosition.y;
-			m_vecTargetPos.y = m_pOwner->m_fHeight;
-		}
-
-		switch (m_nMotionType)
-		{
-		case 1:
-			m_fHeight = (static_cast<float>(dwServerTime - m_dwStartTime) / 1000.0f) + m_vecStartPos.y;
-			break;
-		case 2:
-		{
-			TMVector3 vecDPos = m_vecTargetPos - m_vecStartPos;
-
-			if (m_pOwner)
-				vecDPos = TMVector3{ m_pOwner->m_vecPosition.x, m_pOwner->m_fHeight, m_pOwner->m_vecPosition.y } -m_vecStartPos;
-
-			//Fix angle skill: Fera Flamejante
-			m_fAngle = atan2f(vecDPos.x, vecDPos.z) + D3DXToRadian(90);
-
-			auto value = static_cast<float>(dwServerTime - m_dwStartTime) / static_cast<float>(m_dwLifeTime);
-			if (value < 1.0f)
+			const int nRand = rand() % 5;
+			if (m_nMotionType == 5)
 			{
-				TMVector3 vec = m_vecStartPos * (1.0f - value) + (m_vecTargetPos * value);
-				m_vecPosition = { vec.x, vec.z };
-				m_fHeight = vec.y;
-
-				auto pPoison = new TMSkillPoison({ m_vecPosition.x, m_fHeight, m_vecPosition.y }, dwCol[m_nLevel], 2, 1, 0);
-				if (pPoison)
-					g_pCurrentScene->m_pEffectContainer->AddChild(pPoison);
-			}
-
-			if (m_nLevel)
-			{
-				m_pSkinMesh->m_dwFPS = 4;
-				m_pSkinMesh->SetAnimation(g_MobAniTable[m_nSkinMeshType].dwAniTable[3]);
-			}
-			else
-			{
-				m_pSkinMesh->m_dwFPS = 5;
-				m_pSkinMesh->SetAnimation(g_MobAniTable[m_nSkinMeshType].dwAniTable[2]);
-			}
-		}
-		break;
-		case 3:
-		{
-			auto fAngle = (((dwServerTime - m_dwStartTime) % 1000u) * 6.2831855f / 1000.0f) + m_fStartAngle;
-
-			if (m_pOwner)
-			{
-				m_vecPosition.x = (cosf(fAngle) * 1.0f) + m_pOwner->m_vecPosition.x;
-				m_vecPosition.y = (sinf(fAngle) * 1.0f) + m_pOwner->m_vecPosition.y;
-				m_fHeight = m_pOwner->m_fHeight + 0.5f;
-			}
-			else
-			{
-				m_vecPosition.x = (cosf(fAngle) * 1.0f) + m_vecStartPos.x;
-				m_vecPosition.y = (sinf(fAngle) * 1.0f) + m_vecStartPos.z;
-				m_fHeight = (m_vecStartPos.y + m_vecTargetPos.y) / 2.0f;
-			}
-
-			auto pChild = new TMSkillPoison({ m_vecPosition.x, m_fHeight, m_vecPosition.y }, 0xFFFF0000, 2, 1, 0);
-
-			if (pChild)
-				g_pCurrentScene->m_pEffectContainer->AddChild(pChild);
-
-			m_pSkinMesh->m_dwFPS = 5;
-			m_pSkinMesh->SetAnimation(g_MobAniTable[m_nSkinMeshType].dwAniTable[3]);
-		}
-		break;
-		case 4:
-		{
-			auto deltaPosition = m_vecTargetPos - m_vecStartPos; // v114
-			if (m_pOwner)
-				deltaPosition = TMVector3{ m_pOwner->m_vecPosition.x, m_pOwner->m_fHeight, m_pOwner->m_vecPosition.y } -m_vecStartPos;
-
-			m_fAngle = atan2f(deltaPosition.x, deltaPosition.z) + D3DXToRadian(90);
-			if (fProgress < 1.0f)
-			{
-				auto positionProgress = static_cast<float>((dwServerTime - m_dwStartTime + static_cast<unsigned int>(m_vecStartPos.x * 100.0f)) % 1000);
-				auto positionAngle = ((positionProgress * D3DXToRadian(360)) / 1000.0f) + m_fStartAngle; //
-
-				auto targetPositionProgress = m_vecTargetPos * fProgress; // v82 - v26
-				auto startPositionProgress = m_vecStartPos * (1.0f - fProgress); // v81 - v27
-
-				auto positionByProgress = startPositionProgress + targetPositionProgress;
-
-				m_vecPosition = { cosf(positionAngle) * 0.2f + positionByProgress.x, (sinf(positionAngle) * 0.2f) + positionByProgress.z };
-				m_fHeight = positionByProgress.y;
-
-				auto pPoison = new TMSkillPoison({ m_vecPosition.x, m_fHeight, m_vecPosition.y }, dwCol[m_nLevel], 2, 1, 0);
-				if (pPoison)
-					g_pCurrentScene->m_pEffectContainer->AddChild(pPoison);
-			}
-
-			m_pSkinMesh->m_dwFPS = 5;
-			m_pSkinMesh->SetAnimation(g_MobAniTable[m_nSkinMeshType].dwAniTable[2]);
-		}
-		break;
-		case 5:
-		case 7:
-		{
-			if (m_pOwner)
-			{
-				float fHumanHeight = 2.0f;
-				float fOffset = 0.0f;
-
-				auto positionProgress = static_cast<float>((dwServerTime - m_dwStartTime + static_cast<unsigned int>(m_vecStartPos.x * 100.0f)) % 1000); // v175
-				positionProgress = (positionProgress * D3DXToRadian(360)) / 1000.0f;
-
-				if (m_nMotionType == 7)
-				{
-					fHumanHeight = 1.9f;
-					positionProgress += D3DXToRadian(30);
-					fOffset = D3DXToRadian(45);
-				}
-
-				TMVector2 vec{ (cosf((m_pOwner->m_fAngle - D3DXToRadian(180)) - fOffset) * 0.3f) + m_pOwner->m_vecPosition.x,
-					(sinf((m_pOwner->m_fAngle - D3DXToRadian(180)) - fOffset) * 0.3f) + m_pOwner->m_vecPosition.y };
-
-				m_vecPosition = TMVector2{ (cosf(positionProgress) * 0.1f) + vec.x, (sinf(positionProgress) * 0.1f) + vec.y };
-				//m_vecPosition = { cosf(m_pOwner->m_fAngle - D3DXToRadian(180) - fOffset) * 0.30f + m_pOwner->m_vecPosition.x, sinf(m_pOwner->m_fAngle - D3DXToRadian(180) - fOffset) * 0.30f + m_pOwner->m_vecPosition.y };
-				m_fHeight = ((fHumanHeight * m_pOwner->m_fScale) + m_pOwner->m_fHeight) + (sinf(positionProgress + fOffset) * 0.05f);
-				m_fAngle = m_pOwner->m_fAngle;
-
-				int nRand = rand() % 5;
-				if (m_nMotionType == 5)
-				{
-					float fSize = 1.0f;
-					if (m_nLevel == 3)
-						m_pSkinMesh->m_dwFPS = 5;
-
-					if (m_nLevel == 4 || m_nLevel == 5 || m_nLevel == 6)
-					{
-						m_pSkinMesh->m_dwFPS = 10;
-						fSize = 2.0f;
-					}
-
-					m_pSkinMesh->SetAnimation(g_MobAniTable[m_nSkinMeshType].dwAniTable[2]);
-
-					if (!g_bHideEffect)
-					{
-						TMEffectBillBoard* mpBill = nullptr;
-						if (m_nLevel == 5)
-							mpBill = new TMEffectBillBoard(2, 2500u, 0.029999999f * fSize, 0.029999999f * fSize, 0.029999999f * fSize, 0.0f, 1, 80);
-						else if (m_nLevel == 6)
-							mpBill = new TMEffectBillBoard(200, 1500u, 0.02f * fSize, 0.02f * fSize, 0.02f * fSize, 0.0f, 1, 80);
-						else
-						{
-							mpBill = new TMEffectBillBoard(0, 1500,
-								(nRand * 0.00999998f) + (0.00999998f * fSize),
-								(nRand * 0.1f) + (0.00999998f * fSize),
-								(nRand * 0.00999998f) + (0.00999998f * fSize),
-								0.000099999997f,
-								1,
-								80);
-						}
-
-						if (mpBill)
-						{
-							float _Y = m_fHeight;
-							int v45 = rand();
-
-							mpBill->m_vecPosition = { (static_cast<float>((rand() % 10 - 5)) * 0.02f) + m_vecPosition.x, m_fHeight, (static_cast<float>((rand() % 10 - 5)) * 0.02f) + m_vecPosition.y };
-							mpBill->m_vecStartPos = mpBill->m_vecPosition;
-							mpBill->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
-							mpBill->m_bStickGround = 0;
-							mpBill->m_nParticleType = 1;
-
-							if (m_nLevel == 5)
-								mpBill->m_fParticleV = -1.5f;
-							else
-								mpBill->m_fParticleV = -0.5f;
-
-							if (m_nLevel == 3)
-								mpBill->SetColor(0xFFFFAAFF);
-							else if (m_nLevel == 4)
-								mpBill->SetColor(0xFFAAFFEE);
-							else if (m_nLevel == 5)
-								mpBill->SetColor(0xFFEEEEFF);
-
-							g_pCurrentScene->m_pEffectContainer->AddChild(mpBill);
-						}
-					}
-				}
+				const float fSize = (m_nLevel == 4 || m_nLevel == 5 || m_nLevel == 6) ? 2.0f : 1.0f;
+				TMEffectBillBoard* mpBill = nullptr;
+				if (m_nLevel == 5)
+					mpBill = new TMEffectBillBoard(2, 2500u, 0.029999999f * fSize, 0.029999999f * fSize, 0.029999999f * fSize, 0.0f, 1, 80);
+				else if (m_nLevel == 6)
+					mpBill = new TMEffectBillBoard(200, 1500u, 0.02f * fSize, 0.02f * fSize, 0.02f * fSize, 0.0f, 1, 80);
 				else
 				{
-					m_pSkinMesh->m_dwFPS = 4;
-					m_pSkinMesh->SetAnimation(g_MobAniTable[m_nSkinMeshType].dwAniTable[3]);
+					mpBill = new TMEffectBillBoard(0, 1500,
+						(static_cast<float>(nRand) * 0.00999998f) + (0.00999998f * fSize),
+						(static_cast<float>(nRand) * 0.1f) + (0.00999998f * fSize),
+						(static_cast<float>(nRand) * 0.00999998f) + (0.00999998f * fSize),
+						0.000099999997f,
+						1,
+						80);
+				}
 
-					if (!g_bHideEffect)
-					{
-						auto pEffect = new TMEffectBillBoard(0, 1500u, nRand * 0.00999998f + 0.02f, 0.00999998f * 0.1f + 0.2f, nRand * 0.00999998f + 0.02f, 0.000099999997f, 1, 80);
-						if (pEffect)
-						{
-							pEffect->m_vecPosition = { (rand() % 10 - 5) * 0.02f + m_vecPosition.x, m_fHeight, static_cast<float>((rand() % 10 - 5)) * 0.02f + m_vecPosition.y };
-							pEffect->m_vecStartPos = pEffect->m_vecPosition;
+				if (mpBill)
+				{
+					mpBill->m_vecPosition = { (static_cast<float>(rand() % 10 - 5) * 0.02f) + m_vecPosition.x, m_fHeight, (static_cast<float>(rand() % 10 - 5) * 0.02f) + m_vecPosition.y };
+					mpBill->m_vecStartPos = mpBill->m_vecPosition;
+					mpBill->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
+					mpBill->m_bStickGround = 0;
+					mpBill->m_nParticleType = 1;
+					mpBill->m_fParticleV = (m_nLevel == 5) ? -1.5f : -0.5f;
 
-							pEffect->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
-							pEffect->m_bStickGround = 0;
-							pEffect->m_nParticleType = 1;
-							pEffect->m_fParticleV = 0.5f;
+					if (m_nLevel == 3)
+						mpBill->SetColor(0xFFFFAAFF);
+					else if (m_nLevel == 4)
+						mpBill->SetColor(0xFFAAFFEE);
+					else if (m_nLevel == 5)
+						mpBill->SetColor(0xFFEEEEFF);
 
-							if (m_nLevel == 3)
-								pEffect->SetColor(0xFFFF0000);
-
-							g_pCurrentScene->m_pEffectContainer->AddChild(pEffect);
-						}
-					}
+					g_pCurrentScene->m_pEffectContainer->AddChild(mpBill);
 				}
 			}
-		}
-		break;
-		case 6:
-		{
-			auto deltaPosition = m_vecTargetPos - m_vecStartPos; // v111
-			if (m_pOwner)
-				deltaPosition = TMVector3{ m_pOwner->m_vecPosition.x, m_pOwner->m_fHeight, m_vecPosition.y } -m_vecStartPos;
-
-			m_fAngle = atan2f(deltaPosition.x, deltaPosition.z) + D3DXToRadian(90);
-
-			float v165 = static_cast<float>(dwServerTime - m_dwStartTime);
-			if (static_cast<float>(dwServerTime - m_dwStartTime) / static_cast<float>(m_dwLifeTime) < 1.0f)
+			else
 			{
-				TMVector3 targetPositionProgress = m_vecTargetPos * static_cast<float>(dwServerTime - m_dwStartTime) / static_cast<float>(m_dwLifeTime);
-				TMVector3 startPositionProgress = m_vecStartPos * (1.0f - static_cast<float>(dwServerTime - m_dwStartTime) / static_cast<float>(m_dwLifeTime));
-
-				auto positionTo2D = targetPositionProgress + startPositionProgress;
-				m_vecPosition = TMVector2{ positionTo2D.x, positionTo2D.z };
-				m_fHeight = positionTo2D.y;
-			}
-
-			if (!g_bHideEffect)
-			{
-				int randScale = rand() % 5;
-				auto pEffect = new TMEffectBillBoard(0, 1500u, randScale * 0.05f + 0.02f, randScale * 0.1f + 0.02f, randScale * 0.05f + 0.02f);
-
+				auto pEffect = new TMEffectBillBoard(0, 1500u, static_cast<float>(nRand) * 0.00999998f + 0.02f, 0.00999998f * 0.1f + 0.2f, static_cast<float>(nRand) * 0.00999998f + 0.02f, 0.000099999997f, 1, 80);
 				if (pEffect)
 				{
 					pEffect->m_vecPosition = { static_cast<float>(rand() % 10 - 5) * 0.02f + m_vecPosition.x, m_fHeight, static_cast<float>(rand() % 10 - 5) * 0.02f + m_vecPosition.y };
 					pEffect->m_vecStartPos = pEffect->m_vecPosition;
-
 					pEffect->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
 					pEffect->m_bStickGround = 0;
 					pEffect->m_nParticleType = 1;
-					pEffect->m_fParticleV = 1.0f;
-					pEffect->SetColor(0xFFAA8877);
+					pEffect->m_fParticleV = 0.5f;
+
+					if (m_nLevel == 3)
+						pEffect->SetColor(0xFFFF0000);
 
 					g_pCurrentScene->m_pEffectContainer->AddChild(pEffect);
 				}
 			}
 		}
-		break;
-		case 8:
-			m_fHeight = m_vecStartPos.y - static_cast<float>(dwServerTime - m_dwStartTime) * 2.0f / 1000.0f;
-			break;
-		case 9:
+		else if (m_nMotionType == 6)
 		{
-			float progressLifeTime = static_cast<float>(dwServerTime - m_dwStartTime) / static_cast<float>(m_dwLifeTime);
-			if (progressLifeTime < 1.0f)
-				m_fHeight = ((1.0f - progressLifeTime) * 3.0f) + m_vecStartPos.y;
-		}
-		break;
-		case 10:
-		{
-			if (m_pOwner)
+			const int randScale = rand() % 5;
+			auto pEffect = new TMEffectBillBoard(0, 1500u, static_cast<float>(randScale) * 0.05f + 0.02f, static_cast<float>(randScale) * 0.1f + 0.02f, static_cast<float>(randScale) * 0.05f + 0.02f);
+
+			if (pEffect)
 			{
-				m_vecPosition.x = (m_pOwner->m_vecTempPos[1].x + m_pOwner->m_vecTempPos[2].x) / 2.0f;
-				m_vecPosition.y = (m_pOwner->m_vecTempPos[1].z + m_pOwner->m_vecTempPos[2].z) / 2.0f;
-				m_fHeight = (m_pOwner->m_vecTempPos[1].y + m_pOwner->m_vecTempPos[1].y) / 2.0f;
-				m_fAngle = m_pOwner->m_fAngle;
+				pEffect->m_vecPosition = { static_cast<float>(rand() % 10 - 5) * 0.02f + m_vecPosition.x, m_fHeight, static_cast<float>(rand() % 10 - 5) * 0.02f + m_vecPosition.y };
+				pEffect->m_vecStartPos = pEffect->m_vecPosition;
+				pEffect->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
+				pEffect->m_bStickGround = 0;
+				pEffect->m_nParticleType = 1;
+				pEffect->m_fParticleV = 1.0f;
+				pEffect->SetColor(0xFFAA8877);
+
+				g_pCurrentScene->m_pEffectContainer->AddChild(pEffect);
 			}
-
-			if (m_pSkinMesh)
-			{
-				float progressLifeTime = static_cast<float>(dwServerTime - m_dwStartTime) / static_cast<float>(m_dwLifeTime); // v199
-				auto fLemit = 0.56999f;
-
-				constexpr auto a = D3DXToRadian(90);
-				if (progressLifeTime > 0.56999f)
-				{
-					m_color.r *= cosf(((progressLifeTime - fLemit) * D3DXToRadian(180)) / ((1.0f - fLemit) * 2.0f));
-					m_color.g *= cosf(((progressLifeTime - fLemit) * D3DXToRadian(180)) / ((1.0f - fLemit) * 2.0f));
-					m_color.b *= cosf(((progressLifeTime - fLemit) * D3DXToRadian(180)) / ((1.0f - fLemit) * 2.0f));
-
-					m_pSkinMesh->m_vScale.x = ((progressLifeTime - fLemit) * 1.0f) + 1.0f;
-					m_pSkinMesh->m_vScale.y = ((progressLifeTime - fLemit) * 1.0f) + 1.0f;
-					m_pSkinMesh->m_vScale.z = ((progressLifeTime - fLemit) * 1.0f) + 1.0f;
-				}
-
-				m_pSkinMesh->m_dwFPS = 15 * m_dwLifeTime / 1000u;
-				m_pSkinMesh->SetAnimation(g_MobAniTable[m_nSkinMeshType].dwAniTable[2]);
-			}
-		}
-		break;
 		}
 	}
 

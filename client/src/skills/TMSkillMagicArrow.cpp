@@ -7,6 +7,7 @@
 #include "core/TMGlobal.h"
 #include "entities/TMShade.h"
 #include "effects/TMEffectMesh.h"
+#include "effects/tmclient_vfx_ffi.h"
 
 TMSkillMagicArrow::TMSkillMagicArrow(TMVector3 vecStart, TMVector3 vecTarget, int nType, TMObject* pOwner)
 	: TMEffect()
@@ -20,58 +21,21 @@ TMSkillMagicArrow::TMSkillMagicArrow(TMVector3 vecStart, TMVector3 vecTarget, in
 
 	m_nType = nType;
 	m_dwStartTime = g_pTimerManager->GetServerTime();
+	m_fRotAngle = 0.0f;
+	m_fProgress = 0.0f;
 
-	m_dwColor = 0xFFAA88FF;
-	m_dwColor2 = 0xFF4422AA;
+	const float startArr[3]{ vecStart.x, vecStart.y, vecStart.z };
+	const float targetArr[3]{ vecTarget.x, vecTarget.y, vecTarget.z };
+	TmVfxMagicArrowConfig cfg{};
+	tmclient_vfx_init_magic_arrow(startArr, targetArr, m_nType, &cfg);
 
-	float fScale = 0.69f;
-	int nMeshIndex = 701;
-	int nSoundIndex = 161;
+	m_fAngle = cfg.initial_angle;
+	m_dwColor = cfg.color;
+	m_dwColor2 = cfg.color2;
+	m_dwLifeTime = cfg.life_time;
 
-	auto vecD = vecTarget - vecStart;
-	float fLength = vecD.Length();
-	m_dwLifeTime = static_cast<unsigned int>(50.0f * fLength);
-
-	switch (m_nType)
+	if (cfg.spawn_lightmap_and_sound)
 	{
-	case 1:      
-		fScale = 1.0f;
-		nMeshIndex = 8;
-		nSoundIndex = 155;
-		m_dwColor = 1145324612;
-		m_dwColor2 = -5601280;
-		m_dwLifeTime = (unsigned int)(float)(fLength * 120.0f);
-		break;
-	case 2:
-		fScale = 1.0f;
-		nMeshIndex = 8;
-		nSoundIndex = 155;
-		m_dwColor = 0xFF004488;
-		m_dwColor2 = 0xFF001122;
-		m_dwLifeTime = (unsigned int)(float)(fLength * 200.0);
-		break;
-	case 5:
-		fScale = 0.60f;
-		nMeshIndex = 8;
-		nSoundIndex = 155;
-		m_dwColor = 0xFF226644;
-		m_dwColor2 = 0xFF112211;
-		m_dwLifeTime = (unsigned int)(float)(fLength * 200.0);
-		break;
-	case 3:
-		nMeshIndex = 505;
-		m_dwLifeTime = 4000;
-		m_dwColor = 0xFFFFFFFF;
-		break;
-	case 4:
-		nMeshIndex = 504;
-		m_dwLifeTime = 4000;
-		m_dwColor = 0xFFFFFFFF;
-		break;
-	}
-
-	if (m_nType != 3 && m_nType != 4 && m_nType != 5)
-	{	
 		m_pLightMap = new TMShade(4, 7, 1.0f);
 
 		if (m_pLightMap)
@@ -80,27 +44,20 @@ TMSkillMagicArrow::TMSkillMagicArrow(TMVector3 vecStart, TMVector3 vecTarget, in
 			m_pLightMap->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
 		}
 
-		if (g_pSoundManager && g_pSoundManager->GetSoundData(nSoundIndex))
-			g_pSoundManager->GetSoundData(nSoundIndex)->Play(0, 0);
+		if (g_pSoundManager && g_pSoundManager->GetSoundData(cfg.sound_index))
+			g_pSoundManager->GetSoundData(cfg.sound_index)->Play(0, 0);
 	}
 
-	if (!m_dwLifeTime)
-		m_dwLifeTime = 1;
-	if (m_dwLifeTime > 5000)
-		m_dwLifeTime = 5000;
-
-	m_pEffectMesh = new TMEffectMesh(nMeshIndex, m_dwColor, m_fAngle, 1);
+	m_pEffectMesh = new TMEffectMesh(cfg.mesh_index, m_dwColor, m_fAngle, 1);
 	if (m_pEffectMesh)
 	{
-		m_pEffectMesh->m_fScaleH = fScale;
-		m_pEffectMesh->m_fScaleV = fScale;
+		m_pEffectMesh->m_fScaleH = cfg.scale;
+		m_pEffectMesh->m_fScaleV = cfg.scale;
 
-		if (m_nType == 3 || m_nType == 4)
+		if (cfg.default_alpha_no_scroll)
 		{
 			m_pEffectMesh->m_efAlphaType = EEFFECT_ALPHATYPE::EF_DEFAULT;
 			m_pEffectMesh->m_cUScroll = 0;
-			m_pEffectMesh->m_fScaleH = 1.0f;
-			m_pEffectMesh->m_fScaleV = 1.0f;
 		}
 	}
 
@@ -196,60 +153,45 @@ int TMSkillMagicArrow::FrameMove(unsigned int dwServerTime)
 
 	dwServerTime = g_pTimerManager->GetServerTime();
 
-	if (m_nType)
-	{
-		switch (m_nType)
-		{
-		case 1:
-			m_pEffectMesh->m_nTextureIndex = dwServerTime % 300 / 50 + 61;
-			break;
-		case 2:
-			m_pEffectMesh->m_nTextureIndex = dwServerTime % 300 / 50 + 101;
-			break;
-		case 3:
-			m_pEffectMesh->m_nTextureIndex = 97;
-			break;
-		case 4:
-			m_pEffectMesh->m_nTextureIndex = 200;
-			break;
-		case 5:
-			m_pEffectMesh->m_nTextureIndex = dwServerTime % 300 / 50 + 101;
-			break;
-		}
-	}
-	else
-		m_pEffectMesh->m_nTextureIndex = dwServerTime % 240 / 40 + 20;
-
-	m_fProgress = static_cast<float>(static_cast<int>(dwServerTime - m_dwStartTime)) / static_cast<float>(m_dwLifeTime);
-
-	if (m_fProgress > 0.30f && m_pOwner)
-		m_pOwner = nullptr;
-
+	TmVfxMagicArrowStepInput stepIn{};
+	stepIn.server_time = dwServerTime;
+	stepIn.start_time = m_dwStartTime;
+	stepIn.life_time = m_dwLifeTime;
+	stepIn.skill_type = m_nType;
+	stepIn.has_owner = m_pOwner ? 1 : 0;
+	stepIn.start_pos[0] = m_vecStartPos.x;
+	stepIn.start_pos[1] = m_vecStartPos.y;
+	stepIn.start_pos[2] = m_vecStartPos.z;
+	stepIn.target_pos[0] = m_vecTargetPos.x;
+	stepIn.target_pos[1] = m_vecTargetPos.y;
+	stepIn.target_pos[2] = m_vecTargetPos.z;
 	if (m_pOwner)
 	{
-		m_vecTargetPos.x = m_pOwner->m_vecPosition.x;
-		m_vecTargetPos.z = m_pOwner->m_vecPosition.y;
-		m_vecTargetPos.y = m_pOwner->m_fHeight + 1.0f;
+		stepIn.owner_xy[0] = m_pOwner->m_vecPosition.x;
+		stepIn.owner_xy[1] = m_pOwner->m_vecPosition.y;
+		stepIn.owner_height = m_pOwner->m_fHeight;
 	}
 
-	auto vecDPos = m_vecTargetPos - m_vecStartPos;
-	m_fAngle = atan2f(vecDPos.x, vecDPos.z) - D3DXToRadian(90);
+	TmVfxMagicArrowStepOutput stepOut{};
+	tmclient_vfx_step_magic_arrow(&stepIn, &stepOut);
 
-	if (m_fProgress < 1.0f)
+	m_pEffectMesh->m_nTextureIndex = stepOut.texture_index;
+	m_fProgress = stepOut.progress;
+	if (stepOut.detach_owner)
+		m_pOwner = nullptr;
+
+	m_vecTargetPos = TMVector3{ stepOut.target_pos[0], stepOut.target_pos[1], stepOut.target_pos[2] };
+	m_fAngle = stepOut.angle;
+
+	if (!stepOut.expired)
 	{
-		m_vecPosition = (m_vecStartPos * (1.0f - m_fProgress)) + (m_vecTargetPos * m_fProgress);
-
-		if (m_nType == 3)
-		{
-			float fSin = sinf(m_fProgress * 4.0f * D3DXToRadian(180));
-			m_vecPosition.x = m_vecPosition.x + fSin;
-		}
+		m_vecPosition = TMVector3{ stepOut.pos[0], stepOut.pos[1], stepOut.pos[2] };
 
 		if (m_pLightMap)
 			m_pLightMap->SetPosition({ m_vecPosition.x, m_vecPosition.z });
 
-		static auto dwOldTime_0 = 0;
-		if (dwServerTime - dwOldTime_0 > 30)
+		static unsigned int dwOldTime_0 = 0;
+		if (dwServerTime - dwOldTime_0 > 30u)
 		{
 			if (!m_nType)
 			{
@@ -299,9 +241,9 @@ int TMSkillMagicArrow::FrameMove(unsigned int dwServerTime)
 			dwOldTime_0 = dwServerTime;
 		}
 
-		if ((m_nType == 3 || m_nType == 4) && m_pEffectMesh)
+		if (stepOut.continuous_mesh_sync && m_pEffectMesh)
 		{
-			m_pEffectMesh->m_fAngle = m_fAngle + D3DXToRadian(180);
+			m_pEffectMesh->m_fAngle = stepOut.mesh_angle;
 			m_pEffectMesh->m_vecPosition = m_vecPosition;
 			m_pEffectMesh->FrameMove(dwServerTime);
 		}

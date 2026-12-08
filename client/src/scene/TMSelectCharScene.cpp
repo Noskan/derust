@@ -15,6 +15,9 @@
 #include "skills/TMSkillJudgement.h"
 #include "core/TMAutoLogin.h"
 #include "effects/TMEffectSkinMesh.h"
+#include "scene/tmclient_session_panels_ffi.h"
+
+#include <cstdio>
 
 TMSelectCharScene::TMSelectCharScene() :
 	TMScene(),
@@ -524,33 +527,19 @@ int TMSelectCharScene::OnControlEvent(unsigned int idwControlID, unsigned int id
 	if (idwControlID == 1545)
 	{
 		SEditableText* pEditID = static_cast<SEditableText*>(m_pControlContainer->FindControl(4626));
-		if (strlen(pEditID->GetText()) < 4)
+		if (!pEditID)
+			return 1;
+		char* rawText = pEditID->GetText();
+		char* szName = BASE_TransCurse(rawText);
+		uint16_t errMsg = 0;
+		if (!tmclient_w11_validate_char_name(
+			reinterpret_cast<const uint8_t*>(rawText),
+			reinterpret_cast<const uint8_t*>(szName),
+			&errMsg))
 		{
-			m_pMessagePanel->SetMessage(g_pMessageStringTable[15], 2000);
+			m_pMessagePanel->SetMessage(g_pMessageStringTable[errMsg], 2000);
 			m_pMessagePanel->SetVisible(1, 1);
 			return 1;
-		}
-		if (strlen(pEditID->GetText()) > 12)
-		{
-			m_pMessagePanel->SetMessage(g_pMessageStringTable[16], 2000);
-			m_pMessagePanel->SetVisible(1, 1);
-			return 1;
-		}
-		if (!BASE_CheckValidString(pEditID->GetText()))
-		{
-			m_pMessagePanel->SetMessage(g_pMessageStringTable[17], 2000);
-			m_pMessagePanel->SetVisible(1, 1);
-			return 1;
-		}
-		char* szName = BASE_TransCurse(pEditID->GetText());
-		for (size_t i = 0; i < strlen(szName) - 1; i++)
-		{
-			if (szName[i] == -95 && szName[i + 1] == -95)
-			{
-				m_pMessagePanel->SetMessage(g_pMessageStringTable[17], 2000);
-				m_pMessagePanel->SetVisible(1, 1);
-				return 1;
-			}
 		}
 
 		int slotId = 0;
@@ -652,51 +641,30 @@ int TMSelectCharScene::OnControlEvent(unsigned int idwControlID, unsigned int id
 		if (!m_pEditRename)
 			return 1;
 
-		int size = strlen(m_pEditRename->GetText());
-		if (size < 4)
+		char* rawRename = m_pEditRename->GetText();
+		char* szName = BASE_TransCurse(rawRename);
+		uint16_t errMsg = 0;
+		if (!tmclient_w11_validate_char_name(
+			reinterpret_cast<const uint8_t*>(rawRename),
+			reinterpret_cast<const uint8_t*>(szName),
+			&errMsg))
 		{
-			m_pMessagePanel->SetMessage(g_pMessageStringTable[15], 2000);
-			m_pMessagePanel->SetVisible(1, 1);
-			return 1;
-		}
-		if (size > 12)
-		{
-			m_pMessagePanel->SetMessage(g_pMessageStringTable[16], 2000);
-			m_pMessagePanel->SetVisible(1, 1);
-			return 1;
-		}
-		if (!BASE_CheckValidString(m_pEditRename->GetText()))
-		{
-			m_pMessagePanel->SetMessage(g_pMessageStringTable[17], 2000);
-			m_pMessagePanel->SetVisible(1, 1);
-			return 1;
-		}
-		char* szName = BASE_TransCurse(m_pEditRename->GetText());
-		if (strcmp(m_pEditRename->GetText(), szName))
-		{
-			m_pMessagePanel->SetMessage(g_pMessageStringTable[17], 2000);
+			m_pMessagePanel->SetMessage(g_pMessageStringTable[errMsg], 2000);
 			m_pMessagePanel->SetVisible(1, 1);
 			return 1;
 		}
 
-		char* buf = m_pEditRename->GetText();
-		for (size_t i = 0; i < strlen(buf) - 1; i++)
-		{
-			if (buf[i] == -95 && buf[i + 1] == -95)
-			{
-				m_pMessagePanel->SetMessage(g_pMessageStringTable[17], 2000);
-				m_pMessagePanel->SetVisible(1, 1);
-				return 1;
-			}
-		}
+		const int slot = static_cast<int>(g_pObjectManager->m_cCharacterSlot);
+		if (!tmclient_w11_validate_char_slot(slot))
+			return 1;
 
-		MSG_ReqTransper stReqTransper{}; 
+		MSG_ReqTransper stReqTransper{};
 		stReqTransper.Header.ID = 0;
 		stReqTransper.Header.Type = MSG_ReqTransper_Opcode;
-		stReqTransper.Slot = g_pObjectManager->m_cCharacterSlot;
+		stReqTransper.Slot = slot;
 		stReqTransper.Result = 0;
-		sprintf(stReqTransper.OldName, "%s", pSelChar->MobName[g_pObjectManager->m_cCharacterSlot]);
-		sprintf(stReqTransper.NewName, "%s", m_pEditRename->GetText());
+		std::snprintf(stReqTransper.OldName, sizeof(stReqTransper.OldName), "%s", pSelChar->MobName[slot]);
+		std::snprintf(stReqTransper.NewName, sizeof(stReqTransper.NewName), "%s", rawRename);
 
 		g_pSocketManager->SendOneMessage((char*)&stReqTransper, sizeof(stReqTransper));
 		m_bMovingNow = 1;
@@ -712,12 +680,16 @@ int TMSelectCharScene::OnControlEvent(unsigned int idwControlID, unsigned int id
 	}
 	if (idwControlID == 65886)
 	{
+		const int slot = static_cast<int>(g_pObjectManager->m_cCharacterSlot);
+		if (!tmclient_w11_validate_char_slot(slot) || !m_pPWEdit)
+			return 1;
+
 		MSG_DeleteCharacter stDelCharacter{};
 		stDelCharacter.Header.ID = 0;
 		stDelCharacter.Header.Type = MSG_DeleteCharacter_Opcode;
-		stDelCharacter.Slot = g_pObjectManager->m_cCharacterSlot;
-		sprintf(stDelCharacter.MobName, "%s", pSelChar->MobName[g_pObjectManager->m_cCharacterSlot]);
-		sprintf(stDelCharacter.Password, "%s", m_pPWEdit->GetText());
+		stDelCharacter.Slot = slot;
+		std::snprintf(stDelCharacter.MobName, sizeof(stDelCharacter.MobName), "%s", pSelChar->MobName[slot]);
+		std::snprintf(stDelCharacter.Password, sizeof(stDelCharacter.Password), "%s", m_pPWEdit->GetText());
 
 		g_pSocketManager->SendOneMessage((char*)&stDelCharacter, sizeof(stDelCharacter));
 		memset(m_pPWEdit->m_strText, 0, 4);
@@ -757,7 +729,7 @@ int TMSelectCharScene::OnControlEvent(unsigned int idwControlID, unsigned int id
 			return 1;
 		if (m_pMessageBox->m_dwMessage == 1)
 		{
-			if (characterSlot < 0)
+			if (!tmclient_w11_validate_char_slot(characterSlot))
 				return 1;
 
 			MSG_ReqTransper stReqTransper{};
@@ -892,8 +864,6 @@ int TMSelectCharScene::OnMouseEvent(unsigned int dwFlags, unsigned int wParam, i
 		if (pSelChar && pSelChar->IsVisible() == 1)
 			return 1;
 
-		int nSlot = g_pObjectManager->m_cCharacterSlot;
-
 		for (int i = 0; i < 4; ++i)
 		{
 			if (m_pHuman[i])
@@ -1013,7 +983,7 @@ int TMSelectCharScene::OnMouseEvent(unsigned int dwFlags, unsigned int wParam, i
 		pCoin->m_cComma = 1;
 		pCoin->SetText(szValue, 0);
 
-		sprintf(szValue, "%I64d", g_pObjectManager->m_stSelCharData.Exp[i]);
+		std::snprintf(szValue, sizeof(szValue), "%lld", static_cast<long long>(g_pObjectManager->m_stSelCharData.Exp[i]));
 
 		pExp->m_cComma = 1;
 		pExp->SetText(szValue, 0);
@@ -1167,7 +1137,8 @@ int TMSelectCharScene::OnMouseEvent(unsigned int dwFlags, unsigned int wParam, i
 
 		if (g_bMoveServer == 1)
 		{
-			if (g_pObjectManager->m_cCharacterSlot < 0)
+			const int moveSlot = static_cast<int>(g_pObjectManager->m_cCharacterSlot);
+			if (!tmclient_w11_validate_char_slot(moveSlot) || !m_pHuman[moveSlot])
 				return 1;
 
 			if (m_bMovingNow == 1)
@@ -1178,7 +1149,7 @@ int TMSelectCharScene::OnMouseEvent(unsigned int dwFlags, unsigned int wParam, i
 
 			char szName[128]{};
 
-			sprintf(szName, g_pMessageStringTable[149], m_pHuman[g_pObjectManager->m_cCharacterSlot]->m_szName);
+			std::snprintf(szName, sizeof(szName), g_pMessageStringTable[149], m_pHuman[moveSlot]->m_szName);
 
 			m_pMessageBox->SetMessage(szName, 1u, g_pMessageStringTable[200]);
 			m_pMessageBox->SetVisible(1);
@@ -1367,8 +1338,6 @@ int TMSelectCharScene::OnPacketEvent(unsigned int dwCode, char* buf)
 	return 1;
 	case MSG_CharPassword_Opcode:
 	{
-		MSG_CHARPASSWORD* pCnfNewChar = reinterpret_cast<MSG_CHARPASSWORD*>(pStd);
-
 		if (g_AccountLock == 2)
 		{
 			g_AccountLock = 1;
@@ -1465,17 +1434,20 @@ int TMSelectCharScene::OnPacketEvent(unsigned int dwCode, char* buf)
 		MSG_ReqTransper* pReqTransper = (MSG_ReqTransper*)pStd;
 		m_bMovingNow = 0;
 
-		if (pReqTransper->Slot < 0)
+		if (!tmclient_w11_validate_char_slot(pReqTransper->Slot))
 			return 1;
 
 		if (!pReqTransper->Result)
 		{
 			char szCharName[128]{};
-			if (!strcmp(m_pEditRename->GetText(), ""))
-				sprintf(szCharName, g_pMessageStringTable[201], m_pHuman[pReqTransper->Slot]->m_szName);
+			if (!m_pEditRename || !strcmp(m_pEditRename->GetText(), ""))
+			{
+				const char* oldName = m_pHuman[pReqTransper->Slot] ? m_pHuman[pReqTransper->Slot]->m_szName : "";
+				std::snprintf(szCharName, sizeof(szCharName), g_pMessageStringTable[201], oldName);
+			}
 			else
 			{
-				sprintf(szCharName, g_pMessageStringTable[201], m_pEditRename->GetText());
+				std::snprintf(szCharName, sizeof(szCharName), g_pMessageStringTable[201], m_pEditRename->GetText());
 				m_pEditRename->SetText((char*)"");
 			}
 
@@ -1554,7 +1526,8 @@ int TMSelectCharScene::OnPacketEvent(unsigned int dwCode, char* buf)
 	case MSG_InitGuldName_Opcode:
 	{
 		MSG_INITGULDNAME* pGuildName = (MSG_INITGULDNAME*)pStd;
-		memcpy(g_pObjectManager->m_strGuildName[pGuildName->Parm], pGuildName->GuildName, sizeof(pGuildName->GuildName));
+		if (pGuildName->Parm >= 0 && pGuildName->Parm < 4)
+			memcpy(g_pObjectManager->m_strGuildName[pGuildName->Parm], pGuildName->GuildName, sizeof(pGuildName->GuildName));
 	}
 	return 1;
 	}
@@ -1857,19 +1830,15 @@ void TMSelectCharScene::SetvirtualKey()
 
 void TMSelectCharScene::AddvirtualKeyNum(int num)
 {
-	int paslen = strlen(keypass);
-	char chdata[10];
-	char Passdata[11] = { 0 };
-	strcpy(Passdata, "**********");
+	char chdata[10]{};
+	const int32_t newLen = tmclient_w11_push_virtual_key(
+		reinterpret_cast<const uint8_t*>(keybuf),
+		reinterpret_cast<uint8_t*>(keypass),
+		reinterpret_cast<uint8_t*>(chdata),
+		static_cast<int32_t>(num));
 
-	memset(chdata, 0, sizeof chdata);
-
-	if (paslen < 6)
-	{
-		sprintf_s(keypass, "%s%d", keypass, keybuf[num]);
-		strncpy(chdata, Passdata, strlen(keypass));
+	if (newLen > 0 && m_pAccountLockDlgTitle != nullptr)
 		m_pAccountLockDlgTitle->SetText(chdata, 0);
-	}
 }
 
 void TMSelectCharScene::ReloadCharList(RELOAD_CHARLIST_TYPE type)
@@ -1918,7 +1887,7 @@ void TMSelectCharScene::ReloadCharList(RELOAD_CHARLIST_TYPE type)
 		m_pHuman[i]->m_stLookInfo.FaceSkin = g_pItemList[pSelChar->Equip[i][0].sIndex % 6500].nIndexTexture;
 
 		if (pSelChar->Equip[i][1].sIndex % 6500 < 3500 ||
-			pSelChar->Equip[i][1].sIndex % 6500 > 3502 && pSelChar->Equip[i][1].sIndex % 6500 != 3507)
+			(pSelChar->Equip[i][1].sIndex % 6500 > 3502 && pSelChar->Equip[i][1].sIndex % 6500 != 3507))
 		{
 			m_pHuman[i]->m_stLookInfo.HelmMesh = g_pItemList[pSelChar->Equip[i][1].sIndex % 6500].nIndexMesh;
 			m_pHuman[i]->m_stLookInfo.HelmSkin = g_pItemList[pSelChar->Equip[i][1].sIndex % 6500].nIndexTexture;
@@ -1938,7 +1907,7 @@ void TMSelectCharScene::ReloadCharList(RELOAD_CHARLIST_TYPE type)
 		m_pHuman[i]->m_stLookInfo.RightSkin = g_pItemList[pSelChar->Equip[i][7].sIndex % 6500].nIndexTexture;
 		m_pHuman[i]->m_sFamiliar = pSelChar->Equip[i][13].sIndex;
 		m_pHuman[i]->m_sCostume = pSelChar->Equip[i][12].sIndex;
-		m_pHuman[i]->m_wMantuaSkin = g_pItemList[pSelChar->Equip[i][15].sIndex].nIndexTexture;
+		m_pHuman[i]->m_wMantuaSkin = g_pItemList[pSelChar->Equip[i][15].sIndex % 6500].nIndexTexture;
 
 		m_pHuman[i]->m_wMantuaSkin = m_pHuman[i]->SetCitizenMantle(m_pHuman[i]->m_wMantuaSkin);
 

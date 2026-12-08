@@ -5,6 +5,7 @@
 #include "effects/TMEffectBillBoard.h"
 #include "effects/TMEffectBillBoard2.h"
 #include "effects/TMEffectParticle.h"
+#include "effects/tmclient_vfx_wave13_ffi.h"
 
 TMSkillHolyTouch::TMSkillHolyTouch(TMVector3 vecPosition, int nType)
 	:TMEffect()
@@ -14,24 +15,24 @@ TMSkillHolyTouch::TMSkillHolyTouch(TMVector3 vecPosition, int nType)
 	m_dwStartTime = g_pTimerManager->GetServerTime();
 	m_fAngle = 0.0f;
 
-	int nX[4] = { -2, 0, -1, -1 };
-	int nY[4] = { 0, -1, 0, -1 };
-	TMEffectBillBoard* mpBill[4];
+	TmVfx13HolyTouchConfig cfg{};
+	tmclient_vfx13_resolve_holy_touch(nType, &cfg);
 
-	if (!nType)
+	if (cfg.spawn_pillars != 0)
 	{
 		for (int i = 0; i < 4; ++i)
 		{
-			mpBill[i] = new TMEffectBillBoard(54, 400 * i + 1500, 0.80000001f, 0.80000001f, 0.80000001f, 0.0f, 1, 80);
+			float offsetXz[2]{};
+			tmclient_vfx13_get_quad_pillar_offset(i, offsetXz);
 
-			if (mpBill[i])
+			auto pBill = new TMEffectBillBoard(54, 400 * i + 1500, 0.80000001f, 0.80000001f, 0.80000001f, 0.0f, 1, 80);
+			if (pBill)
 			{
-				mpBill[i]->m_vecPosition = { static_cast<float>(nX[i]) * 0.5f + m_vecPosition.x, m_vecPosition.y - 1.0f, static_cast<float>(nX[i]) * 0.5f + m_vecPosition.z };
-				mpBill[i]->m_fScaleVelY = static_cast<float>(i) * 0.001f + 0.002f;
-				mpBill[i]->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
-				mpBill[i]->m_bStickGround = 1;
-
-				g_pCurrentScene->m_pEffectContainer->AddChild(mpBill[i]);
+				pBill->m_vecPosition = { offsetXz[0] + m_vecPosition.x, m_vecPosition.y - 1.0f, offsetXz[1] + m_vecPosition.z };
+				pBill->m_fScaleVelY = static_cast<float>(i) * 0.001f + 0.002f;
+				pBill->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
+				pBill->m_bStickGround = 1;
+				g_pCurrentScene->m_pEffectContainer->AddChild(pBill);
 			}
 		}
 
@@ -52,7 +53,7 @@ TMSkillHolyTouch::TMSkillHolyTouch(TMVector3 vecPosition, int nType)
 		pEffect20->m_vecPosition = m_vecPosition;
 		pEffect20->m_bSlope = 1;
 		pEffect20->m_vecPosition.y += 0.30f;
-
+		pEffect20->SetColor(cfg.ring_color);
 		g_pCurrentScene->m_pEffectContainer->AddChild(pEffect20);
 	}
 
@@ -62,40 +63,21 @@ TMSkillHolyTouch::TMSkillHolyTouch(TMVector3 vecPosition, int nType)
 		pLightMap->m_efAlphaType = EEFFECT_ALPHATYPE::EF_BRIGHT;
 		pLightMap->SetPosition({ m_vecPosition.x, m_vecPosition.z });
 		pLightMap->m_dwLifeTime = 3000;
-
+		pLightMap->SetColor(cfg.shade_color);
 		g_pCurrentScene->m_pEffectContainer->AddChild(pLightMap);
 	}
 
-	int nSoundIndex = 159;
-	if (!nType)
-	{
-		pEffect20->SetColor(0xFFAAAAAA);
-		pLightMap->SetColor(0x55555555u);
-	}
-	else if (nType == 1)
-	{
-		pEffect20->SetColor(0xFFAA77FF);
-		pLightMap->SetColor(0x55553388u);
-		nSoundIndex = 158;
-	}
-	else if (nType == 2)
-	{
-		pEffect20->SetColor(0xFFAA0000);
-		pLightMap->SetColor(0x55883333u);
-	}
-
-	if (!nType || nType == 2)
+	if (cfg.spawn_particles != 0)
 	{
 		auto pParticle = new TMEffectParticle(vecPosition, 0, 10, 0.05f, 0xFFFFFFFF, 0, 56, 1.0f, 1, {}, 1000u);
-
 		if (pParticle)
 			g_pCurrentScene->m_pEffectContainer->AddChild(pParticle);
 	}
 
 	m_dwLifeTime = 1000;
 
-	if (g_pSoundManager && g_pSoundManager->GetSoundData(nSoundIndex))
-		g_pSoundManager->GetSoundData(nSoundIndex)->Play(0, 0);
+	if (g_pSoundManager && g_pSoundManager->GetSoundData(cfg.sound_index))
+		g_pSoundManager->GetSoundData(cfg.sound_index)->Play(0, 0);
 }
 
 TMSkillHolyTouch::~TMSkillHolyTouch()
@@ -109,7 +91,7 @@ int TMSkillHolyTouch::FrameMove(unsigned int dwServerTime)
 	if (!IsVisible())
 		return 0;
 
-	if (static_cast<float>(static_cast<int>(dwServerTime - m_dwStartTime)) / static_cast<float>(m_dwLifeTime) > 1.0f)
+	if (tmclient_vfx13_is_lifetime_expired(dwServerTime, m_dwStartTime, m_dwLifeTime) != 0)
 		g_pObjectManager->DeleteObject(this);
 
 	return 1;

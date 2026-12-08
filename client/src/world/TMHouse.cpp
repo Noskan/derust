@@ -1,5 +1,6 @@
 #include "core/pch.h"
 #include "world/TMHouse.h"
+#include "world/tmclient_world_audio_ffi.h"
 #include "core/TMGlobal.h"
 #include "render/TMCamera.h"
 #include "render/TMMesh.h"
@@ -10,14 +11,14 @@
 unsigned int TMHouse::m_dwVisibleWaterFall;
 
 TMHouse::TMHouse(char cHouseType)
-	: TMObject()
+    : TMObject()
 {
-	m_cOpenHouse = 0;
-	m_cHouseType = cHouseType;
-	m_fWindMillAngle = 0.0f;
-	m_dwLastParticle = 0;
-	m_fGroundHeight = 0.0f;
-	m_bCheckKey = 0;
+    m_cOpenHouse = 0;
+    m_cHouseType = cHouseType;
+    m_fWindMillAngle = 0.0f;
+    m_dwLastParticle = 0;
+    m_fGroundHeight = 0.0f;
+    m_bCheckKey = 0;
 }
 
 TMHouse::~TMHouse()
@@ -26,53 +27,7 @@ TMHouse::~TMHouse()
 
 int TMHouse::InitObject()
 {
-    m_sWaterIndex = 280;
-    switch (m_dwObjType)
-    {
-    case 273:
-        m_sWaterIndex = 280;
-        break;
-    case 274:
-        m_sWaterIndex = 281;
-        break;
-    case 195:
-        m_sWaterIndex = 196;
-        break;
-    case 292:
-        m_sWaterIndex = 293;
-        break;
-    case 697:
-        m_sWaterIndex = 698;
-        break;
-    case 699:
-        m_sWaterIndex = 700;
-        break;
-    case 490:
-        m_sWaterIndex = 491;
-        break;
-    case 1520:
-        m_sWaterIndex = 1521;
-        break;
-    case 1526:
-        m_sWaterIndex = 1527;
-        break;
-    case 1535:
-        m_sWaterIndex = 1536;
-        break;
-    case 1695:
-        m_sWaterIndex = 1696;
-        break;
-    case 1665:
-        m_sWaterIndex = 1666;
-        break;
-    case 2005:
-        m_sWaterIndex = 2006;
-        break;
-    case 1993:
-        m_sWaterIndex = 1994;
-        break;
-    }
-
+    m_sWaterIndex = tmclient_world_house_water_index(m_dwObjType);
     return TMObject::InitObject();
 }
 
@@ -82,10 +37,13 @@ void TMHouse::InitAngle(float fYaw, float fPitch, float fRoll)
 
     if (m_cHouseType == 5)
     {
-        m_vecPos1.x = cosf(-m_fAngle + 0.8975979f) * 1.8f;
-        m_vecPos1.y = sinf(-m_fAngle + 0.8975979f) * 1.8f;
-        m_vecPos2.x = -cosf(-m_fAngle - 0.8975979f) * 1.8f;
-        m_vecPos2.y = -sinf(-m_fAngle - 0.8975979f) * 1.8f;
+        float p1[2]{};
+        float p2[2]{};
+        tmclient_world_house_wheel_offsets(m_fAngle, p1, p2);
+        m_vecPos1.x = p1[0];
+        m_vecPos1.y = p1[1];
+        m_vecPos2.x = p2[0];
+        m_vecPos2.y = p2[1];
     }
 }
 
@@ -102,16 +60,16 @@ int TMHouse::Render()
         if (!pCamera->m_pFocusedObject)
             return 1;
 
-        bool bAlpha = false;
-
-        if (fabsf(pCamera->m_pFocusedObject->m_vecPosition.x - m_vecPosition.x) < 6.0f)
-        {
-            if (fabsf(pCamera->m_pFocusedObject->m_vecPosition.y - m_vecPosition.y) < 6.0f)
-            {
-                bAlpha = true;
-                g_pDevice->SetRenderState(D3DRS_ALPHABLENDENABLE, 1);
-            }
-        }
+        const float pf4[4] = {
+            m_vecPosition.x,
+            m_vecPosition.y,
+            pCamera->m_pFocusedObject->m_vecPosition.x,
+            pCamera->m_pFocusedObject->m_vecPosition.y,
+        };
+        uint32_t destBlend = 6;
+        const int fadeMode = tmclient_world_house_roof_fade(m_cHouseType, m_cOpenHouse, pf4, &destBlend);
+        if (fadeMode == 2)
+            g_pDevice->SetRenderState(D3DRS_ALPHABLENDENABLE, 1);
 
         auto pMesh = g_pMeshManager->GetCommonMesh(m_dwObjType, 0, 180000);
         if (!pMesh)
@@ -119,7 +77,7 @@ int TMHouse::Render()
 
         pMesh->Render(m_vecPosition.x, m_fHeight, m_vecPosition.y, m_fAngle, 0, 0, 0, 0);
 
-        if (bAlpha == 1)
+        if (fadeMode == 2)
             g_pDevice->SetRenderState(D3DRS_DESTBLEND, 6);
     }
     else
@@ -134,17 +92,20 @@ int TMHouse::Render()
             if (!pCamera->m_pFocusedObject)
                 return 1;
 
-            if (!m_cOpenHouse)
+            const float pf4[4] = {
+                m_vecPosition.x,
+                m_vecPosition.y,
+                pCamera->m_pFocusedObject->m_vecPosition.x,
+                pCamera->m_pFocusedObject->m_vecPosition.y,
+            };
+            uint32_t destBlend = 6;
+            const int fadeMode = tmclient_world_house_roof_fade(m_cHouseType, m_cOpenHouse, pf4, &destBlend);
+            if (fadeMode != 0)
             {
-                bool bAlpha = false;
-                if (fabsf(pCamera->m_pFocusedObject->m_vecPosition.x - m_vecPosition.x) < 6.0f)
+                if (fadeMode == 2)
                 {
-                    if (fabsf(pCamera->m_pFocusedObject->m_vecPosition.y - m_vecPosition.y) < 6.0f)
-                    {
-                        bAlpha = true;
-                        g_pDevice->SetRenderState(D3DRS_ALPHABLENDENABLE, 1);
-                        g_pDevice->SetRenderState(D3DRS_DESTBLEND, 9);
-                    }
+                    g_pDevice->SetRenderState(D3DRS_ALPHABLENDENABLE, 1);
+                    g_pDevice->SetRenderState(D3DRS_DESTBLEND, destBlend);
                 }
 
                 auto pMesh = g_pMeshManager->GetCommonMesh(m_dwObjType + 1, 0, 180000);
@@ -153,7 +114,7 @@ int TMHouse::Render()
 
                 pMesh->Render(m_vecPosition.x, m_fHeight, m_vecPosition.y, m_fAngle, 0, 0, 0, 0);
 
-                if (bAlpha == 1)
+                if (fadeMode == 2)
                     g_pDevice->SetRenderState(D3DRS_DESTBLEND, 6);
             }
         }
@@ -179,11 +140,6 @@ int TMHouse::Render()
             materials.Specular.g = 0.5f;
             materials.Specular.b = 0.5f;
             materials.Specular.a = materials.Diffuse.a;
-            materials.Emissive.r = 0.0f;
-            materials.Emissive.g = 0.0f;
-            materials.Emissive.b = 0.0f;
-            materials.Emissive.a = 0.0f;
-            materials.Ambient.a = 0.0f;
             materials.Diffuse.a = 0.5f;
 
             g_pDevice->m_pd3dDevice->SetMaterial(&materials);
@@ -205,7 +161,6 @@ int TMHouse::Render()
                 g_pDevice->SetRenderState(D3DRS_CULLMODE, 1u);
 
                 g_pDevice->SetTexture(1, g_pTextureManager->GetModelTexture(9, 10000));
-
                 if (m_dwObjType == 292 || m_dwObjType == 490 || m_dwObjType == 1526 || m_dwObjType == 1665 || m_dwObjType == 2005)
                     pMesh->m_nTextureIndex[0] = 1;
                 else
@@ -232,10 +187,8 @@ int TMHouse::Render()
                 }
 
                 g_pDevice->SetRenderState(D3DRS_CULLMODE, 1u);
-
                 g_pDevice->SetTexture(1, g_pTextureManager->GetModelTexture(2, 10000));
                 pMesh->m_nTextureIndex[0] = 2;
-
                 pMesh->Render(m_vecPosition.x, m_fHeight, m_vecPosition.y, m_fAngle, 0, 0, 4, 0);
             }
 
@@ -251,141 +204,51 @@ int TMHouse::Render()
         {
             auto pMesh1 = g_pMeshManager->GetCommonMesh(m_dwObjType + 1, 0, 180000);
             auto pMesh2 = g_pMeshManager->GetCommonMesh(m_dwObjType + 2, 0, 180000);
-            if (!pMesh1)
-                return 0;
-            if (!pMesh2)
+            if (!pMesh1 || !pMesh2)
                 return 0;
 
-            pMesh1->Render(
-                m_vecPosition.x,
-                m_fHeight + 0.44999999f,
-                m_vecPosition.y,
-                -m_fWindMillAngle,
-                0,
-                0,
-                0,
-                0);
-
-            pMesh1->Render(
-                m_vecPosition.x,
-                m_fHeight + 2.7f,
-                m_vecPosition.y,
-                -m_fWindMillAngle,
-                0,
-                0,
-                0,
-                0);
-
-            pMesh2->Render(
-                m_vecPosition.x,
-                m_fHeight + 2.0f,
-                m_vecPosition.y,
-                m_fWindMillAngle,
-                0,
-                0,
-                0,
-                0);
+            pMesh1->Render(m_vecPosition.x, m_fHeight + 0.44999999f, m_vecPosition.y, -m_fWindMillAngle, 0, 0, 0, 0);
+            pMesh1->Render(m_vecPosition.x, m_fHeight + 2.7f, m_vecPosition.y, -m_fWindMillAngle, 0, 0, 0, 0);
+            pMesh2->Render(m_vecPosition.x, m_fHeight + 2.0f, m_vecPosition.y, m_fWindMillAngle, 0, 0, 0, 0);
         }
         else if (m_cHouseType == 5)
         {
             auto pMesh1 = g_pMeshManager->GetCommonMesh(m_dwObjType + 1, 0, 180000);
             auto pMesh2 = g_pMeshManager->GetCommonMesh(m_dwObjType + 2, 0, 180000);
-            if (!pMesh1)
-                return 0;
-            if (!pMesh2)
+            if (!pMesh1 || !pMesh2)
                 return 0;
 
-            pMesh1->Render(
-                m_vecPosition.x + m_vecPos1.x,
-                m_fHeight + 1.2f,
-                m_vecPosition.y + m_vecPos1.y,
-                m_fAngle - 1.5707964f,
-                m_fWindMillAngle,
-                1.5707964f,
-                0,
-                0);
-            pMesh1->Render(
-                m_vecPosition.x + m_vecPos2.x,
-                m_fHeight + 1.2f,
-                m_vecPosition.y + m_vecPos2.y,
-                m_fAngle - 1.5707964f,
-                -m_fWindMillAngle,
-                1.5707964f,
-                0,
-                0);
-            pMesh2->Render(
-                m_vecPosition.x,
-                m_fHeight,
-                m_vecPosition.y,
-                m_fAngle,
-                0,
-                0,
-                0,
-                0);
+            pMesh1->Render(m_vecPosition.x + m_vecPos1.x, m_fHeight + 1.2f, m_vecPosition.y + m_vecPos1.y, m_fAngle - 1.5707964f, m_fWindMillAngle, 1.5707964f, 0, 0);
+            pMesh1->Render(m_vecPosition.x + m_vecPos2.x, m_fHeight + 1.2f, m_vecPosition.y + m_vecPos2.y, m_fAngle - 1.5707964f, -m_fWindMillAngle, 1.5707964f, 0, 0);
+            pMesh2->Render(m_vecPosition.x, m_fHeight, m_vecPosition.y, m_fAngle, 0, 0, 0, 0);
         }
         else if (m_cHouseType == 6)
         {
             auto pMesh1 = g_pMeshManager->GetCommonMesh(m_dwObjType + 1, 0, 180000);
             if (!pMesh1)
                 return 0;
-
-            pMesh1->Render(
-                m_vecPosition.x,
-                m_fHeight,
-                m_vecPosition.y,
-                m_fAngle,
-                0,
-                0,
-                6,
-                0);
+            pMesh1->Render(m_vecPosition.x, m_fHeight, m_vecPosition.y, m_fAngle, 0, 0, 6, 0);
         }
         else if (m_cHouseType == 7)
         {
             auto pMesh1 = g_pMeshManager->GetCommonMesh(m_dwObjType + 20, 0, 180000);
             if (!pMesh1)
                 return 0;
-
-            pMesh1->Render(
-                m_vecPosition.x,
-                m_fHeight,
-                m_vecPosition.y,
-                m_fAngle,
-                0,
-                0,
-                101,
-                0);
+            pMesh1->Render(m_vecPosition.x, m_fHeight, m_vecPosition.y, m_fAngle, 0, 0, 101, 0);
         }
         else if (m_cHouseType == 8)
         {
             auto pMesh1 = g_pMeshManager->GetCommonMesh(m_dwObjType + 32, 0, 180000);
             if (!pMesh1)
                 return 0;
-
-            pMesh1->Render(
-                m_vecPosition.x,
-                m_fHeight,
-                m_vecPosition.y,
-                m_fAngle,
-                0,
-                0,
-                100,
-                0);
+            pMesh1->Render(m_vecPosition.x, m_fHeight, m_vecPosition.y, m_fAngle, 0, 0, 100, 0);
         }
         else if (m_cHouseType == 9)
         {
             auto pMesh1 = g_pMeshManager->GetCommonMesh(m_dwObjType + 61, 0, 180000);
             if (!pMesh1)
                 return 0;
-
-            pMesh1->Render(
-                m_vecPosition.x,
-                m_fHeight,
-                m_vecPosition.y,
-                m_fAngle,
-                0,
-                0,
-                6,
-                0);
+            pMesh1->Render(m_vecPosition.x, m_fHeight, m_vecPosition.y, m_fAngle, 0, 0, 6, 0);
         }
         else if (m_cHouseType == 10)
         {
@@ -406,15 +269,7 @@ int TMHouse::Render()
             pMesh1->m_bEffect = 1;
             int Index = pMesh1->m_nTextureIndex[0];
             pMesh1->m_nTextureIndex[0] = 234;
-            pMesh1->Render(
-                m_vecPosition.x,
-                m_fHeight,
-                m_vecPosition.y,
-                m_fAngle,
-                0,
-                0,
-                100,
-                0);
+            pMesh1->Render(m_vecPosition.x, m_fHeight, m_vecPosition.y, m_fAngle, 0, 0, 100, 0);
             pMesh1->m_nTextureIndex[0] = Index;
             pMesh1->m_bEffect = 0;
             g_pDevice->SetTextureStageState(0, D3DTSS_ALPHAOP, 2u);
@@ -433,257 +288,172 @@ int TMHouse::FrameMove(unsigned int dwServerTime)
     IsVisible();
 
     dwServerTime = g_pTimerManager->GetServerTime();
+    m_fWindMillAngle = tmclient_world_house_windmill_angle(dwServerTime);
 
-    m_fWindMillAngle = (float)((float)(dwServerTime % 20000) / 10000.0f) * 3.1415927f;
-
-    auto pObj = g_pObjectManager->m_pCamera->GetFocusedObject();
+    auto pCamera = g_pObjectManager->m_pCamera;
+    auto pObj = pCamera->GetFocusedObject();
     if (!pObj)
         return 1;
 
     m_cOpenHouse = pObj->IsInHouse() == 1;
-    if (m_cHouseType == 2 && m_bVisible == 1 && dwServerTime - m_dwLastParticle > 200)
+
+    int32_t chunkX = 0;
+    int32_t chunkY = 0;
+    if (g_pCurrentScene && g_pCurrentScene->m_pGround)
     {
-        static const float fAngle[6]{-1.3463968f, 0.0f, 1.5707964f, 3.1415927f, 4.712389f, 5.1050882f };
+        chunkX = g_pCurrentScene->m_pGround->m_vecOffsetIndex.x;
+        chunkY = g_pCurrentScene->m_pGround->m_vecOffsetIndex.y;
+    }
 
-        int nMin = 1;
-        int nMax = 6;
-        float fLen = 1.8f;
-        float fTempAngle = 0.0f;
+    const int32_t meta5[5] = {
+        static_cast<int32_t>(m_cHouseType),
+        static_cast<int32_t>(m_dwObjType),
+        m_bVisible,
+        chunkX,
+        chunkY,
+    };
+    const float floats7[7] = {
+        m_vecPosition.x,
+        m_vecPosition.y,
+        m_fAngle,
+        pObj->m_vecPosition.x,
+        pObj->m_vecPosition.y,
+        pCamera->m_vecCamPos.x,
+        pCamera->m_vecCamPos.y,
+    };
+    TmHouseWaterfallOutC wf{};
+    tmclient_world_house_waterfall_step(meta5, dwServerTime, floats7, &m_dwLastParticle, &wf);
 
-        if (m_dwObjType == 274)
-        {
-            nMin = 0;
-            nMax = 1;
-            fLen = 1.0f;
-        }
-        else  if (m_dwObjType == 195)
-        {
-            nMin = 0;
-            nMax = 4;
-            fLen = 0.8f;
-        }
-        else  if (m_dwObjType == 697)
-        {
-            nMin = 0;
-            nMax = 1;
-            fLen = -1.0f;
-        }
-        else  if (m_dwObjType == 699)
-        {
-            nMin = 0;
-            nMax = 4;
-            fLen = 1.0f;
-        }
-        if (m_dwObjType == 1520 || m_dwObjType == 1535 || m_dwObjType == 1695)
-        {
-            nMin = 0;
-            nMax = 0;
-        }
-        else if (m_dwObjType == 1993)
-        {
-            nMin = 0;
-            nMax = 4;
-            fLen = 1.5f;
-            fTempAngle = 0.78539819f;
-        }
+    if (wf.update_waterfall_clock)
+        TMHouse::m_dwVisibleWaterFall = dwServerTime;
 
-        if (!g_bHideEffect)
+    if (wf.play_sound_id == 6 && g_pSoundManager)
+    {
+        auto pSoundData = g_pSoundManager->GetSoundData(6);
+        if (pSoundData && !pSoundData->IsSoundPlaying())
+            pSoundData->Play(0, 1);
+    }
+
+    if (!wf.should_spawn || g_bHideEffect)
+        return 1;
+
+    if (m_cHouseType == 2)
+    {
+        static const float fAngle[6]{ -1.3463968f, 0.0f, 1.5707964f, 3.1415927f, 4.712389f, 5.1050882f };
+        for (int i = wf.slot_min; i < wf.slot_max && i < 6; ++i)
         {
-            for (int i = nMin; i < nMax; ++i)
+            int nRand = rand() % 5;
+            auto mpBill = new TMEffectBillBoard(
+                151,
+                1500,
+                (static_cast<float>(nRand) * 0.1f) + 0.1f,
+                (static_cast<float>(nRand) * 0.15000001f) + 0.12f,
+                (static_cast<float>(nRand) * 0.1f) + 0.1f,
+                0.0005f,
+                1,
+                80);
+            if (mpBill)
             {
-                int nRand = rand() % 5;
-                auto mpBill = new TMEffectBillBoard(151,
-                    1500,
-                    ((float)nRand * 0.1F) + 0.1F,
-                    ((float)nRand * 0.15000001F) + 0.12F,
-                    ((float)nRand * 0.1F) + 0.1F,
-                    0.0005F,
-                    1,
-                    80);
-
-                if (mpBill)
-                {
-                    float fX = -cosf((float)(m_fAngle + fTempAngle) + fAngle[i]) * fLen;
-                    float fY = sinf((float)(m_fAngle + fTempAngle) + fAngle[i]) * fLen;
-
-                    mpBill->m_vecPosition = TMVector3(
-                        (m_vecPosition.x + fX) - (nRand * 0.05f),
-                        m_fHeight + 0.3f,
-                        (m_vecPosition.y + fY) - ((float)nRand * 0.05f));
-
-                    mpBill->m_efAlphaType = EEFFECT_ALPHATYPE::EF_DEFAULT;
-                    mpBill->m_bStickGround = 1;
-                    mpBill->SetColor(0xFFFFFFFF);
-                    g_pCurrentScene->m_pEffectContainer->AddChild(mpBill);
-                }
+                float fX = -cosf((m_fAngle + wf.detail) + fAngle[i]) * wf.radius_len;
+                float fY = sinf((m_fAngle + wf.detail) + fAngle[i]) * wf.radius_len;
+                mpBill->m_vecPosition = TMVector3(
+                    (m_vecPosition.x + fX) - (static_cast<float>(nRand) * 0.05f),
+                    m_fHeight + wf.y_offset,
+                    (m_vecPosition.y + fY) - (static_cast<float>(nRand) * 0.05f));
+                mpBill->m_efAlphaType = EEFFECT_ALPHATYPE::EF_DEFAULT;
+                mpBill->m_bStickGround = 1;
+                mpBill->SetColor(0xFFFFFFFF);
+                g_pCurrentScene->m_pEffectContainer->AddChild(mpBill);
             }
         }
-        m_dwLastParticle = dwServerTime;
     }
-    else if (m_cHouseType == 3 && m_bVisible == 1)
+    else if (m_cHouseType == 3)
     {
-        if (m_dwObjType == 1665)
-            return 1;
-        if ((m_dwObjType == 1526 || m_dwObjType == 2005) && dwServerTime - m_dwLastParticle < 300)
-            return 1;
-        if (dwServerTime - m_dwLastParticle < 100)
-            return 1;
-
         int nRand = rand() % 5;
-        float fUnit = 0.1f;
-        float fLen = 3.2f;
-        float fBaseSize = 0.4f;
-        int nCount = 2;
-        float fDetail = 0.0;
-        float fOffset = -1.9f;
-        if (m_dwObjType == 1526 || m_dwObjType == 2005)
+        for (int k = 0; k < wf.slot_max; ++k)
         {
-            fLen = 4.0f;
-            nCount = 4;
-            fBaseSize = 0.8f;
-            fUnit = 0.2f;
-            fDetail = 1.0f;
-
-            if (m_dwObjType == 2005)
+            const float sz = ((static_cast<float>(nRand) * 0.15f) + wf.base_size) + (static_cast<float>(k) * 0.3f);
+            auto pChild = new TMEffectBillBoard(151, 1500, sz, sz, sz, 0.0005f, 1, 80);
+            if (pChild)
             {
-                fLen = 2.5f;
-                fDetail = 6.4f;
-            }
-
-            auto pScene = g_pCurrentScene;
-            if (g_pCurrentScene->m_pGround && pScene->m_pGround->m_vecOffsetIndex.x == 9 && pScene->m_pGround->m_vecOffsetIndex.y == 28)
-                fOffset = 0.0;
-
-            auto pCamera = g_pObjectManager->m_pCamera;
-
-            TMVector2 vecEff;
-            vecEff.x = (float)(-cosf(((fDetail * 0.3f) + m_fAngle) + 1.5707964f) * fLen) + m_vecPosition.x;
-            vecEff.y = (float)(sinf(((fDetail * 0.3f) + m_fAngle) + 1.5707964f) * fLen) + m_vecPosition.y;
-            
-            float fDis = pCamera->m_pFocusedObject->m_vecPosition.DistanceFrom(vecEff);
-
-            if (fDis < 7.0)
-            {
-                TMHouse::m_dwVisibleWaterFall = dwServerTime;
-
-                auto pSoundManager = g_pSoundManager;
-                if (pSoundManager)
-                {
-                    auto pSoundData = pSoundManager->GetSoundData(6);
-                    if (pSoundData && !pSoundData->IsSoundPlaying())
-                        pSoundData->Play(0, 1);
-                }               
+                const float ang = (((wf.detail * 0.3f) + m_fAngle) - (static_cast<float>(k) * wf.unit_angle)) + 1.5707964f;
+                const float fX = -cosf(ang) * wf.radius_len;
+                const float fY = sinf(ang) * wf.radius_len;
+                const float rStep = (m_dwObjType == 1526) ? 0.15f : 0.05f;
+                const float yOff = (m_dwObjType == 1526) ? wf.y_offset : 0.3f;
+                pChild->m_vecPosition = TMVector3(
+                    (m_vecPosition.x + fX) - (static_cast<float>(nRand) * rStep),
+                    m_fHeight + yOff,
+                    (m_vecPosition.y + fY) - (static_cast<float>(nRand) * rStep));
+                pChild->m_efAlphaType = EEFFECT_ALPHATYPE::EF_DEFAULT;
+                pChild->m_nFade = 3;
+                pChild->m_bStickGround = 1;
+                pChild->SetColor(0xFFFFFFFF);
+                g_pCurrentScene->m_pEffectContainer->AddChild(pChild);
             }
         }
-        if (!g_bHideEffect)
-        {
-            for (int k = 0; k < nCount; ++k)
-            {
-                auto pChild = new TMEffectBillBoard(151,
-                    1500,
-                    (((float)nRand * 0.15f) + fBaseSize) + ((float)k * 0.3f),
-                    (((float)nRand * 0.15f) + fBaseSize) + ((float)k * 0.3f),
-                    (((float)nRand * 0.15f) + fBaseSize) + ((float)k * 0.3f),
-                    0.0005f,
-                    1,
-                    80);
-
-                if (pChild)
-                {
-                    float fX = -cosf((((fDetail * 0.3f) + m_fAngle) - ((float)k * fUnit)) + 1.5707964f) * fLen;
-                    float fY = sinf((((float)(fDetail * 0.3f) + m_fAngle) - ((float)k * fUnit)) + 1.5707964f) * fLen;
-
-                    TMVector3 vecPos{};
-                    if (m_dwObjType == 1526)
-                        vecPos = TMVector3((m_vecPosition.x + fX) - ((float)nRand * 0.15f), m_fHeight + fOffset, (m_vecPosition.y + fY) - ((float)nRand * 0.15f));
-                    else
-                        vecPos = TMVector3((m_vecPosition.x + fX) - ((float)nRand * 0.05f), m_fHeight + 0.3f, (m_vecPosition.y + fY) - ((float)nRand * 0.05f));
-
-                    pChild->m_vecPosition = vecPos;
-                    pChild->m_efAlphaType = EEFFECT_ALPHATYPE::EF_DEFAULT;
-                    pChild->m_nFade = 3;
-                    pChild->m_bStickGround = 1;
-                    pChild->SetColor(0xFFFFFFFF);
-                    g_pCurrentScene->m_pEffectContainer->AddChild(pChild);
-                }
-            }
-        }
-        m_dwLastParticle = dwServerTime;
     }
-    else if (m_cHouseType == 4 && dwServerTime - m_dwLastParticle > 200)
+    else if (m_cHouseType == 4)
     {
         int nTexIndex = 0;
         EEFFECT_ALPHATYPE eAlpha = EEFFECT_ALPHATYPE::EF_BRIGHT;
         unsigned int dwCol = 0xFF00AAFF;
-
         if (RenderDevice::m_bDungeon == 2)
         {
             nTexIndex = 151;
             eAlpha = EEFFECT_ALPHATYPE::EF_DEFAULT;
-            dwCol = -1;
+            dwCol = 0xFFFFFFFFu;
         }
-        if (!g_bHideEffect)
+        for (int j = 0; j < wf.slot_max; ++j)
         {
-            for (int j = 0; j < 5; ++j)
+            int nRand = rand() % 10 - 5;
+            auto mpBill = new TMEffectBillBoard(
+                nTexIndex,
+                100 * nRand + 1500,
+                (static_cast<float>(nRand) * 0.1f) + 0.3f,
+                (static_cast<float>(nRand) * 0.6f) + 1.5f,
+                (static_cast<float>(nRand) * 0.1f) + 0.3f,
+                0.000099999997f,
+                1,
+                80);
+            if (mpBill)
             {
-                int nRand = rand() % 10 - 5;
-
-                auto mpBill = new TMEffectBillBoard(nTexIndex,
-                    100 * nRand + 1500,
-                    ((float)nRand * 0.1f) + 0.3f,
-                    ((float)nRand * 0.6f) + 1.5f,
-                    ((float)nRand * 0.1f) + 0.3f,
-                    0.000099999997f,
-                    1,
-                    80);
-
-                if (mpBill)
-                {
-                    mpBill->m_vecPosition = TMVector3(((float)nRand * 0.05f) + m_vecPosition.x, m_fHeight + 1.0f, ((float)nRand * 0.05f) + m_vecPosition.y);
-                    mpBill->m_vecStartPos = mpBill->m_vecPosition;
-
-                    mpBill->m_efAlphaType = eAlpha;
-                    mpBill->m_bStickGround = 0;
-                    mpBill->m_nParticleType = 1;
-                    mpBill->m_fParticleV = 1.5f;
-                    mpBill->SetColor(dwCol);
-                    g_pCurrentScene->m_pEffectContainer->AddChild(mpBill);
-                }
-
-                auto pParticle = new TMEffectParticle(TMVector3(m_vecPosition.x, m_fHeight + 1.0f, m_vecPosition.y),
-                    0,
-                    3,
-                    0.05f,
-                    0xFF005588,
-                    0,
-                    56,
-                    1.0f,
-                    1,
-                    TMVector3(0.0f, 0.0f, 0.0f),
-                    1000);
-
-                if (pParticle)
-                    g_pCurrentScene->m_pEffectContainer->AddChild(pParticle);
+                mpBill->m_vecPosition = TMVector3(
+                    (static_cast<float>(nRand) * 0.05f) + m_vecPosition.x,
+                    m_fHeight + 1.0f,
+                    (static_cast<float>(nRand) * 0.05f) + m_vecPosition.y);
+                mpBill->m_vecStartPos = mpBill->m_vecPosition;
+                mpBill->m_efAlphaType = eAlpha;
+                mpBill->m_bStickGround = 0;
+                mpBill->m_nParticleType = 1;
+                mpBill->m_fParticleV = 1.5f;
+                mpBill->SetColor(dwCol);
+                g_pCurrentScene->m_pEffectContainer->AddChild(mpBill);
             }
-
-            auto pCamera = g_pObjectManager->m_pCamera;
-            float fLen = pCamera->m_vecCamPos.DistanceFrom(m_vecPosition);
-
-            if (fLen < 3.0f)
-            {
-                auto pSoundManager = g_pSoundManager;
-                if (pSoundManager)
-                {
-                    auto pSoundData = pSoundManager->GetSoundData(39);
-                    if (pSoundData && !pSoundData->IsSoundPlaying())
-                        pSoundData->Play(0, 0);
-                }
-            }
+            auto pParticle = new TMEffectParticle(
+                TMVector3(m_vecPosition.x, m_fHeight + 1.0f, m_vecPosition.y),
+                0,
+                3,
+                0.05f,
+                0xFF005588,
+                0,
+                56,
+                1.0f,
+                1,
+                TMVector3(0.0f, 0.0f, 0.0f),
+                1000);
+            if (pParticle)
+                g_pCurrentScene->m_pEffectContainer->AddChild(pParticle);
         }
-        m_dwLastParticle = dwServerTime;
+        if (wf.play_sound_id == 39 && g_pSoundManager)
+        {
+            auto pSoundData = g_pSoundManager->GetSoundData(39);
+            if (pSoundData && !pSoundData->IsSoundPlaying())
+                pSoundData->Play(0, 0);
+        }
     }
 
-	return 1;
+    return 1;
 }
 
 int TMHouse::IsVisible()
@@ -713,5 +483,5 @@ int TMHouse::IsVisible()
     }
 
     m_bVisible = IsInView();
-	return m_bVisible;
+    return m_bVisible;
 }

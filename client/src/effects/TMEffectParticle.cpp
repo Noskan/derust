@@ -2,6 +2,7 @@
 #include "effects/TMEffectParticle.h"
 #include "effects/TMEffectBillBoard.h"
 #include "core/TMGlobal.h"
+#include "effects/tmclient_vfx_wave13_ffi.h"
 
 TMEffectParticle::TMEffectParticle(TMVector3 vecPosition, int nType, int nCount, float fSize, unsigned int dwColor, int bRand, int nTextureIndex, float fRadius, int bBright, TMVector3 vecDir, unsigned int dwLifeTime)
 {
@@ -13,10 +14,9 @@ TMEffectParticle::TMEffectParticle(TMVector3 vecPosition, int nType, int nCount,
 
 	for (int i = 0; i < nCount; ++i)
 	{
-		unsigned int dwTime = 300 * i + 2000;
-
+		unsigned int dwTime = 300u * static_cast<unsigned int>(i) + 2000u;
 		if (m_nType == 4)
-			dwTime = 300 * i + 1000;
+			dwTime = 300u * static_cast<unsigned int>(i) + 1000u;
 
 		auto pParticle = new TMEffectBillBoard(
 			nTextureIndex,
@@ -52,18 +52,19 @@ TMEffectParticle::TMEffectParticle(TMVector3 vecPosition, int nType, int nCount,
 				pParticle->m_fParticleV = 5.0f;
 				break;
 			case 5:
+			{
 				pParticle->m_nFade = 4;
 				pParticle->m_nParticleType = 13;
-				D3DXVECTOR3 vecDir1{};
-				D3DXMATRIX matRot{};
-				D3DXMatrixRotationY(&matRot, (float)(rand() % 300 + 700) * 0.001f);
-				D3DXVec3TransformCoord(&vecDir1, (D3DXVECTOR3*)&vecDir, &matRot);
-				D3DXMatrixRotationAxis(&matRot, (D3DXVECTOR3*)&vecDir, (((float)(rand() % 365) / 365.0f) * 3.1415927f) * 2.0f);
-				D3DXVec3TransformCoord((D3DXVECTOR3*)&pParticle->m_vecDir, &vecDir1, &matRot);
-				D3DXVec3Normalize((D3DXVECTOR3*)&pParticle->m_vecDir, (D3DXVECTOR3*)&pParticle->m_vecDir);
-				pParticle->m_fVel = (float)(rand() % 1000) * 0.001f;
+				const float yawRad = static_cast<float>(rand() % 300 + 700) * 0.001f;
+				const float rollRad = ((static_cast<float>(rand() % 365) / 365.0f) * 3.1415927f) * 2.0f;
+				const float axisArr[3]{ vecDir.x, vecDir.y, vecDir.z };
+				float dirOut[3]{};
+				tmclient_vfx13_eval_particle_cone_dir(axisArr, yawRad, rollRad, dirOut);
+				pParticle->m_vecDir = TMVector3{ dirOut[0], dirOut[1], dirOut[2] };
+				pParticle->m_fVel = static_cast<float>(rand() % 1000) * 0.001f;
 				pParticle->m_dwLifeTime = dwLifeTime;
-				break;
+			}
+			break;
 			}
 
 			pParticle->m_vecStartPos = TMVector3{
@@ -81,23 +82,9 @@ TMEffectParticle::TMEffectParticle(TMVector3 vecPosition, int nType, int nCount,
 			}
 
 			if (bRand)
-			{
-				unsigned int dwColors[7]{};
-
-				dwColors[0] = 0xFFFFFFFF;
-				dwColors[1] = 0xFFFFAAAA;
-				dwColors[2] = 0xFFFFFFAA;
-				dwColors[3] = 0xFFAAFFAA;
-				dwColors[4] = 0xFFAAAAFF;
-				dwColors[5] = 0xFFAAFFFF;
-				dwColors[6] = 0xFFFFAAFF;
-				
-				pParticle->SetColor(dwColors[rand() % 7]);
-			}
+				pParticle->SetColor(tmclient_vfx13_resolve_particle_palette(static_cast<uint32_t>(rand())));
 			else
-			{
 				pParticle->SetColor(dwColor);
-			}
 
 			g_pCurrentScene->m_pEffectContainer->AddChild(pParticle);
 		}
@@ -123,10 +110,7 @@ int TMEffectParticle::FrameMove(unsigned int dwServerTime)
 {
 	dwServerTime = g_pTimerManager->GetServerTime();
 	IsVisible();
-	if (m_dwLifeTime)
-	{
-		if ((static_cast<float>(dwServerTime - m_dwStartTime) / static_cast<float>(m_dwLifeTime)) > 1.0f)
-			g_pObjectManager->DeleteObject(this);
-	}
+	if (tmclient_vfx13_is_lifetime_expired(dwServerTime, m_dwStartTime, m_dwLifeTime) != 0)
+		g_pObjectManager->DeleteObject(this);
 	return 1;
 }

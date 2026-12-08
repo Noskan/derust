@@ -1,0 +1,16 @@
+[package]
+name = "tmclient-entities"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "100% Safe Rust WYD 7662/Global entity animation FSM, AniSound4.txt parser & frame-trigger lookup, and SoA projectile ballistics (Wave 9 Frente B)."
+
+[[bin]]
+name = "tmclient-entities-cli"
+path = "src/main.rs"
+
+[dependencies]
+
+[dev-dependencies]
+proptest = "1"

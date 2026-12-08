@@ -51,7 +51,42 @@
 #include "skills/TMSkillExplosion2.h"
 #include "effects/TMEffectDust.h"
 #include "world/TMGate.h"
+#include "scene/tmclient_session_panels_ffi.h"
 #include <WinInet.h>
+
+namespace {
+
+void CaptureFieldPanelMasks(const TMFieldScene* self, uint32_t& visMask, uint32_t& presMask)
+{
+	visMask = 0;
+	presMask = 0;
+	auto probe = [&](const SControl* ctrl, uint32_t bit) {
+		if (ctrl != nullptr)
+		{
+			presMask |= bit;
+			if (const_cast<SControl*>(ctrl)->IsVisible() == 1)
+				visMask |= bit;
+		}
+	};
+	probe(self->m_pInvenPanel, TM_W11_PNL_INVEN);
+	probe(self->m_pCPanel, TM_W11_PNL_CHAR);
+	probe(self->m_pSkillPanel, TM_W11_PNL_SKILL);
+	probe(self->m_pSkillMPanel, TM_W11_PNL_SKILLM);
+	probe(self->m_pShopPanel, TM_W11_PNL_SHOP);
+	probe(self->m_pCargoPanel, TM_W11_PNL_CARGO);
+	probe(self->m_pCargoPanel1, TM_W11_PNL_CARGO1);
+	probe(self->m_pTradePanel, TM_W11_PNL_TRADE);
+	probe(self->m_pAutoTrade, TM_W11_PNL_AUTOTRADE);
+	probe(self->m_pItemMixPanel, TM_W11_PNL_ITEMMIX);
+	probe(self->m_pItemMixPanel4, TM_W11_PNL_ITEMMIX4);
+	probe(self->m_pHellgateStore, TM_W11_PNL_HELLGATE);
+	probe(self->m_pGambleStore, TM_W11_PNL_GAMBLE);
+	probe(self->m_ItemMixClass.m_pMixPanel, TM_W11_PNL_MRMIX);
+	probe(self->m_MissionClass.m_pMissionPanel, TM_W11_PNL_MISSION);
+	probe(self->m_pInputGoldPanel, TM_W11_PNL_INPUTGOLD);
+}
+
+} // namespace
 
 /// @file TMFieldScene_Panels.cpp
 /// @brief Abertura/fechamento e estado dos painéis do campo: inventário, ficha, loja, cargo,
@@ -64,72 +99,77 @@ void TMFieldScene::SetVisibleInventory()
 {
 	SGridControl::m_sLastMouseOverIndex = -1;
 
-	auto pCargoPanel = m_pCargoPanel;
-	auto pPanel = m_pInvenPanel;
-	auto pCPanel = m_pCPanel;
-	auto pSkillPanel = m_pSkillPanel;
-	auto pSkillMPanel = m_pSkillMPanel;
-	auto pTradePanel = m_pTradePanel;
-	auto pATradePanel = m_pAutoTrade;
-	auto pItemMixPanel = m_pItemMixPanel;
-	auto pItemMixPanel4 = m_pItemMixPanel4;
-	auto pHellgateStore = m_pHellgateStore;
-	auto pGambleStore = m_pGambleStore;
+	if (!m_pInvenPanel)
+		return;
 
-	if (m_pGambleStore->IsVisible() == 1)
-		pPanel->m_bVisible = 0;
+	uint32_t visMask = 0;
+	uint32_t presMask = 0;
+	CaptureFieldPanelMasks(this, visMask, presMask);
 
-	if (pGambleStore->IsVisible() == 1)
-		pCPanel->m_bVisible = 0;
+	TmW11PanelTransitionOutcome outcome{};
+	if (!tmclient_w11_toggle_inventory(visMask, presMask, &outcome))
+		return;
 
-	int bInv = pPanel->m_bVisible == 0;
+	if ((outcome.actions & TM_W11_ACT_CLOSE_GAMBLE) != 0)
+	{
+		m_pInvenPanel->m_bVisible = 0;
+		if (m_pCPanel)
+			m_pCPanel->m_bVisible = 0;
+	}
 
-	if (pATradePanel && pATradePanel->IsVisible() == 1)
+	const int bInv = (outcome.visible_mask & TM_W11_PNL_INVEN) != 0 ? 1 : 0;
+
+	if ((outcome.actions & TM_W11_ACT_CLOSE_AUTOTRADE) != 0 && m_pAutoTrade)
 		SetVisibleAutoTrade(0, 0);
 
-	if (pGambleStore && pGambleStore->IsVisible() == 1)
+	if ((outcome.actions & TM_W11_ACT_CLOSE_GAMBLE) != 0 && m_pGambleStore)
 		SetVisibleGamble(0, 0);
 
-	pPanel->SetVisible(bInv == 0);
+	m_pInvenPanel->SetVisible(bInv == 0);
 
 	if (!bInv)
 	{
-		ClearCombine();
-		ClearCombine4();
-		ClearMixPannel();
-
-		m_ItemMixClass.m_pMixPanel->SetVisible(0);
-
+		if ((outcome.actions & TM_W11_ACT_CLEAR_COMBINE) != 0)
+			ClearCombine();
+		if ((outcome.actions & TM_W11_ACT_CLEAR_COMBINE4) != 0)
+			ClearCombine4();
+		if ((outcome.actions & TM_W11_ACT_CLEAR_MRMIX) != 0)
+			ClearMixPannel();
 		if (m_ItemMixClass.m_pMixPanel)
 			m_ItemMixClass.m_pMixPanel->SetVisible(0);
 
-		ClearMissionPannel();
-
-		m_MissionClass.m_pMissionPanel->SetVisible(0);
-
+		if ((outcome.actions & TM_W11_ACT_CLEAR_MISSION) != 0)
+			ClearMissionPannel();
 		if (m_MissionClass.m_pMissionPanel)
 			m_MissionClass.m_pMissionPanel->SetVisible(0);
 
-		SetVisibleShop(0);
+		if ((outcome.actions & TM_W11_ACT_CLOSE_SHOP) != 0)
+			SetVisibleShop(0);
 
-		pCargoPanel->SetVisible(0);
-		pItemMixPanel->SetVisible(0);
-		pItemMixPanel4->SetVisible(0);
-		pHellgateStore->SetVisible(0);
+		if (m_pCargoPanel)
+			m_pCargoPanel->SetVisible(0);
+		if (m_pItemMixPanel)
+			m_pItemMixPanel->SetVisible(0);
+		if (m_pItemMixPanel4)
+			m_pItemMixPanel4->SetVisible(0);
+		if (m_pHellgateStore)
+			m_pHellgateStore->SetVisible(0);
 
 		SetGridState();
 
-		m_pInputGoldPanel->SetVisible(0);
+		if (m_pInputGoldPanel)
+			m_pInputGoldPanel->SetVisible(0);
 
-		if (pTradePanel->IsVisible() == 1)
+		if ((outcome.actions & TM_W11_ACT_CLOSE_TRADE) != 0 && m_pTradePanel)
 			SetVisibleTrade(0);
 
-		g_pCursor->DetachItem();
+		if ((outcome.actions & TM_W11_ACT_DETACH_CURSOR) != 0 && g_pCursor)
+			g_pCursor->DetachItem();
 	}
 
-	pPanel->SetVisible(bInv);
+	m_pInvenPanel->SetVisible(bInv);
 
-	if (g_pSoundManager)
+	if ((outcome.actions & TM_W11_ACT_PLAY_SFX_51) != 0 && g_pSoundManager)
 	{
 		auto pSoundData = g_pSoundManager->GetSoundData(51);
 
@@ -141,21 +181,13 @@ void TMFieldScene::SetVisibleInventory()
 void TMFieldScene::SetVisibleCharInfo()
 {
 	SGridControl::m_sLastMouseOverIndex = -1;
-	
-	auto pCPanel = m_pCPanel;
-	auto pCargoPanel = m_pCargoPanel;
-	auto pCargoPanel1 = m_pCargoPanel1;
-	auto pSkillMPanel = m_pSkillMPanel;
-	auto pSkillPanel = m_pSkillPanel;
-	auto pTradePanel = m_pTradePanel;
-	auto pATradePanel = m_pAutoTrade;
-	auto pHellgateStore = m_pHellgateStore;
-	auto pGambleStore = m_pGambleStore;
 
-	bool bInv = m_pInvenPanel->m_bVisible;
+	auto pCPanel = m_pCPanel;
+	if (!pCPanel)
+		return;
+
 	bool bVisible = pCPanel->m_bVisible == 0;
 
-	pCPanel->SetVisible(bVisible);
 	pCPanel->SetVisible(bVisible);
 
 	auto pSoundManager = g_pSoundManager;
@@ -228,24 +260,38 @@ void TMFieldScene::SetVisibleShop(int bShow)
 
 void TMFieldScene::SetVisibleCargo(int bShow)
 {
-	if (m_pGambleStore->IsVisible() == 1)
+	uint32_t visMask = 0;
+	uint32_t presMask = 0;
+	CaptureFieldPanelMasks(this, visMask, presMask);
+	TmW11PanelTransitionOutcome outcome{};
+	if (tmclient_w11_eval_panel_transition(visMask, presMask, 11, bShow, 0, &outcome))
+		bShow = (outcome.visible_mask & TM_W11_PNL_CARGO) != 0 ? 1 : 0;
+	else if (m_pGambleStore && m_pGambleStore->IsVisible() == 1)
 		bShow = 0;
 
 	SGridControl::m_sLastMouseOverIndex = -1;
-	
-	m_pCargoPanel->SetVisible(bShow);
-	m_pCargoPanel1->SetVisible(bShow);
+
+	if (m_pCargoPanel)
+		m_pCargoPanel->SetVisible(bShow);
+	if (m_pCargoPanel1)
+		m_pCargoPanel1->SetVisible(bShow);
 
 	if (bShow)
 	{
-		m_pInvenPanel->SetPos(RenderDevice::m_fWidthRatio * 514.0f, RenderDevice::m_fHeightRatio * 35.0f);
-		m_pCargoPanel->SetPos(RenderDevice::m_fWidthRatio * 287.0f, RenderDevice::m_fHeightRatio * 35.0f);
-		m_pCargoPanel1->SetPos(RenderDevice::m_fWidthRatio * 287.0f, RenderDevice::m_fHeightRatio * 35.0f);
+		if (m_pInvenPanel)
+			m_pInvenPanel->SetPos(RenderDevice::m_fWidthRatio * 514.0f, RenderDevice::m_fHeightRatio * 35.0f);
+		if (m_pCargoPanel)
+			m_pCargoPanel->SetPos(RenderDevice::m_fWidthRatio * 287.0f, RenderDevice::m_fHeightRatio * 35.0f);
+		if (m_pCargoPanel1)
+			m_pCargoPanel1->SetPos(RenderDevice::m_fWidthRatio * 287.0f, RenderDevice::m_fHeightRatio * 35.0f);
 	}
 
-	m_pInvenPanel->SetVisible(bShow);
-	m_pSkillPanel->SetVisible(bShow == 0);
-	m_pShopPanel->SetVisible(bShow == 0);
+	if (m_pInvenPanel)
+		m_pInvenPanel->SetVisible(bShow);
+	if (m_pSkillPanel)
+		m_pSkillPanel->SetVisible(bShow == 0);
+	if (m_pShopPanel)
+		m_pShopPanel->SetVisible(bShow == 0);
 
 	if (g_pSoundManager)
 	{
@@ -258,29 +304,31 @@ void TMFieldScene::SetVisibleCargo(int bShow)
 
 void TMFieldScene::SetVisibleCargo1(int bShow)
 {
-	if (m_pGambleStore1->IsVisible() == 1)
+	if (m_pGambleStore1 && m_pGambleStore1->IsVisible() == 1)
 		bShow = 0;
 
 	SGridControl::m_sLastMouseOverIndex = -1;
-	auto pTradePanel = m_pTradePanel;
-	auto pATradePanel = m_pAutoTrade;
 	auto pShopPanel = m_pShopPanel;
 	auto pPanel = m_pInvenPanel;
-	auto pCPanel = m_pCPanel;
-	auto pHellgateStore = m_pHellgateStore;
-	m_pCargoPanel1->SetVisible(bShow);
+	if (m_pCargoPanel1)
+		m_pCargoPanel1->SetVisible(bShow);
 
 	if (bShow)
 	{
-		pPanel->SetPos(RenderDevice::m_fWidthRatio * 514.0f,
-			RenderDevice::m_fHeightRatio * 35.0f);
-		m_pCargoPanel1->SetPos(RenderDevice::m_fWidthRatio * 287.0f,
-			RenderDevice::m_fHeightRatio * 35.0f);
+		if (pPanel)
+			pPanel->SetPos(RenderDevice::m_fWidthRatio * 514.0f,
+				RenderDevice::m_fHeightRatio * 35.0f);
+		if (m_pCargoPanel1)
+			m_pCargoPanel1->SetPos(RenderDevice::m_fWidthRatio * 287.0f,
+				RenderDevice::m_fHeightRatio * 35.0f);
 	}
 
-	pPanel->SetVisible(bShow);
-	m_pSkillPanel->SetVisible(bShow == 0);
-	pShopPanel->SetVisible(bShow == 0);
+	if (pPanel)
+		pPanel->SetVisible(bShow);
+	if (m_pSkillPanel)
+		m_pSkillPanel->SetVisible(bShow == 0);
+	if (pShopPanel)
+		pShopPanel->SetVisible(bShow == 0);
 
 	GetSoundAndPlay(51, 0, 0);
 }
@@ -305,7 +353,8 @@ void TMFieldScene::SetVisibleTrade(int bShow)
 	if (bShow == 1)
 	{
 		g_pCursor->DetachItem();
-		m_pGambleStore->SetVisible(0);
+		if (m_pGambleStore)
+			m_pGambleStore->SetVisible(0);
 		
 		if (m_pTradePanel->IsVisible() == 1 && m_pAutoTrade)
 			SetVisibleAutoTrade(0, 0);
@@ -520,7 +569,6 @@ void TMFieldScene::ClearCombine4()
 	for (int i = 0; i < 8; ++i)
 		g_pObjectManager->m_stCombineItem4.CarryPos[i] = -1;
 
-	SGridControl* pGridMix[8]{};
 	for (int i = 0; i < 3; ++i)
 	{
 		SGridControlItem* pPickedItem = nullptr;
@@ -541,52 +589,46 @@ void TMFieldScene::ClearCombine4()
 
 void TMFieldScene::DoCombine()
 {
-	if (g_nCombineMode == 1)
-	{
-		for (int i = 0; i < 6; ++i)
-		{
-			if (!g_pObjectManager->m_stCombineItem.Item[i].sIndex)
-			{
-				m_pMessagePanel->SetMessage(g_pMessageStringTable[274], 2000);
-				m_pMessagePanel->SetVisible(1, 1);
-				return;
-			}
-		}
-	}
-
-	bool bFind = false;
+	int16_t itemIndices[8]{};
+	int8_t carryPos[8]{};
 	for (int i = 0; i < 8; ++i)
 	{
-		if (g_pObjectManager->m_stCombineItem.CarryPos[i] != -1)
-		{
-			bFind = true;
-			break;
-		}
+		itemIndices[i] = g_pObjectManager->m_stCombineItem.Item[i].sIndex;
+		carryPos[i] = static_cast<int8_t>(g_pObjectManager->m_stCombineItem.CarryPos[i]);
 	}
 
-	if (bFind)
+	uint16_t errMsg = 0;
+	const int32_t rc = tmclient_w11_validate_combine_slots(g_nCombineMode, itemIndices, carryPos, &errMsg);
+	if (rc == 1)
+	{
 		SendOneMessage((char*)&g_pObjectManager->m_stCombineItem, sizeof(g_pObjectManager->m_stCombineItem));
+	}
+	else if (rc < 0 && m_pMessagePanel)
+	{
+		m_pMessagePanel->SetMessage(g_pMessageStringTable[errMsg], 2000);
+		m_pMessagePanel->SetVisible(1, 1);
+	}
 }
 
 void TMFieldScene::DoCombine4()
 {
-	if (g_pObjectManager->m_stCombineItem4.Item[0].sIndex && g_pObjectManager->m_stCombineItem4.Item[1].sIndex)
+	int16_t itemIndices[8]{};
+	int8_t carryPos[8]{};
+	for (int i = 0; i < 8; ++i)
 	{
-		bool bFind = false;
-		for (int i = 0; i < 8; ++i)
-		{
-			if (g_pObjectManager->m_stCombineItem4.CarryPos[i] != -1)
-			{
-				bFind = true;
-				break;
-			}
-		}
-		if (bFind)
-			SendOneMessage((char*)&g_pObjectManager->m_stCombineItem4, sizeof(g_pObjectManager->m_stCombineItem4));
+		itemIndices[i] = g_pObjectManager->m_stCombineItem4.Item[i].sIndex;
+		carryPos[i] = static_cast<int8_t>(g_pObjectManager->m_stCombineItem4.CarryPos[i]);
 	}
-	else
+
+	uint16_t errMsg = 0;
+	const int32_t rc = tmclient_w11_validate_combine_slots(-1, itemIndices, carryPos, &errMsg);
+	if (rc == 1)
 	{
-		m_pMessagePanel->SetMessage(g_pMessageStringTable[274], 2000);
+		SendOneMessage((char*)&g_pObjectManager->m_stCombineItem4, sizeof(g_pObjectManager->m_stCombineItem4));
+	}
+	else if (rc < 0 && m_pMessagePanel)
+	{
+		m_pMessagePanel->SetMessage(g_pMessageStringTable[errMsg], 2000);
 		m_pMessagePanel->SetVisible(1, 1);
 	}
 }
@@ -595,7 +637,7 @@ void TMFieldScene::SetVisibleMixItem(int bShow)
 {
 	SGridControl::m_sLastMouseOverIndex = -1;
 
-	if (m_pInputGoldPanel->IsVisible() == 1)
+	if (m_pInputGoldPanel && m_pInputGoldPanel->IsVisible() == 1)
 		SetInVisibleInputCoin();
 	if (bShow == 1 && m_pSkillPanel && m_pSkillPanel->m_bVisible == 1)
 		SetVisibleSkill();
@@ -640,7 +682,7 @@ void TMFieldScene::SetVisibleMixItemTiini(int bShow)
 {
 	SGridControl::m_sLastMouseOverIndex = -1;
 
-	if (m_pInputGoldPanel->IsVisible() == 1)
+	if (m_pInputGoldPanel && m_pInputGoldPanel->IsVisible() == 1)
 		SetInVisibleInputCoin();
 	if (bShow == 1 && m_pSkillPanel && m_pSkillPanel->m_bVisible == 1)
 		SetVisibleSkill();
@@ -682,7 +724,7 @@ void TMFieldScene::SetVisibleMixItemTiini(int bShow)
 
 void TMFieldScene::SetVisibleHellGateStore(int bShow)
 {
-	if (m_pInputGoldPanel->IsVisible() == 1)
+	if (m_pInputGoldPanel && m_pInputGoldPanel->IsVisible() == 1)
 		SetInVisibleInputCoin();
 	if (bShow == 1 && m_pSkillPanel && m_pSkillPanel->m_bVisible == 1)
 		SetVisibleSkill();
@@ -738,9 +780,10 @@ void TMFieldScene::SetVisibleHellGateStore(int bShow)
 void TMFieldScene::SetVisibleGamble(int bShow, char cType)
 {
 	SGridControl::m_sLastMouseOverIndex = -1;
-	if (bShow || m_pGambleStore->m_bVisible != 1 || !m_pReelPanel2->m_dwStopTime && m_pReelPanel2->m_bRoling != 1)
+	const bool reelBusy = m_pReelPanel2 && (m_pReelPanel2->m_dwStopTime != 0 || m_pReelPanel2->m_bRoling == 1);
+	if (bShow || !m_pGambleStore || m_pGambleStore->m_bVisible != 1 || !reelBusy)
 	{
-		if (m_pInputGoldPanel->IsVisible() == 1)
+		if (m_pInputGoldPanel && m_pInputGoldPanel->IsVisible() == 1)
 			SetInVisibleInputCoin();
 		if (bShow == 1 && m_pSkillPanel && m_pSkillPanel->m_bVisible == 1)
 			SetVisibleSkill();
@@ -1056,8 +1099,10 @@ void TMFieldScene::SetVisibleSkillMaster()
 		m_pShopPanel->SetVisible(0);
 		m_pSkillMPanel->SetVisible(1);
 		m_pSkillPanel->SetVisible(1);
-		m_pHellgateStore->SetVisible(0);
-		m_pGambleStore->SetVisible(0);
+		if (m_pHellgateStore)
+			m_pHellgateStore->SetVisible(0);
+		if (m_pGambleStore)
+			m_pGambleStore->SetVisible(0);
 		m_pSkillPanel->SetPos(RenderDevice::m_fWidthRatio * 287.0f, RenderDevice::m_fHeightRatio * 35.0f);
 	}
 
@@ -1084,12 +1129,18 @@ void TMFieldScene::SetVisibleSkill()
 	}
 	else
 	{
-		m_pShopPanel->SetVisible(0);
-		m_pCargoPanel->SetVisible(0);
-		m_pHellgateStore->SetVisible(0);
-		m_pGambleStore->SetVisible(0);
-		m_pSkillMPanel->SetVisible(0);
-		m_pDescPanel->SetVisible(0);
+		if (m_pShopPanel)
+			m_pShopPanel->SetVisible(0);
+		if (m_pCargoPanel)
+			m_pCargoPanel->SetVisible(0);
+		if (m_pHellgateStore)
+			m_pHellgateStore->SetVisible(0);
+		if (m_pGambleStore)
+			m_pGambleStore->SetVisible(0);
+		if (m_pSkillMPanel)
+			m_pSkillMPanel->SetVisible(0);
+		if (m_pDescPanel)
+			m_pDescPanel->SetVisible(0);
 		g_pCursor->DetachItem();
 	}
 
@@ -1213,7 +1264,7 @@ void TMFieldScene::SetVisibleAutoTrade(int bShow, int bCargo)
 {
 	SGridControl::m_sLastMouseOverIndex = -1;
 
-	if (m_pInputGoldPanel->IsVisible() == 1)
+	if (m_pInputGoldPanel && m_pInputGoldPanel->IsVisible() == 1)
 		SetInVisibleInputCoin();
 
 	if (m_pAutoTrade)
@@ -1311,7 +1362,7 @@ void TMFieldScene::SetVisibleAutoTrade(int bShow, int bCargo)
 		}
 		else
 		{
-			sprintf(m_pMyHuman->m_TradeDesc, "");
+			m_pMyHuman->m_TradeDesc[0] = '\0';
 			m_pMyHuman->m_pAutoTradeDesc->SetText(m_pMyHuman->m_TradeDesc, 0);
 
 			if (m_pInvenPanel->IsVisible() == 1)
@@ -1522,15 +1573,15 @@ void TMFieldScene::Bag_View()
 		if (nDate)
 			sprintf(szStrDay, g_pMessageStringTable[291], nDate);
 		else
-			sprintf(szStrDay, (char*)"");
+			szStrDay[0] = '\0';
 		if (nMonth)
 			sprintf(szStrMonth, g_pMessageStringTable[296], nMonth);
 		else
-			sprintf(szStrMonth, (char*)"");
+			szStrMonth[0] = '\0';
 		if (nDate)
 			sprintf(str, "%s%s", szStrMonth, szStrDay);
 		else
-			sprintf(str, (char*)"");
+			str[0] = '\0';
 
 		m_pJPNBag_Day1->SetText(str, 0);
 		m_pJPNBag_Day1->SetTextColor(0xFFFFFF00);
@@ -1573,15 +1624,15 @@ void TMFieldScene::Bag_View()
 		if (nDate)
 			sprintf(szStrDay, g_pMessageStringTable[291], nDate);
 		else
-			sprintf(szStrDay, (char*)"");
+			szStrDay[0] = '\0';
 		if (nMonth)
 			sprintf(szStrMonth, g_pMessageStringTable[296], nMonth);
 		else
-			sprintf(szStrMonth, (char*)"");
+			szStrMonth[0] = '\0';
 		if (nDate)
 			sprintf(str, "%s%s", szStrMonth, szStrDay);
 		else
-			sprintf(str, (char*)"");
+			str[0] = '\0';
 
 		m_pJPNBag_Day2->SetText(str, 0);
 		m_pJPNBag_Day2->SetTextColor(0xFFFFFF00);
@@ -1724,10 +1775,8 @@ int TMFieldScene::AirMove_ShowUI(bool bShow)
 		auto pShopPanel = m_pShopPanel;
 		auto pCargoPanel = m_pCargoPanel;
 		auto pCargoPanel1 = m_pCargoPanel1;
-		auto pMinimapPanel = m_pMiniMapPanel;
 		auto pInputGoldPanel = m_pInputGoldPanel;
 		auto pPGTPanel = m_pPGTPanel;
-		auto pSystemPanel = m_pSystemPanel;
 		auto pGambleStore = m_pGambleStore;
 		auto pServerPanel = m_pServerPanel;
 		if (g_bActiveWB == 1)
@@ -1738,37 +1787,38 @@ int TMFieldScene::AirMove_ShowUI(bool bShow)
 
 		if (pAutoTradePanel && pAutoTradePanel->IsVisible() == 1)
 			SetVisibleAutoTrade(0, 0);
-		else if (pPGTPanel->IsVisible() == 1)
+		else if (pPGTPanel && pPGTPanel->IsVisible() == 1)
 			pPGTPanel->SetVisible(0);
-		else if (m_pQuestPanel->IsVisible() == 1)
+		else if (m_pQuestPanel && m_pQuestPanel->IsVisible() == 1)
 		{
 			m_pQuestPanel->SetVisible(0);
-			m_pQuestBtn->SetSelected(0);
+			if (m_pQuestBtn)
+				m_pQuestBtn->SetSelected(0);
 			GetSoundAndPlay(51, 0, 0);
 		}
 		else if (m_pFireWorkPanel && m_pFireWorkPanel->IsVisible() == 1)
 			m_pFireWorkPanel->SetVisible(0);
 		else if (m_pTotoPanel && m_pTotoPanel->IsVisible() == 1)
 			m_pTotoPanel->SetVisible(0);
-		else if (pInvPanel->IsVisible() == 1)
+		else if (pInvPanel && pInvPanel->IsVisible() == 1)
 			OnControlEvent(65562, 0);
-		else if (pSkillPanel->IsVisible() == 1)
+		else if (pSkillPanel && pSkillPanel->IsVisible() == 1)
 			OnControlEvent(65568, 0);
-		else if (pCharPanel->IsVisible() == 1)
+		else if (pCharPanel && pCharPanel->IsVisible() == 1)
 			OnControlEvent(65769, 0);
-		else if (pTradePanel->IsVisible() == 1)
+		else if (pTradePanel && pTradePanel->IsVisible() == 1)
 			SetVisibleTrade(0);
-		else if (pPartyPanel->IsVisible() == 1)
+		else if (pPartyPanel && pPartyPanel->IsVisible() == 1)
 			SetVisibleParty();
-		else if (pShopPanel->IsVisible()== 1)
+		else if (pShopPanel && pShopPanel->IsVisible() == 1)
 			SetVisibleShop(0);
-		else if (pCargoPanel->IsVisible() == 1)
+		else if (pCargoPanel && pCargoPanel->IsVisible() == 1)
 			SetVisibleCargo(0);
-		else if (pCargoPanel1->IsVisible() == 1)
+		else if (pCargoPanel1 && pCargoPanel1->IsVisible() == 1)
 			SetVisibleCargo(0);
-		else if (pGambleStore->IsVisible() == 1)
+		else if (pGambleStore && pGambleStore->IsVisible() == 1)
 			SetVisibleGamble(0, 0);
-		else if (pInputGoldPanel->IsVisible() == 1)
+		else if (pInputGoldPanel && pInputGoldPanel->IsVisible() == 1)
 			pInputGoldPanel->SetVisible(0);
 		else if (m_pMsgPanel && m_pMsgPanel->IsVisible() == 1)
 		{
@@ -1795,7 +1845,13 @@ int TMFieldScene::AirMove_ShowUI(bool bShow)
 void TMFieldScene::SetVisibleMixPanel(int bShow)
 {
 	SGridControl::m_sLastMouseOverIndex = -1;
-	if (m_pInputGoldPanel->IsVisible() == 1)
+	uint32_t visMask = 0;
+	uint32_t presMask = 0;
+	CaptureFieldPanelMasks(this, visMask, presMask);
+	TmW11PanelTransitionOutcome outcome{};
+	tmclient_w11_eval_panel_transition(visMask, presMask, 3, bShow, 0, &outcome);
+
+	if ((outcome.actions & TM_W11_ACT_CLOSE_INPUT_COIN) != 0)
 		SetInVisibleInputCoin();
 	if (bShow == 1 && m_pSkillPanel && m_pSkillPanel->m_bVisible == 1)
 		SetVisibleSkill();
@@ -1805,7 +1861,7 @@ void TMFieldScene::SetVisibleMixPanel(int bShow)
 		SetVisibleCargo(1);
 	if (bShow == 1 && m_pCargoPanel1 && m_pCargoPanel1->m_bVisible == 1)
 		SetVisibleCargo(1);
-	if (bShow == 1 && m_pAutoTrade && m_pAutoTrade->m_bVisible == 1)
+	if ((outcome.actions & TM_W11_ACT_CLOSE_AUTOTRADE) != 0)
 		SetVisibleAutoTrade(0, 0);
 
 	if (bShow == 1)
@@ -1814,11 +1870,12 @@ void TMFieldScene::SetVisibleMixPanel(int bShow)
 		{
 			if (!m_pInvenPanel->m_bVisible)
 				SetVisibleInventory();
+			m_pInvenPanel->SetPos(RenderDevice::m_fWidthRatio * 514.0f,
+				RenderDevice::m_fHeightRatio * 35.0f);
 		}
 
-		m_ItemMixClass.m_pMixPanel->SetVisible(1);
-		m_pInvenPanel->SetPos(RenderDevice::m_fWidthRatio * 514.0f,
-			RenderDevice::m_fHeightRatio * 35.0f);
+		if (m_ItemMixClass.m_pMixPanel)
+			m_ItemMixClass.m_pMixPanel->SetVisible(1);
 
 		g_pDevice->m_nWidthShift = 0;
 		g_pCursor->DetachItem();
@@ -1834,7 +1891,8 @@ void TMFieldScene::SetVisibleMixPanel(int bShow)
 			SetVisibleInventory();
 
 		g_pDevice->m_nWidthShift = 0;
-		m_ItemMixClass.m_pMixPanel->SetVisible(0);
+		if (m_ItemMixClass.m_pMixPanel)
+			m_ItemMixClass.m_pMixPanel->SetVisible(0);
 		ClearMixPannel();
 	}
 }
@@ -1872,7 +1930,13 @@ void TMFieldScene::ClearMixPannel()
 void TMFieldScene::SetVisibleMissionPanel(int bShow)
 {
 	SGridControl::m_sLastMouseOverIndex = -1;
-	if (m_pInputGoldPanel->IsVisible() == 1)
+	uint32_t visMask = 0;
+	uint32_t presMask = 0;
+	CaptureFieldPanelMasks(this, visMask, presMask);
+	TmW11PanelTransitionOutcome outcome{};
+	tmclient_w11_eval_panel_transition(visMask, presMask, 4, bShow, 0, &outcome);
+
+	if ((outcome.actions & TM_W11_ACT_CLOSE_INPUT_COIN) != 0)
 		SetInVisibleInputCoin();
 	if (bShow == 1 && m_pSkillPanel && m_pSkillPanel->m_bVisible == 1)
 		SetVisibleSkill();
@@ -1882,7 +1946,7 @@ void TMFieldScene::SetVisibleMissionPanel(int bShow)
 		SetVisibleCargo(1);
 	if (bShow == 1 && m_pCargoPanel1 && m_pCargoPanel1->m_bVisible == 1)
 		SetVisibleCargo(1);
-	if (bShow == 1 && m_pAutoTrade && m_pAutoTrade->m_bVisible == 1)
+	if ((outcome.actions & TM_W11_ACT_CLOSE_AUTOTRADE) != 0)
 		SetVisibleAutoTrade(0, 0);
 
 	if (bShow == 1)
@@ -1891,11 +1955,12 @@ void TMFieldScene::SetVisibleMissionPanel(int bShow)
 		{
 			if (!m_pInvenPanel->m_bVisible)
 				SetVisibleInventory();
+			m_pInvenPanel->SetPos(RenderDevice::m_fWidthRatio * 514.0f,
+				RenderDevice::m_fHeightRatio * 35.0f);
 		}
 
-		m_MissionClass.m_pMissionPanel->SetVisible(1);
-		m_pInvenPanel->SetPos(RenderDevice::m_fWidthRatio * 514.0f,
-			RenderDevice::m_fHeightRatio * 35.0f);
+		if (m_MissionClass.m_pMissionPanel)
+			m_MissionClass.m_pMissionPanel->SetVisible(1);
 
 		g_pDevice->m_nWidthShift = 0;
 		g_pCursor->DetachItem();
@@ -1911,7 +1976,8 @@ void TMFieldScene::SetVisibleMissionPanel(int bShow)
 			SetVisibleInventory();
 
 		g_pDevice->m_nWidthShift = 0;
-		m_MissionClass.m_pMissionPanel->SetVisible(0);
+		if (m_MissionClass.m_pMissionPanel)
+			m_MissionClass.m_pMissionPanel->SetVisible(0);
 		ClearMissionPannel();
 	}
 }

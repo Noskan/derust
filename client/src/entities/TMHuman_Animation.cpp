@@ -12,6 +12,7 @@
 #include "entities/TMButterFly.h"
 #include "entities/TMShade.h"
 #include "entities/TMHuman.h"
+#include "entities/tmclient_entities_ffi.h"
 #include "core/TMGlobal.h"
 #include "ui/SControlContainer.h"
 #include "effects/TMEffectSWSwing.h"
@@ -66,421 +67,193 @@ void TMHuman::SetRace(short sIndex)
     item.sIndex = sIndex;
     m_nClass = BASE_GetItemAbility(&item, 18);
     m_nSkinMeshType = BASE_DefineSkinMeshType(m_nClass);
-
-    if(sIndex == 25)
-        m_fScale = (((float)m_stScore.Special[3] * 0.003f) + 1.0f) * m_fScale;
+    m_fScale = tmclient_entities_compute_race_scale(sIndex, m_fScale, m_stScore.Special[3]);
 }
 
 /// Seleciona e aplica a animacao correspondente ao estado/arma do personagem.
 void TMHuman::SetAnimation(ECHAR_MOTION eMotion, int nLoop)
 {
-    if (!m_dwDelayDel && eMotion != ECHAR_MOTION::ECMOTION_NONE && m_pSkinMesh)
+    if (m_dwDelayDel || eMotion == ECHAR_MOTION::ECMOTION_NONE || !m_pSkinMesh)
+        return;
+
+    const bool bIsFocused = (g_pObjectManager && g_pObjectManager->m_pCamera)
+        && (static_cast<TMHuman*>(g_pObjectManager->m_pCamera->m_pFocusedObject) == this);
+
+    TmMotionRemapInput remapIn{};
+    remapIn.requested_motion = static_cast<int32_t>(eMotion);
+    remapIn.requested_loop = nLoop;
+    remapIn.class_id = m_nClass;
+    remapIn.skin_mesh_type = m_nSkinMeshType;
+    remapIn.weapon_type_index = m_nWeaponTypeIndex;
+    remapIn.mount_skin_mesh_type = m_nMountSkinMeshType;
+    remapIn.max_speed = m_fMaxSpeed;
+    remapIn.scale = m_fScale;
+    remapIn.head_index = m_sHeadIndex;
+    remapIn.face_mesh = static_cast<int16_t>(m_stLookInfo.FaceMesh);
+    remapIn.helm_mesh = static_cast<int16_t>(m_stLookInfo.HelmMesh);
+    remapIn.mount_mesh0 = m_pMount ? static_cast<int16_t>(m_pMount->m_Look.Mesh0) : static_cast<int16_t>(0);
+    remapIn.is_in_town = static_cast<uint8_t>(IsInTown() == 1 ? 1 : 0);
+    remapIn.is_party = static_cast<uint8_t>(m_bParty ? 1 : 0);
+    remapIn.mantua = static_cast<int8_t>(m_cMantua);
+    remapIn.mount = static_cast<int8_t>(m_cMount);
+
+    TmMotionRemapOutput remapOut{};
+    if (!tmclient_entities_remap_motion(&remapIn, &remapOut))
+        return;
+
+    eMotion = static_cast<ECHAR_MOTION>(remapOut.resolved_motion);
+    nLoop = remapOut.resolved_loop;
+
+    if (remapOut.clear_sliding != 0)
+        m_bSliding = 0;
+    if (remapOut.pre_mantua_anim >= 0 && m_pMantua)
+        m_pMantua->SetAnimation(remapOut.pre_mantua_anim);
+
+    const int safeSkin = (m_nSkinMeshType >= 0 && m_nSkinMeshType < MAX_ANI_TYPE) ? m_nSkinMeshType : 0;
+    const int safeMountSkin = (m_nMountSkinMeshType >= 0 && m_nMountSkinMeshType < MAX_ANI_TYPE) ? m_nMountSkinMeshType : 0;
+    const int safeWeapon = (m_nWeaponTypeIndex >= 0 && m_nWeaponTypeIndex < MAX_ANI_TYPE) ? m_nWeaponTypeIndex : 0;
+    const int safeMot = (remapOut.resolved_motion >= 0 && remapOut.resolved_motion < MAX_ANI_MOTION) ? remapOut.resolved_motion : 0;
+    const int safeSlot = (remapOut.skin_ani_slot >= 0 && remapOut.skin_ani_slot < MAX_ANI_MOTION) ? remapOut.skin_ani_slot : 0;
+
+    TmMotionPostInput postIn{};
+    postIn.resolved_motion = remapOut.resolved_motion;
+    postIn.class_id = m_nClass;
+    postIn.skin_mesh_type = m_nSkinMeshType;
+    postIn.weapon_type_index = m_nWeaponTypeIndex;
+    postIn.weapon_type_l = m_nWeaponTypeL;
+    postIn.mount_skin_mesh_type = m_nMountSkinMeshType;
+    postIn.motion_count = m_nMotionCount;
+    postIn.max_speed = m_fMaxSpeed;
+    postIn.scale = m_fScale;
+    postIn.mount_scale = m_fMountScale;
+    postIn.base_table_speed = (remapOut.ext_class >= 0 && safeSkin < 2)
+        ? g_MobAniTableEx[remapOut.ext_class][safeSkin].dwSpeed[safeMot]
+        : g_MobAniTable[safeSkin].dwSpeed[safeMot];
+    postIn.mount_table_speed = g_MobAniTable[safeMountSkin].dwSpeed[safeMot];
+    postIn.table_sound_14 = static_cast<int32_t>(g_MobAniTable[safeSkin].dwSoundTable[14]);
+    postIn.face_mesh = static_cast<int16_t>(m_stLookInfo.FaceMesh);
+    postIn.mantua = static_cast<int8_t>(m_cMantua);
+    postIn.mount = static_cast<int8_t>(m_cMount);
+    postIn.freeze = static_cast<int8_t>(m_cFreeze);
+    postIn.double_attack = static_cast<uint8_t>(m_bDoubleAttack == 1 ? 1 : 0);
+    postIn.is_focused = static_cast<uint8_t>(bIsFocused ? 1 : 0);
+    postIn.is_human_branch = remapOut.is_human_branch;
+
+    TmMotionPostOutput postOut{};
+    tmclient_entities_resolve_post_motion(&postIn, &postOut);
+
+    const auto applySwordSwing = [&](float fEffectLen) {
+        const unsigned int dwNow = g_pTimerManager->GetServerTime();
+        if (m_bSwordShadow[0] == 1 && m_pSkinMesh->m_pSwingEffect[0])
+        {
+            if (m_nWeaponTypeL == 41 && m_pSkinMesh->m_pSwingEffect[1])
+                m_pSkinMesh->m_pSwingEffect[0]->m_fEffectLength = m_fSowrdLength[1] * fEffectLen;
+            else
+                m_pSkinMesh->m_pSwingEffect[0]->m_fEffectLength = m_fSowrdLength[0] * fEffectLen;
+            m_pSkinMesh->m_pSwingEffect[0]->m_dwStartTime = dwNow;
+        }
+        if (m_bSwordShadow[1] == 1 && m_pSkinMesh->m_pSwingEffect[1])
+        {
+            m_pSkinMesh->m_pSwingEffect[1]->m_fEffectLength = m_fSowrdLength[1] * fEffectLen;
+            m_pSkinMesh->m_pSwingEffect[1]->m_dwStartTime = dwNow;
+        }
+    };
+
+    if (remapOut.is_human_branch != 0)
     {
-        if (eMotion == ECHAR_MOTION::ECMOTION_LEVELUP && (m_nClass == 34 || m_nClass == 38))
-            eMotion = ECHAR_MOTION::ECMOTION_STAND02;
+        if (remapOut.has_pre_fps != 0)
+            m_pSkinMesh->m_dwFPS = remapOut.pre_fps;
 
-        if ((eMotion == ECHAR_MOTION::ECMOTION_HOLYTOUCH || eMotion == ECHAR_MOTION::ECMOTION_RELAX)
-            && (m_nSkinMeshType == 3 || m_nSkinMeshType == 7 || m_nSkinMeshType == 25 || m_nSkinMeshType == 28))
+        const unsigned int rawAni = (remapOut.ext_class >= 0 && safeSkin < 2)
+            ? g_MobAniTableEx[remapOut.ext_class][safeSkin].dwAniTable[safeSlot]
+            : g_MobAniTable[safeSkin].dwAniTable[safeSlot];
+        const int clipId = (remapOut.use_anim_array != 0 && rawAni < MAX_ANI_MOTION)
+            ? MeshManager::m_sAnimationArray[safeSkin][safeWeapon][rawAni]
+            : static_cast<int>(rawAni);
+
+        if (m_cMount == 1)
         {
-            eMotion = ECHAR_MOTION::ECMOTION_LEVELUP;
+            if (m_pMount && remapOut.mount_ani_slot >= 0 && remapOut.mount_ani_slot < MAX_ANI_MOTION)
+                m_pMount->SetAnimation(g_MobAniTable[safeMountSkin].dwAniTable[remapOut.mount_ani_slot]);
+            m_pSkinMesh->SetAnimation(clipId);
         }
-        if (m_nSkinMeshType == 8 && eMotion == ECHAR_MOTION::ECMOTION_HOLYTOUCH)
+        else if (!m_pSkinMesh->SetAnimation(clipId) && !rawAni)
         {
-            eMotion = ECHAR_MOTION::ECMOTION_ATTACK01;
-            nLoop = 0;
-        }
-        if (IsInTown() == 1 && eMotion == ECHAR_MOTION::ECMOTION_STAND02 && !m_nWeaponTypeIndex)
-            eMotion = ECHAR_MOTION::ECMOTION_STAND01;
-
-        if (eMotion == ECHAR_MOTION::ECMOTION_STAND01 || eMotion == ECHAR_MOTION::ECMOTION_STAND02)
-        {
-            m_bSliding = 0;
-            if (m_cMantua > 0 && m_pMantua)
-            {
-                if (m_cMount <= 0)
-                    m_pMantua->SetAnimation(0);
-                else
-                    m_pMantua->SetAnimation(3);
-            }
-        }
-
-        if (m_nSkinMeshType == 31 && (int)eMotion >= 4 && (int)eMotion <= 6)
-            *(int*)eMotion += 3;
-        if (m_nSkinMeshType == 21 && (int)m_stLookInfo.FaceMesh > 1 && eMotion == ECHAR_MOTION::ECMOTION_WALK)
-            eMotion = ECHAR_MOTION::ECMOTION_RUN;
-        if (m_nSkinMeshType == 24 && m_bParty == 1 && eMotion == ECHAR_MOTION::ECMOTION_WALK)
-            eMotion = ECHAR_MOTION::ECMOTION_RUN;
-        if (m_nSkinMeshType == 20 && m_stLookInfo.FaceMesh && m_stLookInfo.HelmMesh != 2 && eMotion == ECHAR_MOTION::ECMOTION_RUN)
-            eMotion = ECHAR_MOTION::ECMOTION_WALK;
-
-        if (m_nSkinMeshType == 20 && m_stLookInfo.FaceMesh == 4 && eMotion == ECHAR_MOTION::ECMOTION_WALK)
-        {
-            m_pSkinMesh->m_dwFPS = (int)(float)(34.0f - m_fMaxSpeed) / 2;
-            m_pSkinMesh->m_dwFPS = (unsigned int)(float)((float)m_pSkinMesh->m_dwFPS * m_fScale);
-        }
-        if (m_nSkinMeshType == 20 && (eMotion == ECHAR_MOTION::ECMOTION_WALK || eMotion == ECHAR_MOTION::ECMOTION_RUN) 
-            && m_stLookInfo.FaceMesh == 7)
-            m_pSkinMesh->m_dwFPS = 6;
-
-        if (m_nSkinMeshType == 0 || m_nSkinMeshType == 1 || m_nSkinMeshType == 2 || m_nSkinMeshType == 3
-         || m_nSkinMeshType == 4 || m_nSkinMeshType == 5)
-        {
-            if (m_cMount == 1)
-            {
-                if (m_pMount)
-                {
-                    if (m_nMountSkinMeshType == 20 && (eMotion == ECHAR_MOTION::ECMOTION_WALK || eMotion == ECHAR_MOTION::ECMOTION_RUN) && m_pMount->m_Look.Mesh0 == 7)
-                        m_pMount->SetAnimation(g_MobAniTable[m_nMountSkinMeshType].dwAniTable[2]);
-                    else if ((signed int)eMotion >= 4 && (signed int)eMotion <= 9)
-                        m_pMount->SetAnimation(g_MobAniTable[m_nMountSkinMeshType].dwAniTable[1]);
-                    else
-                        m_pMount->SetAnimation(g_MobAniTable[m_nMountSkinMeshType].dwAniTable[(int)eMotion]);
-                }
-                if (m_sHeadIndex < 40 && (m_sHeadIndex % 10 == 1 || m_sHeadIndex % 10 > 5))
-                {
-                    int nClass = 0;
-                    if (m_sHeadIndex % 10 == 1)
-                        nClass = m_sHeadIndex / 10;
-                    else
-                        nClass = m_sHeadIndex % 10 - 6;
-                    if (nClass > 3)
-                        nClass = 0;
-                    m_pSkinMesh->SetAnimation(MeshManager::m_sAnimationArray[m_nSkinMeshType][m_nWeaponTypeIndex][g_MobAniTableEx[nClass][m_nSkinMeshType].dwAniTable[(int)eMotion + 28]]);
-                }
-                else if (m_nSkinMeshType == 3)
-                    m_pSkinMesh->SetAnimation(g_MobAniTable[m_nSkinMeshType].dwAniTable[(int)eMotion + 28]);
-                else
-                    m_pSkinMesh->SetAnimation(MeshManager::m_sAnimationArray[m_nSkinMeshType][m_nWeaponTypeIndex][g_MobAniTable[m_nSkinMeshType].dwAniTable[(int)eMotion + 28]]);
-            }
-            else
-            {
-                int bExt = 0;
-                if (m_sHeadIndex < 40 && (m_sHeadIndex % 10 == 1 || m_sHeadIndex % 10 > 5))
-                {
-                    int nClass = 0;
-                    if (m_sHeadIndex % 10 == 1)
-                        nClass = m_sHeadIndex / 10;
-                    else
-                        nClass = m_sHeadIndex % 10 - 6;
-                    if (nClass > 3)
-                        nClass = 0;
-                    if (!m_pSkinMesh->SetAnimation(MeshManager::m_sAnimationArray[m_nSkinMeshType][m_nWeaponTypeIndex][g_MobAniTableEx[nClass][m_nSkinMeshType].dwAniTable[(int)eMotion]])
-                        && !g_MobAniTableEx[nClass][m_nSkinMeshType].dwAniTable[(int)eMotion])
-                    {
-                        m_eMotion = eMotion;
-                        return;
-                    }
-                }
-                else if (!m_pSkinMesh->SetAnimation(MeshManager::m_sAnimationArray[m_nSkinMeshType][m_nWeaponTypeIndex][g_MobAniTable[m_nSkinMeshType].dwAniTable[(int)eMotion]])
-                    && !g_MobAniTable[m_nSkinMeshType].dwAniTable[(int)eMotion])
-                {
-                    m_eMotion = eMotion;
-                    return;
-                }
-            }
-
             m_eMotion = eMotion;
+            return;
+        }
 
-            if (eMotion == ECHAR_MOTION::ECMOTION_RUN)
+        m_eMotion = eMotion;
+        m_pSkinMesh->m_dwFPS = postOut.skin_fps;
+
+        if (postOut.post_mantua_anim >= 0 && m_pMantua)
+            m_pMantua->SetAnimation(postOut.post_mantua_anim);
+        if (postOut.has_mount_fps != 0 && m_pMount)
+            m_pMount->m_dwFPS = postOut.mount_fps;
+
+        if (postOut.clear_swing_fire_gold != 0)
+        {
+            if (m_pSkinMesh->m_pSwingEffect[0])
             {
-                m_pSkinMesh->m_dwFPS = (int)(27.0f - m_fMaxSpeed) / 2;
-                m_pSkinMesh->m_dwFPS = (unsigned int)((float)m_pSkinMesh->m_dwFPS * m_fScale);
-                if (m_cMantua > 0 && m_pMantua)
-                {
-                    if (m_cMount <= 0)
-                        m_pMantua->SetAnimation(2);
-                    else
-                        m_pMantua->SetAnimation(3);
-                }
-
-                if (m_cMount == 1 && m_pMount)
-                {
-                    if (m_nMountSkinMeshType != 40)
-                        m_pMount->m_dwFPS = (int)(float)(27.0f - m_fMaxSpeed) / 2;
-
-                    switch (m_nMountSkinMeshType)
-                    {
-                    case 20:
-                        m_pMount->m_dwFPS = 20;
-                        break;
-                    case 39:
-                        m_pMount->m_dwFPS = 20;
-                        break;
-                    case 48:
-                        m_pMount->m_dwFPS = 3;
-                        break;
-                    case 49:
-                        m_pMount->m_dwFPS = 6;
-                        break;
-                    case 52:
-                        m_pMount->m_dwFPS = 6;
-                        break;
-                    case 50:
-                        m_pMount->m_dwFPS = 6;
-                        break;
-                    }
-                }
-
-                if (m_pSkinMesh->m_pSwingEffect[0])
-                    m_pSkinMesh->m_pSwingEffect[0]->m_cFireEffect = 0;
-                if (m_pSkinMesh->m_pSwingEffect[1])
-                    m_pSkinMesh->m_pSwingEffect[1]->m_cFireEffect = 0;
-                if (m_pSkinMesh->m_pSwingEffect[0])
-                    m_pSkinMesh->m_pSwingEffect[0]->m_cGoldPiece = 0;
-                if (m_pSkinMesh->m_pSwingEffect[1])
-                    m_pSkinMesh->m_pSwingEffect[1]->m_cGoldPiece = 0;
-            }            
-            else if (eMotion == ECHAR_MOTION::ECMOTION_WALK)
-            {
-                if (m_cMantua > 0 && m_pMantua)
-                {
-                    if (m_cMount <= 0)
-                        m_pMantua->SetAnimation(1);
-                    else
-                        m_pMantua->SetAnimation(3);
-                }
-
-                if (m_nSkinMeshType == 2)
-                    m_pSkinMesh->m_dwFPS = (signed int)(float)(40.0f - (float)(m_fMaxSpeed * 3.0f)) / 2;
-                else
-                    m_pSkinMesh->m_dwFPS = (signed int)(float)(36.0f - (float)(m_fMaxSpeed * 3.0f)) / 2;
-
-                m_pSkinMesh->m_dwFPS = (unsigned int)(float)((float)m_pSkinMesh->m_dwFPS * m_fScale);
-
-                if (m_cMount == 1 && m_pMount)
-                {
-                    m_pMount->m_dwFPS = (signed int)(float)(32.0f - (float)(m_fMaxSpeed * 3.0f)) / 2;
-                    m_pMount->m_dwFPS = (unsigned int)(float)((float)m_pSkinMesh->m_dwFPS * m_fMountScale);
-                }
-                if (m_pSkinMesh->m_pSwingEffect[0])
-                    m_pSkinMesh->m_pSwingEffect[0]->m_cFireEffect = 0;
-                if (m_pSkinMesh->m_pSwingEffect[1])
-                    m_pSkinMesh->m_pSwingEffect[1]->m_cFireEffect = 0;
-                if (m_pSkinMesh->m_pSwingEffect[0])
-                    m_pSkinMesh->m_pSwingEffect[0]->m_cGoldPiece = 0;
-                if (m_pSkinMesh->m_pSwingEffect[1])
-                    m_pSkinMesh->m_pSwingEffect[1]->m_cGoldPiece = 0;
+                m_pSkinMesh->m_pSwingEffect[0]->m_cFireEffect = 0;
+                m_pSkinMesh->m_pSwingEffect[0]->m_cGoldPiece = 0;
             }
-            else
+            if (m_pSkinMesh->m_pSwingEffect[1])
             {
-                if (m_cMantua > 0 && m_pMantua)
-                {
-                    if (m_cMount <= 0)
-                        m_pMantua->SetAnimation(1);
-                    else
-                        m_pMantua->SetAnimation(3);
-                }
-
-                unsigned int dwSpeedTemp = 0;
-                if (m_sHeadIndex >= 40 || m_sHeadIndex % 10 != 1 && m_sHeadIndex % 10 <= 5)
-                    dwSpeedTemp = g_MobAniTable[m_nSkinMeshType].dwSpeed[(int)eMotion];
-                else
-                {
-                    int nClass = 0;
-                    if (m_sHeadIndex % 10 == 1)
-                        nClass = m_sHeadIndex / 10;
-                    else
-                        nClass = m_sHeadIndex % 10 - 6;
-                    if (nClass > 3)
-                        nClass = 0;
-                    dwSpeedTemp = g_MobAniTableEx[nClass][m_nSkinMeshType].dwSpeed[(int)eMotion];
-                }
-                              
-                m_pSkinMesh->m_dwFPS = (unsigned int)((float)dwSpeedTemp * 1.0f);
-                if (m_cMount == 1 && m_pMount)                   
-                    m_pMount->m_dwFPS = (unsigned int)((float)g_MobAniTable[m_nMountSkinMeshType].dwSpeed[(int)eMotion] * 1.0f);
+                m_pSkinMesh->m_pSwingEffect[1]->m_cFireEffect = 0;
+                m_pSkinMesh->m_pSwingEffect[1]->m_cGoldPiece = 0;
             }
+        }
+        if (postOut.update_sword_swing != 0)
+            applySwordSwing(postOut.sword_effect_len_mult);
+        if (postOut.reset_motion_count != 0)
+            m_nMotionCount = 0;
 
-            if ((int)eMotion >= 4 && (int)eMotion <= 9)
+        if (postOut.primary_sound_id >= 0 && g_pSoundManager && g_pSoundManager->GetSoundData(postOut.primary_sound_id))
+            g_pSoundManager->GetSoundData(postOut.primary_sound_id)->Play();
+        if (postOut.secondary_sound_id >= 0 && g_pSoundManager && g_pSoundManager->GetSoundData(postOut.secondary_sound_id))
+            g_pSoundManager->GetSoundData(postOut.secondary_sound_id)->Play();
+    }
+    else
+    {
+        if (postOut.update_sword_swing != 0)
+            applySwordSwing(postOut.sword_effect_len_mult);
+        if (postOut.primary_sound_id >= 0 && g_pSoundManager && g_pSoundManager->GetSoundData(postOut.primary_sound_id))
+            g_pSoundManager->GetSoundData(postOut.primary_sound_id)->Play();
+        if (remapOut.has_pre_fps != 0)
+            m_pSkinMesh->m_dwFPS = remapOut.pre_fps;
+
+        if (m_cMount == 1)
+        {
+            if (m_pMount && remapOut.mount_ani_slot >= 0 && remapOut.mount_ani_slot < MAX_ANI_MOTION)
             {
-                float fEffectLen = 1.0f;
-                if (m_cMount == 1)
-                    fEffectLen = 1.2f;
-
-                unsigned int dwSpeedTemp = 0;
-                if (m_sHeadIndex >= 40 || m_sHeadIndex % 10 != 1 && m_sHeadIndex % 10 <= 5)
-                    dwSpeedTemp = g_MobAniTable[m_nSkinMeshType].dwSpeed[(int)eMotion];
-                else
-                {
-                    int nClass = 0;
-                    if (m_sHeadIndex % 10 == 1)
-                        nClass = m_sHeadIndex / 10;
-                    else
-                        nClass = m_sHeadIndex % 10 - 6;
-                    if (nClass > 3)
-                        nClass = 0;
-                    dwSpeedTemp = g_MobAniTableEx[nClass][m_nSkinMeshType].dwSpeed[(int)eMotion];
-                }
-
-                m_pSkinMesh->m_dwFPS = (unsigned int)(float)((float)dwSpeedTemp * 1.0f);
-                if (m_bSwordShadow[0] == 1)
-                {
-                    if (m_pSkinMesh->m_pSwingEffect[0])
-                    {
-                        if (m_nWeaponTypeL == 41 && m_pSkinMesh->m_pSwingEffect[1])
-                            m_pSkinMesh->m_pSwingEffect[0]->m_fEffectLength = m_fSowrdLength[1] * fEffectLen;
-                        else
-                            m_pSkinMesh->m_pSwingEffect[0]->m_fEffectLength = m_fSowrdLength[0] * fEffectLen;
-                    }
-                    if (m_pSkinMesh->m_pSwingEffect[0])
-                        m_pSkinMesh->m_pSwingEffect[0]->m_dwStartTime = g_pTimerManager->GetServerTime();
-                }
-                if (m_bSwordShadow[1] == 1)
-                {
-                    if (m_pSkinMesh->m_pSwingEffect[1])
-                        m_pSkinMesh->m_pSwingEffect[1]->m_fEffectLength = m_fSowrdLength[1] * fEffectLen;
-                    if (m_pSkinMesh->m_pSwingEffect[1])
-                        m_pSkinMesh->m_pSwingEffect[1]->m_dwStartTime = g_pTimerManager->GetServerTime();
-                }
-
-                float fSpeed = 1.0f;
-                m_pSkinMesh->m_dwFPS = (unsigned int)(float)((float)m_pSkinMesh->m_dwFPS / 1.0f);
-                if (m_cFreeze == 1)
-                    m_pSkinMesh->m_dwFPS = (unsigned int)(float)((float)m_pSkinMesh->m_dwFPS * 1.15f);
-                if (m_nMotionCount > 1)
-                    m_pSkinMesh->m_dwFPS = (unsigned int)(float)((float)m_pSkinMesh->m_dwFPS / 1.2f);
-                else if (m_bDoubleAttack == 1)
-                {
-                    if (m_nWeaponTypeL == 101)
-                        m_pSkinMesh->m_dwFPS = (unsigned int)(float)((float)m_pSkinMesh->m_dwFPS / 2.0f);
-                    else
-                        m_pSkinMesh->m_dwFPS = (unsigned int)(float)((float)m_pSkinMesh->m_dwFPS / 1.7f);
-                }
+                m_pMount->m_dwFPS = m_pSkinMesh->m_dwFPS;
+                m_pMount->SetAnimation(g_MobAniTable[safeMountSkin].dwAniTable[remapOut.mount_ani_slot]);
             }
-            else
-            {
-                m_nMotionCount = 0;
-            }
-            if (eMotion == ECHAR_MOTION::ECMOTION_LEVELUP)
-            {
-                if (m_nSkinMeshType == 2 && m_nWeaponTypeIndex == 4)
-                     m_pSkinMesh->m_dwFPS = (unsigned int)(float)((float)m_pSkinMesh->m_dwFPS * 1.6f);
-
-                if ((TMHuman*)g_pObjectManager->m_pCamera->m_pFocusedObject == this
-                    && m_cMount == 1
-                    && m_nMountSkinMeshType == 31
-                    && g_pSoundManager
-                    && g_pSoundManager->GetSoundData(279))
-                {
-                    g_pSoundManager->GetSoundData(279)->Play();
-                }
-                if ((TMHuman*)g_pObjectManager->m_pCamera->m_pFocusedObject == this)
-                {
-                    int nSoundIndex = g_MobAniTable[m_nSkinMeshType].dwSoundTable[14];
-                    if (m_nSkinMeshType == 2 && (m_stLookInfo.FaceMesh == 5 || m_stLookInfo.FaceMesh == 6))
-                        nSoundIndex = 225;
-                    if (g_pSoundManager && g_pSoundManager->GetSoundData(nSoundIndex))
-                        g_pSoundManager->GetSoundData(nSoundIndex)->Play();
-                }
-                else if (g_pSoundManager != nullptr && g_pSoundManager->GetSoundData(158))
-                {
-                    g_pSoundManager->GetSoundData(158)->Play();
-                }
-            }
-        }    
+            m_pSkinMesh->SetAnimation(g_MobAniTable[safeSkin].dwAniTable[safeSlot]);
+        }
         else
         {
-            int nBaseValue = 30;
-            if (m_nSkinMeshType == 31)
-                nBaseValue = 38;
-            else if (m_nSkinMeshType == 39)
-                nBaseValue = 40;
-            else if (m_nSkinMeshType == 38)
-                nBaseValue = 38;
-            else if (m_nSkinMeshType == 30)
-                nBaseValue = 40;
-            else if (m_nSkinMeshType == 21 && eMotion == ECHAR_MOTION::ECMOTION_WALK)
-                nBaseValue = 24;
-            else if (m_nSkinMeshType == 24 && eMotion == ECHAR_MOTION::ECMOTION_WALK)
-                nBaseValue = 20;
-            else if (m_nSkinMeshType == 22)
-                nBaseValue = 26;
-            else if (m_nSkinMeshType == 21)
-                nBaseValue = 28;
-            else if (m_nSkinMeshType == 29 && eMotion == ECHAR_MOTION::ECMOTION_RUN)
-                nBaseValue = 36;
-            else if (m_nSkinMeshType == 7)
-                nBaseValue = 34;
-            else if (m_nSkinMeshType == 28)
-                nBaseValue = 31;
-            else if (m_nSkinMeshType == 2)
-                nBaseValue = 26;
-            else if (m_nSkinMeshType == 11)
-                nBaseValue = 50;
-            else if (m_nSkinMeshType == 35)
-                nBaseValue = 28;
-            else if (m_nSkinMeshType == 44)
-                nBaseValue = 50;
-
-            if ((signed int)eMotion >= 4 && (signed int)eMotion <= 9)
+            const unsigned int rawAni = g_MobAniTable[safeSkin].dwAniTable[safeSlot];
+            if (m_pSkinMesh->SetAnimation(rawAni) == 0)
             {
-                if (m_bSwordShadow[0] == 1)
-                {
-                    if (m_pSkinMesh->m_pSwingEffect[0])
-                    {
-                        if (m_nWeaponTypeL == 41 && m_pSkinMesh->m_pSwingEffect[1])
-                            m_pSkinMesh->m_pSwingEffect[0]->m_fEffectLength = m_fSowrdLength[1] * 1.0f;
-                        else
-                            m_pSkinMesh->m_pSwingEffect[0]->m_fEffectLength = m_fSowrdLength[0] * 1.0f;
-                    }
-                    if (m_pSkinMesh->m_pSwingEffect[0])
-                        m_pSkinMesh->m_pSwingEffect[0]->m_dwStartTime = g_pTimerManager->GetServerTime();
-                }
-                if (m_bSwordShadow[1] == 1)
-                {
-                    if (m_pSkinMesh->m_pSwingEffect[1])
-                        m_pSkinMesh->m_pSwingEffect[1]->m_fEffectLength = m_fSowrdLength[1] * 1.0f;
-                    if (m_pSkinMesh->m_pSwingEffect[1])
-                        m_pSkinMesh->m_pSwingEffect[1]->m_dwStartTime = g_pTimerManager->GetServerTime();
-                }
+                if (!rawAni)
+                    m_eMotion = eMotion;
+                return;
             }
-            if (m_nSkinMeshType == 37 && eMotion == ECHAR_MOTION::ECMOTION_LEVELUP && g_pSoundManager && g_pSoundManager->GetSoundData(294))
-                g_pSoundManager->GetSoundData(294)->Play();
-
-            if (eMotion == ECHAR_MOTION::ECMOTION_RUN || eMotion == ECHAR_MOTION::ECMOTION_WALK)
-            {
-                m_pSkinMesh->m_dwFPS = (int)((float)nBaseValue - (float)(m_fMaxSpeed * 3.0f)) / 2;
-                if (m_nSkinMeshType == 40)
-                    m_pSkinMesh->m_dwFPS = 20;
-                if (m_nSkinMeshType == 20 && eMotion == ECHAR_MOTION::ECMOTION_RUN)
-                    m_pSkinMesh->m_dwFPS = 20;
-                if (m_nSkinMeshType == 39 && eMotion == ECHAR_MOTION::ECMOTION_RUN)
-                    m_pSkinMesh->m_dwFPS = 20;
-
-                m_pSkinMesh->m_dwFPS = (unsigned int)(float)((float)m_pSkinMesh->m_dwFPS * m_fScale);
-            }
-            if (m_cMount == 1)
-            {
-                if (m_pMount)
-                {
-                    m_pMount->m_dwFPS = m_pSkinMesh->m_dwFPS;
-                    m_pMount->SetAnimation(g_MobAniTable[m_nMountSkinMeshType].dwAniTable[(int)eMotion]);
-                }
-
-                m_pSkinMesh->SetAnimation(g_MobAniTable[m_nSkinMeshType].dwAniTable[(int)eMotion + 28 * m_cMount]);
-            }
-            else
-            {
-                if (m_pSkinMesh->SetAnimation(g_MobAniTable[m_nSkinMeshType].dwAniTable[(int)eMotion]) == 0)
-                {
-                    if (!g_MobAniTable[m_nSkinMeshType].dwAniTable[(int)eMotion])
-                        m_eMotion = eMotion;               
-                    return;
-                }
-            }
-
-            m_eMotion = eMotion;
-            m_pSkinMesh->m_dwFPS = g_MobAniTable[m_nSkinMeshType].dwSpeed[(int)eMotion];
-            if (m_cMount == 1 && m_pMount)
-                m_pMount->m_dwFPS = g_MobAniTable[m_nMountSkinMeshType].dwSpeed[(int)eMotion];
         }
 
-        m_nLoop = nLoop;
-        m_dwStartAnimationTime = g_pTimerManager->GetServerTime();
-
-        if (m_cPunish == 1)
-            m_dwLastDummyTime = g_pTimerManager->GetServerTime();
+        m_eMotion = eMotion;
+        m_pSkinMesh->m_dwFPS = postOut.skin_fps;
+        if (postOut.has_mount_fps != 0 && m_pMount)
+            m_pMount->m_dwFPS = postOut.mount_fps;
     }
+
+    m_nLoop = nLoop;
+    m_dwStartAnimationTime = g_pTimerManager->GetServerTime();
+
+    if (m_cPunish == 1)
+        m_dwLastDummyTime = g_pTimerManager->GetServerTime();
 }
 
 void TMHuman::SetColorMaterial()
@@ -553,9 +326,9 @@ void TMHuman::SetColorMaterial()
 
         if (g_pCurrentScene->m_pMouseOverHuman == this && pFocused != this)
         {
-            if ((m_dwID >= 0 && m_dwID < 1000) || (m_stScore.Merchant & 0xF) != 15)
+            if (m_dwID < 1000 || (m_stScore.Merchant & 0xF) != 15)
             {
-                if (m_dwID < 0 || m_dwID >= 1000 && IsMerchant())
+                if (m_dwID >= 1000 && IsMerchant())
                     m_dwEdgeColor = 0x8800FF00;
                 else if (m_TradeDesc[0])
                     m_dwEdgeColor = 0x8800FF00;
@@ -891,163 +664,45 @@ void TMHuman::AnimationFrame(int nWalkSndIndex)
         }
         else
         {
-            if (dwOffset < 2)
-            {
-                int nSoundIndex = 192;
-                switch (nWalkSndIndex)
-                {
-                case 1:
-                    nSoundIndex = 184;
-                    break;
-                case 8:
-                    nSoundIndex = 198;
-                    break;
-                case 82:
-                    nSoundIndex = 354;
-                    break;
-                case 83:
-                    nSoundIndex = 350;
-                    break;
-                }
+            TmAniFrameSoundInput gallopIn{};
+            gallopIn.motion = static_cast<int32_t>(m_eMotion);
+            gallopIn.frame_offset = dwOffset;
+            gallopIn.skin_mesh_type = nSkinMeshType;
+            gallopIn.class_id = m_nClass;
+            gallopIn.walk_snd_index = nWalkSndIndex;
+            gallopIn.pos_x = 0.0f;
+            gallopIn.pos_y = 0.0f;
+            gallopIn.scale = m_fScale;
+            gallopIn.table_base_sound = 0;
+            gallopIn.face_mesh = static_cast<int16_t>(m_stLookInfo.FaceMesh);
+            gallopIn.head_mesh = static_cast<int16_t>(nHeadMesh);
+            gallopIn.is_focused = 1;
+            gallopIn.hide = 0;
+            gallopIn.in_water = 0;
+            const int32_t nSoundIndex = tmclient_entities_lookup_frame_sound(&gallopIn);
+            if (nSoundIndex >= 0)
                 GetSoundAndPlayIfNot(nSoundIndex, 0, 0);
-            }
-
-            if (dwOffset >= 5 && dwOffset < 7)
-            {
-                int nSoundIndex = 193;
-                switch (nWalkSndIndex)
-                {
-                case 1:
-                    nSoundIndex = 185;
-                    break;
-                case 8:
-                    nSoundIndex = 199;
-                    break;
-                case 82:
-                    nSoundIndex = 355;
-                    break;
-                case 83:
-                    nSoundIndex = 351;
-                    break;
-                }
-                GetSoundAndPlayIfNot(nSoundIndex, 0, 0);
-            }
-
-            if (dwOffset >= 11 && dwOffset < 13)
-            {
-                int nSoundIndex = 194;
-                switch (nWalkSndIndex)
-                {
-                case 1:
-                    nSoundIndex = 196;
-                    break;
-                case 8:
-                    nSoundIndex = 180;
-                    break;
-                case 82:
-                    nSoundIndex = 356;
-                    break;
-                case 83:
-                    nSoundIndex = 352;
-                    break;
-                }
-                GetSoundAndPlayIfNot(nSoundIndex, 0, 0);
-            }
-
-            if (dwOffset >= 13 && dwOffset < 15)
-            {
-                int nSoundIndex = 195;
-                switch (nWalkSndIndex)
-                {
-                case 1:
-                    nSoundIndex = 197;
-                    break;
-                case 8:
-                    nSoundIndex = 181;
-                    break;
-                case 82:
-                    nSoundIndex = 357;
-                    break;
-                case 83:
-                    nSoundIndex = 353;
-                    break;
-                }
-                GetSoundAndPlayIfNot(nSoundIndex, 0, 0);
-            }
         }
         return;
     }
 
+    const int safeSkin = (m_nSkinMeshType >= 0 && m_nSkinMeshType < MAX_ANI_TYPE) ? m_nSkinMeshType : 0;
     if ((int)m_eMotion < 4 || (int)m_eMotion > 9)
     {
-        if (m_eMotion == ECHAR_MOTION::ECMOTION_STRIKE)
+        if (m_eMotion == ECHAR_MOTION::ECMOTION_STRIKE || m_eMotion == ECHAR_MOTION::ECMOTION_DIE)
         {
-            if (m_pSkinMesh->m_dwOffset < 2)
-            {
-                int nSoundIndex = g_MobAniTable[m_nSkinMeshType].dwSoundTable[10];
-                if (m_nSkinMeshType == 2 && m_nClass == 25)
-                    nSoundIndex += 10;
-                else if (m_nSkinMeshType == 2 && (m_stLookInfo.FaceMesh == 5 || m_stLookInfo.FaceMesh == 6))
-                    nSoundIndex = 223;
-                else if (m_nSkinMeshType == 4 && m_stLookInfo.FaceMesh == 3)
-                    nSoundIndex += 4;
-                else if (m_nSkinMeshType == 21 && m_stLookInfo.FaceMesh >= 2)
-                    nSoundIndex += 171;
-                else if (m_nSkinMeshType == 3 && m_stLookInfo.FaceMesh == 1)
-                    nSoundIndex += 4;
-                else if (m_nSkinMeshType == 20 && (m_stLookInfo.FaceMesh == 4 || m_stLookInfo.FaceMesh == 7) && m_fScale < 0.60000002f)
-                    nSoundIndex = 208;
-                else if (m_nSkinMeshType == 2 && (m_stLookInfo.FaceMesh == 7 || m_stLookInfo.FaceMesh == 9))
-                    nSoundIndex = 261;
-                else if (m_nSkinMeshType == 2 && m_stLookInfo.FaceMesh == 8)
-                    nSoundIndex = 261;
-                else if (m_nClass == 35)
-                    nSoundIndex -= 89;
-                else if (m_nClass == 34)
-                    nSoundIndex = 258;
-                else if (m_nClass == 30 && m_stLookInfo.FaceMesh == 4 || m_nClass == 33 && m_stLookInfo.FaceMesh == 1)
-                    nSoundIndex = 265;
-                else if (m_nClass == 60)
-                    nSoundIndex = 364;
-                if (m_nClass == 4 && m_stLookInfo.FaceMesh == 15)
-                    nSoundIndex = 312;
-
+            const int slot = static_cast<int>(m_eMotion);
+            TmAniFrameSoundInput sndIn{};
+            sndIn.motion = slot;
+            sndIn.frame_offset = m_pSkinMesh->m_dwOffset;
+            sndIn.skin_mesh_type = m_nSkinMeshType;
+            sndIn.class_id = m_nClass;
+            sndIn.scale = m_fScale;
+            sndIn.table_base_sound = static_cast<int32_t>(g_MobAniTable[safeSkin].dwSoundTable[slot]);
+            sndIn.face_mesh = static_cast<int16_t>(m_stLookInfo.FaceMesh);
+            const int32_t nSoundIndex = tmclient_entities_lookup_frame_sound(&sndIn);
+            if (nSoundIndex >= 0)
                 GetSoundAndPlayIfNot(nSoundIndex, 0, 0);
-            }
-        }
-        else if (m_eMotion == ECHAR_MOTION::ECMOTION_DIE && m_pSkinMesh->m_dwOffset >= 5 && m_pSkinMesh->m_dwOffset < 7)
-        {
-            int nSoundIndex = g_MobAniTable[m_nSkinMeshType].dwSoundTable[11];
-            if (m_nSkinMeshType == 2 && m_nClass == 25)
-                nSoundIndex += 10;
-            else if (m_nSkinMeshType == 2 && (m_stLookInfo.FaceMesh == 5 || m_stLookInfo.FaceMesh == 6))
-                nSoundIndex = 224;
-            else if (m_nSkinMeshType == 4 && m_stLookInfo.FaceMesh == 3)
-                nSoundIndex += 4;
-            else if (m_nSkinMeshType == 21 && (signed int)m_stLookInfo.FaceMesh >= 2)
-                nSoundIndex += 171;
-            else if (m_nSkinMeshType == 3 && m_stLookInfo.FaceMesh == 1)
-                nSoundIndex += 4;
-            else if (m_nSkinMeshType == 20 && (m_stLookInfo.FaceMesh == 4 || m_stLookInfo.FaceMesh == 7) && m_fScale < 0.60000002f)
-                nSoundIndex = 209;
-            else if (m_nSkinMeshType == 2 && (m_stLookInfo.FaceMesh == 7 || m_stLookInfo.FaceMesh == 9))
-                nSoundIndex = 262;
-            else if (m_nSkinMeshType == 2 && m_stLookInfo.FaceMesh == 8)
-                nSoundIndex = 263;
-            else if (m_nClass == 34)
-                nSoundIndex = 259;
-            else if (m_nClass == 35)
-                nSoundIndex -= 89;
-            else if (m_nClass == 36 || m_nClass == 37)
-                nSoundIndex = 264;
-            else if (m_nClass == 39 || m_nClass == 30 && m_stLookInfo.FaceMesh == 4 || m_nClass == 33 && m_stLookInfo.FaceMesh == 1)
-                nSoundIndex = 268;
-            else if (m_nClass == 60)
-                nSoundIndex = 365;
-            if (m_nClass == 4 && m_stLookInfo.FaceMesh == 15)
-                nSoundIndex = 299;
-
-            GetSoundAndPlayIfNot(nSoundIndex, 0, 0);
         }
     }
     else
@@ -1056,40 +711,24 @@ void TMHuman::AnimationFrame(int nWalkSndIndex)
         {
             if (m_nSkinMeshType == 4 || m_nSkinMeshType == 2)
                 PlayAttackSound(m_eMotion, 0);
-            if (!m_nSkinMeshType || m_nSkinMeshType == 1)
+            if ((!m_nSkinMeshType || m_nSkinMeshType == 1) && m_nClass != 60)
             {
-                if (m_nClass != 60)
-                    PlayAttackSound(m_eMotion, 0);
-                else
-                    GetSoundAndPlayIfNot(363, 0, 0);
+                PlayAttackSound(m_eMotion, 0);
             }
             else
             {
-                int nSoundIndex = g_MobAniTable[m_nSkinMeshType].dwSoundTable[static_cast<int>(m_eMotion)];
-                if (m_nSkinMeshType == 2 && m_nClass == 25)
-                    nSoundIndex += 10;
-                else if (m_nSkinMeshType == 2 && m_stLookInfo.FaceMesh == 4)
-                    nSoundIndex = 226;
-                else if (m_nSkinMeshType == 2 && (m_stLookInfo.FaceMesh == 5 || m_stLookInfo.FaceMesh == 6))
-                    nSoundIndex = 222;
-                else if (m_nSkinMeshType == 4 && m_stLookInfo.FaceMesh == 3)
-                    nSoundIndex += 4;
-                else if (m_nSkinMeshType == 21 && (signed int)m_stLookInfo.FaceMesh >= 2)
-                    nSoundIndex += 171;
-                else if (m_nSkinMeshType == 3 && m_stLookInfo.FaceMesh == 1)
-                    nSoundIndex += 4;
-                else if (m_nSkinMeshType == 20 && (m_stLookInfo.FaceMesh == 4 || m_stLookInfo.FaceMesh == 7) && m_fScale < 0.60000002f)
-                    nSoundIndex = 208;
-                else if (m_nSkinMeshType == 2 && (m_stLookInfo.FaceMesh == 7 || m_stLookInfo.FaceMesh == 9))
-                    nSoundIndex = 201;
-                else if (m_nSkinMeshType == 2 && m_stLookInfo.FaceMesh == 8)
-                    nSoundIndex = 201;
-                else if (m_nClass == 35)
-                    nSoundIndex -= 89;
-                else if (m_nClass == 30 && m_stLookInfo.FaceMesh == 4 || m_nClass == 33 && m_stLookInfo.FaceMesh == 1)
-                    nSoundIndex = 265;
-
-                GetSoundAndPlayIfNot(nSoundIndex, 0, 0);
+                const int slot = static_cast<int>(m_eMotion);
+                TmAniFrameSoundInput sndIn{};
+                sndIn.motion = slot;
+                sndIn.frame_offset = m_pSkinMesh->m_dwOffset;
+                sndIn.skin_mesh_type = m_nSkinMeshType;
+                sndIn.class_id = m_nClass;
+                sndIn.scale = m_fScale;
+                sndIn.table_base_sound = static_cast<int32_t>(g_MobAniTable[safeSkin].dwSoundTable[slot]);
+                sndIn.face_mesh = static_cast<int16_t>(m_stLookInfo.FaceMesh);
+                const int32_t nSoundIndex = tmclient_entities_lookup_frame_sound(&sndIn);
+                if (nSoundIndex >= 0)
+                    GetSoundAndPlayIfNot(nSoundIndex, 0, 0);
             }
         }
 
@@ -1131,9 +770,6 @@ void TMHuman::AnimationFrame(int nWalkSndIndex)
 
         if (m_nClass == 2 || (int)m_eMotion < 7)
         {
-            STRUCT_ITEM itemL{};
-            itemL.sIndex = m_sLeftIndex;
-
             int nWeaponTypeL = m_nWeaponTypeL;
             if (nWeaponTypeL == 1 && g_pItemList[m_sLeftIndex].nReqLvl > 90)
                 nWeaponTypeL = 2;
@@ -1148,7 +784,6 @@ void TMHuman::AnimationFrame(int nWalkSndIndex)
             {
                 if (nWeaponTypeL != 101 && nWeaponTypeL != 102 && nWeaponTypeL != 103)
                 {
-                    float fWeaponLen = 1.0f;
                     float fLevel = (float)m_stScore.Level / 300.0f;
                     if (fLevel > 1.0f)
                         fLevel = 1.0f;
@@ -1169,29 +804,24 @@ void TMHuman::AnimationFrame(int nWalkSndIndex)
                             fAngle = -fAngle;
 
                         unsigned int dwCenterColor = 0x80FFFFFF;
-                        unsigned int dwOtherColor = 0x52A9E5;
                         unsigned int dwLightColor = 0x334388;
 
                         switch (m_stSancInfo.Legend7)
                         {
                         case 8:
                             dwCenterColor = 0x80FFCCCC;
-                            dwOtherColor = 0xE57777;
                             dwLightColor = 0x883333;
                             break;
                         case 7:
                             dwCenterColor = 0x80FFCCFF;
-                            dwOtherColor = 0xCC88CC;
                             dwLightColor = 0x884388;
                             break;
                         case 6:
                             dwCenterColor = 0x80CCFFCC;
-                            dwOtherColor = 0x88E588;
                             dwLightColor = 0x338843;
                             break;
                         case 5:
                             dwCenterColor = 0x80CCCCFF;
-                            dwOtherColor = 0x5253E5;
                             dwLightColor = 0x222288;
                             break;
                         }
@@ -1376,7 +1006,7 @@ void TMHuman::AnimationFrame(int nWalkSndIndex)
             int nWeaponPosL = BASE_GetItemAbility(&itemL, EF_POS);
             int nWeaponPosR = BASE_GetItemAbility(&itemR, EF_POS);
 
-            if (nWeaponPosR != 0 && nWeaponPosR != 128 || !nWeaponPosR && !nWeaponPosL)
+            if ((nWeaponPosR != 0 && nWeaponPosR != 128) || (!nWeaponPosR && !nWeaponPosL))
             {
                 if (nWeaponTypeR == 1 && g_pItemList[m_sRightIndex].nReqLvl > 90)
                     nWeaponTypeR = 2;
@@ -1387,28 +1017,23 @@ void TMHuman::AnimationFrame(int nWalkSndIndex)
                     fLevel = 1.0f;
 
                 unsigned int dwColor = 0x80FFFFFF;
-                unsigned int dwOtherColor = 0x52A9E5;
                 unsigned int dwLightColor = 0x334388;
                 switch (m_stSancInfo.Legend7)
                 {
                 case 8:
                     dwColor = 0x80FFCCCC;
-                    dwOtherColor = 0xE57777;
                     dwLightColor = 0x883333;
                     break;
                 case 7:
                     dwColor = 0x80FFCCFF;
-                    dwOtherColor = 0xCC88CC;
                     dwLightColor = 0x884388;
                     break;
                 case 6:
                     dwColor = 0x80CCFFCC;
-                    dwOtherColor = 0x88E588;
                     dwLightColor = 0x338843;
                     break;
                 case 5:
                     dwColor = 0x80CCCCFF;
-                    dwOtherColor = 0x5253E5;
                     dwLightColor = 0x222288;
                     break;
                 }
@@ -2251,7 +1876,7 @@ void TMHuman::PlayAttackSound(ECHAR_MOTION eMotion, int nLR)
 
     if (m_nSkinMeshType == 3 || m_nClass == 40)
     {
-        if (!nLR && m_nWeaponTypeL || nLR == 1 && nWeaponPosR && nWeaponPosR != 128)
+        if ((!nLR && m_nWeaponTypeL) || (nLR == 1 && nWeaponPosR && nWeaponPosR != 128))
         {
             if (g_pSoundManager)
             {
@@ -2266,9 +1891,9 @@ void TMHuman::PlayAttackSound(ECHAR_MOTION eMotion, int nLR)
         return;
     }
 
-    if (m_nWeaponTypeL == 1 && !nLR || m_nWeaponTypeR == 1 && nLR == 1)
+    if ((m_nWeaponTypeL == 1 && !nLR) || (m_nWeaponTypeR == 1 && nLR == 1))
     {
-        if (g_pItemList[m_sLeftIndex].nReqLvl > 90 && !nLR || g_pItemList[m_sRightIndex].nReqLvl > 90 && !nLR)
+        if ((g_pItemList[m_sLeftIndex].nReqLvl > 90 && !nLR) || (g_pItemList[m_sRightIndex].nReqLvl > 90 && !nLR))
         {
             if (!((int)eMotion % 2))
                 nSoundIndex = 124;
@@ -2280,34 +1905,34 @@ void TMHuman::PlayAttackSound(ECHAR_MOTION eMotion, int nLR)
         else if ((signed int)eMotion % 2 == 1)
             nSoundIndex = 122;
     }
-    else if (m_nWeaponTypeL == 2 && !nLR || m_nWeaponTypeR == 2 && nLR == 1)
+    else if ((m_nWeaponTypeL == 2 && !nLR) || (m_nWeaponTypeR == 2 && nLR == 1))
     {
         if (!((int)eMotion % 2))
             nSoundIndex = 124;
         else if ((int)eMotion % 2 == 1)
             nSoundIndex = 125;
     }
-    else if (m_nWeaponTypeL == 3 && !nLR || m_nWeaponTypeR == 3 && nLR == 1)
+    else if ((m_nWeaponTypeL == 3 && !nLR) || (m_nWeaponTypeR == 3 && nLR == 1))
     {
         if (!((int)eMotion % 2))
             nSoundIndex = 126;
         else if ((int)eMotion % 2 == 1)
             nSoundIndex = 127;
     }
-    else if (!nLR
+    else if ((!nLR
         && (m_nWeaponTypeL == 11
             || m_nWeaponTypeL == 12
             || m_nWeaponTypeL == 31
             || m_nWeaponTypeL == 32
             || m_nWeaponTypeL == 61
-            || m_nWeaponTypeL == 62)
-        || nLR == 1
+            || m_nWeaponTypeL == 62))
+        || (nLR == 1
         && (m_nWeaponTypeR == 11
             || m_nWeaponTypeR == 12
             || m_nWeaponTypeR == 31
             || m_nWeaponTypeR == 32
             || m_nWeaponTypeR == 61
-            || m_nWeaponTypeR == 62))
+            || m_nWeaponTypeR == 62)))
     {
         if (!((int)eMotion % 2))
             nSoundIndex = 128;
@@ -2347,7 +1972,7 @@ void TMHuman::PlayAttackSound(ECHAR_MOTION eMotion, int nLR)
             nSoundIndex = 140;
     }
 
-    if (!nLR && m_nWeaponTypeL || nLR == 1 && nWeaponPosR && nWeaponPosR != 128)
+    if ((!nLR && m_nWeaponTypeL) || (nLR == 1 && nWeaponPosR && nWeaponPosR != 128))
     {
         if (g_pSoundManager)
         {
@@ -2573,7 +2198,7 @@ int TMHuman::GetBloodColor()
     if (m_nClass <= 8)
         nBlood = 0;
 
-    if (m_nClass == 25 && m_stLookInfo.FaceMesh == 3 && m_stLookInfo.FaceSkin == 8 || m_nClass == 25 && m_stLookInfo.FaceMesh == 12)
+    if ((m_nClass == 25 && m_stLookInfo.FaceMesh == 3 && m_stLookInfo.FaceSkin == 8) || (m_nClass == 25 && m_stLookInfo.FaceMesh == 12))
         nBlood = 89;
 
     if (m_nClass == 28 && m_stLookInfo.FaceMesh == 2)

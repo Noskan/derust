@@ -42,6 +42,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod app_config;
 pub mod assets;
 pub mod basedef_help;
 pub mod basedef_loaders;

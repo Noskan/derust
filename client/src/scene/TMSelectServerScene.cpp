@@ -1,5 +1,6 @@
 #include "core/pch.h"
 #include "scene/TMSelectServerScene.h"
+#include "scene/tmclient_session_panels_ffi.h"
 #include "core/TMGlobal.h"
 #include "audio/DirShow.h"
 #include "scene/ObjectManager.h"
@@ -17,10 +18,11 @@
 #include "common/Basedef.h"
 #include "core/TMAutoLogin.h"
 
+static_assert(sizeof(stDemoHuman) == sizeof(TmW11DemoActorRecord), "stDemoHuman C ABI mismatch");
+
 int IsCastle(int nServerIndex)
 {
-	int iweek = BASE_GetWeekNumber();
-	return !(iweek % 7) && (int)((iweek / 7) & 2) != nServerIndex % 2;
+	return tmclient_w11_is_castle(BASE_GetWeekNumber(), nServerIndex);
 }
 
 TMSelectServerScene::TMSelectServerScene() 
@@ -176,8 +178,6 @@ int TMSelectServerScene::InitializeScene()
 		m_pMessageBox->SetVisible(1);
 	}
 
-	int nAspGetweek = -1;
-	int nAspGetday = -1;
 	int nUserCount[MAX_SERVERNUMBER] { 0 };
 	char szUserCount[1024]{ 0 };
 	for (int i = 0; i < MAX_SERVERNUMBER; ++i)
@@ -341,19 +341,22 @@ int TMSelectServerScene::InitializeScene()
 int TMSelectServerScene::OnControlEvent(unsigned int idwControlID, unsigned int idwEvent)
 {
 	int nMaxGroupN = 0;
-	for (int j = 0; j < m_nMaxGroup; ++j)
+	for (int j = 0; j < m_nMaxGroup && j < 11; ++j)
 	{
 		if (g_nServerCountList[j])
 			nMaxGroupN++;
 	}
 
 	SListBoxServerItem* pServerItem[11]{ nullptr };
-	
-	int nIndexN = g_nServerCountList[nMaxGroupN - idwEvent - 1] - 1;
+
 	switch (idwControlID)
 	{
 	case L_SELECT_SERVERG:
 	{
+		const int nIndexN = tmclient_w11_map_group_row(nMaxGroupN, static_cast<int32_t>(idwEvent), g_nServerCountList);
+		if (nIndexN < 0)
+			return 1;
+
 		char szStr[128] = { 0 };
 
 		int nUserCount[MAX_SERVERNUMBER] = { 0 };
@@ -372,16 +375,20 @@ int TMSelectServerScene::OnControlEvent(unsigned int idwControlID, unsigned int 
 			for (int i = m_nAdmitGroup; i < 10; ++i)
 				g_pServerList[i][0][0] = 0;
 
-			for (int i = 0; i < m_nAdmitGroup; ++i)
+			for (int i = 0; i < m_nAdmitGroup && i < 10; ++i)
 			{
 				memset(nUserCount2, -1, sizeof nUserCount2);
 				BASE_GetHttpRequest(g_pServerList[i][0], szUserCount, sizeof szUserCount);
 
 				BASE_ParseUserCount(szUserCount, nUserCount2, MAX_SERVERNUMBER, nullptr, nullptr);
 
-				// 
-				nUserCount[m_nDay[m_nAdmitGroup - i]] = nUserCount2[m_nDay[m_nAdmitGroup - i]];
-				sprintf_s(g_pServerList[nIndexN][i + 1], "%s", g_pServerList[m_nAdmitGroup - i - 1][m_nDay[m_nAdmitGroup - i] + 1]);
+				const int daySlot = m_nAdmitGroup - i;
+				if (daySlot >= 0 && daySlot < 10 && m_nDay[daySlot] >= 0 && m_nDay[daySlot] < MAX_SERVERNUMBER - 1)
+				{
+					nUserCount[m_nDay[daySlot]] = nUserCount2[m_nDay[daySlot]];
+					if (m_nAdmitGroup - i - 1 >= 0)
+						sprintf_s(g_pServerList[nIndexN][i + 1], "%s", g_pServerList[m_nAdmitGroup - i - 1][m_nDay[daySlot] + 1]);
+				}
 			}
 		}
 		else
@@ -430,22 +437,18 @@ int TMSelectServerScene::OnControlEvent(unsigned int idwControlID, unsigned int 
 
 				if (g_pServerList[nIndexN][num][0])
 				{
-					int nCastle = 0;
-					if (nAspGetweek == -1 || nAspGetweek != 1)
-						nCastle = IsCastle(num - 1);
-					else
-						nCastle = num % 2 == ((nAspGetday - 1) / 7 + 1) % 2;
+					int nCastle = tmclient_w11_eval_channel_castle(nAspGetweek, nAspGetday, BASE_GetWeekNumber(), num);
 
 					int nServerAge = num;
 
 					if (m_bAdmit == 1 && nIndexN == m_nAdmitGroup)
 					{
 						int nGIndex = m_nAdmitGroup - num;
-						if (nGIndex < 0)
+						if (nGIndex < 0 || nGIndex >= 10)
 							continue;
 
 						bool nCheckServer = false;
-						for (int k = 0; k < m_nAdmitGroup; ++k)
+						for (int k = 0; k < m_nAdmitGroup && k < 11; ++k)
 						{
 							if (g_nServerCountList[k] == nGIndex + 1)
 								nCheckServer = true;
@@ -454,53 +457,32 @@ int TMSelectServerScene::OnControlEvent(unsigned int idwControlID, unsigned int 
 						if (!nCheckServer)
 							continue;
 
-						nCastle = IsCastle(m_nDay[nGIndex] - 1);
-
-						if (g_szServerName[nGIndex][m_nDay[nGIndex]][0])
-							sprintf_s(szStr, "%s-%s", g_szServerNameList[nGIndex], g_szServerName[nGIndex][m_nDay[nGIndex] - 1]);
-						else
-						{
-							sprintf_s(szStr, "%s-%d", g_szServerNameList[nGIndex], m_nDay[nGIndex]);
-
-							nServerAge = m_nDay[nGIndex];
-
-							if (nUserCount[num] > 600)
-							{
-								int len = strlen(szStr);
-
-								if (len < 14)
-								{
-									for (int n1 = len; n1 < len; ++n1)
-										szStr[n1] = ' ';
-								}
-
-								szStr[14] = 0;
-								strcat(szStr, "FULL");
-							}
-						}
+						const int dayIdx = (m_nDay[nGIndex] > 0 && m_nDay[nGIndex] <= 10) ? m_nDay[nGIndex] : 1;
+						nCastle = IsCastle(dayIdx - 1);
+						nServerAge = dayIdx;
+						const char* szSub = (dayIdx < 10 && g_szServerName[nGIndex][dayIdx][0])
+							? g_szServerName[nGIndex][dayIdx - 1]
+							: "";
+						tmclient_w11_format_channel_label(
+							reinterpret_cast<const uint8_t*>(g_szServerNameList[nGIndex]),
+							reinterpret_cast<const uint8_t*>(szSub),
+							dayIdx,
+							nUserCount[num],
+							reinterpret_cast<uint8_t*>(szStr),
+							sizeof(szStr));
 					}
 					else if (g_szServerNameList[nIndexN][0])
 					{
-						if (g_szServerName[nIndexN][num][0])
-							sprintf_s(szStr, "%s-%s", g_szServerNameList[nIndexN], g_szServerName[nIndexN][num]);
-						else
-						{
-							sprintf_s(szStr, "%s-%d", g_szServerNameList[nIndexN], num);
-
-							if (nUserCount[num] > 600)
-							{
-								int len = strlen(szStr);
-
-								if (len < 14)
-								{
-									for (int n1 = len; n1 < len; ++n1)
-										szStr[n1] = ' ';
-								}
-
-								szStr[14] = 0;
-								strcat(szStr, "FULL");
-							}
-						}
+						const char* szSub = (num < 10 && g_szServerName[nIndexN][num][0])
+							? g_szServerName[nIndexN][num]
+							: "";
+						tmclient_w11_format_channel_label(
+							reinterpret_cast<const uint8_t*>(g_szServerNameList[nIndexN]),
+							reinterpret_cast<const uint8_t*>(szSub),
+							num,
+							nUserCount[num],
+							reinterpret_cast<uint8_t*>(szStr),
+							sizeof(szStr));
 					}
 					else
 						sprintf_s(szStr, g_pMessageStringTable[68], nIndexN + 1, num);
@@ -546,8 +528,7 @@ int TMSelectServerScene::OnControlEvent(unsigned int idwControlID, unsigned int 
 		// Mesmo mapeamento do clique na lista de grupos (L_SELECT_SERVERG): o item i da lista é a
 		// entrada nMaxGroupN - i - 1 do sn.bin. Com nIndexN no lugar de nMaxGroupN, escolher um grupo
 		// real lia g_nServerCountList[-1] e o Conectar recusava com "Selecione o canal e o servidor".
-		int nGroupListIndex = nMaxGroupN - m_pNServerGroupList->GetSelectedIndex() - 1;
-		int nServerGroupIndex = (nGroupListIndex >= 0 && nGroupListIndex < 11) ? g_nServerCountList[nGroupListIndex] - 1 : -1;
+		int nServerGroupIndex = tmclient_w11_map_group_row(nMaxGroupN, m_pNServerGroupList->GetSelectedIndex(), g_nServerCountList);
 		int nServerIndex = m_pNServerList->GetSelectedIndex() + 1;
 
 		SListBoxServerItem* pItem = static_cast<SListBoxServerItem*>(m_pNServerList->GetItem(nServerIndex - 1));
@@ -613,35 +594,23 @@ int TMSelectServerScene::OnControlEvent(unsigned int idwControlID, unsigned int 
 		case B_LOGIN_OK:
 		{
 			unsigned int LiveTime = g_pTimerManager->GetServerTime();
-			if (LastSendMsgTime + 1500 > LiveTime)
-				return 1;
-
 			auto pLoginOK = m_pLoginBtns[0];
 			auto pEditID = m_pEditID;
 			auto pEditPassword = m_pEditPW;
 
-			if (strlen(pEditID->GetText()) < 4)
-			{
-				m_pMessagePanel->SetMessage(g_pMessageStringTable[3], 4000);
-				m_pMessagePanel->SetVisible(1, 1);
-
+			uint16_t errMsgIdx = 0;
+			const int32_t loginEval = tmclient_w11_eval_login_attempt(
+				LiveTime,
+				LastSendMsgTime,
+				reinterpret_cast<const uint8_t*>(pEditID->GetText()),
+				reinterpret_cast<const uint8_t*>(pEditPassword->GetText()),
+				&errMsgIdx);
+			if (loginEval == 0)
 				return 1;
-			}
-
-
-			if (strlen(pEditID->GetText()) > 12)
+			if (loginEval < 0)
 			{
-				m_pMessagePanel->SetMessage(g_pMessageStringTable[4], 4000);
+				m_pMessagePanel->SetMessage(g_pMessageStringTable[errMsgIdx], 4000);
 				m_pMessagePanel->SetVisible(1, 1);
-
-				return 1;
-			}
-
-			if (strlen(pEditPassword->GetText()) < 4)
-			{
-				m_pMessagePanel->SetMessage(g_pMessageStringTable[5], 4000);
-				m_pMessagePanel->SetVisible(1, 1);
-
 				return 1;
 			}
 
@@ -719,7 +688,6 @@ int TMSelectServerScene::OnControlEvent(unsigned int idwControlID, unsigned int 
 			sprintf_s(g_pObjectManager->m_szAccountPass, "%s", _strupr(g_pObjectManager->m_szAccountPass));
 
 			int nLen1 = strlen(g_pObjectManager->m_szAccountName);
-			int nLen2 = strlen(g_pObjectManager->m_szAccountPass);
 
 			for (int i = 0; i < nLen1; ++i)
 				g_pObjectManager->m_szAccountName[i] += i;
@@ -1033,17 +1001,22 @@ void TMSelectServerScene::ResetDemoPlayer()
 
 	if (fp != nullptr)
 	{
-		for (int i = 0; i < 50; ++i)
-		{
-			m_stDemoHuman[i].Mantua = 0;
-			int ret = fread(&m_stDemoHuman[i], 1, sizeof(m_stDemoHuman[i]), fp);
-			if (!ret)
-				break;
+		uint8_t rawDemoBuf[50 * sizeof(stDemoHuman)]{};
+		const size_t bytesRead = fread(rawDemoBuf, 1, sizeof(rawDemoBuf), fp);
+		fclose(fp);
 
+		const int32_t decodedCount = tmclient_w11_decode_demo_actors(
+			rawDemoBuf,
+			bytesRead,
+			reinterpret_cast<TmW11DemoActorRecord*>(m_stDemoHuman),
+			50);
+
+		for (int i = 0; i < decodedCount && i < 50; ++i)
+		{
 			HUMAN_LOOKINFO stHumanLook{};
 			SANC_INFO stSancInfo{};
 
-			short sFace = m_stDemoHuman[i].nFace;
+			short sFace = static_cast<short>(m_stDemoHuman[i].nFace);
 			stHumanLook.FaceMesh = g_pItemList[m_stDemoHuman[i].nFace].nIndexMesh;
 			stHumanLook.FaceSkin = g_pItemList[m_stDemoHuman[i].nFace].nIndexTexture;
 			stHumanLook.HelmMesh = g_pItemList[m_stDemoHuman[i].Helm].nIndexMesh;
@@ -1060,7 +1033,7 @@ void TMSelectServerScene::ResetDemoPlayer()
 			stHumanLook.RightSkin = g_pItemList[m_stDemoHuman[i].Right].nIndexTexture;
 			stHumanLook.LeftMesh = g_pItemList[m_stDemoHuman[i].Left].nIndexMesh;
 			stHumanLook.LeftSkin = g_pItemList[m_stDemoHuman[i].Left].nIndexTexture;
-			stSancInfo.Sanc7 = m_stDemoHuman[i].nSanc;
+			stSancInfo.Sanc7 = static_cast<unsigned char>(m_stDemoHuman[i].nSanc);
 			stSancInfo.Sanc6 = stSancInfo.Sanc7;
 			stSancInfo.Sanc5 = stSancInfo.Sanc7;
 			stSancInfo.Sanc4 = stSancInfo.Sanc7;
@@ -1079,17 +1052,14 @@ void TMSelectServerScene::ResetDemoPlayer()
 				stSancInfo.Legend1 = stSancInfo.Legend2;
 			}
 
-			if (ret == -1)
-				break;
-
 			m_pCheckHumanList[i] = new TMHuman(this);
 			m_pCheckHumanList[i]->m_stScore.Hp = 1;
 			m_pCheckHumanList[i]->m_dwID = 10000;
 
 			sprintf(m_pCheckHumanList[i]->m_szName, "person%d", i);
 
-			if (m_stDemoHuman[i].nMount >= 2360 && m_stDemoHuman[i].nMount < 2390
-			 || m_stDemoHuman[i].nMount >= 2960 && m_stDemoHuman[i].nMount < 3000)
+			if ((m_stDemoHuman[i].nMount >= 2360 && m_stDemoHuman[i].nMount < 2390)
+			 || (m_stDemoHuman[i].nMount >= 2960 && m_stDemoHuman[i].nMount < 3000))
 			{
 				m_pCheckHumanList[i]->m_cMount = 1;
 				int sIndex = m_stDemoHuman[i].nMount - 2045;
@@ -1160,8 +1130,6 @@ void TMSelectServerScene::ResetDemoPlayer()
 
 			m_pHumanContainer->AddChild(m_pCheckHumanList[i]);
 		}
-
-		fclose(fp);
 	}
 
 	for (int nPerson = 0; nPerson < 50; ++nPerson)
@@ -1256,100 +1224,53 @@ void TMSelectServerScene::RemoveHuman()
 
 void TMSelectServerScene::SetAlphaServer(unsigned int dwStartTime, unsigned int dwServerTime, unsigned int dwTerm, int bFade)
 {
-	int dwOff = 0;
-	int dwOn = -1;
-
-	if (bFade == 1)
-	{
-		dwOff = -1;
-		dwOn = 0;
-	}
-
+	const uint32_t dwCol = tmclient_w11_server_panel_argb(dwStartTime, dwServerTime, dwTerm, bFade, g_nPlayDemo);
 	if (!dwStartTime)
 	{
 		for (int i = 0; i < 2; ++i)
 			if (m_pLogoPanels[i])
-				m_pLogoPanels[i]->m_GCPanel.dwColor = dwOff;
+				m_pLogoPanels[i]->m_GCPanel.dwColor = dwCol;
 	}
 	else if (dwServerTime - dwStartTime >= dwTerm)
 	{
 		for (int i = 0; i < 2; ++i)
 		{
-			if (m_pLogoPanels[i])
-				m_pLogoPanels[i]->m_GCPanel.dwColor = 0x1010101;
-
 			if (m_pGroupPanel[i])
-				m_pGroupPanel[i]->m_GCPanel.dwColor = dwOn;
+				m_pGroupPanel[i]->m_GCPanel.dwColor = dwCol;
+			if (m_pLogoPanels[i])
+				m_pLogoPanels[i]->m_GCPanel.dwColor = dwCol;
 		}
-
-		if (m_pLogoPanels[0])
-			m_pLogoPanels[0]->m_GCPanel.dwColor = dwOn;
-		if (m_pLogoPanels[1])
-			m_pLogoPanels[1]->m_GCPanel.dwColor = dwOn;
 	}
 	else
 	{
-		float fAlpha = (float)(dwServerTime - dwStartTime) / static_cast<float>(dwTerm);
-
-		if (bFade == 1)
-			fAlpha = 1.0f - fAlpha;
-
-		unsigned int dwAlpha = static_cast<unsigned int>(fAlpha * 255.0f);
-		if (!g_nPlayDemo)
-			dwAlpha = 255;
-
-		unsigned int dwAlphaa = 2 * dwAlpha;
-		if (dwAlphaa > 255)
-			dwAlphaa = 255;
-
-		for (int i = 0; i < 2; ++i)
-		{
-			if (m_pGroupPanel[i])
-				m_pGroupPanel[i]->m_GCPanel.dwColor = 0x01010101;
-		}
 		for (int l = 0; l < 10; ++l)
 		{
 			if (m_pGroupPanel[l])
-				m_pGroupPanel[l]->m_GCPanel.dwColor = (dwAlphaa << 24) | 0x0FFFFFF;
+				m_pGroupPanel[l]->m_GCPanel.dwColor = dwCol;
 		}
-
-		m_pNServerSelect->m_GCPanel.dwColor = (dwAlphaa << 24) | 0x0FFFFFF;
-		m_pLogoPanels[0]->m_GCPanel.dwColor = (dwAlphaa << 24) | 0x0FFFFFF;
-		m_pLogoPanels[1]->m_GCPanel.dwColor = (dwAlphaa << 24) | 0x0FFFFFF;
+		if (m_pNServerSelect)
+			m_pNServerSelect->m_GCPanel.dwColor = dwCol;
+		if (m_pLogoPanels[0])
+			m_pLogoPanels[0]->m_GCPanel.dwColor = dwCol;
+		if (m_pLogoPanels[1])
+			m_pLogoPanels[1]->m_GCPanel.dwColor = dwCol;
 	}
 }
 
 void TMSelectServerScene::SetAlphaLogin(unsigned int dwStartTime, unsigned int dwServerTime, unsigned int dwTerm, int bFade)
 {
-	int dwOff = 0;
-	if (bFade == 1)
-		dwOff = -1;
+	uint32_t dwCol = 0;
+	if (!tmclient_w11_login_panel_argb(dwStartTime, dwServerTime, dwTerm, bFade, &dwCol))
+		return;
 
-	if (!dwStartTime)
+	const uint32_t btnCol = (!dwStartTime) ? dwCol : 0x01010101u;
+	for (int i = 0; i < 3; ++i)
 	{
-		for (int i = 0; i < 3; ++i)
-		{
-			if (m_pLoginBtns[i])
-				m_pLoginBtns[i]->m_GCPanel.dwColor = dwOff;
-		}
-
-		m_pLoginPanel->m_GCPanel.dwColor = dwOff;
+		if (m_pLoginBtns[i])
+			m_pLoginBtns[i]->m_GCPanel.dwColor = btnCol;
 	}
-	else if (dwServerTime - dwStartTime < dwTerm)
-	{
-		float fAlpha = (dwServerTime - dwStartTime) / static_cast<float>(dwTerm);
-
-		if (bFade == 1)
-			fAlpha = 1.0f - fAlpha;
-
-		for (int i = 0; i < 3; ++i)
-		{
-			if (m_pLoginBtns[i])
-				m_pLoginBtns[i]->m_GCPanel.dwColor = 0x1010101;
-		}
-
-		m_pLoginPanel->m_GCPanel.dwColor = ((int)(fAlpha * 255.0f) << 24) | 0x0FFFFFF;
-	}
+	if (m_pLoginPanel)
+		m_pLoginPanel->m_GCPanel.dwColor = dwCol;
 }
 
 void TMSelectServerScene::SetAlphaVirtualkey(unsigned int dwStartTime, unsigned int dwServerTime, unsigned int dwTerm, int bFade)
@@ -1377,64 +1298,36 @@ void TMSelectServerScene::InitializeUI()
 	
 	if (m_pNServerGroupList)
 	{
-		for (int i = 0; i < 11; ++i)
+		uint8_t hasUrl11[11]{};
+		uint8_t subCounts10[10]{};
+		for (int i = 0; i < 10; ++i)
 		{
-			if (!g_pServerList[i][0][0])
+			hasUrl11[i] = static_cast<uint8_t>(g_pServerList[i][0][0] != 0 ? 1 : 0);
+			uint8_t subs = 0;
+			for (int j = 1; j < MAX_SERVERNUMBER; ++j)
 			{
-				m_nMaxGroup = i - 1;
-
-				break;
+				if (g_pServerList[i][j][0] != 0)
+					++subs;
 			}
+			subCounts10[i] = subs;
 		}
 
-		int local20 = (time.wDay & 0xFFFF) % 10;
-		if (local20 == 0)
-			local20 = 10;
-		g_pTimerManager->GetServerTime();
+		TmW11GroupSchedule sched{};
+		tmclient_w11_compute_group_schedule(g_nServerCountList, hasUrl11, subCounts10, time.wDay, &sched);
+		m_nAdmitGroup = sched.admit_group;
+		m_nMaxGroup = sched.max_group;
+		for (int i = 0; i < 10; ++i)
+			m_nDay[i] = sched.daily_channel[i];
 
-		for (int i = 0; i < 10; i++)
-		{
-			for (int j = 1; j < 11; ++j)
-			{
-				if (g_pServerList[i][j][0])
-					m_nDay[i] ++;
-			}
-
-			if (m_nDay[i])
-			{
-				int tmp = time.wDay % m_nDay[i];
-				if (!tmp)
-					tmp = m_nDay[i];
-
-				m_nDay[i] = tmp;
-			}
-		}
-
-		m_nAdmitGroup = 0;
-
-		for (int nCount = 0; nCount < 11; ++nCount)
-		{
-			if (m_nAdmitGroup <= g_nServerCountList[nCount])
-				m_nAdmitGroup = g_nServerCountList[nCount];
-
-			if (g_nServerCountList[nCount] > m_nMaxGroup)
-				m_nMaxGroup = g_nServerCountList[nCount];
-		}
-
-		--m_nAdmitGroup;
-
-		if (g_pServerList[9][0][0])
-			m_nMaxGroup = 9;
-
-		for (int i = m_nMaxGroup; i >= 0; --i)
+		for (int i = (m_nMaxGroup > 10 ? 10 : m_nMaxGroup); i >= 0; --i)
 		{
 			int count = g_nServerCountList[i] - 1;
 
-			if (count > -1 && g_pServerList[count][0][0])
+			if (count >= 0 && count < 10 && g_pServerList[count][0][0])
 			{
 				char szStr[128]{ 0 };
-				if (g_szServerNameList[i][0])
-					sprintf_s(szStr, g_szServerNameList[i + 1]);
+				if (i + 1 < 11 && g_szServerNameList[i][0])
+					sprintf_s(szStr, "%s", g_szServerNameList[i + 1]);
 				else
 					sprintf_s(szStr, g_pMessageStringTable[66], count);
 

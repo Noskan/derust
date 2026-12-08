@@ -1,24 +1,28 @@
 #include "core/pch.h"
+#include <new>
 #include "effects/TMEffectBillBoard3.h"
 #include "entities/TMShade.h"
+#include "entities/tmclient_entities_auras_ffi.h"
 #include "core/TMGlobal.h"
 #include "world/TMGround.h"
 
 TMShade::TMShade(int nGridNum, int nTextureIndex, float fScale)
-	: TMEffect()
+    : TMEffect()
 {
-    if (nGridNum < 2)
-        nGridNum = 2;
-
     m_nFade = 0;
     m_fAngle = 0.0f;
-    m_nGridNum = nGridNum;
-    m_nVertexNum = (m_nGridNum + 1) * (m_nGridNum + 1);
-    m_nIndexNum = 6 * m_nGridNum * m_nGridNum;
-    m_wpIndex = 0;
-    m_wpIndex = new unsigned short[sizeof(unsigned short) * m_nIndexNum];
-    m_pVertex = 0;
-    m_pVertex = new RDLVERTEX[sizeof(RDLVERTEX) * m_nVertexNum];
+    m_dwA = 255;
+    m_dwR = 255;
+    m_dwG = 255;
+    m_dwB = 255;
+    m_dwCreateTime = 0;
+    m_nGridNum = 2;
+    m_nVertexNum = 9;
+    m_nIndexNum = 24;
+    tmclient_entities_compute_shade_counts(nGridNum, &m_nGridNum, &m_nVertexNum, &m_nIndexNum);
+
+    m_wpIndex = new (std::nothrow) unsigned short[m_nIndexNum];
+    m_pVertex = new (std::nothrow) RDLVERTEX[m_nVertexNum];
     m_efAlphaType = EEFFECT_ALPHATYPE::EF_DEFAULT;
     m_bFI = 1;
     m_bShow = 1;
@@ -27,35 +31,24 @@ TMShade::TMShade(int nGridNum, int nTextureIndex, float fScale)
 
     if (!m_wpIndex || !m_pVertex)
     {
-        if (m_wpIndex)
-            delete[] m_wpIndex;
-        if (m_pVertex)
-            delete[] m_pVertex;
+        delete[] m_wpIndex;
+        delete[] m_pVertex;
+        m_wpIndex = nullptr;
+        m_pVertex = nullptr;
     }
 
     if (m_wpIndex)
-        memset(m_wpIndex, 0, sizeof(unsigned short) * m_nIndexNum);
-
-    if (m_wpIndex)
     {
-        int nIndexIndex = 0;
-        for (int nY = 0; nY < m_nGridNum; ++nY)
-        {
-            for (int nX = 0; nX < m_nGridNum; ++nX)
-            {
-                m_wpIndex[nIndexIndex++] = nX + nY * (m_nGridNum + 1);
-                m_wpIndex[nIndexIndex++] = nX + (m_nGridNum + 1) * (nY + 1);
-                m_wpIndex[nIndexIndex++] = nX + nY * (m_nGridNum + 1) + 1;
-                m_wpIndex[nIndexIndex++] = nX + (m_nGridNum + 1) * (nY + 1);
-                m_wpIndex[nIndexIndex++] = nX + (m_nGridNum + 1) * (nY + 1) + 1;
-                m_wpIndex[nIndexIndex++] = nX + nY * (m_nGridNum + 1) + 1;     
-            }
-        }
+        memset(m_wpIndex, 0, sizeof(unsigned short) * static_cast<size_t>(m_nIndexNum));
+        tmclient_entities_build_shade_indices(m_nGridNum, m_wpIndex, static_cast<size_t>(m_nIndexNum));
     }
     if (m_pVertex)
     {
         for (int i = 0; i < m_nVertexNum; ++i)
+        {
+            m_pVertex[i] = {};
             m_pVertex[i].diffuse = 0xFFFFFFFF;
+        }
     }
 
     m_dwLifeTime = 0;
@@ -86,34 +79,40 @@ int TMShade::SetPosition(TMVector2 vecPosition)
     m_vecPosition.z = vecPosition.y;
     m_vecPosition.y = 0.0f;
 
-    int nX = (int)(vecPosition.x / 2.0f) - m_nGridNum / 2;
-    int nY = (int)(vecPosition.y / 2.0f) - m_nGridNum / 2;
+    int nX = 0;
+    int nY = 0;
+    tmclient_entities_compute_shade_grid_origin(vecPosition.x, vecPosition.y, m_nGridNum, &nX, &nY);
 
-    if (vecPosition.x < 0.0f && (((float)(nX + 1) * 2.0f) - vecPosition.x) > (vecPosition.x - ((float)nX * 2.0f)))
-        --nX;
-    else if (vecPosition.x > 0.0f && (vecPosition.x - ((float)(nX + 1) * 2.0f)) > (((float)(nX + 2) * 2.0f) - vecPosition.x))
-        ++nX;
-    if (vecPosition.y < 0.0f && (((float)(nY + 1) * 2.0f) - vecPosition.y) > (vecPosition.y - ((float)nY * 2.0f)))
-        --nY;
-    if (vecPosition.y > 0.0f && (vecPosition.y - ((float)(nY + 1) * 2.0f)) > (((float)(nY + 2) * 2.0f) - vecPosition.y))
-        ++nY;
-
-    auto pGround = g_pCurrentScene->m_pGround;
-    if (g_pCurrentScene && pGround)
+    TMGround* pGround = g_pCurrentScene ? g_pCurrentScene->m_pGround : nullptr;
+    if (pGround)
     {
         auto pTileMapData = pGround->m_TileMapData;
+        int nMaskY = static_cast<int>(vecPosition.y - static_cast<float>(pGround->m_vecOffsetIndex.y << 7));
+        int nMaskX = static_cast<int>(vecPosition.x - static_cast<float>(pGround->m_vecOffsetIndex.x << 7));
+        int nMaskHeight = 0;
+        const int bHasMask = tmclient_entities_resolve_shade_mask_height(
+            reinterpret_cast<const uint8_t*>(&pGround->m_pMaskData[0][0]),
+            128u * 128u,
+            nMaskX,
+            nMaskY,
+            &nMaskHeight);
 
         for (int y = 0; y < m_nGridNum + 1; ++y)
         {
             for (int x = 0; x < m_nGridNum + 1; ++x)
             {
-                m_pVertex[x + y * (m_nGridNum + 1)].position.x = (float)(x + nX) * 2.0f;
-                m_pVertex[x + y * (m_nGridNum + 1)].position.z = (float)(y + nY) * 2.0f;
-                float fU = (vecPosition.x - m_pVertex[x + y * (m_nGridNum + 1)].position.x) / ((float)m_nGridNum * 2.0f);
-                float fV = -(vecPosition.y - m_pVertex[x + y * (m_nGridNum + 1)].position.z) / ((float)m_nGridNum * 2.0f);
-
-                m_pVertex[x + y * (m_nGridNum + 1)].tu = ((-cosf(m_fAngle) * fU) - (sinf(m_fAngle) * fV)) - 0.5f;
-                m_pVertex[x + y * (m_nGridNum + 1)].tv = ((sinf(m_fAngle) * fU) - (cosf(m_fAngle) * fV)) - 0.5f;
+                RDLVERTEX& vtx = m_pVertex[x + y * (m_nGridNum + 1)];
+                vtx.position.x = static_cast<float>(x + nX) * 2.0f;
+                vtx.position.z = static_cast<float>(y + nY) * 2.0f;
+                tmclient_entities_project_shade_uv(
+                    vecPosition.x,
+                    vecPosition.y,
+                    vtx.position.x,
+                    vtx.position.z,
+                    m_nGridNum,
+                    m_fAngle,
+                    &vtx.tu,
+                    &vtx.tv);
 
                 int nResX = x + nX - (pGround->m_vecOffsetIndex.x << 6);
                 int nResY = y + nY - (pGround->m_vecOffsetIndex.y << 6);
@@ -124,27 +123,12 @@ int TMShade::SetPosition(TMVector2 vecPosition)
 
                 if (nResX >= 0 && nResX < 64 && nResY >= 0 && nResY < 64)
                 {
-                    int nMaskY = (int)(vecPosition.y - (float)(pGround->m_vecOffsetIndex.y << 7));
-                    int nMaskX = (int)(vecPosition.x - (float)(pGround->m_vecOffsetIndex.x << 7));
-                    int nMaskHeight = pGround->m_pMaskData[nMaskY][nMaskX];
-                    if (nMaskHeight >= 11)
-                    {
-                        if (pGround->m_pMaskData[nMaskY + 1][nMaskX] < 10)
-                            nMaskHeight = pGround->m_pMaskData[nMaskY + 1][nMaskX];
-
-                        else if (pGround->m_pMaskData[nMaskY - 1][nMaskX] < 10)
-                            nMaskHeight = pGround->m_pMaskData[nMaskY - 1][nMaskX];
-
-                        else if (pGround->m_pMaskData[nMaskY][nMaskX + 1] < 10)
-                            nMaskHeight = pGround->m_pMaskData[nMaskY][nMaskX + 1];
-                        else if (pGround->m_pMaskData[nMaskY][nMaskX - 1] < 10)
-                            nMaskHeight = pGround->m_pMaskData[nMaskY][nMaskX - 1];
-                    }
-
-                    if ((((float)nMaskHeight * 0.1f) - ((float)pTileMapData[nResX + (nResY << 6)].cHeight * 0.1f)) >= 0.299999f)
-                        m_pVertex[x + y * (m_nGridNum + 1)].position.y = ((float)nMaskHeight * 0.1f) + 0.05f;
+                    const float fTileH = static_cast<float>(pTileMapData[nResX + (nResY << 6)].cHeight) * 0.1f;
+                    const float fMaskH = static_cast<float>(nMaskHeight) * 0.1f;
+                    if (bHasMask && (fMaskH - fTileH) >= 0.299999f)
+                        vtx.position.y = fMaskH + 0.05f;
                     else
-                        m_pVertex[x + y * (m_nGridNum + 1)].position.y = ((float)pTileMapData[nResX + (nResY << 6)].cHeight * 0.1f) + 0.05f;
+                        vtx.position.y = fTileH + 0.05f;
                 }
                 else
                 {
@@ -162,15 +146,18 @@ int TMShade::SetPosition(TMVector2 vecPosition)
                         int nNeighborX = x + nX - (pNeighbor->m_vecOffsetIndex.x << 6);
                         int nNeighborY = y + nY - (pNeighbor->m_vecOffsetIndex.y << 6);
                         if (nNeighborX >= 0 && nNeighborX < 64 && nNeighborY >= 0 && nNeighborY < 64)
-                            m_pVertex[x + y * (m_nGridNum + 1)].position.y = ((float)pNeighbor->m_TileMapData[nNeighborX + (nNeighborY << 6)].cHeight * 0.1f) + 0.05f;
+                        {
+                            vtx.position.y =
+                                (static_cast<float>(pNeighbor->m_TileMapData[nNeighborX + (nNeighborY << 6)].cHeight) * 0.1f) + 0.05f;
+                        }
                     }
                 }
                 if (g_pCurrentScene->m_eSceneType == ESCENE_TYPE::ESCENE_SELCHAR && m_efAlphaType == EEFFECT_ALPHATYPE::EF_BRIGHT)
                 {
-                    if (m_pVertex[x + y * (m_nGridNum + 1)].position.y <= 5.0f)
-                        m_pVertex[x + y * (m_nGridNum + 1)].position.y = m_pVertex[x + y * (m_nGridNum + 1)].position.y + 0.1f;
+                    if (vtx.position.y <= 5.0f)
+                        vtx.position.y = vtx.position.y + 0.1f;
                     else
-                        m_pVertex[x + y * (m_nGridNum + 1)].position.y = 0.5f;
+                        vtx.position.y = 0.5f;
                 }
             }
         }
@@ -181,23 +168,27 @@ int TMShade::SetPosition(TMVector2 vecPosition)
         {
             for (int j = 0; j < m_nGridNum + 1; ++j)
             {
-                m_pVertex[j + i * (m_nGridNum + 1)].position.x = (float)(j + nX) * 2.0f;
-                m_pVertex[j + i * (m_nGridNum + 1)].position.z = (float)(i + nY) * 2.0f;
-
-                float fU = (vecPosition.x - m_pVertex[j + i * (m_nGridNum + 1)].position.x) / ((float)m_nGridNum * 2.0f);
-                float fV = -(vecPosition.y - m_pVertex[j + i * (m_nGridNum + 1)].position.z) / ((float)m_nGridNum * 2.0f);
-
-                m_pVertex[j + i * (m_nGridNum + 1)].tu = ((-cosf(m_fAngle) * fU) - (sinf(m_fAngle) * fV)) - 0.5f;
-                m_pVertex[j + i * (m_nGridNum + 1)].tv = ((sinf(m_fAngle) * fU) - (cosf(m_fAngle) * fV)) - 0.5f;
+                RDLVERTEX& vtx = m_pVertex[j + i * (m_nGridNum + 1)];
+                vtx.position.x = static_cast<float>(j + nX) * 2.0f;
+                vtx.position.z = static_cast<float>(i + nY) * 2.0f;
+                tmclient_entities_project_shade_uv(
+                    vecPosition.x,
+                    vecPosition.y,
+                    vtx.position.x,
+                    vtx.position.z,
+                    m_nGridNum,
+                    m_fAngle,
+                    &vtx.tu,
+                    &vtx.tv);
 
                 int nResX = j + nX;
                 int nResY = i + nY;
-                if (j + nX == 64)
+                if (nResX == 64)
                     nResX = 63;
                 if (nResY == 64)
                     nResY = 63;
                 if (nResX >= 0 && nResX < 64 && nResY >= 0 && nResY < 64)
-                    m_pVertex[j + i * (m_nGridNum + 1)].position.y = 0.05f;
+                    vtx.position.y = 0.05f;
             }
         }
     }
@@ -289,10 +280,10 @@ void TMShade::SetColor(unsigned int dwColor)
         for (int i = 0; i < m_nVertexNum; ++i)
             m_pVertex[i].diffuse = dwColor;
 
-        m_dwA = (dwColor & 0xFF000000) >> 24;
-        m_dwR = ((unsigned int)0xFF0000 & dwColor) >> 16;
-        m_dwG = (dwColor & 0xFF00) >> 8;
-        m_dwB = (unsigned char)dwColor;
+        m_dwA = (dwColor & 0xFF000000u) >> 24;
+        m_dwR = (dwColor & 0x00FF0000u) >> 16;
+        m_dwG = (dwColor & 0x0000FF00u) >> 8;
+        m_dwB = static_cast<unsigned char>(dwColor);
     }
 }
 
@@ -301,49 +292,37 @@ int TMShade::FrameMove(unsigned int dwServerTime)
     if (!m_pVertex)
         return 0;
 
-    dwServerTime = g_pTimerManager->GetServerTime();
-    if (m_dwLifeTime && m_dwLifeTime < dwServerTime - m_dwCreateTime)
-        g_pObjectManager->DeleteObject(this);
+    if (g_pTimerManager)
+        dwServerTime = g_pTimerManager->GetServerTime();
 
-    if (m_dwLifeTime)
+    const uint32_t baseArgb = ((m_dwA & 0xFFu) << 24) | ((m_dwR & 0xFFu) << 16) | ((m_dwG & 0xFFu) << 8) | (m_dwB & 0xFFu);
+    const uint8_t flags = static_cast<uint8_t>(
+        (m_bFI == 1 ? 1u : 0u) | (m_nFade != 0 ? 2u : 0u) | (m_efAlphaType == EEFFECT_ALPHATYPE::EF_DEFAULT ? 4u : 0u));
+    uint32_t dwDiffuse = 0xFFFFFFFFu;
+    const int bExpired = tmclient_entities_compute_shade_fade_color(
+        dwServerTime - m_dwCreateTime,
+        m_dwLifeTime,
+        baseArgb,
+        flags,
+        RenderDevice::m_bDungeon,
+        &dwDiffuse);
+
+    if (bExpired && g_pObjectManager)
     {
-        float fProgress = (float)(dwServerTime - m_dwCreateTime) / (float)m_dwLifeTime;
-        float fAlpha = 0.0f;
-        if (m_bFI == 1)
-            fAlpha = fabsf(sinf(fProgress * D3DXToRadian(180)));
-        else
-            fAlpha = fabsf(cosf((fProgress * D3DXToRadian(180)) / 2.0f));
+        g_pObjectManager->DeleteObject(this);
+        return 1;
+    }
 
-        unsigned int dwA = (unsigned int)((float)m_dwA * fAlpha);
-        unsigned int dwR = (unsigned int)((float)m_dwR * fAlpha);
-        unsigned int dwG = (unsigned int)((float)m_dwG * fAlpha);
-        unsigned int dwB = (unsigned int)((float)m_dwB * fAlpha);
-
+    if (m_dwLifeTime != 0 || m_efAlphaType == EEFFECT_ALPHATYPE::EF_DEFAULT)
+    {
         for (int i = 0; i < m_nVertexNum; ++i)
-        {
-            if (m_nFade)
-                m_pVertex[i].diffuse = m_dwB | (m_dwG << 8) | (m_dwR << 16) | (dwA << 24);
-            else
-                m_pVertex[i].diffuse = (unsigned int)(dwB | (dwG << 8) | (dwR << 16) | (dwA << 24));
-        }
-        if (m_nGridNum >= 3)
+            m_pVertex[i].diffuse = dwDiffuse;
+
+        if (m_dwLifeTime != 0 && m_nGridNum >= 3 && m_nVertexNum >= m_nGridNum + 2)
         {
             m_pVertex[m_nVertexNum - 1].diffuse = 0;
             m_pVertex[m_nVertexNum - 2].diffuse = 0;
             m_pVertex[m_nVertexNum - 1 - (m_nGridNum + 1)].diffuse = 0;
-        }
-    }
-    if (!m_dwLifeTime && m_efAlphaType == EEFFECT_ALPHATYPE::EF_DEFAULT)
-    {
-        if (RenderDevice::m_bDungeon == 3)
-        {
-            for (int j = 0; j < m_nVertexNum; ++j)
-                m_pVertex[j].diffuse = 0xA0A0A0A0;
-        }
-        else
-        {
-            for (int k = 0; k < m_nVertexNum; ++k)
-                m_pVertex[k].diffuse = 0xFFFFFFFF;
         }
     }
 
@@ -355,7 +334,7 @@ int TMShade::IsVisible()
     if (!m_bShow)
         return 0;
 
-    m_fRadius = (float)m_nGridNum / 2.0f;
+    m_fRadius = static_cast<float>(m_nGridNum) / 2.0f;
 
     return TMEffect::IsVisible();
 }

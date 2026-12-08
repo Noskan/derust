@@ -1,20 +1,23 @@
 #include "core/pch.h"
 #include "render/TMMesh.h"
 #include "world/TMSea.h"
+#include "world/tmclient_world_env_ffi.h"
 #include "render/TMCamera.h"
 #include "core/TMGlobal.h"
 #include "core/TMLog.h"
 
+static_assert(sizeof(RDLVERTEX2) == sizeof(TmSeaVertexC), "RDLVERTEX2 must match TmSeaVertexC ABI");
+
 TMSea::TMSea()
     : TMObject()
 {
-	m_dwObjType = 2;
-	m_nPickX = -1;
-	m_nPickY = -1;
-	m_fAngle = 0.0f;
-	m_pMesh = 0;
-	m_dwServerTime = 0;
-	m_bAlpha = 1;
+    m_dwObjType = 2;
+    m_nPickX = -1;
+    m_nPickY = -1;
+    m_fAngle = 0.0f;
+    m_pMesh = nullptr;
+    m_dwServerTime = 0;
+    m_bAlpha = 1;
 }
 
 TMSea::~TMSea()
@@ -36,9 +39,8 @@ int TMSea::Render()
             g_pDevice->SetRenderState(D3DRS_ALPHABLENDENABLE, 1u);
         else
             g_pDevice->SetRenderState(D3DRS_ALPHABLENDENABLE, 0);
-        
-        if ((int)m_vecPosition.x >> 7 != 28 && (int)m_vecPosition.x >> 7 != 29 ||
-            (int)m_vecPosition.y >> 7 != 23 && (int)m_vecPosition.y >> 7 != 22)
+
+        if (!tmclient_world_sea_is_fog_zone(m_vecPosition.x, m_vecPosition.y))
         {
             if (g_pDevice->m_bDungeon && g_pDevice->m_bDungeon != 3 && g_pDevice->m_bDungeon != 4)
             {
@@ -155,6 +157,7 @@ int TMSea::Render()
             }
             g_pDevice->SetRenderState(D3DRS_CULLMODE, 3u);
         }
+
         D3DXMATRIX matPosition;
         D3DXMATRIX matRotation;
         D3DXMatrixRotationYawPitchRoll(&matRotation, 0, 0, 0);
@@ -180,63 +183,52 @@ int TMSea::InitObject()
     m_nGridNumY = m_nTextureSetIndex / 2;
     m_nMaskIndex = 0;
 
-    if (m_pMesh != nullptr)
+    if (m_pMesh != nullptr || m_nGridNumX <= 0 || m_nGridNumY <= 0)
         return 0;
-    
+
+    const size_t vertCount = static_cast<size_t>(m_nGridNumY + 1) * static_cast<size_t>(m_nGridNumX + 1);
+    const size_t faceCount = static_cast<size_t>(m_nGridNumY) * 2u * static_cast<size_t>(m_nGridNumX);
+    const size_t idxCount = faceCount * 3u;
+
     m_pMesh = new TMMesh();
     m_pMesh->m_dwFVF = 578;
     m_pMesh->m_sizeVertex = 32;
     m_pMesh->m_nTextureIndex[0] = 3;
     m_pMesh->m_dwAttCount = 1;
-    m_pMesh->m_AttRange[0].VertexCount = (m_nGridNumY + 1) * (m_nGridNumX + 1);
-    m_pMesh->m_AttRange[0].FaceCount = m_nGridNumY * 2 * m_nGridNumX;
+    m_pMesh->m_AttRange[0].VertexCount = static_cast<DWORD>(vertCount);
+    m_pMesh->m_AttRange[0].FaceCount = static_cast<DWORD>(faceCount);
 
     if (g_pDevice->m_pd3dDevice->CreateVertexBuffer(
-        m_pMesh->m_sizeVertex * m_pMesh->m_AttRange[0].VertexCount,
-        0,
-        m_pMesh->m_dwFVF,
-        D3DPOOL_MANAGED,
-        &m_pMesh->m_pVB,
-        0) >= 0)
+            m_pMesh->m_sizeVertex * m_pMesh->m_AttRange[0].VertexCount,
+            0,
+            m_pMesh->m_dwFVF,
+            D3DPOOL_MANAGED,
+            &m_pMesh->m_pVB,
+            0) >= 0)
     {
-        RDLVERTEX2* pVertex{};
-        m_pMesh->m_pVB->Lock(0, 0, (void**)&pVertex, 0);
-
-        for (int nY = 0; nY < m_nGridNumY + 1; ++nY)
+        if (g_pDevice->m_pd3dDevice->CreateIndexBuffer(
+                6 * m_pMesh->m_AttRange[0].FaceCount,
+                0,
+                D3DFMT_INDEX16,
+                D3DPOOL_MANAGED,
+                &m_pMesh->m_pIB,
+                0) >= 0)
         {
-            for (int nX = 0; nX < m_nGridNumX + 1; ++nX)
-            {
-                pVertex[nX + nY * (m_nGridNumX + 1)].position.x = (float)(nX - m_nGridNumX / 2) * 2.0f;
-                pVertex[nX + nY * (m_nGridNumX + 1)].position.z = (float)(nY - m_nGridNumY / 2) * 2.0f;
-                pVertex[nX + nY * (m_nGridNumX + 1)].tu1 = (float)nX / 2.0f;
-                pVertex[nX + nY * (m_nGridNumX + 1)].tv1 = (float)nY / 2.0f;
-                pVertex[nX + nY * (m_nGridNumX + 1)].tu2 = (float)nX / 12.0f;
-                pVertex[nX + nY * (m_nGridNumX + 1)].tv2 = (float)nY / 12.0f;
-                pVertex[nX + nY * (m_nGridNumX + 1)].position.y = 0.0f;
-            }
-        }
+            RDLVERTEX2* pVertex = nullptr;
+            unsigned short* pIndex = nullptr;
+            m_pMesh->m_pVB->Lock(0, 0, reinterpret_cast<void**>(&pVertex), 0);
+            m_pMesh->m_pIB->Lock(0, 0, reinterpret_cast<void**>(&pIndex), 0);
 
-        m_pMesh->m_pVB->Unlock();
+            tmclient_world_sea_init_mesh(
+                m_nGridNumX,
+                m_nGridNumY,
+                reinterpret_cast<TmSeaVertexC*>(pVertex),
+                vertCount,
+                pIndex,
+                idxCount);
 
-        if (g_pDevice->m_pd3dDevice->CreateIndexBuffer(6 * m_pMesh->m_AttRange[0].FaceCount, 0, D3DFMT_INDEX16, D3DPOOL_MANAGED, &m_pMesh->m_pIB, 0) >= 0)
-        {
-            unsigned short* pIndex;
-            m_pMesh->m_pIB->Lock(0, 0, (void**)&pIndex, 0);
-
-            int nIndex = 0;
-            for (int nY = 0; nY < m_nGridNumY; ++nY)
-            {
-                for (int nX = 0; nX < m_nGridNumX; ++nX)
-                {
-                    pIndex[nIndex++] = nX + nY * (m_nGridNumX + 1);
-                    pIndex[nIndex++] = nX + (m_nGridNumX + 1) * (nY + 1);
-                    pIndex[nIndex++] = nX + nY * (m_nGridNumX + 1) + 1;
-                    pIndex[nIndex++] = nX + (m_nGridNumX + 1) * (nY + 1);
-                    pIndex[nIndex++] = nX + (m_nGridNumX + 1) * (nY + 1) + 1;
-                    pIndex[nIndex++] = nX + nY * (m_nGridNumX + 1) + 1;
-                }
-            }
             m_pMesh->m_pIB->Unlock();
+            m_pMesh->m_pVB->Unlock();
             return 1;
         }
 
@@ -260,85 +252,48 @@ void TMSea::InitPosition(float fX, float fY, float fZ)
 {
     TMObject::InitPosition(fX, fY, fZ);
 
-    m_rectRange.left = (int)(m_vecPosition.x - (float)m_nGridNumX);
-    m_rectRange.right = (int)(m_vecPosition.x + (float)m_nGridNumX);
-    m_rectRange.top = (int)(m_vecPosition.y - (float)m_nGridNumY);
-    m_rectRange.bottom = (int)(m_vecPosition.y + (float)m_nGridNumY);
+    m_rectRange.left = static_cast<LONG>(m_vecPosition.x - static_cast<float>(m_nGridNumX));
+    m_rectRange.right = static_cast<LONG>(m_vecPosition.x + static_cast<float>(m_nGridNumX));
+    m_rectRange.top = static_cast<LONG>(m_vecPosition.y - static_cast<float>(m_nGridNumY));
+    m_rectRange.bottom = static_cast<LONG>(m_vecPosition.y + static_cast<float>(m_nGridNumY));
 }
 
 D3DXVECTOR3* TMSea::GetPickPos(D3DXVECTOR3* result)
 {
-	return nullptr;
+    return nullptr;
 }
 
 float TMSea::GetHeight(float fX, float fY)
 {
-    float fHeight = -100.0f;
-
-    if (PtInRect(&m_rectRange, POINT{ (int)fX, (int)fY }))
-    {
-        fHeight = (sinf((((fX - (float)m_rectRange.left) * D3DXToRadian(180)) / 2.0f) + ((((float)(m_dwServerTime % 12000) / 6000.0f) * 3.1415927f) * 2.0f)) * 0.1f) - 0.1f;
-    }
-
-    return fHeight;
+    return tmclient_world_sea_wave_height(
+        m_rectRange.left,
+        m_rectRange.top,
+        m_rectRange.right,
+        m_rectRange.bottom,
+        fX,
+        fY,
+        m_dwServerTime);
 }
 
 int TMSea::FrameMove(unsigned int dwServerTime)
 {
-    bool bFog{ false };
-
-    if (((int)m_vecPosition.x >> 7 == 28 || (int)m_vecPosition.x >> 7 == 29) && 
-        ((int)m_vecPosition.y >> 7 == 23 || (int)m_vecPosition.y >> 7 == 22))
-    {
-        bFog = true;
-    }
-
     dwServerTime = g_pTimerManager->GetServerTime();
     m_dwServerTime = dwServerTime;
 
-    if (m_pMesh)
+    if (m_pMesh && m_pMesh->m_pVB && m_nGridNumX >= 0 && m_nGridNumY >= 0)
     {
-        RDLVERTEX2* pVertex{};
-        m_pMesh->m_pVB->Lock(0, 0, (void**)&pVertex, 0);
-
-        int nIndex0 = dwServerTime % 12000;
-        int nIndex1 = dwServerTime % 18000;
-
-        for (int nY = 0; nY < m_nGridNumY + 1; ++nY)
-        {
-            for (int nX = 0; nX < m_nGridNumX + 1; ++nX)
-            {
-                if (bFog)
-                {
-                    pVertex[nX + nY * (m_nGridNumX + 1)].tv1 = ((float)nY / 9.5f) + ((float)nIndex1 / 18000.0f);
-                    pVertex[nX + nY * (m_nGridNumX + 1)].tu1 = ((float)nX / 9.5f);
-                    pVertex[nX + nY * (m_nGridNumX + 1)].tv2 = ((float)nY / 3.8f);
-                    pVertex[nX + nY * (m_nGridNumX + 1)].tu2 = ((float)nX / 3.8f) + ((float)nIndex1 / 18000.0f);
-                    pVertex[nX + nY * (m_nGridNumX + 1)].position.y = (sinf((((float)nX * 3.1415927f) / 4.5f) + (((float)nIndex0 / 6000.0f) * 2.0f)) * 0.89999998f) - 0.1f;
-                }
-                else
-                {
-                    if (RenderDevice::m_bDungeon && RenderDevice::m_bDungeon != 3 && RenderDevice::m_bDungeon != 4)
-                    {
-                        pVertex[nX + nY * (m_nGridNumX + 1)].tv1 = ((float)nY / 1.2f) + ((float)nIndex0 / 12000.0f);
-                        pVertex[nX + nY * (m_nGridNumX + 1)].tu1 = ((float)nX / 1.8f);
-                    }
-                    else
-                    {
-                        pVertex[nX + nY * (m_nGridNumX + 1)].tv2 = ((float)nY / 3.0f) + ((float)nIndex0 / 12000.0f);
-                    }
-
-                    if (RenderDevice::m_bDungeon == 2)
-                    {
-                        pVertex[nX + nY * (m_nGridNumX + 1)].position.y = (sinf((((float)nX * 3.1415927f) / 2.0f) + ((((float)nIndex0 / 6000.0f) * 3.1415927f) * 2.0f)) * 0.050000001f) - 0.050000001f;
-                    }
-                    else
-                    {
-                        pVertex[nX + nY * (m_nGridNumX + 1)].position.y = (sinf((((float)nX * 3.1415927f) / 2.0f) + ((((float)nIndex0 / 6000.0f) * 3.1415927f) * 2.0f)) * 0.050000001f) - 0.1f;
-                    }
-                }
-            }
-        }
+        RDLVERTEX2* pVertex = nullptr;
+        m_pMesh->m_pVB->Lock(0, 0, reinterpret_cast<void**>(&pVertex), 0);
+        const size_t vertCount = static_cast<size_t>(m_nGridNumY + 1) * static_cast<size_t>(m_nGridNumX + 1);
+        tmclient_world_sea_step_vertices(
+            m_nGridNumX,
+            m_nGridNumY,
+            m_vecPosition.x,
+            m_vecPosition.y,
+            RenderDevice::m_bDungeon,
+            dwServerTime,
+            reinterpret_cast<TmSeaVertexC*>(pVertex),
+            vertCount);
         m_pMesh->m_pVB->Unlock();
     }
     return 1;

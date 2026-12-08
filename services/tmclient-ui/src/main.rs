@@ -1,4 +1,7 @@
-//! Wave 6 (`Frente 2`) parity & 4-stage benchmark CLI (`tmclient-ui-cli`).
+//! Wave 6 (`Frente 2`) & Wave 11 (`Frente 1`) parity & 4-stage benchmark CLI (`tmclient-ui-cli`).
+//!
+//! Supports both legacy Wave 6 `<client-layer> <--parity|--bench> <seeds>` arguments and
+//! self-contained Wave 11 `--mode scalar|soa --seeds 100 --iters <N> [--parity|--bench]` flags.
 
 #![forbid(unsafe_code)]
 
@@ -9,6 +12,7 @@ use std::process;
 use std::time::Instant;
 
 use tmclient_ui::workload::{Wave6Assets, Wave6Rig, run_seed};
+use tmclient_ui::workload_wave11::{Fnv1a64, Wave11UiArenaSoA, run_wave11_ui_seed};
 
 fn read_peak_rss_mb() -> f64 {
     let Ok(status) = fs::read_to_string("/proc/self/status") else {
@@ -25,11 +29,88 @@ fn read_peak_rss_mb() -> f64 {
     0.0
 }
 
+fn run_wave11_cli(args: &[String]) {
+    let mut bench_mode = false;
+    let mut scalar_mode = false;
+    let mut seeds = 100_u32;
+    let mut iters = 0_u32;
+
+    let mut it = args.iter().skip(1);
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--bench" => bench_mode = true,
+            "--parity" => bench_mode = false,
+            "--scalar" => scalar_mode = true,
+            "--soa" => scalar_mode = false,
+            "--mode" => {
+                if let Some(m) = it.next() {
+                    scalar_mode = m == "scalar";
+                }
+            }
+            "--seeds" => {
+                if let Some(v) = it.next()
+                    && let Ok(n) = v.parse::<u32>()
+                {
+                    seeds = n;
+                }
+            }
+            "--iters" => {
+                if let Some(v) = it.next()
+                    && let Ok(n) = v.parse::<u32>()
+                {
+                    iters = n;
+                }
+            }
+            _ => {}
+        }
+    }
+    if iters > 1 {
+        bench_mode = true;
+    }
+    let effective_iters = iters.max(1);
+    let mut arena = Wave11UiArenaSoA::new();
+
+    if !bench_mode {
+        let mut master = Fnv1a64::new();
+        let mut master_fsum = 0.0_f64;
+        for s in 0..seeds {
+            let (digest, fsum) = run_wave11_ui_seed(s, &mut arena, scalar_mode);
+            println!("seed={s:03} digest={digest:016x} fsum={fsum:.6}");
+            master.u32(digest as u32);
+            master.u32((digest >> 32) as u32);
+            master_fsum += fsum;
+        }
+        println!("master={:016x} master_fsum={master_fsum:.6}", master.0);
+        return;
+    }
+
+    let t0 = Instant::now();
+    let mut sink = 0_u64;
+    let mut fsink = 0.0_f64;
+    for _ in 0..effective_iters {
+        for s in 0..seeds {
+            let (digest, fsum) = run_wave11_ui_seed(s, &mut arena, scalar_mode);
+            sink ^= digest;
+            fsink += fsum;
+        }
+    }
+    let wall_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let rss_mb = read_peak_rss_mb();
+    println!(
+        "mode={} wall_ms={wall_ms:.2} peak_rss_mb={rss_mb:.2} sink={sink:016x} fsink={fsink:.4}",
+        if scalar_mode { "scalar" } else { "soa" }
+    );
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
+    if args.get(1).is_some_and(|a| a.starts_with("--")) {
+        run_wave11_cli(&args);
+        return;
+    }
     if args.len() < 4 {
         eprintln!(
-            "Usage: {} <client-layer> <--parity|--bench> <seeds> [--scalar] [--legacy-compat]",
+            "Usage: {} <client-layer> <--parity|--bench> <seeds> [--scalar] [--legacy-compat] | --mode scalar|soa --seeds 100 --iters <N>",
             args.first().map_or("tmclient-ui-cli", String::as_str)
         );
         process::exit(2);

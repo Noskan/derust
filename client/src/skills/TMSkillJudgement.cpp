@@ -3,6 +3,7 @@
 #include "effects/TMEffectBillBoard2.h"
 #include "effects/TMEffectMesh.h"
 #include "core/TMGlobal.h"
+#include "effects/tmclient_vfx_wave13_ffi.h"
 
 TMSkillJudgement::TMSkillJudgement(TMVector3 vecPosition, int nType, float fSetScale)
 {
@@ -27,7 +28,7 @@ TMSkillJudgement::TMSkillJudgement(TMVector3 vecPosition, int nType, float fSetS
 	switch (m_nType)
 	{
 	case 1:
-		dwColor = -2009901773;
+		dwColor = 0x88333333u;
 		dwTime1 = 0;
 		break;
 	case 2:
@@ -251,7 +252,7 @@ int TMSkillJudgement::FrameMove(unsigned int dwServerTime)
     if (!IsVisible())
         return 0;
 
-    if (static_cast<float>((dwServerTime - m_dwStartTime) / m_dwLifeTime) > 1.0f)
+    if (tmclient_vfx13_step_judgement_expired(dwServerTime, m_dwStartTime, m_dwLifeTime) != 0)
         g_pObjectManager->DeleteObject(this);
 
     return 1;

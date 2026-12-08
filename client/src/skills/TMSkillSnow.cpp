@@ -1,8 +1,10 @@
 #include "core/pch.h"
 #include "skills/TMSkillSnow.h"
+#include "effects/tmclient_vfx_wave13_ffi.h"
 
 TMSkillSnow::TMSkillSnow(TMVector3 vecTarget)
 {
+	(void)vecTarget;
 }
 
 TMSkillSnow::~TMSkillSnow()
@@ -21,5 +23,5 @@ int TMSkillSnow::IsVisible()
 
 int TMSkillSnow::FrameMove(unsigned int dwServerTime)
 {
-	return 0;
+	return tmclient_vfx13_step_skill_snow(dwServerTime);
 }
