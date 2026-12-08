@@ -12,7 +12,8 @@ use crate::scenes::{select_char::default_select_char_rc_records, select_server::
 use crate::ui_render::{Cp1252FontAtlas, DrawBatcher2D, TextRunStyle2D, TexturedQuad2D};
 use crate::{
     audio::AudioEngine, bootstrap::ClientBootstrapData, build_channel_ip_grid, clock_input::*, gpu::*,
-    load_scene_strdef, net_pump::NetPump, try_upload_vfs_ui_tex, vfs::AssetVfs, widgets::*, wire_audio_and_ui_tables,
+    load_scene_strdef, load_ui_strings, net_pump::NetPump, try_upload_vfs_ui_tex, vfs::AssetVfs, widgets::*,
+    wire_audio_and_ui_tables,
 };
 
 /// Default UI button click sound effect slot (`53` = `sound\click.wav`) when a button specifies `0`.
@@ -39,6 +40,7 @@ pub struct BatchRenderCtx<'a> {
 pub struct SceneBridge2D {
     active: ActiveSceneState,
     strdef: StrDefTable,
+    ui_strings: Option<Vec<[u8; 64]>>,
     sel_char_rc_bytes: Vec<u8>,
     frame_primitives: Vec<UiDrawPrimitive>,
     unsent_outbound: Vec<Vec<u8>>,
@@ -54,16 +56,17 @@ impl SceneBridge2D {
         cache: &mut GpuTextureCache,
     ) -> Self {
         wire_audio_and_ui_tables(vfs, audio, cache);
-        let strdef = load_scene_strdef(vfs);
+        let (strdef, ui_strings) = (load_scene_strdef(vfs), load_ui_strings(vfs));
+        let ui_ref = ui_strings.as_deref();
         let srv_arena = vfs
             .read("UI/SelServerScene2.bin")
             .ok()
-            .and_then(|b| WidgetArena::from_rc_bin(&b, None).ok())
-            .unwrap_or_else(|| WidgetArena::from_records(&default_select_server_rc_records(), None));
+            .and_then(|b| WidgetArena::from_rc_bin(&b, ui_ref).ok())
+            .unwrap_or_else(|| WidgetArena::from_records(&default_select_server_rc_records(), ui_ref));
         let sel_char_rc_bytes = vfs
             .read("UI/SelCharScene2.bin")
             .ok()
-            .filter(|b| WidgetArena::from_rc_bin(b, None).is_ok())
+            .filter(|b| WidgetArena::from_rc_bin(b, ui_ref).is_ok())
             .unwrap_or_else(|| encode_rc_bin_records(&default_select_char_rc_records()));
 
         let mut srv = SelectServerScene::new(srv_arena, boot.sn_table, build_channel_ip_grid(boot), 8);
@@ -74,6 +77,7 @@ impl SceneBridge2D {
         Self {
             active: ActiveSceneState::SelectServer(Box::new(srv)),
             strdef,
+            ui_strings,
             sel_char_rc_bytes,
             frame_primitives: Vec::with_capacity(64),
             unsent_outbound: Vec::new(),
@@ -144,8 +148,9 @@ impl SceneBridge2D {
                             clock.sync_server_time(h.server_tick);
                         }
                         pump.set_send_keyword_queue(&h.secret_code);
-                        let arena = WidgetArena::from_rc_bin(&self.sel_char_rc_bytes, None)
-                            .unwrap_or_else(|_| WidgetArena::from_records(&default_select_char_rc_records(), None));
+                        let ui_ref = self.ui_strings.as_deref();
+                        let arena = WidgetArena::from_rc_bin(&self.sel_char_rc_bytes, ui_ref)
+                            .unwrap_or_else(|_| WidgetArena::from_records(&default_select_char_rc_records(), ui_ref));
                         let _ = audio.play_music(0);
                         self.active = ActiveSceneState::SelectChar(Box::new(SelectCharScene::new(arena, h)));
                     }
@@ -308,18 +313,12 @@ impl BatchRenderCtx<'_> {
             try_upload_vfs_ui_tex(self.cache, self.vfs, self.gpu, ti as usize, self.now_ms);
         }
         self.cache.touch(handle, self.now_ms);
-        let (dw, dh) = (
-            (sx.max(0) + sw.max(1)).max(256) as u32,
-            (sy.max(0) + sh.max(1)).max(256) as u32,
-        );
+        let dw = (sx.max(0) + sw.max(1)).max(256) as u32;
+        let dh = (sy.max(0) + sh.max(1)).max(256) as u32;
         let (tw, th) = self.cache.dimensions(handle).unwrap_or((dw, dh));
         let (fw, fh) = (tw.max(1) as f32, th.max(1) as f32);
-        let uv_rect = [
-            sx as f32 / fw,
-            sy as f32 / fh,
-            (sx + sw) as f32 / fw,
-            (sy + sh) as f32 / fh,
-        ];
+        let (u0, v0) = (sx as f32 / fw, sy as f32 / fh);
+        let uv_rect = [u0, v0, (sx + sw) as f32 / fw, (sy + sh) as f32 / fh];
         let (dst_rect, blend_mode) = ([r.x, r.y, r.width, r.height], BlendMode2D::Alpha);
         b.push_textured_quad(&TexturedQuad2D {
             texture: handle,
@@ -333,12 +332,16 @@ impl BatchRenderCtx<'_> {
 }
 
 fn play_click_sfx(arena: &WidgetArena, ev: WidgetEvent, now_ms: u32, audio: &mut AudioEngine) {
-    let WidgetEvent::ButtonClicked(btn_id) = ev else { return };
-    let sid = match arena.get(btn_id).map(|n| &n.payload) {
+    let WidgetEvent::ButtonClicked(id) = ev else { return };
+    let sid = match arena.get(id).map(|n| &n.payload) {
         Some(ControlPayload::Button { sound_id, .. }) => *sound_id,
         _ => 0,
     };
-    if sid >= 0 && audio.play_sfx(sid as usize, 0.0, 0, u64::from(now_ms)).is_none() && sid == 0 {
-        let _ = audio.play_sfx(DEFAULT_UI_CLICK_SFX_ID, 0.0, 0, u64::from(now_ms));
+    let c0 = DEFAULT_UI_CLICK_SFX_ID;
+    if sid >= 0 {
+        let (p, fb) = if sid <= 1 { (c0, 0) } else { (sid as usize, c0) };
+        if audio.play_sfx(p, 0.0, 0, u64::from(now_ms)).is_none() && sid != 1 {
+            let _ = audio.play_sfx(fb, 0.0, 0, u64::from(now_ms));
+        }
     }
 }

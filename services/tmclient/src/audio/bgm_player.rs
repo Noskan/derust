@@ -122,9 +122,12 @@ impl BgmController {
         let mut applied = 0_usize;
         for (slot, raw_line) in music_txt.lines().take(BGM_TRACK_COUNT).enumerate() {
             let trimmed = raw_line.trim();
-            if !trimmed.is_empty() && trimmed.len() <= MAX_BGM_PATH_LEN {
+            let path = trimmed
+                .split_once(|c: char| c.is_ascii_whitespace())
+                .map_or(trimmed, |(_, rest)| rest.trim_start());
+            if !path.is_empty() && path.len() <= MAX_BGM_PATH_LEN {
                 let origin = self.tracks.origin_paths[slot].clone();
-                applied += usize::from(self.tracks.set_slot(slot, &origin, trimmed));
+                applied += usize::from(self.tracks.set_slot(slot, &origin, path));
             }
         }
         applied

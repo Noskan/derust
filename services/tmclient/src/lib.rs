@@ -89,15 +89,17 @@ pub(crate) fn wire_audio_and_ui_tables(
 ) {
     let vc = vfs.clone();
     audio.bgm_mut().set_asset_loader(Box::new(move |rel| vc.read(rel)));
-    if let Ok(b) = vfs.read("Music.txt")
-        && let Ok(t) = core::str::from_utf8(&b)
+    if let Some(b) = ["Music.txt", "MusicConfig.txt"]
+        .into_iter()
+        .find_map(|p| vfs.read(p).ok())
     {
-        let _ = audio.bgm_mut().load_music_txt(t);
+        let _ = audio.bgm_mut().load_music_txt(&String::from_utf8_lossy(&b));
     }
-    if let Ok(b) = vfs.read("SoundList.txt")
-        && let Ok(t) = core::str::from_utf8(&b)
+    if let Some(b) = ["sound/soundlist.txt", "SoundList.txt"]
+        .into_iter()
+        .find_map(|p| vfs.read(p).ok())
     {
-        let _ = audio.sfx_mut().load_sound_list(t);
+        let _ = audio.sfx_mut().load_sound_list(&String::from_utf8_lossy(&b));
         let _ = audio.sfx_mut().preload_all_with(|rel| vfs.read(rel));
     }
     let txt = vfs
@@ -114,6 +116,15 @@ pub(crate) fn wire_audio_and_ui_tables(
             break;
         }
     }
+}
+
+pub(crate) fn load_ui_strings(vfs: &vfs::AssetVfs) -> Option<Vec<[u8; 64]>> {
+    let raw = ["UI/UIString.txt", "UIString.txt"]
+        .into_iter()
+        .find_map(|p| vfs.read(p).ok())?;
+    let mut table = vec![[0_u8; 64]; 512];
+    let _ = tmclient_common::basedef_loaders::parse_ui_string_stream(&raw, &mut table);
+    Some(table)
 }
 
 pub(crate) fn load_scene_strdef(vfs: &vfs::AssetVfs) -> scenes::StrDefTable {

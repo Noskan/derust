@@ -148,7 +148,7 @@ pub(crate) fn build_widget_node(r: &RcControlRecord, ui_strings: Option<&[[u8; 6
     let kind = RcControlKind::from_i32(r.control_type)?;
     let passive = matches!(
         kind,
-        RcControlKind::Text | RcControlKind::ProgressBar | RcControlKind::Obj3D
+        RcControlKind::Panel | RcControlKind::Text | RcControlKind::ProgressBar | RcControlKind::Obj3D
     );
     Some(WidgetNode {
         id: r.id,

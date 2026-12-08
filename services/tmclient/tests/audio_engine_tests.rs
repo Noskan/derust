@@ -328,6 +328,16 @@ fn audio_config_mute_toggles_and_music_txt_override_fallback() {
     assert_eq!(engine.play_music(0), Ok(true));
     assert_eq!(engine.bgm().current_mp3_payload(), Some(b"ID3-LoginDefault".as_slice()));
 
+    // Real 2-column `Music.txt` (`<key> <path>`) strips the key column and resolves the custom track path.
+    engine.stop_bgm();
+    engine
+        .bgm_mut()
+        .stage_asset("music/town01.mp3", b"ID3-TwoColArmia".to_vec());
+    let two_col = "Thema            music\\\\login.mp3\r\nArmia            music\\\\town01.mp3\r\n";
+    assert_eq!(engine.bgm_mut().load_music_txt(two_col), 2);
+    assert_eq!(engine.play_music(1), Ok(true));
+    assert_eq!(engine.bgm().current_mp3_payload(), Some(b"ID3-TwoColArmia".as_slice()));
+
     engine.set_bgm_enabled(false);
     assert!(!engine.bgm().is_playing());
     assert_eq!(engine.play_music(0), Ok(false));

@@ -239,7 +239,7 @@ impl WidgetArena {
             while let Some(idx) = stack.pop() {
                 if self.nodes[idx].visible {
                     out.push(idx);
-                    stack.extend(self.nodes[idx].children.iter().rev().copied());
+                    stack.extend(self.nodes[idx].children.iter().copied());
                 }
             }
         }

@@ -6,23 +6,13 @@
 
 #![forbid(unsafe_code)]
 
-use tmclient_assets::rc_bin_parser::RcControlRecord;
-use tmclient_assets::tex_set_atlas::UiTextureAtlas;
-use tmclient_common::app_config::{
-    GroupSchedule, MAX_ACTIVE_GROUPS, SN_GROUP_SLOTS, SnTable, compute_group_schedule, map_group_row_to_index,
-};
+use tmclient_assets::{rc_bin_parser::RcControlRecord, tex_set_atlas::UiTextureAtlas};
+use tmclient_common::app_config::*;
 use tmclient_net::header::{HEADER_SIZE, PacketHeader};
-use tmclient_scene::select_server_fsm::{
-    CHANNEL_FULL_CAP, ChannelEntryView, ChannelLoadBand, GroupChannelQuery, LoginAttemptOutcome,
-    evaluate_login_attempt, parse_adapter_guid_words, parse_and_classify_group_channels, should_force_enable_login,
-    validate_channel_selection,
-};
+use tmclient_scene::select_server_fsm::*;
 
-use super::{
-    AccountLoginPayload, MSG_LOGIN_FAIL_11C_OPCODE, MSG_LOGIN_FAIL_11D_OPCODE, MSG_MESSAGE_PANEL_OPCODE, ScenePhase,
-    StrDefTable, decode_cnf_account_login, encode_account_login_pkt,
-};
-use crate::widgets::{ListRowItem, UiDrawPrimitive, WidgetArena, WidgetEvent, make_rc_record, trim_nul_bytes};
+use super::*;
+use crate::widgets::*;
 
 /// Control IDs and protocol constants for `SelServerScene2.bin` (`ResourceControl.h`).
 pub const PANEL_SERVER_SELECT: i32 = 65537;
@@ -43,35 +33,26 @@ pub const DEFAULT_CLIENT_VERSION: i32 = 1758;
 /// Builds a canonical `SelServerScene2.bin`-compatible control layout for [`SelectServerScene`].
 #[must_use]
 pub fn default_select_server_rc_records() -> Vec<RcControlRecord> {
-    let specs: &[([i32; 4], [i32; 4])] = &[
-        ([1, PANEL_SERVER_SELECT, 0, -467], [256, 170, 296, 260]),
-        ([6, LIST_SERVER_GROUPS, PANEL_SERVER_SELECT, -1], [20, 36, 96, 160]),
-        ([6, LIST_SERVER_CHANNELS, PANEL_SERVER_SELECT, -2], [130, 36, 150, 160]),
-        ([2, BTN_SERVER_SEL_OK, PANEL_SERVER_SELECT, 37], [50, 215, 72, 24]),
-        ([2, BTN_SERVER_SEL_EXIT, PANEL_SERVER_SELECT, 37], [180, 215, 72, 24]),
-        ([1, PANEL_LOGIN_BOX, 0, -499], [272, 214, 256, 172]),
-        ([13, EDIT_LOGIN_ID, PANEL_LOGIN_BOX, -2], [100, 48, 120, 18]),
-        ([13, EDIT_LOGIN_PW, PANEL_LOGIN_BOX, -2], [100, 76, 120, 18]),
-        ([2, BTN_LOGIN_OK, PANEL_LOGIN_BOX, 37], [48, 112, 72, 22]),
-        ([2, BTN_LOGIN_CANCEL, PANEL_LOGIN_BOX, 37], [144, 112, 72, 22]),
-        ([12, TEXT_STATUS_BANNER, 0, -2], [160, 80, 480, 24]),
-    ];
-    let mut out = Vec::with_capacity(specs.len());
-    for &(meta, rect) in specs {
-        let mut r = make_rc_record(meta, rect);
-        match meta[0] {
-            6 => (r.param_b, r.param_c, r.param_d) = (10, 10, 1),
-            13 => {
-                (r.param_a, r.param_b, r.param_d) = (1, 0xAA22_2222_u32 as i32, 1);
-                let is_pw = meta[1] == EDIT_LOGIN_PW;
-                (r.edit_max_len, r.edit_password) = (if is_pw { 15 } else { 12 }, i32::from(is_pw));
-            }
-            12 => (r.param_d, r.param_e) = (1, 1),
-            _ => {}
-        }
-        out.push(r);
-    }
-    out
+    let lb = |id, tex, x, y, w, h| {
+        let mut r = make_rc_record([6, id, PANEL_SERVER_SELECT, tex], [x, y, w, h]);
+        (r.param_b, r.param_c, r.param_d) = (10, 10, 1);
+        r
+    };
+    let mut banner = make_rc_record([12, TEXT_STATUS_BANNER, 0, -2], [160, 80, 480, 24]);
+    (banner.param_d, banner.param_e) = (1, 1);
+    vec![
+        make_rc_record([1, PANEL_SERVER_SELECT, 0, -467], [256, 170, 296, 260]),
+        lb(LIST_SERVER_GROUPS, -1, 20, 36, 96, 160),
+        lb(LIST_SERVER_CHANNELS, -2, 130, 36, 150, 160),
+        make_rc_record([2, BTN_SERVER_SEL_OK, PANEL_SERVER_SELECT, 37], [50, 215, 72, 24]),
+        make_rc_record([2, BTN_SERVER_SEL_EXIT, PANEL_SERVER_SELECT, 37], [180, 215, 72, 24]),
+        make_rc_record([1, PANEL_LOGIN_BOX, 0, -499], [272, 214, 256, 172]),
+        make_edit_record([EDIT_LOGIN_ID, PANEL_LOGIN_BOX, 12, 0], [100, 48, 120, 18]),
+        make_edit_record([EDIT_LOGIN_PW, PANEL_LOGIN_BOX, 15, 1], [100, 76, 120, 18]),
+        make_rc_record([2, BTN_LOGIN_OK, PANEL_LOGIN_BOX, 37], [48, 112, 72, 22]),
+        make_rc_record([2, BTN_LOGIN_CANCEL, PANEL_LOGIN_BOX, 37], [144, 112, 72, 22]),
+        banner,
+    ]
 }
 
 /// Interactive state machine for Server Group, Channel Selection, and Account Login.
@@ -109,6 +90,15 @@ impl SelectServerScene {
             (sub_counts[g], group_has_url[g]) = (cnt, cnt > 0);
         }
         let group_schedule = compute_group_schedule(&sn_table.server_counts, &group_has_url, &sub_counts, day_of_month);
+        for (id, dy) in [(PANEL_SERVER_SELECT, 75.0_f32), (PANEL_LOGIN_BOX, 0.0_f32)] {
+            if let Some(p) = widgets.get_mut(id) {
+                if (p.local_rect.x, p.local_rect.y) == (0.0, 0.0) {
+                    p.local_rect.x = (800.0 - p.local_rect.width) * 0.5;
+                    p.local_rect.y = (600.0 - p.local_rect.height) * 0.5 + dy;
+                }
+                p.color_argb |= (0xFF_u32 * u32::from((p.color_argb >> 24) == 0)) << 24;
+            }
+        }
         let _ = widgets.set_visible(PANEL_SERVER_SELECT, true);
         let _ = widgets.set_visible(PANEL_LOGIN_BOX, false);
         let mut scene = Self {
@@ -153,7 +143,7 @@ impl SelectServerScene {
             return;
         }
         self.selected_group_idx = Some(group_idx);
-        let empty = ChannelEntryView {
+        let mut entries = [ChannelEntryView {
             channel_num: 0,
             clamped_users: 0,
             connected: false,
@@ -164,8 +154,7 @@ impl SelectServerScene {
             color_argb: 0,
             label: [0; 64],
             label_len: 0,
-        };
-        let mut entries = [empty; 10];
+        }; 10];
         let q = GroupChannelQuery {
             serv_htm,
             group_idx,
@@ -270,6 +259,9 @@ impl SelectServerScene {
                     Ok(()) => {
                         self.confirmed_channel_1based = Some(ch_num);
                         self.set_status(b"");
+                        if let Some(p) = self.widgets.get_mut(PANEL_LOGIN_BOX) {
+                            p.color_argb |= (0xFF_u32 * u32::from((p.color_argb >> 24) == 0)) << 24;
+                        }
                         let _ = self.widgets.set_visible(PANEL_SERVER_SELECT, false);
                         let _ = self.widgets.set_visible(PANEL_LOGIN_BOX, true);
                         let _ = self.widgets.set_focused_id(Some(EDIT_LOGIN_ID));

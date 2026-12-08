@@ -1,34 +1,14 @@
-//! End-to-end headless integration test for the unified `services/tmclient` engine:
-//! boots on real `data/global` + overlay + loopback `127.0.0.1:0` mock `TMSrv`, driving
-//! `AssetVfs` -> `ClientBootstrapData` -> `AudioEngine` (`login.mp3` + button click WAV) ->
-//! `SelectServerScene` -> encrypted `MSG_AccountLogin` -> `MSG_CNFAccountLogin` (`SecretCode`) ->
-//! `SelectCharScene` -> virtual numeric keypad `MSG_NumericToken` -> `MSG_CharacterLogin` ->
-//! `MSG_CNFCharacterLogin` -> `ScenePhase::EnterField` while feeding real `UiDrawPrimitive`s
-//! through `bridge_2d` into `DrawBatcher2D`.
+//! End-to-end headless integration test for the unified `services/tmclient` engine
+//! over real `data/global` + overlay + loopback `127.0.0.1:0` mock `TMSrv`.
 
 #![forbid(unsafe_code)]
 
-use std::io::{Read, Write};
-use std::net::TcpListener;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use std::{env, fs, thread};
-
-use tmclient::gpu::{MODE_FONT_R8, MODE_SINGLE_TEX, MODE_SOLID, TextureHandle};
-use tmclient::scenes::{select_char::*, select_server::*, *};
-use tmclient::widgets::{UiDrawPrimitive, WidgetArena, trim_nul_bytes};
-use tmclient::{ActiveSceneState, ClientLaunchOptions, TmClientEngine, bootstrap::*, clock_input::MouseButtonId};
+use std::{env, fs, io::*, net::TcpListener, path::*, sync::atomic::*, thread, time::*};
+use tmclient::{ActiveSceneState, ClientLaunchOptions, TmClientEngine, bootstrap::*, clock_input::*, gpu::*};
+use tmclient::{scenes::select_char::*, scenes::select_server::*, scenes::*, widgets::*};
 use tmclient_assets::{tex_list_soa::TEXTURE_LIST_RECORD_SIZE, tex_policy::TextureCategory};
-use tmclient_common::{
-    app_config::{DEFAULT_CONFIG_WORDS, encode_app_config},
-    tables::SERVER_LIST_CIPHER_KEY,
-};
-use tmclient_net::{
-    header::PacketHeader,
-    prng::W2Rng,
-    session::{ClientNetSession, ReadErrorCode},
-};
+use tmclient_common::{app_config::*, tables::SERVER_LIST_CIPHER_KEY};
+use tmclient_net::{header::PacketHeader, prng::W2Rng, session::*};
 
 struct TempDirGuard(PathBuf);
 
@@ -39,11 +19,8 @@ impl TempDirGuard {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let dir = env::temp_dir().join(format!(
-            "tmclient-e2e-{tag}-{}-{ns}-{}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
+        let id = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = env::temp_dir().join(format!("tmclient-e2e-{tag}-{}-{ns}-{id}", std::process::id()));
         fs::create_dir_all(&dir).expect("create temp overlay");
         Self(dir)
     }
@@ -81,14 +58,14 @@ fn populate_overlay(overlay: &Path) {
     sn[9..15].copy_from_slice(b"Derust");
     sn[99..103].copy_from_slice(&1_i32.to_le_bytes());
     fs::write(overlay.join("sn.bin"), sn).unwrap();
-    fs::write(
-        overlay.join("serverlist.bin"),
-        build_serverlist_bin("http://127.0.0.1/serv00.htm", "127.0.0.1"),
-    )
-    .unwrap();
+    let srv_bin = build_serverlist_bin("http://127.0.0.1/serv00.htm", "127.0.0.1");
+    fs::write(overlay.join("serverlist.bin"), srv_bin).unwrap();
     fs::write(overlay.join("serv00.htm"), b"140 650 -1 -1 -1 -1 -1 -1 -1 -1 1 8\n").unwrap();
+    fs::write(overlay.join("Music.txt"), "Thema            music\\\\login.mp3\r\n").unwrap();
     fs::write(overlay.join("music/login.mp3"), b"ID3\x03\x00Derust-Login-BGM-Track0").unwrap();
-    fs::write(overlay.join("SoundList.txt"), "53 sound\\click.wav 4\n").unwrap();
+    fs::write(overlay.join("UI/UIString.txt"), b"1\tConectar\r\n2\tOp\xE7\xE3o\r\n").unwrap();
+    let sfx_txt = "1 sound\\amb.wav 1\n53 sound\\click.wav 4\n";
+    fs::write(overlay.join("sound/soundlist.txt"), sfx_txt).unwrap();
 
     let mut wav = b"RIFF\x64\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x44\xAC\x00\x00\x88\x58\x01\x00\x02\x00\x10\x00data\x40\x00\x00\x00".to_vec();
     for idx in 0..32_i16 {
@@ -135,6 +112,15 @@ fn click_at(engine: &mut TmClientEngine, (x, y): (f32, f32), now_ms: &mut u32) {
         engine.input.on_mouse_button(MouseButtonId::Left, down);
         *now_ms += 16;
         let _ = engine.step_tick(Some(*now_ms)).unwrap();
+    }
+}
+
+fn poll_until(eng: &mut TmClientEngine, now_ms: &mut u32, deadline: Instant, pred: impl Fn(&TmClientEngine) -> bool) {
+    while !pred(eng) {
+        assert!(Instant::now() < deadline, "timed out waiting for server reply");
+        thread::sleep(Duration::from_millis(2));
+        *now_ms += 16;
+        let _ = eng.step_tick(Some(*now_ms)).unwrap();
     }
 }
 
@@ -191,32 +177,19 @@ fn unified_headless_engine_e2e_login_keypad_char_select_enter_field_and_2d_batch
         send_server_pkt(&mut sock, &mut tx, &mut rng, cnf_acc, 77_000);
 
         let (hdr_tok, tok_pkt) = read_client_pkt(&mut sock, &mut rx);
-        assert_eq!(
-            (hdr_tok.msg_type, hdr_tok.keyword, tok_pkt.len()),
-            (MSG_NUMERIC_TOKEN_OPCODE, secret_codes[0] ^ 0xFF, 32)
-        );
+        let exp_tok = (MSG_NUMERIC_TOKEN_OPCODE, secret_codes[0] ^ 0xFF, 32);
+        assert_eq!((hdr_tok.msg_type, hdr_tok.keyword, tok_pkt.len()), exp_tok);
         assert_eq!(trim_nul_bytes(&tok_pkt[12..28]).len(), 4);
-        send_server_pkt(
-            &mut sock,
-            &mut tx,
-            &mut rng,
-            new_wire_pkt(32, MSG_NUMERIC_TOKEN_OPCODE, 1, 77_100),
-            77_100,
-        );
+        let tok_ack = new_wire_pkt(32, MSG_NUMERIC_TOKEN_OPCODE, 1, 77_100);
+        send_server_pkt(&mut sock, &mut tx, &mut rng, tok_ack, 77_100);
 
         let (hdr_chr, chr_pkt) = read_client_pkt(&mut sock, &mut rx);
-        assert_eq!(
-            (hdr_chr.msg_type, hdr_chr.keyword, chr_pkt.len()),
-            (MSG_CHARACTER_LOGIN_OPCODE, secret_codes[1] ^ 0xFF, 36)
-        );
+        let exp_chr = (MSG_CHARACTER_LOGIN_OPCODE, secret_codes[1] ^ 0xFF, 36);
+        assert_eq!((hdr_chr.msg_type, hdr_chr.keyword, chr_pkt.len()), exp_chr);
         assert_eq!(&chr_pkt[20..36], &secret_codes);
 
-        let mut cnf_chr = new_wire_pkt(
-            CNF_CHARACTER_LOGIN_WIRE_BYTES,
-            MSG_CNF_CHARACTER_LOGIN_OPCODE,
-            101,
-            77_200,
-        );
+        let c_sz = CNF_CHARACTER_LOGIN_WIRE_BYTES;
+        let mut cnf_chr = new_wire_pkt(c_sz, MSG_CNF_CHARACTER_LOGIN_OPCODE, 101, 77_200);
         cnf_chr[12..14].copy_from_slice(&2112_i16.to_le_bytes());
         cnf_chr[14..16].copy_from_slice(&2100_i16.to_le_bytes());
         cnf_chr[16..32].copy_from_slice(&copy_cstr_fixed::<16>(b"Aragorn"));
@@ -238,19 +211,13 @@ fn unified_headless_engine_e2e_login_keypad_char_select_enter_field_and_2d_batch
         b.has_item_list && b.has_skill_data && b.has_mix_list && b.has_strdef && b.has_config_bin && b.has_server_list
     );
     assert!(engine.audio.bgm().is_playing() && engine.audio.bgm().current_track() == Some(0));
-    assert_eq!(
-        engine.audio.bgm().current_mp3_payload(),
-        Some(b"ID3\x03\x00Derust-Login-BGM-Track0".as_slice())
-    );
+    let mp3 = b"ID3\x03\x00Derust-Login-BGM-Track0".as_slice();
+    assert_eq!(engine.audio.bgm().current_mp3_payload(), Some(mp3));
 
     let mut now_ms = 1_000_u32;
     assert!(engine.step_tick(Some(now_ms)).unwrap() > 0);
-    assert_eq!(
-        engine
-            .tex_cache
-            .dimensions(TextureHandle::from_category(TextureCategory::Ui, 1)),
-        Some((4, 4))
-    );
+    let ui_h = TextureHandle::from_category(TextureCategory::Ui, 1);
+    assert_eq!(engine.tex_cache.dimensions(ui_h), Some((4, 4)));
     let (verts0, cmds0) = engine.batcher.finalize_batches();
     assert!(!cmds0.is_empty());
     for mode in [MODE_SOLID, MODE_SINGLE_TEX, MODE_FONT_R8] {
@@ -292,12 +259,9 @@ fn unified_headless_engine_e2e_login_keypad_char_select_enter_field_and_2d_batch
     click_at(&mut engine, login_ok_pos, &mut now_ms);
 
     let deadline = Instant::now() + Duration::from_secs(5);
-    while engine.scene_bridge.phase() != ScenePhase::SelectChar {
-        assert!(Instant::now() < deadline, "timed out waiting for MSG_CNFAccountLogin");
-        thread::sleep(Duration::from_millis(2));
-        now_ms += 16;
-        let _ = engine.step_tick(Some(now_ms)).unwrap();
-    }
+    poll_until(&mut engine, &mut now_ms, deadline, |e| {
+        e.scene_bridge.phase() == ScenePhase::SelectChar
+    });
 
     let (digits, confirm_pos, slot0_pos, enter_pos) = match engine.scene_bridge.active_state() {
         ActiveSceneState::SelectChar(chr) => (
@@ -314,13 +278,12 @@ fn unified_headless_engine_e2e_login_keypad_char_select_enter_field_and_2d_batch
         click_at(&mut engine, pos, &mut now_ms);
     }
     click_at(&mut engine, confirm_pos, &mut now_ms);
-
-    while !matches!(engine.scene_bridge.active_state(), ActiveSceneState::SelectChar(c) if c.is_unlocked()) {
-        assert!(Instant::now() < deadline, "timed out waiting for MSG_NumericToken ack");
-        thread::sleep(Duration::from_millis(2));
-        now_ms += 16;
-        let _ = engine.step_tick(Some(now_ms)).unwrap();
-    }
+    poll_until(
+        &mut engine,
+        &mut now_ms,
+        deadline,
+        |e| matches!(e.scene_bridge.active_state(), ActiveSceneState::SelectChar(c) if c.is_unlocked()),
+    );
 
     click_at(&mut engine, slot0_pos, &mut now_ms);
     assert!(has_text(engine.scene_bridge.last_primitives(), b"Aragorn"));
@@ -328,14 +291,11 @@ fn unified_headless_engine_e2e_login_keypad_char_select_enter_field_and_2d_batch
 
     now_ms = 8_000;
     click_at(&mut engine, enter_pos, &mut now_ms);
-    let ef = loop {
-        if let ScenePhase::EnterField(ef) = engine.scene_bridge.phase() {
-            break ef;
-        }
-        assert!(Instant::now() < deadline, "timed out waiting for MSG_CNFCharacterLogin");
-        thread::sleep(Duration::from_millis(2));
-        now_ms += 16;
-        let _ = engine.step_tick(Some(now_ms)).unwrap();
+    poll_until(&mut engine, &mut now_ms, deadline, |e| {
+        matches!(e.scene_bridge.phase(), ScenePhase::EnterField(_))
+    });
+    let ScenePhase::EnterField(ef) = engine.scene_bridge.phase() else {
+        unreachable!()
     };
 
     assert_eq!(
@@ -344,4 +304,36 @@ fn unified_headless_engine_e2e_login_keypad_char_select_enter_field_and_2d_batch
     );
     assert_eq!((trim_nul_bytes(&ef.mob_name), ef.cargo_coin), (&b"Aragorn"[..], 50_000));
     mock_tmsrv.join().expect("mock TMSrv thread cleanly finished");
+}
+
+#[test]
+fn real_derust_production_folder_loads_ui_strings_sfx_and_centered_panels_when_present() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let derust = root.join("build/derust-cliente/Derust");
+    if !derust.is_dir() {
+        return;
+    }
+    let opts = ClientLaunchOptions {
+        base_dir: derust,
+        headless: true,
+        headless_ticks: 5,
+        ..Default::default()
+    };
+    let mut eng = TmClientEngine::boot(&opts).unwrap();
+    let rep = eng.run_headless_ticks(5).unwrap();
+    assert!(rep.indexed_files >= 10_000 && rep.bgm_playing && rep.last_draw_primitives >= 10);
+    assert!(eng.audio.sfx().slot_clip(53).is_some() && eng.audio.sfx().slot_clip(1).is_some());
+    let prims = eng.scene_bridge.last_primitives();
+    assert!(has_text(prims, b"Conectar") && has_text(prims, b"Fechar"));
+    if let ActiveSceneState::SelectServer(srv) = eng.scene_bridge.active_state() {
+        assert!(srv.widgets.get(PANEL_SERVER_SELECT).unwrap().local_rect.x > 200.0);
+        assert_eq!(srv.widgets.get(PANEL_LOGIN_BOX).unwrap().color_argb >> 24, 0xFF);
+        let (bx, by) = center_of(&srv.widgets, BTN_SERVER_SEL_OK);
+        let hit_id = srv.widgets.hit_test(bx, by).map(|i| srv.widgets.nodes[i].id);
+        assert_eq!(hit_id, Some(BTN_SERVER_SEL_OK));
+    }
 }
