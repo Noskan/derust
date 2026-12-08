@@ -117,6 +117,17 @@ pub struct MonsterBreathOutput {
     pub spawn_crater: u8,
 }
 
+fn fill_identity_slots(out: &mut EyeFireSetupOutput, count: usize, tex: i16, tex_cnt: u8, sx: f32, sy: f32) {
+    out.active_mask |= (1_u8 << count) - 1;
+    out.tex_index[..count].fill(tex);
+    out.tex_count[..count].fill(tex_cnt);
+    out.size_x[..count].fill(sx);
+    out.size_y[..count].fill(sy);
+    for (k, slot) in out.bone_slot[..count].iter_mut().enumerate() {
+        *slot = k as u8;
+    }
+}
+
 /// Resolves eye-fire and skull/wing bone billboard setup for `TMHuman::InitObject`.
 ///
 /// # Examples
@@ -209,25 +220,11 @@ pub fn resolve_eye_fire_setup(inp: &EyeFireSetupInput) -> EyeFireSetupOutput {
         }
     } else if inp.class_id == 32 && inp.face_mesh == 2 {
         out.color_argb = 0xFFAA_8800;
-        for k in 0..6_usize {
-            out.active_mask |= 1 << k;
-            out.tex_index[k] = 11;
-            out.tex_count[k] = 8;
-            out.bone_slot[k] = k as u8;
-            out.size_x[k] = 1.2 * s;
-            out.size_y[k] = 1.8 * s;
-        }
+        fill_identity_slots(&mut out, 6, 11, 8, 1.2 * s, 1.8 * s);
     } else if inp.class_id == 33 && inp.face_mesh == 1 && inp.dungeon_mode == 2 {
         out.color_argb = 0xFFFF_5500;
         out.fade_mode = 2;
-        for k in 0..7_usize {
-            out.active_mask |= 1 << k;
-            out.tex_index[k] = 101;
-            out.tex_count[k] = 8;
-            out.bone_slot[k] = k as u8;
-            out.size_x[k] = 2.0 * s;
-            out.size_y[k] = 3.0 * s;
-        }
+        fill_identity_slots(&mut out, 7, 101, 8, 2.0 * s, 3.0 * s);
     } else if inp.class_id == 34 || inp.class_id == 23 || (inp.class_id == 21 && inp.face_mesh == 10) {
         let (cnt, tex, col, dodge) = if inp.class_id == 23 {
             (2_usize, 71_i16, 0xFF33_FF66_u32, 0_i8)
@@ -238,14 +235,7 @@ pub fn resolve_eye_fire_setup(inp: &EyeFireSetupInput) -> EyeFireSetupOutput {
         };
         out.color_argb = col;
         out.dodge_flag = dodge;
-        for k in 0..cnt {
-            out.active_mask |= 1 << k;
-            out.tex_index[k] = tex;
-            out.tex_count[k] = 1;
-            out.bone_slot[k] = k as u8;
-            out.size_x[k] = 1.0;
-            out.size_y[k] = 1.0;
-        }
+        fill_identity_slots(&mut out, cnt, tex, 1, 1.0, 1.0);
     } else if inp.class_id == 29 && inp.face_mesh == 1 {
         out.active_mask = 1;
         out.color_argb = 0xFFFF_00FF;
