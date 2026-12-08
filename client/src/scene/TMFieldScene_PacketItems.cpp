@@ -1,5 +1,6 @@
 #include "core/pch.h"
 #include "scene/TMFieldScene.h"
+#include "scene/tmclient_scene_ffi.h"
 #include "core/TMGlobal.h"
 #include "core/TMLog.h"
 #include "audio/dsutil.h"
@@ -195,46 +196,29 @@ int TMFieldScene::OnPacketCreateItem(MSG_CreateItem* pMsg)
 int TMFieldScene::OnPacketCNFDropItem(MSG_CNFDropItem* pMsg)
 {
 	SGridControlItem* pGridItem = nullptr;
-	if (pMsg->SourType == 0)
+	int32_t page = 0, cx = 0, cy = 0;
+	const int32_t bank = tmclient_scene_validate_slot_bank(pMsg->SourType, pMsg->SourPos, &page, &cx, &cy);
+	if (bank == 1)
 	{
-		SGridControl* pGridList[16]{};
-		pGridList[0] = nullptr;
-		pGridList[1] = m_pGridHelm;
-		pGridList[2] = m_pGridCoat;
-		pGridList[3] = m_pGridPants;
-		pGridList[4] = m_pGridGloves;
-		pGridList[5] = m_pGridBoots;
-		pGridList[6] = m_pGridLeft;
-		pGridList[7] = m_pGridRight;
-		pGridList[8] = m_pGridRing;
-		pGridList[9] = m_pGridNecklace;
-		pGridList[10] = m_pGridOrb;
-		pGridList[11] = m_pGridCabuncle;
-		pGridList[12] = m_pGridGuild;
-		pGridList[13] = m_pGridEvent;
-		pGridList[14] = m_pGridDRing;
-		pGridList[15] = m_pGridMantua;
-
+		SGridControl* pGridList[16] = {
+			nullptr, m_pGridHelm, m_pGridCoat, m_pGridPants, m_pGridGloves, m_pGridBoots, m_pGridLeft, m_pGridRight,
+			m_pGridRing, m_pGridNecklace, m_pGridOrb, m_pGridCabuncle, m_pGridGuild, m_pGridEvent, m_pGridDRing, m_pGridMantua
+		};
 		if (pGridList[pMsg->SourPos])
 			pGridItem = pGridList[pMsg->SourPos]->PickupItem(0, 0);
-
-		memset(&g_pObjectManager->m_stMobData.Equip[pMsg->SourPos], 0, sizeof(STRUCT_ITEM));
+		if (pMsg->SourPos > 0)
+			memset(&g_pObjectManager->m_stMobData.Equip[pMsg->SourPos], 0, sizeof(STRUCT_ITEM));
 	}
-	else if (pMsg->SourType == 1)
+	else if (bank == 2)
 	{
-		// Inventário paginado (15 posições por página), como em OnPacketSwapItem. A versão anterior
-		// tirava a célula SourPos % 5, SourPos / 5 da página aberta, e o item de outra página continuava
-		// na grade; o ponteiro ia para uma variável local e o item tirado nunca era liberado.
-		if (pMsg->SourPos >= 0 && pMsg->SourPos / 15 < 4 && m_pGridInvList[pMsg->SourPos / 15])
-			pGridItem = m_pGridInvList[pMsg->SourPos / 15]->PickupAtItem(pMsg->SourPos % 15 % 5, pMsg->SourPos % 15 / 5);
+		if (m_pGridInvList[page])
+			pGridItem = m_pGridInvList[page]->PickupAtItem(cx, cy);
 		memset(&g_pObjectManager->m_stMobData.Carry[pMsg->SourPos], 0, sizeof(STRUCT_ITEM));
 	}
-	else if (pMsg->SourType == 2)
+	else if (bank == 3)
 	{
-		// Baú paginado (40 posições por página), como na troca de itens (OnPacketSwapItem). A versão
-		// anterior procurava a grade única G_CARGO_GRID (65690), que não existe mais.
-		if (pMsg->SourPos >= 0 && pMsg->SourPos / 40 < 3 && m_pCargoGridList[pMsg->SourPos / 40])
-			pGridItem = m_pCargoGridList[pMsg->SourPos / 40]->PickupAtItem(pMsg->SourPos % 40 % 5, pMsg->SourPos % 40 / 5);
+		if (m_pCargoGridList[page])
+			pGridItem = m_pCargoGridList[page]->PickupAtItem(cx, cy);
 		memset(&g_pObjectManager->m_stItemCargo[pMsg->SourPos], 0, sizeof(STRUCT_ITEM));
 	}
 
@@ -251,14 +235,10 @@ int TMFieldScene::OnPacketCNFDropItem(MSG_CNFDropItem* pMsg)
 
 int TMFieldScene::OnPacketCNFGetItem(MSG_CNFGetItem* pMsg)
 {
-	auto pGrid = m_pGridInv;
-	auto pStructItem = new STRUCT_ITEM;
-
-	memcpy(pStructItem, &pMsg->Item, sizeof(pMsg->Item));
-	if (BASE_GetItemAbility((STRUCT_ITEM*)pStructItem, 38) == 2)
+	if (BASE_GetItemAbility(&pMsg->Item, 38) == 2)
 	{
-		int coin = (unsigned char)BASE_GetItemAbility(pStructItem, 36) << 8;
-		int tempb = BASE_GetItemAbility(pStructItem, 37);
+		int coin = (unsigned char)BASE_GetItemAbility(&pMsg->Item, 36) << 8;
+		int tempb = BASE_GetItemAbility(&pMsg->Item, 37);
 
 		g_pObjectManager->m_stMobData.Coin += coin + tempb;
 
@@ -276,9 +256,11 @@ int TMFieldScene::OnPacketCNFGetItem(MSG_CNFGetItem* pMsg)
 		m_pMoney3->m_cComma = 2;
 		m_pMoney3->SetText(szMoney, 0);
 	}
-	else
+	else if (tmclient_scene_validate_slot_bank(1, pMsg->DestPos, nullptr, nullptr, nullptr) == 2)
 	{
-		pGrid->AddItem(new SGridControlItem(0, pStructItem, 0.0f, 0.0f), pMsg->DestPos % 5, pMsg->DestPos / 5);
+		auto pStructItem = new STRUCT_ITEM;
+		memcpy(pStructItem, &pMsg->Item, sizeof(pMsg->Item));
+		m_pGridInv->AddItem(new SGridControlItem(0, pStructItem, 0.0f, 0.0f), pMsg->DestPos % 5, pMsg->DestPos / 5);
 		memcpy(&g_pObjectManager->m_stMobData.Carry[pMsg->DestPos], pStructItem, sizeof(STRUCT_ITEM));
 	}
 
@@ -388,214 +370,78 @@ int TMFieldScene::OnPacketAutoTrade(MSG_STANDARD* pStd)
 	return 1;
 }
 
-/// Atualiza grids locais (Equip, Carry, Cargo) apos movimentacao de item confirmada pelo servidor.
+/// Atualiza grids locais (Equip, Carry, Cargo) apos movimentacao de item confirmada pelo servidor (`tmclient-scene`).
 int TMFieldScene::OnPacketSwapItem(MSG_STANDARD* pStd)
 {
 	MSG_SwapItem* pSwapItem = reinterpret_cast<MSG_SwapItem*>(pStd);
 
+	int32_t sPage = 0, sCx = 0, sCy = 0;
+	int32_t dPage = 0, dCx = 0, dCy = 0;
+	const int32_t sBank = tmclient_scene_validate_slot_bank(pSwapItem->SourType, pSwapItem->SourPos, &sPage, &sCx, &sCy);
+	const int32_t dBank = tmclient_scene_validate_slot_bank(pSwapItem->DestType, pSwapItem->DestPos, &dPage, &dCx, &dCy);
+	if (sBank == 0 || dBank == 0)
+		return 1;
+
+	SGridControl* pGridEquip[16] = {
+		m_pGridInv, m_pGridHelm, m_pGridCoat, m_pGridPants, m_pGridGloves, m_pGridBoots, m_pGridLeft, m_pGridRight,
+		m_pGridRing, m_pGridNecklace, m_pGridOrb, m_pGridCabuncle, m_pGridGuild, m_pGridEvent, m_pGridDRing, m_pGridMantua
+	};
+
+	auto resolveSlot = [&](int32_t bank, int pos, int32_t page, SGridControl*& outGrid, STRUCT_ITEM*& outBacking) {
+		if (bank == 1)
+		{
+			outGrid = pGridEquip[pos];
+			outBacking = &g_pObjectManager->m_stMobData.Equip[pos];
+		}
+		else if (bank == 2)
+		{
+			outGrid = m_pGridInvList[page];
+			outBacking = &g_pObjectManager->m_stMobData.Carry[pos];
+		}
+		else
+		{
+			outGrid = m_pCargoGridList[page];
+			outBacking = &g_pObjectManager->m_stItemCargo[pos];
+		}
+	};
+
 	SGridControl* pSrcGrid = nullptr;
 	SGridControl* pDestGrid = nullptr;
-	SGridControlItem* pSrcItem = nullptr;
-	SGridControlItem* pDestItem = nullptr;
+	STRUCT_ITEM* pSrcBack = nullptr;
+	STRUCT_ITEM* pDestBack = nullptr;
+	resolveSlot(sBank, pSwapItem->SourPos, sPage, pSrcGrid, pSrcBack);
+	resolveSlot(dBank, pSwapItem->DestPos, dPage, pDestGrid, pDestBack);
 
-	SGridControl* pGridSrc[16]{};
+	SGridControlItem* pSrcItem = pSrcGrid ? ((sBank == 1) ? pSrcGrid->PickupItem(0, 0) : pSrcGrid->PickupAtItem(sCx, sCy)) : nullptr;
+	memset(pSrcBack, 0, sizeof(STRUCT_ITEM));
 
-	if (!pSwapItem->SourType)
-	{
-		pGridSrc[0] = m_pGridInv;
-		pGridSrc[1] = m_pGridHelm;
-		pGridSrc[2] = m_pGridCoat;
-		pGridSrc[3] = m_pGridPants;
-		pGridSrc[4] = m_pGridGloves;
-		pGridSrc[5] = m_pGridBoots;
-		pGridSrc[6] = m_pGridLeft;
-		pGridSrc[7] = m_pGridRight;
-		pGridSrc[8] = m_pGridRing;
-		pGridSrc[9] = m_pGridNecklace;
-		pGridSrc[10] = m_pGridOrb;
-		pGridSrc[11] = m_pGridCabuncle;
-		pGridSrc[12] = m_pGridGuild;
-		pGridSrc[13] = m_pGridEvent;
-		pGridSrc[14] = m_pGridDRing;
-		pGridSrc[15] = m_pGridMantua;
-		pSrcGrid = pGridSrc[pSwapItem->SourPos];
-		pSrcItem = pSrcGrid->PickupItem(0, 0);
+	SGridControlItem* pDestItem = pDestGrid ? ((dBank == 1) ? pDestGrid->PickupItem(0, 0) : pDestGrid->PickupAtItem(dCx, dCy)) : nullptr;
+	memset(pDestBack, 0, sizeof(STRUCT_ITEM));
 
-		memset(&g_pObjectManager->m_stMobData.Equip[pSwapItem->SourPos], 0, sizeof(STRUCT_ITEM));
-	}
-	else if (pSwapItem->SourType == 1)
-	{
-		pSrcGrid = m_pGridInvList[pSwapItem->SourPos / 15];
-		pSrcItem = pSrcGrid->PickupAtItem(pSwapItem->SourPos % 15 % 5, pSwapItem->SourPos % 15 / 5);
-		memset(&g_pObjectManager->m_stMobData.Carry[pSwapItem->SourPos], 0, sizeof(STRUCT_ITEM));
-	}
-	else if (pSwapItem->SourType == 2)
-	{
-		pSrcGrid = m_pCargoGridList[pSwapItem->SourPos / 40];
-		pSrcItem = pSrcGrid->PickupAtItem(pSwapItem->SourPos % 40 % 5, pSwapItem->SourPos % 40 / 5);
-		memset(&g_pObjectManager->m_stItemCargo[pSwapItem->SourPos], 0, sizeof(STRUCT_ITEM));
-	}
-
-	SGridControl* pGridDest[16]{};
-	if (!pSwapItem->DestType)
-	{
-		pGridDest[0] = m_pGridInv;
-		pGridDest[1] = m_pGridHelm;
-		pGridDest[2] = m_pGridCoat;
-		pGridDest[3] = m_pGridPants;
-		pGridDest[4] = m_pGridGloves;
-		pGridDest[5] = m_pGridBoots;
-		pGridDest[6] = m_pGridLeft;
-		pGridDest[7] = m_pGridRight;
-		pGridDest[8] = m_pGridRing;
-		pGridDest[9] = m_pGridNecklace;
-		pGridDest[10] = m_pGridOrb;
-		pGridDest[11] = m_pGridCabuncle;
-		pGridDest[12] = m_pGridGuild;
-		pGridDest[13] = m_pGridEvent;
-		pGridDest[14] = m_pGridDRing;
-		pGridDest[15] = m_pGridMantua;
-
-		pDestGrid = pGridDest[pSwapItem->DestPos];
-		pDestItem = pDestGrid->PickupItem(0, 0);
-
-		memset(&g_pObjectManager->m_stMobData.Equip[pSwapItem->DestPos], 0, sizeof(STRUCT_ITEM));
-	}
-	else if (pSwapItem->DestType == 1)
-	{
-		pDestGrid = m_pGridInvList[pSwapItem->DestPos / 15];
-		pDestItem = pDestGrid->PickupAtItem(pSwapItem->DestPos % 15 % 5, pSwapItem->DestPos % 15 / 5);
-		memset(&g_pObjectManager->m_stMobData.Carry[pSwapItem->DestPos], 0, sizeof(STRUCT_ITEM));
-	}
-	else if (pSwapItem->DestType == 2)
-	{
-		pDestGrid = m_pCargoGridList[pSwapItem->DestPos / 40];
-		pDestItem = pDestGrid->PickupAtItem(pSwapItem->DestPos % 40 % 5,
-			 pSwapItem->DestPos % 40 / 5);
-		memset(&g_pObjectManager->m_stItemCargo[pSwapItem->DestPos], 0, sizeof(STRUCT_ITEM));
-	}
-
-	if (pDestItem)
-	{
-		sizeof(STRUCT_MOB);
-		if (!pSwapItem->SourType)
+	auto placeOrDelete = [&](SGridControlItem*& item, SGridControl* grid, STRUCT_ITEM* backing, int32_t cx, int32_t cy) {
+		if (!item)
+			return;
+		if (item->m_pItem && item->m_pItem->sIndex > 40 && grid)
 		{
-			if (pDestItem->m_pItem->sIndex > 40)
-			{
-				pSrcGrid->AddItem(pDestItem, 0, 0);
-				if (pDestItem)
-					memcpy(&g_pObjectManager->m_stMobData.Equip[pSwapItem->SourPos], pDestItem->m_pItem, sizeof(STRUCT_ITEM));				
-				else
-					memset(&g_pObjectManager->m_stMobData.Equip[pSwapItem->SourPos], 0, sizeof(STRUCT_ITEM));
-			}
-			else
-			{
-				if (g_pCursor->m_pAttachedItem && g_pCursor->m_pAttachedItem == pDestItem)
-					g_pCursor->m_pAttachedItem = nullptr;
-
-				SAFE_DELETE(pDestItem);
-			}
+			grid->AddItem(item, cx, cy);
+			memcpy(backing, item->m_pItem, sizeof(STRUCT_ITEM));
 		}
-		else if (pSwapItem->SourType == 1)
+		else
 		{
-			if (pDestItem->m_pItem->sIndex > 40)
-			{				
-				pSrcGrid->AddItem(pDestItem, pSwapItem->SourPos % 15 % 5, pSwapItem->SourPos % 15 / 5);
-				if (pDestItem)
-					memcpy(&g_pObjectManager->m_stMobData.Carry[pSwapItem->SourPos], pDestItem->m_pItem, sizeof(STRUCT_ITEM));
-				else
-					memset(&g_pObjectManager->m_stMobData.Carry[pSwapItem->SourPos], 0, sizeof(STRUCT_ITEM));
-			}
-			else
-			{
-				if (g_pCursor->m_pAttachedItem && g_pCursor->m_pAttachedItem == pDestItem)
-					g_pCursor->m_pAttachedItem = nullptr;
-
-				SAFE_DELETE(pDestItem);
-			}
+			if (g_pCursor->m_pAttachedItem && g_pCursor->m_pAttachedItem == item)
+				g_pCursor->m_pAttachedItem = nullptr;
+			SAFE_DELETE(item);
 		}
-		else if (pSwapItem->SourType == 2)
-		{
-			if (pDestItem->m_pItem->sIndex > 40)
-			{				
-				pSrcGrid->AddItem(pDestItem, pSwapItem->SourPos % 40 % 5, pSwapItem->SourPos % 40 / 5);
-				if (pDestItem)
-					memcpy(&g_pObjectManager->m_stItemCargo[pSwapItem->SourPos], pDestItem->m_pItem, sizeof(STRUCT_ITEM));
-				else
-					memset(&g_pObjectManager->m_stItemCargo[pSwapItem->SourPos], 0, sizeof(STRUCT_ITEM));
-			}
-			else
-			{
-				if (g_pCursor->m_pAttachedItem && g_pCursor->m_pAttachedItem == pDestItem)
-					g_pCursor->m_pAttachedItem = nullptr;
+	};
 
-				SAFE_DELETE(pDestItem);
-			}
-		}
-	}
-	if (pSrcItem)
-	{
-		if (!pSwapItem->DestType)
-		{
-			if (pSrcItem->m_pItem->sIndex > 40)
-			{
-				pDestGrid->AddItem(pSrcItem, 0, 0);
-				if (pSrcItem)
-					memcpy(&g_pObjectManager->m_stMobData.Equip[pSwapItem->DestPos], pSrcItem->m_pItem, sizeof(STRUCT_ITEM));
-				else
-					memset(&g_pObjectManager->m_stMobData.Equip[pSwapItem->DestPos], 0, sizeof(STRUCT_ITEM));
-			}
-			else
-			{
-				if (g_pCursor->m_pAttachedItem && g_pCursor->m_pAttachedItem == pSrcItem)
-					g_pCursor->m_pAttachedItem = nullptr;
-
-				SAFE_DELETE(pSrcItem);
-			}
-		}
-		else if (pSwapItem->DestType == 1)
-		{
-			if (pSrcItem->m_pItem->sIndex > 40)
-			{
-				pDestGrid->AddItem(pSrcItem, pSwapItem->DestPos % 15 % 5, pSwapItem->DestPos % 15 / 5);
-				if (pSrcItem)
-					memcpy(&g_pObjectManager->m_stMobData.Carry[pSwapItem->DestPos], pSrcItem->m_pItem, sizeof(STRUCT_ITEM));
-				else
-					memset(&g_pObjectManager->m_stMobData.Carry[pSwapItem->DestPos], 0, sizeof(STRUCT_ITEM));
-			}
-			else
-			{
-				if (g_pCursor->m_pAttachedItem && g_pCursor->m_pAttachedItem == pSrcItem)
-					g_pCursor->m_pAttachedItem = nullptr;
-
-				SAFE_DELETE(pSrcItem);
-			}
-		}
-		else if (pSwapItem->DestType == 2)
-		{
-			if (pSrcItem->m_pItem->sIndex > 40)
-			{
-				pDestGrid->AddItem(pSrcItem, pSwapItem->DestPos % 40 % 5, pSwapItem->DestPos % 40 / 5);
-				if (pSrcItem)
-					memcpy(&g_pObjectManager->m_stItemCargo[pSwapItem->DestPos], pSrcItem->m_pItem, sizeof(STRUCT_ITEM));
-				else
-					memset(&g_pObjectManager->m_stItemCargo[pSwapItem->DestPos], 0, sizeof(STRUCT_ITEM));
-			}
-			else
-			{
-				if (g_pCursor->m_pAttachedItem && g_pCursor->m_pAttachedItem == pSrcItem)
-					g_pCursor->m_pAttachedItem = 0;
-
-				SAFE_DELETE(pSrcItem);
-			}
-		}
-	}
+	placeOrDelete(pDestItem, pSrcGrid, pSrcBack, sCx, sCy);
+	placeOrDelete(pSrcItem, pDestGrid, pDestBack, dCx, dCy);
 
 	auto pMobData = &g_pObjectManager->m_stMobData;
-	if (m_pMyHuman->m_sFamiliar != g_pObjectManager->m_stMobData.Equip[13].sIndex && m_pMyHuman->m_pFamiliar)
+	if (m_pMyHuman->m_sFamiliar != pMobData->Equip[13].sIndex && m_pMyHuman->m_pFamiliar)
 	{
 		g_pObjectManager->DeleteObject(m_pMyHuman->m_pFamiliar);
-		m_pMyHuman->m_pFamiliar = 0;
+		m_pMyHuman->m_pFamiliar = nullptr;
 	}
 
 	m_pMyHuman->m_sFamiliar = pMobData->Equip[13].sIndex;
@@ -604,16 +450,14 @@ int TMFieldScene::OnPacketSwapItem(MSG_STANDARD* pStd)
 	if (pSwapItem->SourPos == 15 && pSwapItem->DestPos != 15 && m_pMyHuman)
 		m_pMyHuman->m_sMountIndex = 0;
 
-	auto pSoundManager = g_pSoundManager;
-	if (pSoundManager)
+	if (g_pSoundManager)
 	{
-		auto pSoundData = pSoundManager->GetSoundData(31);
-		if (pSoundData)
+		if (auto pSoundData = g_pSoundManager->GetSoundData(31))
 			pSoundData->Play();
 	}
 
 	g_pCursor->DetachItem();
-	SGridControl::m_pLastAttachedItem = 0;
+	SGridControl::m_pLastAttachedItem = nullptr;
 	UpdateScoreUI(0);
 	UpdateMyHuman();
 	return 1;
@@ -701,15 +545,7 @@ int TMFieldScene::OnPacketShopList(MSG_STANDARD* pStd)
 			break;
 		}
 
-		for (int j = 0; j < 27; ++j)
-		{
-			if (pShopList->List[j].sIndex == 5027)
-			{
-				std::swap(pShopList->List[j], pShopList->List[j + 1]);
-				std::swap(pShopList->List[j + 1], pShopList->List[j + 2]);
-				break;
-			}
-		}
+		tmclient_scene_normalize_shop_5027(reinterpret_cast<uint8_t*>(pShopList->List));
 
 		for (int k = 0; k < 27; ++k)
 		{
@@ -808,15 +644,7 @@ int TMFieldScene::OnPacketRMBShopList(MSG_RMBShopList* pMsg)
 			break;
 		}
 
-		for (int j = 0; j < 27; ++j)
-		{
-			if (pMsg->List[j].sIndex == 5027)
-			{
-				std::swap(pMsg->List[j], pMsg->List[j + 1]);
-				std::swap(pMsg->List[j + 1], pMsg->List[j + 2]);
-				break;
-			}
-		}
+		tmclient_scene_normalize_shop_5027(reinterpret_cast<uint8_t*>(pMsg->List));
 
 		auto pGridSkillMaster = m_pGridSkillMaster;
 		pGridSkillMaster->Empty();
@@ -852,97 +680,50 @@ int TMFieldScene::OnPacketSell(MSG_STANDARD* pStd)
 {
 	auto pSell = reinterpret_cast<MSG_Sell*>(pStd);
 
-	if (m_pGridHellStore->m_dwMerchantID == pSell->TargetID || 
-		m_pGridShop->m_dwMerchantID == pSell->TargetID || !pSell->TargetID &&
-		g_pObjectManager->m_stMobData.Class == 3 &&
-		g_pObjectManager->m_stMobData.LearnedSkill[0] & 0x1000)
+	if (m_pGridHellStore->m_dwMerchantID == pSell->TargetID ||
+		m_pGridShop->m_dwMerchantID == pSell->TargetID ||
+		(!pSell->TargetID && g_pObjectManager->m_stMobData.Class == 3 && (g_pObjectManager->m_stMobData.LearnedSkill[0] & 0x1000)))
 	{
-		SGridControlItem* pDestItem{};
+		int32_t page = 0, cx = 0, cy = 0;
+		const int32_t bank = tmclient_scene_validate_slot_bank(pSell->MyType, pSell->MyPos, &page, &cx, &cy);
+		SGridControlItem* pDestItem = nullptr;
 
-		if (pSell->MyType == 0)
+		if (bank == 1)
 		{
-			SGridControl* pGridDest[16]{};
-
-			pGridDest[0] = m_pGridInv;
-			pGridDest[1] = m_pGridHelm;
-			pGridDest[2] = m_pGridCoat;
-			pGridDest[3] = m_pGridPants;
-			pGridDest[4] = m_pGridGloves;
-			pGridDest[5] = m_pGridBoots;
-			pGridDest[6] = m_pGridLeft;
-			pGridDest[7] = m_pGridRight;
-			pGridDest[8] = m_pGridRing;
-			pGridDest[9] = m_pGridNecklace;
-			pGridDest[10] = m_pGridOrb;
-			pGridDest[11] = m_pGridCabuncle;
-			pGridDest[12] = m_pGridGuild;
-			pGridDest[13] = m_pGridEvent;
-			pGridDest[14] = m_pGridDRing;
-			pGridDest[15] = m_pGridMantua;
-			pDestItem = pGridDest[pSell->MyPos]->PickupItem(0, 0);
-
-			int nPrice = 0;
-
-			if (pDestItem->m_pItem->sIndex > 0 && pDestItem->m_pItem->sIndex < MAX_ITEMLIST)
-				nPrice = g_pItemList[pDestItem->m_pItem->sIndex].nPrice;
-
-			nPrice = static_cast<int>((float)nPrice * 0.25f);
-
-			if (nPrice >= 5001 && nPrice <= 10000)
-			{
-				nPrice = 2 * nPrice / 3;
-			}
-			else if (nPrice > 10000)
-			{
-				nPrice /= 2;
-			}
-
+			SGridControl* pGridDest[16] = {
+				m_pGridInv, m_pGridHelm, m_pGridCoat, m_pGridPants, m_pGridGloves, m_pGridBoots, m_pGridLeft, m_pGridRight,
+				m_pGridRing, m_pGridNecklace, m_pGridOrb, m_pGridCabuncle, m_pGridGuild, m_pGridEvent, m_pGridDRing, m_pGridMantua
+			};
+			if (pGridDest[pSell->MyPos])
+				pDestItem = pGridDest[pSell->MyPos]->PickupItem(0, 0);
 			memset(&g_pObjectManager->m_stMobData.Equip[pSell->MyPos], 0, sizeof(STRUCT_ITEM));
-			g_pObjectManager->m_stMobData.Coin += nPrice;
 		}
-		else if (pSell->MyType == 1)
+		else if (bank == 2)
 		{
-			pDestItem = m_pGridInvList[pSell->MyPos / 15]->PickupAtItem(
-				pSell->MyPos % 15 % 5,
-				pSell->MyPos % 15 / 5);
-
-			int nPrice = 0;
-
-			if (pDestItem->m_pItem->sIndex > 0 && pDestItem->m_pItem->sIndex < MAX_ITEMLIST)
-				nPrice = g_pItemList[pDestItem->m_pItem->sIndex].nPrice;
-
-			nPrice = static_cast<int>((float)nPrice * 0.25f);
-
-			if (nPrice >= 5001 && nPrice <= 10000)
-			{
-				nPrice = 2 * nPrice / 3;
-			}
-			else if (nPrice > 10000)
-			{
-				nPrice /= 2;
-			}
-
+			if (m_pGridInvList[page])
+				pDestItem = m_pGridInvList[page]->PickupAtItem(cx, cy);
 			memset(&g_pObjectManager->m_stMobData.Carry[pSell->MyPos], 0, sizeof(STRUCT_ITEM));
-			g_pObjectManager->m_stMobData.Coin += nPrice;
 		}
 
-		if (g_pCursor->m_pAttachedItem && g_pCursor->m_pAttachedItem == pDestItem)
-			g_pCursor->m_pAttachedItem = nullptr;
-
-		if (pDestItem)
-			delete pDestItem;
-		
-		UpdateScoreUI(0);
-
-		if (g_pSoundManager)
+		if (bank == 1 || bank == 2)
 		{
-			auto pSoundData = g_pSoundManager->GetSoundData(31);
+			int32_t basePrice = 0;
+			if (pDestItem && pDestItem->m_pItem && pDestItem->m_pItem->sIndex > 0 && pDestItem->m_pItem->sIndex < MAX_ITEMLIST)
+				basePrice = g_pItemList[pDestItem->m_pItem->sIndex].nPrice;
+			g_pObjectManager->m_stMobData.Coin += tmclient_scene_compute_resale_price(basePrice);
 
-			if (pSoundData)
-				pSoundData->Play(0, 0);
+			if (g_pCursor->m_pAttachedItem && g_pCursor->m_pAttachedItem == pDestItem)
+				g_pCursor->m_pAttachedItem = nullptr;
+			delete pDestItem;
+
+			UpdateScoreUI(0);
+			if (g_pSoundManager)
+			{
+				if (auto pSoundData = g_pSoundManager->GetSoundData(31))
+					pSoundData->Play(0, 0);
+			}
+			g_pCursor->DetachItem();
 		}
-
-		g_pCursor->DetachItem();
 	}
 
 	UpdateMyHuman();

@@ -33,6 +33,7 @@ public:
 	unsigned int Sock;
 	char* pSendBuffer;
 	char* pRecvBuffer;
+	char* pMsgBuffer;
 	int nSendPosition;
 	int nRecvPosition;
 	int nProcPosition;

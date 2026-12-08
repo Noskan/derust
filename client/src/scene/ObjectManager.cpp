@@ -1,5 +1,7 @@
 #include "core/pch.h"
 #include "scene/ObjectManager.h"
+#include "core/TimerManager.h"
+#include "ui/ImGuiOverlay.h"
 #include "core/TMGlobal.h"
 #include "render/TMCamera.h"
 #include "scene/TMFieldScene.h"
@@ -602,8 +604,9 @@ void ObjectManager::RenderControl()
 
 		stGeomList* pList = g_pCurrentScene->m_pControlContainer->m_pDrawControl;
 
+		const int cursorLayer = MAX_DRAW_CONTROL - 1;
 		g_pDevice->SetRenderState(D3DRENDERSTATETYPE::D3DRS_ZENABLE, 0);
-		for (int i = 0; i < MAX_DRAW_CONTROL; ++i)
+		for (int i = 0; i < cursorLayer; ++i)
 		{
 			if (pList[i].pHeadGeom == nullptr)
 				continue;
@@ -624,6 +627,28 @@ void ObjectManager::RenderControl()
 			pList[i].pHeadGeom = nullptr;
 			pList[i].pTailGeom = nullptr;
 		}
+
+		unsigned int dwNow = g_pTimerManager ? g_pTimerManager->GetServerTime() : 0;
+		ImGuiOverlay::RenderFrame(dwNow);
+
+		// Renderiza o cursor de software (camada 39) por cima do Dear ImGui.
+		if (pList[cursorLayer].pHeadGeom != nullptr)
+		{
+			g_pDevice->SetMatrixForUI();
+			g_pDevice->SetRenderState(D3DRENDERSTATETYPE::D3DRS_ZENABLE, 0);
+			GeomControl* pControl = pList[cursorLayer].pHeadGeom;
+			while (pControl != nullptr)
+			{
+				GeomControl* pNext = pControl->m_pNextGeom;
+				g_pDevice->SetRenderState(D3DRS_FOGENABLE, 0);
+				g_pDevice->RenderGeomControl(pControl);
+				pControl->m_pNextGeom = nullptr;
+				pControl = pNext;
+			}
+			pList[cursorLayer].pHeadGeom = nullptr;
+			pList[cursorLayer].pTailGeom = nullptr;
+		}
+
 		g_pDevice->SetRenderState(D3DRS_ZENABLE, 1);
 	}
 }

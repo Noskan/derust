@@ -6,11 +6,11 @@ use crate::dispatch::DispatchSink;
 use crate::dispatch::unicast::{send_equip, send_hp_mode, send_item, send_score};
 use crate::entities::progression::compute_mob_current_score;
 use crate::items::ability::get_item_ability;
-use crate::items::clear_item;
 use crate::items::date::{check_item_date_at, set_item_date_at};
 use crate::items::equip::can_equip;
 use crate::items::inventory::carry_usable;
 use crate::items::stack::{get_item_amount, is_stackable_item, set_item_amount};
+use crate::items::{clear_item, remove_effect};
 use crate::packets::trade_wire::{MSG_TRADING_ITEM_SIZE, MsgTradingItemWire};
 use crate::systems::item_handlers_state::{get_item_pointer, get_item_pointer_mut, push_b, push_i};
 use crate::systems::mount::mount_process;
@@ -20,7 +20,7 @@ use crate::systems::trade_state::{
     NN_ONLY_SUNDAY, SHARED_NN_CANT_WHEN_AUTO_TRADE, TRADE_MAX_CARRY_USABLE, TradeContext, TradeHandlerSink,
     emit_trade_log, format_code1_len, remove_trade_full, send_lang_msg,
 };
-use crate::tables::effects::EF_POS;
+use crate::tables::effects::{EF_POS, EF_UNIQUE};
 use crate::tables::item_spawn_tables::ITEM_PLACE_CARGO;
 use crate::tables::spawn_tables::ITEM_PLACE_CARRY;
 use crate::tables::{
@@ -213,6 +213,8 @@ pub fn exec_msg_trading_item(
         let a1 = get_item_amount(&save1);
         let a2 = get_item_amount(&save2);
         let mut tamount = (if a1 <= 0 { 1 } else { a1 }) + (if a2 <= 0 { 1 } else { a2 });
+        remove_effect(&mut save1, EF_UNIQUE);
+        remove_effect(&mut save2, EF_UNIQUE);
         if tamount <= 119 {
             set_item_amount(&mut save1, tamount);
             clear_item(&mut save2);

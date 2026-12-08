@@ -20,6 +20,8 @@
 #include "render/TMMesh.h"
 #include "world/TMGround.h"
 #include "scene/TMFieldScene.h"
+#include "scene/tmclient_scene_ffi.h"
+#include <vector>
 #include "effects/TMEffectParticle.h"
 #include "core/TMLog.h"
 #include "core/TMUtil.h"
@@ -1118,687 +1120,289 @@ void TMHuman::SetWantAngle(float fAngle)
     m_fMoveToAngle = m_fAngle;
 }
 
-/// Calcula caminho ate a celula destino evitando obstaculos no mapa de altura.
+namespace {
+int32_t GroundGetMaskCallback(void* ctx, int32_t gx, int32_t gy)
+{
+    auto* pScene = static_cast<TMScene*>(ctx);
+    return pScene ? pScene->GroundGetMask(TMVector2(static_cast<float>(gx), static_cast<float>(gy))) : 0;
+}
+
+uint8_t BuildVisibleEntityFlags(TMHuman* h)
+{
+    uint8_t flags = 0;
+    if (h->m_cDie == 1) flags |= (1u << 0);
+    if (h->m_cHide == 1) flags |= (1u << 1);
+    if (h->m_cShadow == 1) flags |= (1u << 2);
+    if (h->m_cSummons == 1) flags |= (1u << 3);
+    if (h->m_bParty) flags |= (1u << 4);
+    if (h->IsMerchant()) flags |= (1u << 5);
+    if (h->IsInPKZone()) flags |= (1u << 6);
+    if (h->IsInCastleZone()) flags |= (1u << 7);
+    return flags;
+}
+} // namespace
+
+/// Calcula caminho ate a celula destino evitando obstaculos no mapa de altura (`tmclient-scene`).
 void TMHuman::GetRoute(IVector2 vecTarget, int nCount, int bStop)
 {
-    if (!m_dwDelayDel && (vecTarget.x != m_LastSendTargetPos.x || vecTarget.y != m_LastSendTargetPos.y))
+    (void)nCount;
+    if (m_dwDelayDel || !g_pCurrentScene)
+        return;
+
+    TMScene* pScene = g_pCurrentScene;
+    const bool isField = (pScene->m_eSceneType == ESCENE_TYPE::ESCENE_FIELD);
+    TMFieldScene* pFScene = isField ? static_cast<TMFieldScene*>(pScene) : nullptr;
+    const unsigned int dwServerTime = g_pTimerManager->GetServerTime();
+
+    bool recentQuitOrTeleport = false;
+    if (this == pScene->m_pMyHuman && pFScene)
     {
-        int nStartRouteIndex = m_nLastRouteIndex;
-        if (m_fProgressRate > 0.5f)
-            nStartRouteIndex = m_nLastRouteIndex + 1;
-        int nSX = (int)m_vecRouteBuffer[nStartRouteIndex].x;
-        int nSY = (int)m_vecRouteBuffer[nStartRouteIndex].y;
-        unsigned int dwDealyTime = 1000;
-        unsigned int dwServerTime = g_pTimerManager->GetServerTime();
+        recentQuitOrTeleport = !(dwServerTime >= g_dwStartQuitGameTime + 6000
+            && dwServerTime >= pFScene->m_dwLastLogout + 6000
+            && dwServerTime >= pFScene->m_dwLastSelServer + 6000
+            && dwServerTime >= pFScene->m_dwLastTown + 6000
+            && dwServerTime >= pFScene->m_dwLastTeleport + 6000);
+    }
 
-        if (this == g_pCurrentScene->m_pMyHuman && (int)m_fMaxSpeed == 4)
-            dwDealyTime = 500;
-        if (this == g_pCurrentScene->m_pMyHuman && (int)m_fMaxSpeed == 5)
-            dwDealyTime = 500;
-        if (this == g_pCurrentScene->m_pMyHuman && (int)m_fMaxSpeed == 6)
-            dwDealyTime = 100;
-        if (this == g_pCurrentScene->m_pMyHuman && (int)m_fMaxSpeed == 7)
-            dwDealyTime = 100;
+    int32_t sceneCode = 3;
+    if (pScene->m_eSceneType == ESCENE_TYPE::ESCENE_SELECT_SERVER)
+        sceneCode = 1;
+    else if (pScene->m_eSceneType == ESCENE_TYPE::ESCENE_SELCHAR)
+        sceneCode = 2;
+    else if (pScene->m_eSceneType == ESCENE_TYPE::ESCENE_DEMO)
+        sceneCode = 4;
 
-        unsigned int dwTime = g_pTimerManager->GetServerTime();
-        TMFieldScene* pFScene = (TMFieldScene*)g_pCurrentScene;
-
-        if ((this != g_pCurrentScene->m_pMyHuman || g_pCurrentScene->m_eSceneType != ESCENE_TYPE::ESCENE_FIELD || 
-            (dwTime >= g_dwStartQuitGameTime + 6000 
-            && dwTime >= pFScene->m_dwLastLogout + 6000
-            && dwTime >= pFScene->m_dwLastSelServer + 6000
-            && dwTime >= pFScene->m_dwLastTown + 6000
-            && dwTime >= pFScene->m_dwLastTeleport + 6000)))
+    std::vector<int32_t> occXY;
+    if (sceneCode != 4 && pScene->m_pHumanContainer)
+    {
+        for (TMHuman* pNode = static_cast<TMHuman*>(pScene->m_pHumanContainer->m_pDown);
+            pNode && pNode->m_pNextLink;
+            pNode = static_cast<TMHuman*>(pNode->m_pNextLink))
         {
-            if (dwServerTime - m_dwOldMovePacketTime > dwDealyTime || bStop)
+            if (!pNode->m_cDie)
             {
-                char* pHeightMapData = (char*)g_pCurrentScene->m_HeightMapData;
-                int nTX = vecTarget.x;
-                int nTY = vecTarget.y;
-
-                char cRouteBuffer[48]{};
-
-                TMScene* pScene = g_pCurrentScene;
-                float fHeight = (float)pScene->GroundGetMask(m_vecPosition);
-                int nMaxRoute = 12;
-
-                if (pScene->m_eSceneType == ESCENE_TYPE::ESCENE_DEMO)
-                    nMaxRoute = 16;
-
-                BASE_GetRoute(nSX, nSY, &vecTarget.x, &vecTarget.y, cRouteBuffer, nMaxRoute, pHeightMapData, 8);
-
-                int nStart2 = pScene->GroundGetMask(TMVector2((float)m_LastSendTargetPos.x, (float)m_LastSendTargetPos.y));
-                int nStart = pScene->GroundGetMask(TMVector2((float)nSX, (float)nSY));
-                int nEnd = pScene->GroundGetMask(TMVector2((float)vecTarget.x, (float)vecTarget.y));
-
-                int nHeight = abs(nEnd - nStart);
-                int nHeight2 = abs(nEnd - nStart2);
-
-                if (nHeight2 <= 30 || !m_LastSendTargetPos.x || !m_LastSendTargetPos.y)
-                {
-                    if (nHeight > 30)
-                    {
-                        memset(cRouteBuffer, 0, sizeof(cRouteBuffer));
-                        BASE_GetRoute(nSX, nSY, &vecTarget.x, &vecTarget.y, cRouteBuffer, nMaxRoute / 2, pHeightMapData, 8);
-
-                        nEnd = pScene->GroundGetMask(TMVector2((float)vecTarget.x, (float)vecTarget.y));
-                        nHeight = abs(nEnd - nStart);
-                        if (nHeight > 30)
-                        {
-                            memset(cRouteBuffer, 0, sizeof(cRouteBuffer));
-                            BASE_GetRoute(nSX, nSY, &vecTarget.x, &vecTarget.y, cRouteBuffer, nMaxRoute / 4, pHeightMapData, 8);
-
-                            nEnd = pScene->GroundGetMask(TMVector2((float)vecTarget.x, (float)vecTarget.y)); 
-                            nHeight = abs(nEnd - nStart);
-                        }
-                    }
-                    if ((int)m_vecPosition.x == vecTarget.x
-                     && (int)m_vecPosition.y == vecTarget.y)
-                    {
-                        if (bStop && (m_LastSendTargetPos.x != vecTarget.x || m_LastSendTargetPos.y != vecTarget.y))
-                        {
-                            m_cLastMoveStop = 1;
-                            TMHuman* pObj = g_pCurrentScene->m_pMyHuman;
-
-                            if (pObj == this
-                                && g_pCurrentScene->m_eSceneType != ESCENE_TYPE::ESCENE_SELECT_SERVER
-                                && g_pCurrentScene->m_eSceneType != ESCENE_TYPE::ESCENE_DEMO)
-                            {
-                                m_LastSendTargetPos.x = vecTarget.x;
-                                m_LastSendTargetPos.y = vecTarget.y;
-
-                                MSG_Action dst{};
-
-                                dst.Header.ID = m_dwID;
-                                dst.PosX = nSX;
-                                dst.PosY = nSY;
-                                dst.Effect = 0;
-                                dst.Header.Type = MSG_Action_Opcode;
-                                dst.Speed = g_nMyHumanSpeed;
-                                dst.TargetX = vecTarget.x;
-                                dst.TargetY = vecTarget.y;
-
-                                g_pCurrentScene->OnPacketEvent(MSG_Action_Opcode, (char*)&dst);
-
-                                if (bStop != 2)
-                                {
-                                    pFScene->m_stMoveStop.LastX = dst.PosX;
-                                    pFScene->m_stMoveStop.LastY = dst.PosY;
-                                    pFScene->m_stMoveStop.NextX = dst.TargetX;
-                                    pFScene->m_stMoveStop.NextY = dst.TargetY;
-                                    SendOneMessage((char*)&dst, 52);
-                                    g_bLastStop = dst.Header.Type;
-                                }
-
-                                for (int i = 0; i < 48; ++i)
-                                {
-                                    m_vecRouteBuffer[i].x = (float)nSX + 0.5f;
-                                    m_vecRouteBuffer[i].y = (float)nSY + 0.5f;
-                                }
-
-                                m_dwOldMovePacketTime = g_pTimerManager->GetServerTime();
-                            }
-                        }
-                    }
-                    else if (cRouteBuffer[0] != 0)
-                    {
-                        TMVector2 vecRouteTable[48]{};
-                        int nRouteLen;
-                        GenerateRouteTable(nSX, nSY, cRouteBuffer, vecRouteTable, &nRouteLen);
-
-                        bool bFind = false;
-                        int nRouteIndex = nRouteLen;
-                        if (g_pCurrentScene->m_eSceneType != ESCENE_TYPE::ESCENE_DEMO)
-                        {
-                            for (nRouteIndex = nRouteLen; nRouteIndex > 0; --nRouteIndex)
-                            {
-                                bFind = false;
-                                for (TMHuman* pNode = (TMHuman*)pScene->m_pHumanContainer->m_pDown; pNode && pNode->m_pNextLink; pNode = (TMHuman*)pNode->m_pNextLink)
-                                {
-                                    int nX = (int)pNode->m_vecRouteBuffer[47].x;
-                                    int nY = (int)pNode->m_vecRouteBuffer[47].y;
-
-                                    if ((int)vecRouteTable[nRouteIndex].x == nX && (int)vecRouteTable[nRouteIndex].y == nY && !pNode->m_cDie)
-                                    {
-                                        bFind = true;
-                                        break;
-                                    }
-                                }
-
-                                if (!bFind)
-                                    break;
-                            }
-                        }
-
-                        vecTarget.x = (int)vecRouteTable[nRouteIndex].x;
-                        vecTarget.y = (int)vecRouteTable[nRouteIndex].y;
-
-                        for (int k = nRouteIndex + 1; k < 48; ++k)
-                        {
-                            vecRouteTable[k].x = 0.0f;
-                            vecRouteTable[k].y = 0.0f;
-                        }
-
-                        if (g_pCurrentScene->m_pMyHuman == this && g_pCurrentScene->m_eSceneType == ESCENE_TYPE::ESCENE_FIELD)
-                            pFScene->m_vecMyNext = vecTarget;
-
-                        if ((vecTarget.x != nSX || vecTarget.y != nSY) && (vecTarget.x != m_vecTargetPos.x || vecTarget.y != m_vecTargetPos.y || bStop))
-                        {
-                            memset(m_cRouteBuffer, 0, sizeof(m_cRouteBuffer));
-                            memcpy(m_cRouteBuffer, cRouteBuffer, nRouteIndex);
-                            
-                            MSG_Action stAction{};
-                            stAction.Header.ID = m_dwID;
-                            stAction.PosX = nSX;
-                            stAction.PosY = nSY;
-                            stAction.Effect = 0;
-
-                            if (bStop)
-                                stAction.Header.Type = MSG_Action_Stop_Opcode;
-                            else
-                                stAction.Header.Type = MSG_Action_Opcode;
-
-                            if (g_pCurrentScene->m_pMyHuman == this)
-                                stAction.Speed = g_nMyHumanSpeed;
-                            else
-                                stAction.Speed = (int)m_fMaxSpeed;
-
-                            stAction.TargetX = vecTarget.x;
-                            stAction.TargetY = vecTarget.y;
-
-                            for (int j = 0; j < 23; ++j)
-                                stAction.Route[j] = m_cRouteBuffer[j % 24];
-
-                            if (m_LastSendTargetPos.x != vecTarget.x || m_LastSendTargetPos.y != vecTarget.y)
-                            {
-                                if (m_cLastMoveStop == bStop && bStop == 1)
-                                    return;
-
-                                m_cLastMoveStop = bStop;
-                                if (g_pCurrentScene->m_pMyHuman == this
-                                    && g_pCurrentScene->m_eSceneType != ESCENE_TYPE::ESCENE_SELECT_SERVER
-                                    && g_pCurrentScene->m_eSceneType != ESCENE_TYPE::ESCENE_DEMO
-                                    && dwServerTime - m_dwOldMovePacketTime > 1000
-                                    && bStop != 2)
-                                {
-                                    pFScene->m_stMoveStop.LastX = stAction.PosX;
-                                    pFScene->m_stMoveStop.LastY = stAction.PosY;
-                                    pFScene->m_stMoveStop.NextX = stAction.TargetX;
-                                    pFScene->m_stMoveStop.NextY = stAction.TargetY;
-                                    SendOneMessage((char*)&stAction, sizeof(stAction));
-                                    g_bLastStop = stAction.Header.Type;
-
-                                    m_dwOldMovePacketTime = g_pTimerManager->GetServerTime();
-                                    m_LastSendTargetPos.x = stAction.TargetX;
-                                    m_LastSendTargetPos.y = stAction.TargetY;
-                                }
-                            }
-
-                            OnPacketEvent(MSG_Action_Opcode, (char*)&stAction);
-                            return;
-                        }
-                    }
-                }
+                occXY.push_back(static_cast<int32_t>(pNode->m_vecRouteBuffer[47].x));
+                occXY.push_back(static_cast<int32_t>(pNode->m_vecRouteBuffer[47].y));
             }
         }
+    }
+
+    TmGetRouteIoC io{};
+    io.entity_id = static_cast<uint16_t>(m_dwID);
+    io.last_stop_opcode = static_cast<uint16_t>(g_bLastStop);
+    io.is_my_human = static_cast<uint8_t>(this == pScene->m_pMyHuman);
+    io.has_recent_quit_or_teleport_6s = static_cast<uint8_t>(recentQuitOrTeleport);
+    io.last_move_stop = m_cLastMoveStop;
+    io.scene_type = sceneCode;
+    io.pos_x = m_vecPosition.x;
+    io.pos_y = m_vecPosition.y;
+    io.max_speed = m_fMaxSpeed;
+    io.my_human_speed = g_nMyHumanSpeed;
+    io.progress_rate = m_fProgressRate;
+    io.last_route_index = m_nLastRouteIndex;
+    io.cur_target_x = m_vecTargetPos.x;
+    io.cur_target_y = m_vecTargetPos.y;
+    io.last_send_target_x = m_LastSendTargetPos.x;
+    io.last_send_target_y = m_LastSendTargetPos.y;
+    io.old_move_packet_time = m_dwOldMovePacketTime;
+    if (pFScene)
+    {
+        io.vec_my_next_x = pFScene->m_vecMyNext.x;
+        io.vec_my_next_y = pFScene->m_vecMyNext.y;
+        io.move_stop_last_x = pFScene->m_stMoveStop.LastX;
+        io.move_stop_last_y = pFScene->m_stMoveStop.LastY;
+        io.move_stop_next_x = pFScene->m_stMoveStop.NextX;
+        io.move_stop_next_y = pFScene->m_stMoveStop.NextY;
+    }
+
+    tmclient_scene_plan_get_route(
+        &io,
+        reinterpret_cast<uint8_t*>(m_cRouteBuffer),
+        m_vecRouteBuffer,
+        vecTarget.x,
+        vecTarget.y,
+        bStop,
+        dwServerTime,
+        g_HeightPosX,
+        g_HeightPosY,
+        g_HeightWidth,
+        g_HeightHeight,
+        reinterpret_cast<const int8_t*>(pScene->m_HeightMapData),
+        occXY.empty() ? nullptr : occXY.data(),
+        occXY.size() / 2,
+        pScene,
+        &GroundGetMaskCallback);
+
+    m_cLastMoveStop = io.last_move_stop;
+    m_LastSendTargetPos.x = io.last_send_target_x;
+    m_LastSendTargetPos.y = io.last_send_target_y;
+    m_dwOldMovePacketTime = io.old_move_packet_time;
+    g_bLastStop = io.last_stop_opcode;
+    if (pFScene)
+    {
+        pFScene->m_vecMyNext.x = io.vec_my_next_x;
+        pFScene->m_vecMyNext.y = io.vec_my_next_y;
+        pFScene->m_stMoveStop.LastX = io.move_stop_last_x;
+        pFScene->m_stMoveStop.LastY = io.move_stop_last_y;
+        pFScene->m_stMoveStop.NextX = io.move_stop_next_x;
+        pFScene->m_stMoveStop.NextY = io.move_stop_next_y;
+    }
+
+    if (io.fire_scene_action)
+    {
+        pScene->OnPacketEvent(MSG_Action_Opcode, reinterpret_cast<char*>(io.action_pkt52));
+        if (io.has_wire_pkt)
+            SendOneMessage(reinterpret_cast<char*>(io.wire_pkt52), 52);
+    }
+    else
+    {
+        if (io.has_wire_pkt)
+            SendOneMessage(reinterpret_cast<char*>(io.wire_pkt52), 52);
+        if (io.fire_self_action)
+            OnPacketEvent(MSG_Action_Opcode, reinterpret_cast<char*>(io.action_pkt52));
     }
 }
 
 void TMHuman::GenerateRouteTable(int nSX, int nSY, char* pRouteBuffer, TMVector2* pRouteTable, int* pMaxRouteIndex)
 {
-    if (m_dwDelayDel != 0)
+    if (m_dwDelayDel != 0 || !pRouteBuffer || !pRouteTable)
         return;
 
-    TMVector2 vecCurrent = TMVector2((float)nSX + 0.5f, (float)nSY + 0.5f);
-    pRouteTable[0] = vecCurrent;
-
+    const int32_t maxIdx = tmclient_scene_generate_route_table(
+        nSX,
+        nSY,
+        reinterpret_cast<const uint8_t*>(pRouteBuffer),
+        48,
+        pRouteTable);
     if (pMaxRouteIndex)
-        *pMaxRouteIndex = strlen(pRouteBuffer) + 2;
-
-    for (int i = 1; i < 48; ++i)
-    {
-        pRouteTable[i] = vecCurrent;
-        switch (pRouteBuffer[i - 1])
-        {
-        case '6':
-            pRouteTable[i].x = pRouteTable[i].x + 1.0f;
-            break;
-        case '4':
-            pRouteTable[i].x = pRouteTable[i].x - 1.0f;
-            break;
-        case '8':
-            pRouteTable[i].y = pRouteTable[i].y + 1.0f;
-            break;
-        case '2':
-            pRouteTable[i].y = pRouteTable[i].y - 1.0f;
-            break;
-        case '3':
-            pRouteTable[i].x = pRouteTable[i].x + 1.0f;
-            pRouteTable[i].y = pRouteTable[i].y - 1.0f;
-            break;
-        case '1':
-            pRouteTable[i].x = pRouteTable[i].x - 1.0f;
-            pRouteTable[i].y = pRouteTable[i].y - 1.0f;
-            break;
-        case '9':
-            pRouteTable[i].x = pRouteTable[i].x + 1.0f;
-            pRouteTable[i].y = pRouteTable[i].y + 1.0f;
-            break;
-        case '7':
-            pRouteTable[i].x = pRouteTable[i].x - 1.0f;
-            pRouteTable[i].y = pRouteTable[i].y + 1.0f;
-            break;
-        }
-        vecCurrent = pRouteTable[i];
-    }
-
-    //std::cout << "Current " << vecCurrent.x << " " << vecCurrent.y << '\n';
+        *pMaxRouteIndex = maxIdx;
 }
 
 int TMHuman::StraightRouteTable(int nSX, int nSY, int nTargetX, int nTargetY, TMVector2* pRouteTable, int* pMaxRouteIndex, int distance, char* pHeight, int MH)
 {
-    if (m_dwDelayDel)
+    (void)distance;
+    if (m_dwDelayDel || !pRouteTable || !pHeight)
         return 0;
 
-    if (nSX == nTargetX && nSY == nTargetY)
+    const int32_t nMax = tmclient_scene_straight_route_table(
+        m_vecPosition.x,
+        m_vecPosition.y,
+        nSX,
+        nSY,
+        nTargetX,
+        nTargetY,
+        pRouteTable,
+        g_HeightPosX,
+        g_HeightPosY,
+        g_HeightWidth,
+        g_HeightHeight,
+        reinterpret_cast<const int8_t*>(pHeight),
+        MH);
+    if (nMax <= 0)
         return 0;
-
-    TMFieldScene* pFScene = (TMFieldScene*)g_pCurrentScene;
-
-    // This is probably e ifndef of debug
-    int a;
-    if (g_pCurrentScene->m_pMyHuman == this)
-        a = 0;
-
-    int nDis = BASE_GetDistance(nSX, nSY, nTargetX, nTargetY);
-
-    TMVector2 vecCurrent;
-    // TODO: verify this vecposition.y 
-    if ((int)m_vecPosition.y == nTargetX && (int)m_vecPosition.y == nTargetY)
-        return 0;
-
-    vecCurrent.x = m_vecPosition.x;
-    vecCurrent.y = m_vecPosition.y;
-
-    D3DXVECTOR2 NorVec2;
-    auto pV = D3DXVECTOR2((float)(nTargetX - nSX), (float)(nTargetY - nSY));
-    D3DXVec2Normalize(&NorVec2, &pV);
-
-    auto pV2 = D3DXVECTOR2((float)((float)nTargetX + 0.5f) - vecCurrent.x,
-        (float)((float)nTargetY + 0.5f) - vecCurrent.y);
-    float TargetLen = D3DXVec2Length(&pV2);
-
-    pRouteTable[0] = vecCurrent;
-
-    float NowLen = 0.0f;
-    int nMax = 48;
-    int nSXa = (int)pRouteTable->x;
-    int nSYa = (int)pRouteTable->y;
-
-    int nPlusX = 1;
-    if (nTargetX - nSXa < 0)
-        nPlusX = -1;
-
-    int nPlusY = 1;
-    if (nTargetY - nSYa < 0)
-        nPlusY = -1;
-
-    int nMinX = nSXa <= nTargetX ? nSXa : nTargetX;
-    int nMinY = nSYa <= nTargetY ? nSYa : nTargetY;
-    int nMaxX = nSXa <= nTargetX ? nTargetX : nSXa;
-    int nMaxY = nSYa <= nTargetY ? nTargetY : nSYa;
-
-    int Cul = pHeight[nSXa + g_HeightWidth * (nSYa - g_HeightPosY) - g_HeightPosX];
-
-    for (int nY = nMinY; nY < nMaxY; ++nY)
-    {
-        for (int nX = nMinX; nX < nMaxX; ++nX)
-        {
-            int nH = pHeight[nX + g_HeightWidth * (nY - g_HeightPosY) - g_HeightPosX];
-            if (abs(nH - Cul) > MH)
-                return 0;
-        }
-    }
-
-    for (int i = 1; i < 48; ++i)
-    {
-        pRouteTable[i] = vecCurrent;
-        if (nMax > i)
-        {
-            float fy = (float)nDis;
-            float value = TargetLen;
-
-            pRouteTable[i] += ((TMVector2(NorVec2.x, NorVec2.y) * value) / fy);
-
-            int nSXb = (int)pRouteTable[i].x;
-            int nSYb = (int)pRouteTable[i].y;
-
-            if (nSXb != (int)pRouteTable[i - 1].x || pRouteTable[i].y != pRouteTable[i - 1].y)
-            {
-                Cul = pHeight[nSXb + g_HeightWidth * (nSYb - g_HeightPosY) - g_HeightPosX];
-                if ((int)pRouteTable[0].x != nSXb - nPlusX)
-                {
-                    int CulX = pHeight[nSXb + g_HeightWidth * (nSYb - g_HeightPosY) - nPlusX - g_HeightPosX];
-                    if (MH - 2 <= abs(Cul - CulX))
-                        return 0;
-                }
-                if ((int)pRouteTable[0].y != nSYb - nPlusY)
-                {
-                    int CulY = pHeight[nSXb + g_HeightWidth * (nSYb - nPlusY - g_HeightPosY) - g_HeightPosX];
-                    if (MH - 2 <= abs(Cul - CulY))
-                        return 0;
-                }
-                if ((int)pRouteTable[0].y != nSYb - nPlusY && (int)pRouteTable[0].x != nSXb - nPlusX)
-                {
-                    int CulXY = pHeight[nSXb + g_HeightWidth * (nSYb - nPlusY - g_HeightPosY) - nPlusX - g_HeightPosX];
-                    if (MH - 2 <= abs(Cul - CulXY))
-                        return 0;
-                }
-
-                if (i)
-                {
-                    int CulBack = pHeight[(int)pRouteTable[i - 1].x
-                        + g_HeightWidth * ((int)pRouteTable[i - 1].y - g_HeightPosY)
-                        - g_HeightPosX];
-                    if (MH - 2 <= abs(Cul - CulBack))
-                        return 0;
-                }
-            }
-
-            if (i >= nDis)
-            {
-                nMax = i;
-                pRouteTable[i].x = (float)nTargetX + 0.5f;
-                pRouteTable[i].y = (float)nTargetY + 0.5f;
-            }
-        }
-
-        vecCurrent = pRouteTable[i];
-    }
 
     if (pMaxRouteIndex)
         *pMaxRouteIndex = nMax;
-
     m_cSameHeight = 2;
     return 1;
 }
 
 int TMHuman::ChangeRouteBuffer(int nSX, int nSY, TMVector2* pRouteTable, int* pMaxRouteIndex)
-{	
-    char* pHeightMapData = (char*)g_pCurrentScene->m_HeightMapData;
-    int nRoutCount = 0;            
-
-    int i;
-    for (i = 46; i >= 0; --i)
-    {
-        if (pRouteTable[i].x != pRouteTable[i + 1].x || 
-            pRouteTable[i].y != pRouteTable[i + 1].y)
-        {
-            int tX = (int)pRouteTable[i].x;
-            int tY = (int)pRouteTable[i].y;
-            
-            char szBuffer[48]{};
-
-            BASE_GetRoute(nSX, nSY, &tX, &tY, szBuffer, 12, pHeightMapData, 8);
-            if (tX == (int)pRouteTable[i].x && tY == (int)pRouteTable[i].y)
-            {
-                nRoutCount = i;
-                break;
-            }
-        }
-    }
-
-    if (i < 0 || i > 46)
+{
+    (void)pMaxRouteIndex;
+    if (!g_pCurrentScene || !pRouteTable)
         return 0;
 
-    if (nRoutCount < 0 || nRoutCount > 46)
-        return 0;
-
-    TMVector2 vecRouteBuffer[48]{};
-    TMVector2 vecCurrent;
-    int nMaxRouteIndex;
-    char szBuffer[48]{};
-    GenerateRouteTable(nSX, nSY, szBuffer, vecRouteBuffer, &nMaxRouteIndex);
-
-    if (nMaxRouteIndex - 2 < 0)
-        return 0;
-
-    vecCurrent = vecRouteBuffer[nMaxRouteIndex - 2];
-    for (i = nMaxRouteIndex - 2; i < 48; ++i)
-    {
-        vecRouteBuffer[i] = vecCurrent;
-        if (i + nRoutCount - (nMaxRouteIndex - 2) < 48)
-           vecRouteBuffer[i] = pRouteTable[i + nRoutCount - (nMaxRouteIndex - 2)];
-
-        vecCurrent = vecRouteBuffer[i];
-    }
-
-    memcpy(pRouteTable, vecRouteBuffer, sizeof(vecRouteBuffer));
-    return 1;
+    return tmclient_scene_change_route_buffer(
+        nSX,
+        nSY,
+        pRouteTable,
+        g_HeightPosX,
+        g_HeightPosY,
+        g_HeightWidth,
+        g_HeightHeight,
+        reinterpret_cast<const int8_t*>(g_pCurrentScene->m_HeightMapData));
 }
 
-/// Atualiza estado visual e timers dos buffs/debuffs (affects) da entidade.
+/// Atualiza estado visual e timers dos buffs/debuffs (affects) da entidade (`tmclient-scene`).
 void TMHuman::CheckAffect()
 {
-    if (m_dwDelayDel)
+    if (m_dwDelayDel || !m_pSkinMesh)
         return;
 
-    if (!m_pSkinMesh)
-        return;
+    TmHumanAffectFlagsC flags{};
+    flags.dodge = m_cDodge;
+    flags.speed_up = m_cSpeedUp;
+    flags.dilpunch_jewel = m_DilpunchJewel;
+    flags.moonlight_jewel = m_MoonlightJewel;
+    flags.jewel_glasses = m_JewelGlasses;
+    flags.blood_jewel = m_BloodJewel;
+    flags.red_jewel = m_RedJewel;
 
-    m_cPoison = 0;
-    m_cHaste = 0;
-    m_cAssert = 0;
-    m_cFreeze = 0;
-    m_cSlowSlash = 0;
-    m_cPowerUp = 0;
-    m_cSpeedUp = 0;
-    m_cSpeedDown = 0;
-    m_cShield = 0;
-    m_cCancel = 0;
-    m_cAurora = 0;
-    m_cWeapon = 0;
-    m_cSKillAmp = 0;
-    m_cLighten = 0;
-    m_cWaste = 0;
-    m_cProtector = 0;
-    m_cEnchant = 0;
-    m_cShadow = 0;
-    m_cLifeDrain = 0;
-    if (m_nClass != 34 && (m_nClass != 21 || m_stLookInfo.FaceMesh != 10))
-        m_cDodge = 0;
-    m_cHuntersVision = 0;
-    m_cOverExp = 0;
-    m_cGodCos = 0;
-    m_cManaControl = 0;
-    m_cImmunity = 0;
-    m_cArmorClass = 0;
-    m_cCoinArmor = 0;
-    m_cElimental = 0;
-    m_cCantMove = 0;
-    m_cCriticalArmor = 0;
-    m_cSoul = 0;
-    m_bSkillBlack = 0;
-    m_cCantMove = 0;
-    m_cCantAttk = 0;
-    m_bShield2 = 0;
-    SetAvatar(0);
+    tmclient_scene_check_affect(
+        m_usAffect,
+        m_stAffect,
+        m_nClass,
+        m_stLookInfo.FaceMesh,
+        m_sLeftIndex,
+        m_sRightIndex,
+        m_cHasShield,
+        &flags);
 
-    for (int i = 0; i < 32; ++i)
+    m_cPoison = flags.poison;
+    m_cHaste = flags.haste;
+    m_cAssert = flags.assert_flag;
+    m_cFreeze = flags.freeze;
+    m_cSlowSlash = flags.slow_slash;
+    m_cPowerUp = flags.power_up;
+    m_cSpeedUp = flags.speed_up;
+    m_cSpeedDown = flags.speed_down;
+    m_cShield = flags.shield;
+    m_cCancel = flags.cancel;
+    m_cAurora = flags.aurora;
+    m_cWeapon = flags.weapon;
+    m_cSKillAmp = flags.skill_amp;
+    m_cLighten = flags.lighten;
+    m_cWaste = flags.waste;
+    m_cProtector = flags.protector;
+    m_cEnchant = flags.enchant;
+    m_cShadow = flags.shadow;
+    m_cLifeDrain = flags.life_drain;
+    m_cDodge = flags.dodge;
+    m_cHuntersVision = flags.hunters_vision;
+    m_cOverExp = flags.over_exp;
+    m_cGodCos = flags.god_cos;
+    m_cManaControl = flags.mana_control;
+    m_cImmunity = flags.immunity;
+    m_cArmorClass = flags.armor_class;
+    m_cCoinArmor = flags.coin_armor;
+    m_cElimental = flags.elimental;
+    m_cCantMove = flags.cant_move;
+    m_cCriticalArmor = flags.critical_armor;
+    m_cSoul = flags.soul;
+    m_cCantAttk = flags.cant_attk;
+    m_bShield2 = flags.shield2;
+    m_DilpunchJewel = flags.dilpunch_jewel;
+    m_bSkillBlack = flags.skill_black;
+    SetAvatar(flags.avatar);
+
+    for (int side = 0; side < 2; ++side)
     {
-        switch (m_usAffect[i] >> 8)
+        if (auto* sw = m_pSkinMesh->m_pSwingEffect[side])
         {
-        case 1:
-            m_cFreeze = 1;
-            break;
-        case 2:
-            m_cHaste = 1;
-            break;
-        case 3:
-            m_cSlowSlash = 1;
-            break;
-        case 4:
-            m_cPowerUp = 1;
-            break;
-        case 5:
-            m_bSkillBlack = 1;
-            break;
-        case 6:
-            m_bShield2 = 1;
-            break;
-        case 7:
-            m_cSpeedDown = 1;
-            break;
-        case 8:
-            if (m_stAffect[i].Value & 1)
-                m_DilpunchJewel = 1;
-            break;
-        case 9:
-            m_cWeapon = 1;
-            break;
-        case 10:
-            m_cWaste = 1;
-            break;
-        case 11:
-            m_cShield = 1;
-            break;
-        case 12:
-        case 14:
-        case 16:
-        case 33:
-        case 34:
-        case 35:
-        case 36:
-        case 38:
-        case 41:
-        case 42:
-        case 43:
-            continue;
-        case 13:
-            m_cAssert = 1;
-            break;
-        case 15:
-            m_cSKillAmp = 1;
-            break;
-        case 17:
-            m_cAurora = 1;
-            break;
-        case 18:
-            m_cManaControl = 1;
-            break;
-        case 19:
-            m_cImmunity = 1;
-            break;
-        case 20:
-            m_cPoison = 1;
-            break;
-        case 21:
-            m_cArmorClass = 1;
-            break;
-        case 22:
-            m_cLighten = 1;
-            break;
-        case 23:
-            m_cElimental = 1;
-            break;
-        case 24:
-            m_cCriticalArmor = 1;
-            break;
-        case 25:
-            m_cProtector = 1;
-            break;
-        case 26:
-            m_cDodge = 1;
-            break;
-        case 27:
-            m_cEnchant = 1;
-            break;
-        case 28:
-            m_cShadow = 1;
-            break;
-        case 29:
-            TMHuman::SetAvatar(1);
-            break;
-        case 30:
-            m_cHuntersVision = 1;
-            break;
-        case 31:
-            m_cCoinArmor = 1;
-            break;
-        case 32:
-            m_cCancel = 1;
-            break;
-        case 37:
-            m_cSoul = 1;
-            break;
-        case 39:
-            m_cOverExp = 1;
-            break;
-        case 40:
-            m_cCantMove = 1;
-            m_cCantAttk = 1;
-            m_bSkillBlack = 1;
-            break;
-        case 44:
-            m_cCantMove = 1;
-            break;
-        case 45:
-            m_cCantMove = 1;
-            m_cCantAttk = 1;
-            break;
+            sw->m_cArmorClass = m_cArmorClass;
+            sw->m_cAssert = m_cAssert;
+            sw->m_bEnchant = m_cEnchant;
+            sw->m_nHandEffect = flags.swing_hand_effect;
+            sw->m_cMagicWeapon = (side == 0) ? flags.swing_magic_right : flags.swing_magic_left;
         }
     }
 
-    if (m_pSkinMesh->m_pSwingEffect[0])
-        m_pSkinMesh->m_pSwingEffect[0]->m_cArmorClass = m_cArmorClass;
-    if (m_pSkinMesh->m_pSwingEffect[1])
-        m_pSkinMesh->m_pSwingEffect[1]->m_cArmorClass = m_cArmorClass;
-    if (m_pSkinMesh->m_pSwingEffect[0])
-        m_pSkinMesh->m_pSwingEffect[0]->m_cAssert = m_cAssert;
-    if (m_pSkinMesh->m_pSwingEffect[1])
-        m_pSkinMesh->m_pSwingEffect[1]->m_cAssert = m_cAssert;
-    if (m_pSkinMesh->m_pSwingEffect[0])
-        m_pSkinMesh->m_pSwingEffect[0]->m_bEnchant = m_cEnchant;
-    if (m_pSkinMesh->m_pSwingEffect[1])
-        m_pSkinMesh->m_pSwingEffect[1]->m_bEnchant = m_cEnchant;
-    if (m_cSpeedUp != 1 || m_cSpeedDown)
-    {
-        if (m_pSkinMesh->m_pSwingEffect[0])
-            m_pSkinMesh->m_pSwingEffect[0]->m_nHandEffect = 0;
-        if (m_pSkinMesh->m_pSwingEffect[1])
-            m_pSkinMesh->m_pSwingEffect[1]->m_nHandEffect = 0;
-    }
-    else
-    {
-        if (m_pSkinMesh->m_pSwingEffect[0])
-            m_pSkinMesh->m_pSwingEffect[0]->m_nHandEffect = 1;
-        if (m_pSkinMesh->m_pSwingEffect[1])
-            m_pSkinMesh->m_pSwingEffect[1]->m_nHandEffect = 1;
-    }
-    if (m_cWeapon == 1)
-    {
-        if (m_pSkinMesh->m_pSwingEffect[0] && m_sRightIndex && !m_cHasShield)
-            m_pSkinMesh->m_pSwingEffect[0]->m_cMagicWeapon = 1;
-        else if (m_pSkinMesh->m_pSwingEffect[0])
-            m_pSkinMesh->m_pSwingEffect[0]->m_cMagicWeapon = 0;
-        if (m_pSkinMesh->m_pSwingEffect[1] && m_sLeftIndex)
-            m_pSkinMesh->m_pSwingEffect[1]->m_cMagicWeapon = 1;
-        else if (m_pSkinMesh->m_pSwingEffect[1])
-            m_pSkinMesh->m_pSwingEffect[1]->m_cMagicWeapon = 0;
-    }
-    else
-    {
-        if (m_pSkinMesh->m_pSwingEffect[0])
-            m_pSkinMesh->m_pSwingEffect[0]->m_cMagicWeapon = 0;
-        if (m_pSkinMesh->m_pSwingEffect[1])
-            m_pSkinMesh->m_pSwingEffect[1]->m_cMagicWeapon = 0;
-    }
+    TMFieldScene* pFScene = (g_pCurrentScene && g_pCurrentScene->m_eSceneType == ESCENE_TYPE::ESCENE_FIELD)
+        ? static_cast<TMFieldScene*>(g_pCurrentScene)
+        : nullptr;
 
-    TMFieldScene* pFScene = nullptr;
-    if (g_pCurrentScene->m_eSceneType == ESCENE_TYPE::ESCENE_FIELD)
-        pFScene = static_cast<TMFieldScene*>(g_pCurrentScene);
-
-    if (g_pCurrentScene->m_pMyHuman == this && pFScene)
+    if (g_pCurrentScene && g_pCurrentScene->m_pMyHuman == this && pFScene)
     {
         pFScene->UpdateScoreUI(0);
         if (!m_cOnlyMove)
@@ -1817,312 +1421,121 @@ void TMHuman::SetSpeed(int bMountDead)
         g_nMyHumanSpeed = (int)m_fMaxSpeed;
 }
 
-/// Controla ataque automatico continuo contra o alvo em foco.
+/// Controla ataque automatico continuo contra o alvo em foco (`tmclient-scene`).
 int TMHuman::MAutoAttack(TMHuman* pTarget, int mode)
 {
-    if (_dwAttackDelay)
-    {
-        if (g_pTimerManager->GetServerTime() - _dwAttackDelay > 2000)
-            _dwAttackDelay = 0;
-        return 0;
-    }
-    if (!pTarget)
-        return 0;
-    if (pTarget->m_nClass == 44 && pTarget->m_sHeadIndex == 219)
-        return 0;
-    if (m_cMantua && pTarget->m_cMantua == m_cMantua)
+    if (!pTarget || !g_pCurrentScene)
         return 0;
     if (g_pCurrentScene->m_eSceneType != ESCENE_TYPE::ESCENE_FIELD)
     {
         g_GameAuto = 0;
         return 0;
     }
-    if (pTarget->m_cDie == 1)
-        return 0;
-    if (pTarget->m_cHide == 1)
-        return 0;
-    if (m_dwDelayDel)
-        return 0;
-    if (!pTarget)
-        return 0;
-    if (pTarget->m_dwID > 0 && pTarget->m_dwID < 1000 == 1)
-        return 0;
-    if (pTarget->IsMerchant())
-        return 0;
-    if (pTarget->m_cSummons == 1)
-        return 0;
-    if ((m_stScore.Merchant & 0xF) == 15)
+
+    auto* pScene = static_cast<TMFieldScene*>(g_pCurrentScene);
+    const unsigned int dwServerTime = g_pTimerManager->GetServerTime();
+    static uint8_t s_motionIndex = 0;
+
+    TmAutoHuntStateC st{};
+    st.human_attack_delay = _dwAttackDelay;
+    st.old_attack_time = pScene->m_dwOldAttackTime;
+    st.progress = TMFieldScene::m_usProgress;
+    st.motion_index = s_motionIndex;
+    st.vec_my_next_x = pScene->m_vecMyNext.x;
+    st.vec_my_next_y = pScene->m_vecMyNext.y;
+
+    TmAutoHuntCtxC ctx{};
+    ctx.my_id = m_dwID;
+    ctx.scene_id = static_cast<uint16_t>(pScene->m_dwID);
+    ctx.war_guild = g_pObjectManager->m_usWarGuild;
+    ctx.my_x = static_cast<int32_t>(m_vecPosition.x);
+    ctx.my_y = static_cast<int32_t>(m_vecPosition.y);
+    ctx.last_send_target_x = m_LastSendTargetPos.x;
+    ctx.last_send_target_y = m_LastSendTargetPos.y;
+    ctx.move_stop_next_x = pScene->m_stMoveStop.NextX;
+    ctx.move_stop_next_y = pScene->m_stMoveStop.NextY;
+    ctx.server_time = dwServerTime;
+    ctx.my_mantua = (pScene->m_pMyHuman && pScene->m_pMyHuman != this && m_cMantua != pScene->m_pMyHuman->m_cMantua)
+        ? 0
+        : m_cMantua;
+    ctx.my_merchant_nibble = static_cast<uint8_t>(m_stScore.Merchant & 0xF);
+    ctx.my_delay_del = static_cast<uint8_t>(m_dwDelayDel != 0);
+    ctx.my_jewel_glasses = static_cast<uint8_t>(pScene->m_pMyHuman && pScene->m_pMyHuman->m_JewelGlasses != 0);
+    ctx.pk_enabled = static_cast<uint8_t>(TMFieldScene::m_bPK != 0);
+    ctx.castle_war = static_cast<uint8_t>(g_bCastleWar != 0);
+    ctx.shift_held = static_cast<uint8_t>((GetKeyState(VK_SHIFT) >> 8) > 0);
+
+    TmVisibleHumanEntityC tgtC{};
+    tgtC.id = pTarget->m_dwID;
+    tgtC.x = static_cast<int32_t>(pTarget->m_vecPosition.x);
+    tgtC.y = static_cast<int32_t>(pTarget->m_vecPosition.y);
+    tgtC.class_id = pTarget->m_nClass;
+    tgtC.head_index = pTarget->m_sHeadIndex;
+    tgtC.guild = pTarget->m_usGuild;
+    tgtC.mantua = pTarget->m_cMantua;
+    tgtC.flags = BuildVisibleEntityFlags(pTarget);
+
+    std::vector<TmVisibleHumanEntityC> ents;
+    if (pScene->m_pHumanContainer)
     {
-        auto pFocused = g_pCurrentScene->m_pMyHuman;
-        if (m_cMantua > 0 && pFocused->m_cMantua > 0 && m_cMantua == pFocused->m_cMantua)
-            return 0;
+        for (auto* pNode = static_cast<TMHuman*>(pScene->m_pHumanContainer->m_pDown);
+            pNode && pNode->m_pNextLink;
+            pNode = static_cast<TMHuman*>(pNode->m_pNextLink))
+        {
+            TmVisibleHumanEntityC e{};
+            e.id = pNode->m_dwID;
+            e.x = static_cast<int32_t>(pNode->m_vecPosition.x);
+            e.y = static_cast<int32_t>(pNode->m_vecPosition.y);
+            e.class_id = pNode->m_nClass;
+            e.head_index = pNode->m_sHeadIndex;
+            e.guild = pNode->m_usGuild;
+            e.mantua = pNode->m_cMantua;
+            e.flags = BuildVisibleEntityFlags(pNode);
+            ents.push_back(e);
+        }
     }
 
-    auto pScene = static_cast<TMFieldScene*>(g_pCurrentScene);
-    unsigned int dwServerTime = g_pTimerManager->GetServerTime();
-    auto pMobData = &g_pObjectManager->m_stMobData;
-    int nSpecForce = 0;
-    if (pMobData && pMobData->LearnedSkill[0] & 0x20000000)
-        nSpecForce = 1;
-    if (dwServerTime < pScene->m_dwOldAttackTime + 1000)
-        return 0;
+    uint8_t wire168[168]{};
+    uint8_t local168[168]{};
+    int32_t wireLen = 0;
 
-    int nSX = (int)m_vecPosition.x;
-    int nSY = (int)m_vecPosition.y;
-    int nTX = (int)pTarget->m_vecPosition.x;
-    int nTY = (int)pTarget->m_vecPosition.y;
-    int nDistance = BASE_GetDistance(nSX, nSY, nTX, nTY);
-    int nMobAttackRange = nSpecForce + BASE_GetMobAbility(&g_pObjectManager->m_stMobData, 27);
-    BASE_GetHitPosition(nSX, nSY, &nTX, &nTY, (char*)pScene->m_HeightMapData, 8);
-    m_cMount;
+    const int32_t res = tmclient_scene_mauto_attack(
+        &st,
+        &ctx,
+        &tgtC,
+        ents.empty() ? nullptr : ents.data(),
+        ents.size(),
+        static_cast<uint8_t>(mode != 0),
+        reinterpret_cast<const uint8_t*>(&g_pObjectManager->m_stMobData),
+        reinterpret_cast<const uint8_t*>(g_pItemList),
+        g_HeightPosX,
+        g_HeightPosY,
+        g_HeightWidth,
+        g_HeightHeight,
+        reinterpret_cast<const int8_t*>(pScene->m_HeightMapData),
+        wire168,
+        &wireLen,
+        local168);
 
-    static int nMotionIndex = 0;
-    ++nMotionIndex;
-    nMotionIndex %= 3;
+    _dwAttackDelay = st.human_attack_delay;
+    s_motionIndex = st.motion_index;
+    TMFieldScene::m_usProgress = st.progress;
+    pScene->m_dwOldAttackTime = st.old_attack_time;
 
-    if (nDistance < 0 || nDistance > 15)
-        return 0;
-    if (!nTX || !nTY)
-        return 0;
-
-    if (nDistance <= nMobAttackRange && 
-        nTX == (int)pTarget->m_vecPosition.x && nTY == (int)pTarget->m_vecPosition.y && 
-        m_LastSendTargetPos.x == (int)m_vecPosition.x && m_LastSendTargetPos.y == (int)m_vecPosition.y)
+    if (res == 1)
     {
-        if (pTarget->m_cShadow == 1 && pTarget->m_nClass == 66 && !g_pCurrentScene->m_pMyHuman->m_JewelGlasses)
+        if (!g_pObjectManager->GetHumanByID(pTarget->m_dwID))
             return 0;
-
-        MSG_Attack stAttack{};
-        stAttack.Header.Type = MSG_Attack_One_Opcode;
-        stAttack.Header.ID = m_dwID;
-        stAttack.AttackerID = m_dwID;
-        stAttack.PosX = (int)m_vecPosition.x;
-        stAttack.PosY = (int)m_vecPosition.y;
-        if (pScene->m_stMoveStop.NextX)
-        {
-            stAttack.PosX = pScene->m_stMoveStop.NextX;
-            stAttack.PosY = pScene->m_stMoveStop.NextY;
-        }
-        stAttack.CurrentMp = -1;
-        stAttack.SkillIndex = -1;
-        stAttack.SkillParm = 0;
-        stAttack.Motion = nMotionIndex + 4;
-
-        if (BASE_GetItemAbility(&pMobData->Equip[6], 21) == 101)
-            stAttack.SkillIndex = 151;
-        else if (BASE_GetItemAbility(&pMobData->Equip[6], 21) == 102)
-        {
-            stAttack.SkillIndex = 152;
-            if (g_pItemList[pMobData->Equip[6].sIndex].nIndexMesh == 871)
-                stAttack.SkillParm = 0;
-            else if (g_pItemList[pMobData->Equip[6].sIndex].nIndexMesh == 872)
-                stAttack.SkillParm = 1;
-        }
-        else if (BASE_GetItemAbility(&pMobData->Equip[6], 21) == 103)
-        {
-            stAttack.SkillIndex = 153;
-            switch (g_pItemList[pMobData->Equip[6].sIndex].nIndexMesh)
-            {
-            case 873:
-                stAttack.SkillParm = 0;
-                break;
-            case 874:
-                stAttack.SkillParm = 1;
-                break;
-            case 875:
-                stAttack.SkillParm = 2;
-                break;
-            case 876:
-                stAttack.SkillParm = 3;
-                break;
-            case 877:
-                stAttack.SkillParm = 4;
-                break;
-            case 892:
-                stAttack.SkillParm = 5;
-                break;
-            case 907:
-                stAttack.SkillParm = 6;
-                break;
-            case 908:
-                stAttack.SkillParm = 7;
-                break;
-            case 909:
-                stAttack.SkillParm = 8;
-                break;
-            case 37:
-                stAttack.SkillParm = 9;
-                break;
-            case 767:
-                stAttack.SkillParm = 10;
-                break;
-            case 2814:
-                stAttack.SkillParm = 11;
-                break;
-            }
-        }
-        else if (BASE_GetItemAbility(&pMobData->Equip[6], 21) == 104)
-        {
-            stAttack.SkillIndex = 104;
-            if (g_pItemList[pMobData->Equip[6].sIndex].nIndexMesh == 878)
-                stAttack.SkillParm = 0;
-            else if (g_pItemList[pMobData->Equip[6].sIndex].nIndexMesh == 879)
-                stAttack.SkillParm = 1;
-        }
-        stAttack.Dam[0].TargetID = pTarget->m_dwID;
-
-        auto pTargetHuman = (TMHuman*)g_pObjectManager->GetHumanByID(stAttack.Dam[0].TargetID);
-        if (!pTargetHuman)
-            return 0;
-
-        int nCritical = (unsigned char)g_pObjectManager->m_stMobData.Critical;
-        stAttack.Dam[0].Damage = -2;
-        stAttack.Progress = TMFieldScene::m_usProgress;
-        BASE_GetDoubleCritical(&g_pObjectManager->m_stMobData, 0, &TMFieldScene::m_usProgress, &stAttack.DoubleCritical);
-        stAttack.TargetX = (int)pTargetHuman->m_vecPosition.x;
-        stAttack.TargetY = (int)pTargetHuman->m_vecPosition.y;
-        
-        int nSize = sizeof(MSG_Attack);
-        if (pMobData->Class == 3 && pMobData->LearnedSkill[0] & 0x200000)
-        {
-            stAttack.Header.Type = MSG_Attack_Two_Opcode;
-            nSize = sizeof(MSG_AttackTwo);
-        }
-
-        if (pMobData->Class == 3 && pMobData->LearnedSkill[0] & 0x40)
-        {
-            int nDX = (int)(pTargetHuman->m_vecPosition.x - pScene->m_pMyHuman->m_vecPosition.x);
-            int nDY = (int)(pTargetHuman->m_vecPosition.y - pScene->m_pMyHuman->m_vecPosition.y);
-            if (nDX > 0)
-                nDX = 1;
-            else if (nDX < 0)
-                nDX = -1;
-            if (nDY > 0)
-                nDY = 1;
-            else if (nDY < 0)
-                nDY = -1;
-
-            int TX = nDX + (int)pTargetHuman->m_vecPosition.x;
-            int TY = nDY + (int)pTargetHuman->m_vecPosition.y;
-            auto pNode = (TMHuman*)pScene->m_pHumanContainer->m_pDown;
-
-            while (pNode->m_pNextLink)
-            {
-                if (pNode == pScene->m_pMyHuman || pNode == pTargetHuman || (int)pNode->m_vecPosition.x != TX || (int)pNode->m_vecPosition.y != TY)
-                {
-                    pNode = (TMHuman*)pNode->m_pNextLink;
-                    continue;
-                }
-
-                if (pNode->m_dwID > 0 && pNode->m_dwID < 1000)
-                {
-                    if (!pNode->IsInPKZone() || pNode->m_bParty == 1)
-                    {
-                        pNode = (TMHuman*)pNode->m_pNextLink;
-                        continue;
-                    }
-
-                    if (!TMFieldScene::m_bPK)
-                    {
-                        if (!g_bCastleWar)
-                        {
-                            if (g_pObjectManager->m_usWarGuild != pNode->m_usGuild)
-                            {
-                                pNode = (TMHuman*)pNode->m_pNextLink;
-                                continue;
-                            }
-                        }
-                        else
-                        {
-                            if (m_cMantua > 0 && m_cMantua == pNode->m_cMantua)
-                            {
-                                pNode = (TMHuman*)pNode->m_pNextLink;
-                                continue;
-                            }
-                            if (m_cMantua == 3 && (pNode->m_dwID > 0 && pNode->m_dwID < 1000) || pNode->m_cMantua > 0 && pNode->m_cMantua != 4)
-                            {
-                                pNode = (TMHuman*)pNode->m_pNextLink;
-                                continue;
-                            }
-
-                            if (!pNode->IsInCastleZone())
-                            {
-                                pNode = (TMHuman*)pNode->m_pNextLink;
-                                continue;
-                            }
-                        }
-                    }
-                }
-                else
-                {
-                    if (!TMFieldScene::m_bPK && pNode->m_cSummons == 1 && (g_pObjectManager->m_usWarGuild != pNode->m_usGuild && pNode->m_usGuild) || !pNode->m_usGuild)
-                    {
-                        pNode = (TMHuman*)pNode->m_pNextLink;
-                        continue;
-                    }
-                } 
-                
-                stAttack.Dam[1].TargetID = pNode->m_dwID;
-                stAttack.Dam[1].Damage = -2;
-                break;
-            }    
-
-            if (!(pMobData->LearnedSkill[0] & 0x200000) && stAttack.Dam[1].Damage != -2)
-            {
-                stAttack.Header.Type = MSG_Attack_One_Opcode;
-                nSize = sizeof(MSG_AttackOne);
-            }
-            else
-            {
-                stAttack.Header.Type = MSG_Attack_Two_Opcode;
-                nSize = sizeof(MSG_AttackTwo);
-            }
-        }
-
-        SendOneMessage((char*)&stAttack, nSize);
-
-        MSG_Attack stAttackLocal{};
-        memcpy((char*)&stAttackLocal, (char*)&stAttack, nSize);
-        stAttackLocal.Header.ID = pScene->m_dwID;
-        stAttackLocal.FlagLocal = 1;
-        if (pMobData->LearnedSkill[0] & 0x20000000)
-            stAttackLocal.DoubleCritical |= 4;
-        pScene->OnPacketEvent(MSG_Attack_One_Opcode, (char*)&stAttackLocal);
-        pScene->m_dwOldAttackTime = dwServerTime;
+        SendOneMessage(reinterpret_cast<char*>(wire168), wireLen);
+        pScene->OnPacketEvent(MSG_Attack_One_Opcode, reinterpret_cast<char*>(local168));
         return 1;
     }
-
-    if (!mode)
-        return 0;
-    if ((GetKeyState(VK_SHIFT) >> 8) > 0)
-        return 0;
-
-    int nMoveSX = (int)m_vecPosition.x;
-    int nMoveSY = (int)m_vecPosition.y;
-
-    nTX = (int)pTarget->m_vecPosition.x;
-    nTY = (int)pTarget->m_vecPosition.y;
-
-    int nMoveDistance2 = BASE_GetDistance(nMoveSX, nMoveSY, nTX, nTY);
-
-    int PlusX = 1;
-    int PlusY = 1;
-    if (nSX > nTX)
-        PlusX = -1;
-    if (nSY > nTY)
-        PlusY = -1;
-
-    while (nMoveDistance2 > nMobAttackRange)
+    if (res == 2)
     {
-        if (nMoveSX != nTX)
-            nMoveSX += PlusX;
-        if (nMoveSY != nTY)
-            nMoveSY += PlusY;
-        nMoveDistance2 = BASE_GetDistance(nMoveSX, nMoveSY, nTX, nTY);
+        pScene->m_vecMyNext.x = st.vec_my_next_x;
+        pScene->m_vecMyNext.y = st.vec_my_next_y;
+        GetRoute(pScene->m_vecMyNext, 0, 0);
+        return 2;
     }
-
-    pScene->m_vecMyNext.x = nMoveSX;
-    pScene->m_vecMyNext.y = nMoveSY;
-    GetRoute(pScene->m_vecMyNext, 0, 0);
-    return 2;
+    return 0;
 }

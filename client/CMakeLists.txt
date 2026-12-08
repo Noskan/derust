@@ -34,6 +34,67 @@ target_include_directories(tm_crypto
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
+# Biblioteca estática Safe Rust da borda de rede do cliente (services/tmclient-ffi -> tmclient-net).
+find_program(CARGO_EXECUTABLE cargo REQUIRED)
+if(MSVC)
+  set(_tmclient_rust_target "i686-pc-windows-msvc")
+  set(_tmclient_ffi_archive "${CMAKE_SOURCE_DIR}/services/target/${_tmclient_rust_target}/release/tmclient_ffi.lib")
+else()
+  set(_tmclient_rust_target "i686-pc-windows-gnu")
+  set(_tmclient_ffi_archive "${CMAKE_SOURCE_DIR}/services/target/${_tmclient_rust_target}/release/libtmclient_ffi.a")
+endif()
+
+file(GLOB_RECURSE _tmclient_rust_sources CONFIGURE_DEPENDS
+  "${CMAKE_SOURCE_DIR}/services/tmclient-net/src/*.rs"
+  "${CMAKE_SOURCE_DIR}/services/tmclient-net/Cargo.toml"
+  "${CMAKE_SOURCE_DIR}/services/tmclient-common/src/*.rs"
+  "${CMAKE_SOURCE_DIR}/services/tmclient-common/Cargo.toml"
+  "${CMAKE_SOURCE_DIR}/services/tmclient-gameplay/src/*.rs"
+  "${CMAKE_SOURCE_DIR}/services/tmclient-gameplay/Cargo.toml"
+  "${CMAKE_SOURCE_DIR}/services/tmclient-world/src/*.rs"
+  "${CMAKE_SOURCE_DIR}/services/tmclient-world/Cargo.toml"
+  "${CMAKE_SOURCE_DIR}/services/tmclient-inventory/src/*.rs"
+  "${CMAKE_SOURCE_DIR}/services/tmclient-inventory/Cargo.toml"
+  "${CMAKE_SOURCE_DIR}/services/tmclient-combat/src/*.rs"
+  "${CMAKE_SOURCE_DIR}/services/tmclient-combat/Cargo.toml"
+  "${CMAKE_SOURCE_DIR}/services/tmclient-scene/src/*.rs"
+  "${CMAKE_SOURCE_DIR}/services/tmclient-scene/Cargo.toml"
+  "${CMAKE_SOURCE_DIR}/services/tmclient-ui/src/*.rs"
+  "${CMAKE_SOURCE_DIR}/services/tmclient-ui/Cargo.toml"
+  "${CMAKE_SOURCE_DIR}/services/tmclient-assets/src/*.rs"
+  "${CMAKE_SOURCE_DIR}/services/tmclient-assets/Cargo.toml"
+  "${CMAKE_SOURCE_DIR}/services/tmclient-ffi/src/*.rs"
+  "${CMAKE_SOURCE_DIR}/services/tmclient-ffi/Cargo.toml"
+)
+
+add_custom_command(
+  OUTPUT "${_tmclient_ffi_archive}"
+  COMMAND "${CARGO_EXECUTABLE}" build
+    --manifest-path "${CMAKE_SOURCE_DIR}/services/Cargo.toml"
+    --release
+    --target "${_tmclient_rust_target}"
+    -p tmclient-ffi
+    --locked
+  DEPENDS ${_tmclient_rust_sources} "${CMAKE_SOURCE_DIR}/services/Cargo.lock"
+  WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/services"
+  COMMENT "Building Safe Rust staticlib tmclient-ffi (${_tmclient_rust_target})"
+  VERBATIM
+)
+
+add_custom_target(tmclient_ffi_build DEPENDS "${_tmclient_ffi_archive}")
+
+add_library(tmclient_ffi INTERFACE)
+add_dependencies(tmclient_ffi tmclient_ffi_build)
+target_link_libraries(tmclient_ffi
+  INTERFACE
+    "${_tmclient_ffi_archive}"
+    ntdll
+    userenv
+    ws2_32
+    dbghelp
+    synchronization
+)
+
 set(TMPROJECT_SOURCES
   src/audio/DirShow.cpp
   src/audio/dsutil.cpp
@@ -160,6 +221,7 @@ set(TMPROJECT_SOURCES
   src/skills/TMSkillSpeedUp.cpp
   src/skills/TMSkillThunderBolt.cpp
   src/skills/TMSkillTownPortal.cpp
+  src/ui/ImGuiOverlay.cpp
   src/ui/QolHub.cpp
   src/ui/SControl.cpp
   src/ui/SControl_Buttons.cpp
@@ -185,7 +247,16 @@ set(TMPROJECT_SOURCES
   src/resources/TMProject.rc
 )
 
-add_executable(TMProject WIN32 ${TMPROJECT_SOURCES})
+set(TMPROJECT_IMGUI_SOURCES
+  third_party/imgui/imgui.cpp
+  third_party/imgui/imgui_draw.cpp
+  third_party/imgui/imgui_tables.cpp
+  third_party/imgui/imgui_widgets.cpp
+  third_party/imgui/backends/imgui_impl_dx9.cpp
+  third_party/imgui/backends/imgui_impl_win32.cpp
+)
+
+add_executable(TMProject WIN32 ${TMPROJECT_SOURCES} ${TMPROJECT_IMGUI_SOURCES})
 
 set_target_properties(TMProject PROPERTIES
   VS_USER_PROPS "${_tm_directx_props}"
@@ -194,6 +265,8 @@ set_target_properties(TMProject PROPERTIES
 target_include_directories(TMProject
   PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui/backends
 )
 
 target_compile_features(TMProject PRIVATE cxx_std_17)
@@ -212,6 +285,7 @@ target_compile_definitions(TMProject
 target_compile_options(TMProject
   PRIVATE
     $<$<CXX_COMPILER_ID:MSVC>:/W3 /permissive->
+    $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-fno-strict-aliasing -mstackrealign>
 )
 
 target_precompile_headers(TMProject
@@ -222,6 +296,7 @@ target_precompile_headers(TMProject
 set_source_files_properties(
   ${CMAKE_CURRENT_SOURCE_DIR}/src/render/D3DEnumeration.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/render/DXUtil.cpp
+  ${TMPROJECT_IMGUI_SOURCES}
   PROPERTIES
     SKIP_PRECOMPILE_HEADERS ON
 )
@@ -231,6 +306,8 @@ target_link_libraries(TMProject
     w2_shared
     tm_directx
     tm_crypto
+    tmclient_ffi
+    dwmapi
     wininet
     ws2_32
     imm32
@@ -242,6 +319,7 @@ target_link_libraries(TMProject
 target_link_options(TMProject
   PRIVATE
     $<$<CXX_COMPILER_ID:MSVC>:/SAFESEH:NO /RELEASE /PDBALTPATH:%_PDB%>
+    $<$<AND:$<CXX_COMPILER_ID:MSVC>,$<CONFIG:Debug>>:/NODEFAULTLIB:msvcrt>
     $<$<AND:$<CXX_COMPILER_ID:MSVC>,$<CONFIG:Release>>:/OPT:REF /OPT:ICF>
 )
 

@@ -158,6 +158,7 @@ fn install_update_delete_and_keep() {
         }
     );
     assert_eq!(srv.take_hits(), vec!["manifest.txt"]);
+    assert_eq!(update::installed_version(&player).as_deref(), Some("v1"));
 
     // O jogador muda o Config.bin; o pacote troca o .exe, tira o extraitem.bin e ganha um arquivo.
     write(&player, "Config.bin", b"config do jogador");
@@ -187,6 +188,7 @@ fn install_update_delete_and_keep() {
     assert_eq!(snap["screenshot.bmp"], b"print", "arquivo fora do manifest fica");
     assert!(!snap.contains_key("extraitem.bin"));
     assert_eq!(snap["novo/b.txt"], b"b");
+    assert_eq!(update::installed_version(&player).as_deref(), Some("v2"));
 
     // Um arquivo do jogo mexido localmente, do mesmo tamanho, volta ao publicado.
     write(&player, "UI/texto com espaco.txt", b"OLA");

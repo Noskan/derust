@@ -339,11 +339,11 @@ int TMSelectCharScene::InitializeScene()
 				m_pSampleHuman[i]->CheckWeapon(Left, Right);
 				m_pSampleHuman[i]->InitAngle(0, -45.0f, 0);
 
-				TMVector3 v60{ 2082.0f, 0.0f, 2077.2f };
-				TMVector3 v61{ 2077.2f, 0.0f, 2082.0f };
-				TMVector3 v69{};
+				D3DXVECTOR3 v60{ 2082.0f, 0.0f, 2077.2f };
+				D3DXVECTOR3 v61{ 2077.2f, 0.0f, 2082.0f };
+				D3DXVECTOR3 v69{};
 
-				D3DXVec3Lerp((D3DXVECTOR3*)&v69, (D3DXVECTOR3*)&v60, (D3DXVECTOR3*)&v61, (float)i * 0.333f);
+				D3DXVec3Lerp(&v69, &v60, &v61, (float)i * 0.333f);
 				
 				m_pSampleHuman[i]->InitPosition(v69.x, v69.y, v69.z);
 
@@ -2079,11 +2079,11 @@ void TMSelectCharScene::ReloadCharList(RELOAD_CHARLIST_TYPE type)
 		m_pHuman[i]->CheckWeapon(pSelChar->Equip[i][6].sIndex, pSelChar->Equip[i][7].sIndex);
 		m_pHuman[i]->InitAngle(0, -45.0f, 0);
 
-		TMVector3 vecStartPos{ 2053.0f, 0.0f, 2048.2f };
-		TMVector3 vecEndPos{ 2048.2f, 0.0f, 2053.0f };
-		TMVector3 vecPos{};
+		D3DXVECTOR3 vecStartPos{ 2053.0f, 0.0f, 2048.2f };
+		D3DXVECTOR3 vecEndPos{ 2048.2f, 0.0f, 2053.0f };
+		D3DXVECTOR3 vecPos{};
 
-		D3DXVec3Lerp((D3DXVECTOR3*)&vecPos, (D3DXVECTOR3*)&vecStartPos, (D3DXVECTOR3*)&vecEndPos, (float)i * 0.333f);
+		D3DXVec3Lerp(&vecPos, &vecStartPos, &vecEndPos, (float)i * 0.333f);
 
 		m_pHuman[i]->InitPosition(vecPos.x, vecPos.y, vecPos.z);
 

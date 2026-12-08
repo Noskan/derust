@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["w2db", "w2gm", "launcher", "dbsrv-core", "dbsrv", "tmsrv-core", "tmsrv", "loadbot", "tmfuzz", "tmscenario"]
+members = ["w2db", "w2gm", "launcher", "dbsrv-core", "dbsrv", "tmsrv-core", "tmsrv", "loadbot", "tmfuzz", "tmscenario", "tmclient-net", "tmclient-common", "tmclient-gameplay", "tmclient-world", "tmclient-inventory", "tmclient-combat", "tmclient-scene", "tmclient-ui", "tmclient-assets", "tmclient-ffi"]
 
 [workspace.package]
 edition = "2024"

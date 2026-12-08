@@ -2,57 +2,130 @@
 #include "ui/SControlContainer.h"
 #include "ui/SControl.h"
 #include "gameplay/MrItemMix.h"
+#include "gameplay/tmclient_gameplay_ffi.h"
 #include "scene/TMFieldScene.h"
 #include "core/TMGlobal.h"
 #include "ui/SGrid.h"
 #include "common/ItemEffect.h"
 #include "core/TMUtil.h"
 
+#include <cstring>
+
+namespace
+{
+	void PackInvSnapshot(
+		SGridControl** GridInvList,
+		uint8_t (&outItems)[60 * 8],
+		uint8_t (&outPresent)[60],
+		uint32_t (&outColors)[60])
+	{
+		std::memset(outItems, 0, sizeof(outItems));
+		std::memset(outPresent, 0, sizeof(outPresent));
+		std::memset(outColors, 0, sizeof(outColors));
+		if (!GridInvList)
+			return;
+
+		for (int page = 0; page < 4; ++page)
+		{
+			auto* grid = GridInvList[page];
+			if (!grid)
+				break;
+			for (int y = 0; y < 3; ++y)
+			{
+				for (int x = 0; x < 5; ++x)
+				{
+					const int flat = page * 15 + y * 5 + x;
+					SGridControlItem* gItem = grid->GetItem(x, y);
+					if (gItem && gItem->m_pItem)
+					{
+						std::memcpy(&outItems[flat * 8], gItem->m_pItem, sizeof(STRUCT_ITEM));
+						outPresent[flat] = 1;
+						outColors[flat] = gItem->m_GCObj.dwColor;
+					}
+				}
+			}
+		}
+	}
+
+	void ApplyInvColors(SGridControl** GridInvList, const uint32_t (&colors)[60])
+	{
+		if (!GridInvList)
+			return;
+
+		for (int page = 0; page < 4; ++page)
+		{
+			auto* grid = GridInvList[page];
+			if (!grid)
+				break;
+			for (int y = 0; y < 3; ++y)
+			{
+				for (int x = 0; x < 5; ++x)
+				{
+					SGridControlItem* gItem = grid->GetItem(x, y);
+					if (gItem)
+						gItem->m_GCObj.dwColor = colors[page * 15 + y * 5 + x];
+				}
+			}
+		}
+	}
+
+	void PackNeedRefer(const STRUCT_REFER (&src)[8], uint32_t (&dst)[24])
+	{
+		for (int i = 0; i < 8; ++i)
+		{
+			dst[i * 3 + 0] = src[i].dindex;
+			dst[i * 3 + 1] = src[i].dHavevolume;
+			dst[i * 3 + 2] = static_cast<uint32_t>(src[i].bItemListrefer);
+		}
+	}
+
+	void UnpackNeedRefer(const uint32_t (&src)[24], STRUCT_REFER (&dst)[8])
+	{
+		for (int i = 0; i < 8; ++i)
+		{
+			dst[i].dindex = src[i * 3 + 0];
+			dst[i].dHavevolume = src[i * 3 + 1];
+			dst[i].bItemListrefer = static_cast<int>(src[i * 3 + 2]);
+		}
+	}
+}
+
 CItemMix::CItemMix()
 {
-    m_NPCHead = 0;
-    m_dNPCY = 0;
-    m_dNPCX = 0;
-    m_dResultIndex = -1;
-
-    for (int i = 0; i < 8; ++i)
-    {
-        m_dNeedRefer[i].bItemListrefer = 0;
-        m_dNeedRefer[i].dindex= 0;
-        m_dNeedRefer[i].dHavevolume= 0;
-    }
-
-    m_stCombineItem = {};
-
-    for (int i = 0; i < 8; ++i)
-        m_stCombineItem.CarryPos[i] = -1;
-
-    memset(&stNeed_itemList, 0, sizeof stNeed_itemList);
-
-    // avoid initialization warnings
-    m_dwID = 0;
-    memset(&stResult_itemList, 0, sizeof stResult_itemList);
-    m_pControlContainer = nullptr;
-    m_pGridInvList = nullptr;
-    m_pMixPanel = nullptr;
-    memset(&m_pGridResultItem, 0, sizeof m_pGridResultItem);
-    memset(&m_dResultSlotRecipe, 0, sizeof m_dResultSlotRecipe);
-    m_dResultIndex = 0;
+	m_NPCHead = 0;
+	m_dNPCX = 0;
+	m_dNPCY = 0;
+	m_dResultIndex = -1;
+	std::memset(&m_dResultIndexList, 0, sizeof(m_dResultIndexList));
+	std::memset(&m_dResultSlotRecipe, 0, sizeof(m_dResultSlotRecipe));
+	std::memset(&m_dNeedRefer, 0, sizeof(m_dNeedRefer));
+	std::memset(&stNeed_itemList, 0, sizeof(stNeed_itemList));
+	std::memset(&stResult_itemList, 0, sizeof(stResult_itemList));
+	m_pControlContainer = nullptr;
+	m_pGridInvList = nullptr;
+	m_pMixPanel = nullptr;
+	std::memset(&m_pGridResultItem, 0, sizeof(m_pGridResultItem));
+	std::memset(&m_pGridNeedItem, 0, sizeof(m_pGridNeedItem));
+	m_dwID = 0;
+	m_stCombineItem = {};
+	for (int i = 0; i < 8; ++i)
+		m_stCombineItem.CarryPos[i] = -1;
+	m_pRustMix = tmclient_mix_create();
 }
 
 CItemMix::~CItemMix()
 {
+	tmclient_mix_destroy(m_pRustMix);
+	m_pRustMix = nullptr;
 }
 
-int CItemMix::Read_RMixListFile(const char* filename)
+int CItemMix::Read_RMixListFile(const char* /*filename*/)
 {
-    // not used
 	return 0;
 }
 
-int CItemMix::Read_NMixListFile(const char* filename)
+int CItemMix::Read_NMixListFile(const char* /*filename*/)
 {
-    // not used
 	return 0;
 }
 
@@ -60,1071 +133,461 @@ void CItemMix::TakeItResource(SControlContainer* ControlContainer, unsigned shor
 {
 	m_pControlContainer = ControlContainer;
 	m_dwID = CharID;
-	m_pMixPanel = (SPanel*)m_pControlContainer->FindControl(81921);
+	m_pMixPanel = m_pControlContainer
+		? static_cast<SPanel*>(m_pControlContainer->FindControl(81921))
+		: nullptr;
 
 	if (m_pMixPanel)
-		m_pMixPanel->SetPos(RenderDevice::m_fWidthRatio * 160.0f,
-			RenderDevice::m_fHeightRatio * 35.0f);
+	{
+		m_pMixPanel->SetPos(RenderDevice::m_fWidthRatio * 160.0f, RenderDevice::m_fHeightRatio * 35.0f);
+		m_pMixPanel->SetVisible(0);
+	}
 
-	m_pMixPanel->SetVisible(0);
 	for (int i = 0; i < 24; ++i)
 	{
-		m_pGridResultItem[i] = (SGridControl*)m_pControlContainer->FindControl(i + 81924);
+		m_pGridResultItem[i] = m_pControlContainer
+			? static_cast<SGridControl*>(m_pControlContainer->FindControl(i + 81924))
+			: nullptr;
 		if (m_pGridResultItem[i])
 			m_pGridResultItem[i]->m_eGridType = TMEGRIDTYPE::GRID_DEFAULT;
 	}
 	for (int i = 0; i < 8; ++i)
 	{
-		m_pGridNeedItem[i] = (SGridControl*)m_pControlContainer->FindControl(i + 81981);
+		m_pGridNeedItem[i] = m_pControlContainer
+			? static_cast<SGridControl*>(m_pControlContainer->FindControl(i + 81981))
+			: nullptr;
 		if (m_pGridNeedItem[i])
 			m_pGridNeedItem[i]->m_eGridType = TMEGRIDTYPE::GRID_DEFAULT;
 	}
 
-	SText* Cost = (SText*)m_pControlContainer->FindControl(81948);
-	Cost->SetTextColor(0xFF000000);
+	if (m_pControlContainer)
+	{
+		auto* Cost = static_cast<SText*>(m_pControlContainer->FindControl(81948));
+		if (Cost)
+			Cost->SetTextColor(0xFF000000);
+	}
 
-	memset(&m_stCombineItem, 0, sizeof(m_stCombineItem));
-
+	std::memset(&m_stCombineItem, 0, sizeof(m_stCombineItem));
 	for (int i = 0; i < 8; ++i)
 		m_stCombineItem.CarryPos[i] = -1;
-
 	m_stCombineItem.Header.ID = CharID;
+	tmclient_mix_take_resource(m_pRustMix, CharID);
 }
 
 void CItemMix::ResultItemListSet(unsigned int Head, int X, int Y)
 {
-    m_NPCHead = Head;
-    m_dNPCX = X;
-    m_dNPCY = Y;
+	m_NPCHead = Head;
+	m_dNPCX = static_cast<unsigned int>(X);
+	m_dNPCY = static_cast<unsigned int>(Y);
 
-    ClearGridList();
+	ClearGridList();
+	std::memset(m_dResultIndexList, 0, sizeof(m_dResultIndexList));
+	std::memset(m_dResultSlotRecipe, 0, sizeof(m_dResultSlotRecipe));
 
-    for (int i = 0; i < 24; ++i)
-    {
-        m_dResultIndexList[i] = 0;
-        m_dResultSlotRecipe[i] = 0;
-    }
+	uint8_t slotItems[24 * 8]{};
+	int32_t slotCount = 0;
+	tmclient_mix_result_list_set(
+		m_pRustMix,
+		reinterpret_cast<const uint8_t*>(stResult_itemList),
+		reinterpret_cast<const uint8_t*>(stNeed_itemList),
+		Head,
+		X,
+		Y,
+		IsValidSkill(87) == 1 ? 1 : 0,
+		m_dResultIndexList,
+		m_dResultSlotRecipe,
+		slotItems,
+		&slotCount);
 
-    int count = 0;
+	for (int k = 0; k < slotCount && k < 24; ++k)
+	{
+		if (m_pGridResultItem[k])
+		{
+			auto* pstItem = new STRUCT_ITEM();
+			std::memcpy(pstItem, &slotItems[k * 8], sizeof(STRUCT_ITEM));
+			m_pGridResultItem[k]->m_eGridType = TMEGRIDTYPE::GRID_ITEMMIXRESULT;
+			m_pGridResultItem[k]->AddItem(new SGridControlItem(0, pstItem, 0.0f, 0.0f), 0, 0);
+		}
+	}
 
-    for (int i = 0; i < MAX_MIX_RESULT && count < 24; ++i)	// 24 vagas de resultado no painel
-    {
-        if (stResult_itemList[i].dNPCHead == Head && stResult_itemList[i].pxy.X == X && stResult_itemList[i].pxy.Y == Y)
-        {
-            if (Head)
-            {
-                m_dResultIndexList[count++] = i;
-            }
-            else if (i < 39 || IsValidSkill(87) == 1)
-            {
-                m_dResultIndexList[count++] = i;
-            }
-        }
-    }
-
-    count = 0;
-
-    for (int i = 0; i < 24; ++i)
-    {
-        if (m_dResultIndexList[i])
-        {
-            auto pstItem = new STRUCT_ITEM();
-
-            pstItem->sIndex = stResult_itemList[m_dResultIndexList[i]].stItemInfor.sIndex;
-
-            // Só o par efeito/valor: o sValue do STRUCT_ITEM é o mesmo par (union), e copiá-lo por
-            // último apagava o efeito com o sValue do STRUCT_MYITEM.
-            for (int j = 0; j < 3; ++j)
-            {
-                pstItem->stEffect[j].cEffect = stResult_itemList[m_dResultIndexList[i]].stItemInfor.stEffect[j].cEffect;
-                pstItem->stEffect[j].cValue = stResult_itemList[m_dResultIndexList[i]].stItemInfor.stEffect[j].cValue;
-            }
-
-            m_pGridResultItem[count]->m_eGridType = TMEGRIDTYPE::GRID_ITEMMIXRESULT;
-            m_dResultSlotRecipe[count] = m_dResultIndexList[i];
-            m_pGridResultItem[count++]->AddItem(new SGridControlItem(0, pstItem, 0.0f, 0.0f), 0, 0);
-        }
-    }
-
-    memset(&m_stCombineItem, 0, sizeof(m_stCombineItem));
-
-    for (int i = 0; i < 8; ++i)
-        m_stCombineItem.CarryPos[i] = -1;
+	std::memset(&m_stCombineItem, 0, sizeof(m_stCombineItem));
+	for (int i = 0; i < 8; ++i)
+		m_stCombineItem.CarryPos[i] = -1;
 }
 
-/// @brief A receita da vaga de resultado clicada. No Mixlist do Global várias receitas do mesmo NPC
-///        têm o mesmo resultado (muitas, o 0), e a busca pelo item abria sempre a primeira: a escolha
-///        vai pela vaga. Uma grade que não é vaga de resultado cai na busca pelo item.
 void CItemMix::SelectResult(SGridControl* pGrid, int ItemIndex)
 {
-    for (int k = 0; k < 24; ++k)
-    {
-        if (m_pGridResultItem[k] == pGrid && m_dResultSlotRecipe[k])
-        {
-            Set_NeedItemRecipe(m_dResultSlotRecipe[k]);
-            return;
-        }
-    }
-
-    Set_NeedItemList(ItemIndex);
+	for (int k = 0; k < 24; ++k)
+	{
+		if (m_pGridResultItem[k] == pGrid && m_dResultSlotRecipe[k])
+		{
+			Set_NeedItemRecipe(static_cast<int>(m_dResultSlotRecipe[k]));
+			return;
+		}
+	}
+	Set_NeedItemList(ItemIndex);
 }
 
 void CItemMix::Set_NeedItemList(int Index)
 {
-    if (Index >= 0 && Index <= 13000)
-    {
-        for (int i = 0; i < MAX_MIX_RESULT; ++i)
-        {
-            if (stResult_itemList[i].dNPCHead == m_NPCHead &&
-                stResult_itemList[i].pxy.X == m_dNPCX &&
-                stResult_itemList[i].pxy.Y == m_dNPCY &&
-                stResult_itemList[i].stItemInfor.sIndex == Index)
-            {
-                Set_NeedItemRecipe(i);
-                return;
-            }
-        }
-    }
-
-    ClearNeedGridList();
+	const int32_t rec = tmclient_mix_find_recipe_by_item(
+		m_pRustMix,
+		reinterpret_cast<const uint8_t*>(stResult_itemList),
+		reinterpret_cast<const uint8_t*>(stNeed_itemList),
+		m_NPCHead,
+		static_cast<int32_t>(m_dNPCX),
+		static_cast<int32_t>(m_dNPCY),
+		Index);
+	if (rec > 0)
+		Set_NeedItemRecipe(rec);
+	else
+		ClearNeedGridList();
 }
 
 void CItemMix::Set_NeedItemRecipe(int i)
 {
-    ClearNeedGridList();
+	ClearNeedGridList();
+	if (i <= 0 || i >= MAX_MIX_RESULT)
+		return;
 
-    if (i <= 0 || i >= MAX_MIX_RESULT)
-        return;
+	int16_t outResIdx = -1;
+	uint32_t referRaw[24]{};
+	uint8_t needItems[8 * 8]{};
+	uint8_t needPresent[8]{};
+	uint32_t submenuHead = 0;
 
-    {
-        {
-            m_dResultIndex = i;
+	tmclient_mix_prepare_recipe(
+		m_pRustMix,
+		reinterpret_cast<const uint8_t*>(stResult_itemList),
+		reinterpret_cast<const uint8_t*>(stNeed_itemList),
+		i,
+		&outResIdx,
+		referRaw,
+		needItems,
+		needPresent,
+		&submenuHead);
 
-            for (int j = 0; j < 8; ++j)
-            {
-                int index = stResult_itemList[i].dNeedItemList[j].dINDEX;
-                if (index <= 0 || index >= 13000)
-                    return;
+	m_dResultIndex = outResIdx;
+	UnpackNeedRefer(referRaw, m_dNeedRefer);
 
-                m_dNeedRefer[j].dindex = index;
+	if (submenuHead != 0)
+	{
+		auto* pFScene = static_cast<TMFieldScene*>(g_pCurrentScene);
+		if (pFScene != nullptr)
+		{
+			const int wasHidden = (pFScene->m_ItemMixClass.m_pMixPanel && pFScene->m_ItemMixClass.m_pMixPanel->m_bVisible == 0) ? 1 : 0;
+			pFScene->SetVisibleMixPanel(wasHidden);
+			pFScene->m_ItemMixClass.ResultItemListSet(submenuHead, 0, 0);
+			const int nowHidden = (pFScene->m_ItemMixClass.m_pMixPanel && pFScene->m_ItemMixClass.m_pMixPanel->m_bVisible == 0) ? 1 : 0;
+			pFScene->SetVisibleMixPanel(nowHidden);
+		}
+		return;
+	}
 
-                if (stResult_itemList[i].dNeedItemList[j].Access)
-                {
-                    if (stResult_itemList[i].dNeedItemList[j].Access == 2)
-                    {
-                        auto pFScene = static_cast<TMFieldScene*>(g_pCurrentScene);
-
-                        if (pFScene != nullptr)
-                        {
-                            pFScene->SetVisibleMixPanel(pFScene->m_ItemMixClass.m_pMixPanel->m_bVisible == 0);
-                            pFScene->m_ItemMixClass.ResultItemListSet(stResult_itemList[i].dNeedItemList[j].dINDEX, 0, 0);
-                            pFScene->SetVisibleMixPanel(pFScene->m_ItemMixClass.m_pMixPanel->m_bVisible == 0);
-                        }
-                    }
-                    else if (NeedAt(index).stGridItem.sIndex > 0)
-                    {
-                        m_dNeedRefer[j].bItemListrefer = 0;
-
-                        auto pstItem = new STRUCT_ITEM();
-
-                        *pstItem = NeedAt(index).stGridItem;
-
-                        m_pGridNeedItem[j]->AddItem(new SGridControlItem(0, pstItem, 0.0f, 0.0f), 0, 0);
-                        m_pGridNeedItem[j]->m_eGridType = TMEGRIDTYPE::GRID_ITEMMIXNEED;
-                    }
-                }
-                else
-                {
-                    m_dNeedRefer[j].bItemListrefer = 1;
-
-                    auto pstItem = new STRUCT_ITEM();
-
-                    pstItem->sIndex = index;
-
-                    m_pGridNeedItem[j]->AddItem(new SGridControlItem(0, pstItem, 0.0f, 0.0f), 0, 0);
-                    m_pGridNeedItem[j]->m_eGridType = TMEGRIDTYPE::GRID_ITEMMIXNEED;
-                }
-            }
-        }
-    }
+	for (int j = 0; j < 8; ++j)
+	{
+		if (needPresent[j] && m_pGridNeedItem[j])
+		{
+			auto* pstItem = new STRUCT_ITEM();
+			std::memcpy(pstItem, &needItems[j * 8], sizeof(STRUCT_ITEM));
+			m_pGridNeedItem[j]->AddItem(new SGridControlItem(0, pstItem, 0.0f, 0.0f), 0, 0);
+			m_pGridNeedItem[j]->m_eGridType = TMEGRIDTYPE::GRID_ITEMMIXNEED;
+		}
+	}
 }
 
 void CItemMix::ClearGridList()
 {
-    ClearResultGridList();
-    ClearNeedGridList();
-
-    for (int i = 0; i < 8; ++i)
-    {
-        m_dNeedRefer[i].bItemListrefer = 0;
-        m_dNeedRefer[i].dindex = 0;
-        m_dNeedRefer[i].dHavevolume = 0;
-    }
-
-    for (int i = 0; i < 8; ++i)
-        m_stCombineItem.CarryPos[i] = -1;
+	ClearResultGridList();
+	ClearNeedGridList();
+	std::memset(m_dNeedRefer, 0, sizeof(m_dNeedRefer));
+	for (int i = 0; i < 8; ++i)
+		m_stCombineItem.CarryPos[i] = -1;
+	tmclient_mix_clear_all(m_pRustMix);
 }
 
 void CItemMix::ClearResultGridList()
 {
-    m_dResultIndex = -1;
-
-    for (int i = 0; i < 24; ++i)
-    {
-        SGridControlItem* pPickedItem = nullptr;
-        if (m_pGridResultItem[i])
-            pPickedItem = m_pGridResultItem[i]->PickupItem(0, 0);
-
-        if (g_pCursor->m_pAttachedItem && pPickedItem && g_pCursor->m_pAttachedItem == pPickedItem)
-            g_pCursor->m_pAttachedItem = nullptr;
-
-        if (pPickedItem)
-            delete pPickedItem;
-    }
-
-    for (int i = 0; i < 24; ++i)
-    {
-        m_pGridResultItem[i] = static_cast<SGridControl*>(m_pControlContainer->FindControl(i + G_ITEM_MIX_RESULT_1));
-
-        if (m_pGridResultItem[i])
-            m_pGridResultItem[i]->m_eGridType = TMEGRIDTYPE::GRID_DEFAULT;
-    }
+	m_dResultIndex = -1;
+	for (int i = 0; i < 24; ++i)
+	{
+		SGridControlItem* pPickedItem = m_pGridResultItem[i] ? m_pGridResultItem[i]->PickupItem(0, 0) : nullptr;
+		if (g_pCursor && g_pCursor->m_pAttachedItem && pPickedItem && g_pCursor->m_pAttachedItem == pPickedItem)
+			g_pCursor->m_pAttachedItem = nullptr;
+		delete pPickedItem;
+	}
+	if (m_pControlContainer)
+	{
+		for (int i = 0; i < 24; ++i)
+		{
+			m_pGridResultItem[i] = static_cast<SGridControl*>(m_pControlContainer->FindControl(i + G_ITEM_MIX_RESULT_1));
+			if (m_pGridResultItem[i])
+				m_pGridResultItem[i]->m_eGridType = TMEGRIDTYPE::GRID_DEFAULT;
+		}
+	}
 }
 
 void CItemMix::ClearNeedGridList()
 {
-    for (int i = 0; i < 8; ++i)
-    {
-        SGridControlItem* pPickedItem = nullptr;
-        if (m_pGridNeedItem[i])
-            pPickedItem = m_pGridNeedItem[i]->PickupItem(0, 0);
+	for (int i = 0; i < 8; ++i)
+	{
+		SGridControlItem* pPickedItem = m_pGridNeedItem[i] ? m_pGridNeedItem[i]->PickupItem(0, 0) : nullptr;
+		if (g_pCursor && g_pCursor->m_pAttachedItem && pPickedItem && g_pCursor->m_pAttachedItem == pPickedItem)
+			g_pCursor->m_pAttachedItem = nullptr;
+		delete pPickedItem;
+	}
+	std::memset(m_dNeedRefer, 0, sizeof(m_dNeedRefer));
+	if (!m_pControlContainer)
+		return;
 
-        if (g_pCursor->m_pAttachedItem && pPickedItem && g_pCursor->m_pAttachedItem == pPickedItem)
-            g_pCursor->m_pAttachedItem = nullptr;
+	for (int i = 0; i < 8; ++i)
+	{
+		m_pGridNeedItem[i] = static_cast<SGridControl*>(m_pControlContainer->FindControl(G_ITEM_MIX_NEED_1 + i));
+		if (m_pGridNeedItem[i])
+			m_pGridNeedItem[i]->m_eGridType = TMEGRIDTYPE::GRID_DEFAULT;
 
-        if (pPickedItem)
-            delete pPickedItem;
-    }
-
-    for (int i = 0; i < 8; ++i)
-    {
-        m_pGridNeedItem[i] = static_cast<SGridControl*>(m_pControlContainer->FindControl(G_ITEM_MIX_NEED_1 + i));
-
-        if (m_pGridNeedItem[i])
-            m_pGridNeedItem[i]->m_eGridType = TMEGRIDTYPE::GRID_DEFAULT;
-    }
-
-    for (int i = 0; i < 8; ++i)
-    {
-        m_dNeedRefer[i].bItemListrefer = 0;
-        m_dNeedRefer[i].dindex = 0;
-        m_dNeedRefer[i].dHavevolume = 0;
-    }
-
-    for (int i = 0; i < 8; ++i)
-    {
-        auto s_pName = static_cast<SText*>(m_pControlContainer->FindControl(T_ITEM_MIX_NAME_1 + i));
-        auto s_pVolume = static_cast<SText*>(m_pControlContainer->FindControl(T_ITEM_MIX_VOLUME_1 + i));
-        auto Cost = static_cast<SText*>(m_pControlContainer->FindControl(T_ITEM_MIX_MONEY));
-
-        if (s_pName)
-            s_pName->SetText((char*)"", 0);
-        if (s_pVolume)
-            s_pVolume->SetText((char*)"", 0);
-        if (Cost)
-            Cost->SetText((char*)"", 0);
-    }
+		auto* pName = static_cast<SText*>(m_pControlContainer->FindControl(T_ITEM_MIX_NAME_1 + i));
+		auto* pVolume = static_cast<SText*>(m_pControlContainer->FindControl(T_ITEM_MIX_VOLUME_1 + i));
+		if (pName)
+			pName->SetText(const_cast<char*>(""), 0);
+		if (pVolume)
+			pVolume->SetText(const_cast<char*>(""), 0);
+	}
+	auto* pCost = static_cast<SText*>(m_pControlContainer->FindControl(T_ITEM_MIX_MONEY));
+	if (pCost)
+		pCost->SetText(const_cast<char*>(""), 0);
 }
 
 void CItemMix::InvClear(SGridControl** GridInvList)
 {
-    m_pGridInvList = GridInvList;
-    memset(&m_stCombineItem, 0, sizeof m_stCombineItem);
+	m_pGridInvList = GridInvList;
+	std::memset(&m_stCombineItem, 0, sizeof(m_stCombineItem));
+	for (int i = 0; i < 8; ++i)
+		m_stCombineItem.CarryPos[i] = -1;
 
-    for (int i = 0; i < 8; ++i)
-        m_stCombineItem.CarryPos[i] = -1;
-
-    for (int i = 0; i < 4; ++i)
-    {
-        auto pGridInv = m_pGridInvList[i];
-        if (!pGridInv)
-            break;
-
-        for (int nY = 0; nY < 3; ++nY)
-        {
-            for (int nX = 0; nX < 5; ++nX)
-            {
-                auto pItem = pGridInv->GetItem(nX, nY);
-                if (pItem)
-                    pItem->m_GCObj.dwColor = -1;
-            }
-        }
-    }
+	if (!m_pGridInvList)
+		return;
+	for (int i = 0; i < 4; ++i)
+	{
+		auto* pGridInv = m_pGridInvList[i];
+		if (!pGridInv)
+			break;
+		for (int nY = 0; nY < 3; ++nY)
+		{
+			for (int nX = 0; nX < 5; ++nX)
+			{
+				auto* pItem = pGridInv->GetItem(nX, nY);
+				if (pItem)
+					pItem->m_GCObj.dwColor = 0xFFFFFFFFu;
+			}
+		}
+	}
 }
 
 void CItemMix::CheckInv(SGridControl** GridInvList)
 {
-    m_pGridInvList = GridInvList;
+	m_pGridInvList = GridInvList;
+	InvClear(m_pGridInvList);
 
-    InvClear(m_pGridInvList);
+	uint32_t referRaw[24]{};
+	PackNeedRefer(m_dNeedRefer, referRaw);
 
-    for (int i = 0; i < 8; ++i)
-    {
-        int index = m_dNeedRefer[i].dindex;
+	uint8_t invItems[60 * 8]{};
+	uint8_t invPresent[60]{};
+	uint32_t invColors[60]{};
+	PackInvSnapshot(m_pGridInvList, invItems, invPresent, invColors);
 
-        if (index <= 0)
-            continue;
+	tmclient_mix_check_inv(
+		m_pRustMix,
+		reinterpret_cast<const uint8_t*>(stResult_itemList),
+		reinterpret_cast<const uint8_t*>(stNeed_itemList),
+		referRaw,
+		m_dResultIndex,
+		invItems,
+		invPresent,
+		reinterpret_cast<const uint8_t*>(g_pItemList),
+		reinterpret_cast<const uint8_t*>(g_pMessageStringTable),
+		invColors,
+		reinterpret_cast<uint8_t*>(&m_stCombineItem));
 
-        for (int j = 0; j < 4; ++j)
-        {
-            for (int nY = 0; nY < 3; ++nY)
-            {
-                for (int nX = 0; nX < 5; ++nX)
-                {
-                    SGridControlItem* pItem = m_pGridInvList[j]->GetItem(nX, nY);
-
-                    if (pItem && pItem->m_GCObj.dwColor == 0xFFFFFFFF)
-                    {
-                        if (m_dNeedRefer[i].bItemListrefer)
-                        {
-                            if ((pItem->m_pItem->sIndex != 413 && pItem->m_pItem->sIndex != 412
-                                || pItem->m_pItem->stEffect[0].cEffect != 61
-                                || pItem->m_pItem->stEffect[0].cValue == 1)
-                                && m_dNeedRefer[i].dindex == pItem->m_pItem->sIndex
-                                && m_dNeedRefer[i].dHavevolume < 1)
-                            {
-                                pItem->m_GCObj.dwColor = 0xFFFF0000;
-
-                                ++m_dNeedRefer[i].dHavevolume;
-
-                                for (int k = i; k < 8; ++k)
-                                {
-                                    if (!m_stCombineItem.Item[k].sIndex)
-                                    {
-                                        memcpy(&m_stCombineItem.Item[k], pItem->m_pItem, sizeof(m_stCombineItem.Item[k]));
-                                        m_stCombineItem.CarryPos[k] = 15 * j + 5 * pItem->m_nCellIndexY + pItem->m_nCellIndexX;
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                        else if (IsSameItem(&NeedAt(index).stGridItem, pItem->m_pItem, 4))
-                        {
-                            if ((pItem->m_pItem->sIndex == 413 || pItem->m_pItem->sIndex == 412)
-                                && NeedAt(index).stGridItem.stEffect[0].cEffect == 61
-                                && pItem->m_pItem->stEffect[0].cEffect == 61
-                                && NeedAt(index).stGridItem.stEffect[0].cValue == pItem->m_pItem->stEffect[0].cValue
-                                && m_dNeedRefer[i].dHavevolume < NeedAt(index).dVolume)
-                            {
-                                pItem->m_GCObj.dwColor = 0xFFFF0000;
-
-                                ++m_dNeedRefer[i].dHavevolume;
-
-                                for (int k = i; k < 8; ++k)
-                                {
-                                    if (!m_stCombineItem.Item[k].sIndex)
-                                    {
-                                        memcpy(&m_stCombineItem.Item[k], pItem->m_pItem, sizeof(m_stCombineItem.Item[k]));
-                                        m_stCombineItem.CarryPos[k] = 15 * j + 5 * pItem->m_nCellIndexY + pItem->m_nCellIndexX;
-                                        break;
-                                    }
-                                }
-                            }
-                            if (m_dNeedRefer[i].dHavevolume < NeedAt(index).dVolume && (pItem->m_pItem->stEffect[0].cEffect != 61 || pItem->m_pItem->stEffect[0].cValue == 1))
-                            {
-                                pItem->m_GCObj.dwColor = 0xFFFF0000;
-
-                                ++m_dNeedRefer[i].dHavevolume;
-
-                                for (int k = i; k < 8; ++k)
-                                {
-                                    if (!m_stCombineItem.Item[k].sIndex)
-                                    {
-                                        memcpy(&m_stCombineItem.Item[k], pItem->m_pItem, sizeof(m_stCombineItem.Item[k]));
-                                        m_stCombineItem.CarryPos[k] = 15 * j + 5 * pItem->m_nCellIndexY + pItem->m_nCellIndexX;
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    SetTextList();
+	UnpackNeedRefer(referRaw, m_dNeedRefer);
+	ApplyInvColors(m_pGridInvList, invColors);
+	SetTextList();
 }
 
 void CItemMix::SetTextList()
 {
-    for (int i = 0; i < 8; ++i)
-    {
-        auto s_pName = static_cast<SText*>(m_pControlContainer->FindControl(i + T_ITEM_MIX_NAME_1));
-        auto s_pVolume = static_cast<SText*>(m_pControlContainer->FindControl(i + T_ITEM_MIX_VOLUME_1));
+	if (!m_pControlContainer)
+		return;
 
-        if (s_pName != nullptr)
-        {
-            s_pName->SetText((char*)"", 0);
-            s_pName->SetTextColor(0xFFAA0000);
-        }
+	uint32_t referRaw[24]{};
+	PackNeedRefer(m_dNeedRefer, referRaw);
 
-        if (s_pVolume != nullptr)
-        {
-            s_pVolume->SetText((char*)"", 0);
-            s_pVolume->SetTextColor(0xFFAA0000);
-        }
-    }
+	uint8_t names[8][128]{};
+	uint32_t nameColors[8]{};
+	uint8_t vols[8][32]{};
+	uint32_t volColors[8]{};
+	uint8_t costBuf[32]{};
+	uint8_t costComma = 1;
 
-    auto Cost = static_cast<SText*>(m_pControlContainer->FindControl(T_ITEM_MIX_MONEY));
+	tmclient_mix_format_texts(
+		m_pRustMix,
+		reinterpret_cast<const uint8_t*>(stResult_itemList),
+		reinterpret_cast<const uint8_t*>(stNeed_itemList),
+		referRaw,
+		m_dResultIndex,
+		reinterpret_cast<const uint8_t*>(g_pItemList),
+		reinterpret_cast<const uint8_t*>(g_pMessageStringTable),
+		&names[0][0],
+		nameColors,
+		&vols[0][0],
+		volColors,
+		costBuf,
+		&costComma);
 
-    char cCost[256]{};
+	auto* pCost = static_cast<SText*>(m_pControlContainer->FindControl(T_ITEM_MIX_MONEY));
+	if (pCost)
+	{
+		pCost->m_cComma = static_cast<char>(costComma);
+		pCost->SetText(reinterpret_cast<char*>(costBuf), 0);
+	}
 
-    _itoa(stResult_itemList[m_dResultIndex].dCost, cCost, 10);
-
-    if (Cost != nullptr)
-    {
-        Cost->m_cComma = 1;
-        Cost->SetText(cCost, 0);
-    }
-
-    for (int i = 0; i < 8; ++i)
-    {
-        int index = m_dNeedRefer[i].dindex;
-        if (index <= 0)
-            continue;
-
-        auto s_pName = static_cast<SText*>(m_pControlContainer->FindControl(i + T_ITEM_MIX_NAME_1));
-        auto s_pVolume = static_cast<SText*>(m_pControlContainer->FindControl(i + T_ITEM_MIX_VOLUME_1));
-
-        if (s_pName != nullptr)
-        {
-            if (m_dNeedRefer[i].bItemListrefer)
-                s_pName->SetText(g_pItemList[index].Name, 0);
-            else
-                s_pName->SetText(g_pMessageStringTable[NeedAt(index).Textnum], 0);
-        }
-
-        char temp[64]{};
-        char Have[64]{};
-        char result[128]{};
-
-        strcpy(result, " ");
-        _itoa(m_dNeedRefer[i].dHavevolume, temp, 10);
-        strcpy(Have, temp);
-
-        if (!m_dNeedRefer[i].bItemListrefer && NeedAt(index).dVolume == 1 || m_dNeedRefer[i].bItemListrefer == 1)
-        {
-            char buffer[64]{};
-            char Need[64]{};
-
-            if (!m_dNeedRefer[i].bItemListrefer)
-                _itoa(NeedAt(index).dVolume, buffer, 10);
-
-            strcpy(Need, buffer);
-            strcat(result, Have);
-            strcat(result, " / ");
-
-            if (m_dNeedRefer[i].bItemListrefer)
-                strcat(result, "1");
-            else
-                strcat(result, Need);
-
-            if (m_dNeedRefer[i].bItemListrefer == 1 && m_dNeedRefer[i].dHavevolume)
-            {
-                if (s_pName != nullptr)
-                    s_pName->SetTextColor(0xFFFFFFFF);
-
-                if (s_pVolume != nullptr)
-                    s_pVolume->SetTextColor(0xFFFFFFFF);
-            }
-            else if (!m_dNeedRefer[i].bItemListrefer
-                && m_dNeedRefer[i].dHavevolume
-                && NeedAt(index).dVolume
-                && m_dNeedRefer[i].dHavevolume == NeedAt(index).dVolume)
-            {
-                if (s_pName != nullptr)
-                    s_pName->SetTextColor(0xFFFFFFFF);
-
-                if (s_pVolume != nullptr)
-                    s_pVolume->SetTextColor(0xFFFFFFFF);
-            }
-
-            if (s_pVolume != nullptr)
-                s_pVolume->SetText(result, 0);
-        }
-
-        if (!m_dNeedRefer[i].bItemListrefer && NeedAt(index).dVolume > 1)
-        {
-            char buffer[64]{};
-            char Need[64]{};
-
-            _itoa(NeedAt(index).dVolume, buffer, 10);
-            strcpy(Need, buffer);
-            strcat(result, Have);
-            strcat(result, " / ");
-            strcat(result, Need);
-
-            if (m_dNeedRefer[i].dHavevolume == NeedAt(index).dVolume)
-            {
-                if (s_pName != nullptr)
-                    s_pName->SetTextColor(0xFFFFFFFF);
-
-                if (s_pVolume != nullptr)
-                    s_pVolume->SetTextColor(0xFFFFFFFF);
-            }
-
-            if (s_pVolume != nullptr)
-                s_pVolume->SetText(result, 0);
-        }
-    }
+	for (int i = 0; i < 8; ++i)
+	{
+		auto* pName = static_cast<SText*>(m_pControlContainer->FindControl(T_ITEM_MIX_NAME_1 + i));
+		auto* pVolume = static_cast<SText*>(m_pControlContainer->FindControl(T_ITEM_MIX_VOLUME_1 + i));
+		if (pName)
+		{
+			pName->SetText(reinterpret_cast<char*>(names[i]), 0);
+			pName->SetTextColor(nameColors[i]);
+		}
+		if (pVolume)
+		{
+			pVolume->SetText(reinterpret_cast<char*>(vols[i]), 0);
+			pVolume->SetTextColor(volColors[i]);
+		}
+	}
 }
 
 void CItemMix::ClickInvItem(SGridControlItem* pItem, SGridControl** GridInvList, short Sourpage)
 {
-    if (m_dResultIndex != -1 && pItem)
-    {
-        for (int i = 0; i < 4; ++i)
-        {
-            auto pGridInv = m_pGridInvList[i];
-            if (!pGridInv)
-                return;
+	if (m_dResultIndex == -1 || !pItem || !pItem->m_pItem)
+		return;
+	if (GridInvList)
+		m_pGridInvList = GridInvList;
+	if (!m_pGridInvList)
+		return;
 
-            for (int nY = 0; nY < 3; ++nY)
-            {
-                for (int nX = 0; nX < 5; ++nX)
-                    if ((int)pGridInv->GetItem(nX, nY) && pItem->m_GCObj.dwColor == -65536)
-                        return;
-            }
-        }
+	uint32_t referRaw[24]{};
+	PackNeedRefer(m_dNeedRefer, referRaw);
 
-        for (int i = 0; i < 8; ++i)
-        {
-            auto index = m_dNeedRefer[i].dindex;
+	uint8_t slotPresent[8]{};
+	for (int i = 0; i < 8; ++i)
+		slotPresent[i] = (m_pGridNeedItem[i] && m_pGridNeedItem[i]->m_pItemList[0] != nullptr) ? 1 : 0;
 
-            if (m_dNeedRefer[i].bItemListrefer)
-            {
-                if (NeedAt(index).stGridItem.sIndex > 0 &&
-                    IsSameItem(&NeedAt(index).stGridItem, pItem->m_pItem, 1) &&
-                    !m_pGridNeedItem[i]->m_pItemList[0])
-                {
-                    auto newItem = new STRUCT_ITEM(); // v52
-                    newItem->sIndex = pItem->m_pItem->sIndex;
+	uint8_t invItems[60 * 8]{};
+	uint8_t invPresent[60]{};
+	uint32_t invColors[60]{};
+	PackInvSnapshot(m_pGridInvList, invItems, invPresent, invColors);
 
-                    for (int kh = 0; kh < 3; ++kh)
-                    {
-                        newItem->stEffect[kh].cEffect = pItem->m_pItem->stEffect[kh].cEffect;
-                        newItem->stEffect[kh].cValue = pItem->m_pItem->stEffect[kh].cValue;
-                        newItem->stEffect[kh].sValue = pItem->m_pItem->stEffect[kh].sValue;
-                    }
+	int32_t boundSlot = -1;
+	STRUCT_ITEM boundItem{};
+	const int32_t matched = tmclient_mix_click_inv_item(
+		m_pRustMix,
+		reinterpret_cast<const uint8_t*>(stResult_itemList),
+		reinterpret_cast<const uint8_t*>(stNeed_itemList),
+		referRaw,
+		slotPresent,
+		m_dResultIndex,
+		invItems,
+		invColors,
+		invPresent,
+		reinterpret_cast<uint8_t*>(&m_stCombineItem),
+		Sourpage,
+		pItem->m_nCellIndexY,
+		pItem->m_nCellIndexX,
+		reinterpret_cast<const uint8_t*>(g_pItemList),
+		reinterpret_cast<const uint8_t*>(g_pMessageStringTable),
+		&boundSlot,
+		reinterpret_cast<uint8_t*>(&boundItem));
 
-                    m_pGridNeedItem[i]->AddItem(new SGridControlItem(nullptr, newItem, 0.0f, 0.0f), 0, 0);
-
-                    for (int j = 0; j < 4; ++j)
-                    {
-                        auto grid = m_pGridInvList[j];
-                        for (int nY = 0; nY < 3; ++nY)
-                        {
-                            for (int nX = 0; nX < 5; ++nX)
-                            {
-                                auto item = grid->GetItem(nX, nY);
-                                if (item && IsSameItem(item->m_pItem, pItem->m_pItem, 4))
-                                    break;
-                            }
-                        }
-
-                        for (int ki = i; ki < 8; ++ki)
-                        {
-                            if (!m_stCombineItem.Item[ki].sIndex)
-                            {
-                                pItem->m_GCObj.dwColor = -65536;
-                                memcpy((char*)&m_stCombineItem.Item[ki], pItem->m_pItem, sizeof(STRUCT_ITEM));
-
-                                m_stCombineItem.CarryPos[ki] = 15 * Sourpage + 5 * pItem->m_nCellIndexY + pItem->m_nCellIndexX;
-                                break;
-                            }
-                        }
-
-                        auto pName = static_cast<SText*>(m_pControlContainer->FindControl(T_ITEM_MIX_NAME_1 + j));
-                        auto pVolume = static_cast<SText*>(m_pControlContainer->FindControl(T_ITEM_MIX_VOLUME_1 + j));
-
-                        pName->SetTextColor(0xFFFFFFFF);
-                        pVolume->SetTextColor(0xFFFFFFFF);
-                        m_dNeedRefer[i].dHavevolume = 1;
-
-                        SetTextList();
-                        return;
-                    }
-                }
-            }
-            else if (NeedAt(index).stGridItem.sIndex)
-            {
-                if (NeedAt(index).stGridItem.sIndex > 0 &&
-                    NeedAt(index).stGridItem.sIndex == pItem->m_pItem->sIndex &&
-                    IsSameItem(&NeedAt(index).stGridItem, pItem->m_pItem, 4) &&
-                    !m_pGridNeedItem[i]->m_pItemList[0])
-                {
-                    auto newItem = new STRUCT_ITEM(); // v52
-                    newItem->sIndex = pItem->m_pItem->sIndex;
-
-                    for (int kh = 0; kh < 3; ++kh)
-                    {
-                        newItem->stEffect[kh].cEffect = pItem->m_pItem->stEffect[kh].cEffect;
-                        newItem->stEffect[kh].cValue = pItem->m_pItem->stEffect[kh].cValue;
-                        newItem->stEffect[kh].sValue = pItem->m_pItem->stEffect[kh].sValue;
-                    }
-
-                    m_pGridNeedItem[i]->AddItem(new SGridControlItem(nullptr, newItem, 0.0f, 0.0f), 0, 0);
-
-                    for (int j = 0; j < 4; ++j)
-                    {
-                        auto grid = m_pGridInvList[j];
-                        for (int nY = 0; nY < 3; ++nY)
-                        {
-                            for (int nX = 0; nX < 5; ++nX)
-                            {
-                                auto item = grid->GetItem(nX, nY);
-                                if (item && IsSameItem(item->m_pItem, pItem->m_pItem, 4))
-                                    break;
-                            }
-                        }
-
-                        for (int ki = i; ki < 8; ++ki)
-                        {
-                            if (!m_stCombineItem.Item[ki].sIndex)
-                            {
-                                pItem->m_GCObj.dwColor = -65536;
-                                memcpy((char*)&m_stCombineItem.Item[ki], pItem->m_pItem, sizeof(STRUCT_ITEM));
-
-                                m_stCombineItem.CarryPos[ki] = 15 * Sourpage + 5 * pItem->m_nCellIndexY + pItem->m_nCellIndexX;
-                                break;
-                            }
-                        }
-
-                        auto pName = static_cast<SText*>(m_pControlContainer->FindControl(T_ITEM_MIX_NAME_1 + j));
-                        auto pVolume = static_cast<SText*>(m_pControlContainer->FindControl(T_ITEM_MIX_VOLUME_1 + j));
-
-                        pName->SetTextColor(0xFFFFFFFF);
-                        pVolume->SetTextColor(0xFFFFFFFF);
-                        m_dNeedRefer[i].dHavevolume = 1;
-
-                        SetTextList();
-                        return;
-                    }
-                }
-            }
-            else if (NeedAt(index).dListIndexArry[0])
-            {
-                if ((unsigned int)pItem->m_pItem->sIndex >= NeedAt(index).dListIndexArry[0]
-                    && (unsigned int)pItem->m_pItem->sIndex <= NeedAt(index).dListIndexArry[1]
-                    || (unsigned int)pItem->m_pItem->sIndex >= NeedAt(index).dListIndexArry[2]
-                    && (unsigned int)pItem->m_pItem->sIndex <= NeedAt(index).dListIndexArry[3]
-                    || (unsigned int)pItem->m_pItem->sIndex >= NeedAt(index).dListIndexArry[4]
-                    && (unsigned int)pItem->m_pItem->sIndex <= NeedAt(index).dListIndexArry[5])
-                {
-                    if (IsSameItem(&NeedAt(index).stGridItem, pItem->m_pItem, 1) &&
-                        IsItemOption_Satisfaction(index, pItem->m_pItem))
-                    {
-                        if (index == 27 && pItem->m_pItem->sIndex == 413 &&
-                            pItem->m_pItem->stEffect[0].cEffect == EF_AMOUNT &&
-                            pItem->m_pItem->stEffect[0].cValue != 10 ||
-                            index == 27 && pItem->m_pItem->sIndex == 413 && pItem->m_pItem->stEffect[0].cEffect != EF_AMOUNT)
-                        {
-                            return;
-                        }
-
-                        if (!m_pGridNeedItem[i]->m_pItemList[0])
-                        {
-                            auto newItem = new STRUCT_ITEM(); // v52
-                            newItem->sIndex = pItem->m_pItem->sIndex;
-
-                            for (int kh = 0; kh < 3; ++kh)
-                            {
-                                newItem->stEffect[kh].cEffect = pItem->m_pItem->stEffect[kh].cEffect;
-                                newItem->stEffect[kh].cValue = pItem->m_pItem->stEffect[kh].cValue;
-                                newItem->stEffect[kh].sValue = pItem->m_pItem->stEffect[kh].sValue;
-                            }
-
-                            m_pGridNeedItem[i]->AddItem(new SGridControlItem(nullptr, newItem, 0.0f, 0.0f), 0, 0);
-
-                            for (int j = 0; j < 4; ++j)
-                            {
-                                auto grid = m_pGridInvList[j];
-                                for (int nY = 0; nY < 3; ++nY)
-                                {
-                                    for (int nX = 0; nX < 5; ++nX)
-                                    {
-                                        auto item = grid->GetItem(nX, nY);
-                                        if (item && IsSameItem(item->m_pItem, pItem->m_pItem, 4))
-                                            break;
-                                    }
-                                }
-
-                                for (int ki = i; ki < 8; ++ki)
-                                {
-                                    if (!m_stCombineItem.Item[ki].sIndex)
-                                    {
-                                        pItem->m_GCObj.dwColor = -65536;
-                                        memcpy((char*)&m_stCombineItem.Item[ki], pItem->m_pItem, sizeof(STRUCT_ITEM));
-
-                                        m_stCombineItem.CarryPos[ki] = 15 * Sourpage + 5 * pItem->m_nCellIndexY + pItem->m_nCellIndexX;
-                                        break;
-                                    }
-                                }
-
-                                auto pName = static_cast<SText*>(m_pControlContainer->FindControl(T_ITEM_MIX_NAME_1 + j));
-                                auto pVolume = static_cast<SText*>(m_pControlContainer->FindControl(T_ITEM_MIX_VOLUME_1 + j));
-
-                                pName->SetTextColor(0xFFFFFFFF);
-                                pVolume->SetTextColor(0xFFFFFFFF);
-                                m_dNeedRefer[i].dHavevolume = 1;
-
-                                SetTextList();
-                                return;
-                            }
-                        }
-                    }
-                }
-                else if (NeedAt(index).dListIndexArry[0]
-                    && !NeedAt(index).dListIndexArry[1]
-                    && NeedAt(index).dListIndexArry[0] == pItem->m_pItem->sIndex
-                    && !m_pGridNeedItem[i]->m_pItemList[0]
-                    && IsItemOption_Satisfaction(index, pItem->m_pItem))
-                {
-                    auto newItem = new STRUCT_ITEM(); // v52
-                    newItem->sIndex = pItem->m_pItem->sIndex;
-
-                    for (int kh = 0; kh < 3; ++kh)
-                    {
-                        newItem->stEffect[kh].cEffect = pItem->m_pItem->stEffect[kh].cEffect;
-                        newItem->stEffect[kh].cValue = pItem->m_pItem->stEffect[kh].cValue;
-                        newItem->stEffect[kh].sValue = pItem->m_pItem->stEffect[kh].sValue;
-                    }
-
-                    m_pGridNeedItem[i]->AddItem(new SGridControlItem(nullptr, newItem, 0.0f, 0.0f), 0, 0);
-
-                    for (int j = 0; j < 4; ++j)
-                    {
-                        auto grid = m_pGridInvList[j];
-                        for (int nY = 0; nY < 3; ++nY)
-                        {
-                            for (int nX = 0; nX < 5; ++nX)
-                            {
-                                auto item = grid->GetItem(nX, nY);
-                                if (item && IsSameItem(item->m_pItem, pItem->m_pItem, 4))
-                                    break;
-                            }
-                        }
-
-                        for (int ki = i; ki < 8; ++ki)
-                        {
-                            if (!m_stCombineItem.Item[ki].sIndex)
-                            {
-                                pItem->m_GCObj.dwColor = -65536;
-                                memcpy((char*)&m_stCombineItem.Item[ki], pItem->m_pItem, sizeof(STRUCT_ITEM));
-
-                                m_stCombineItem.CarryPos[ki] = 15 * Sourpage + 5 * pItem->m_nCellIndexY + pItem->m_nCellIndexX;
-                                break;
-                            }
-                        }
-
-                        auto pName = static_cast<SText*>(m_pControlContainer->FindControl(T_ITEM_MIX_NAME_1 + j));
-                        auto pVolume = static_cast<SText*>(m_pControlContainer->FindControl(T_ITEM_MIX_VOLUME_1 + j));
-
-                        pName->SetTextColor(0xFFFFFFFF);
-                        pVolume->SetTextColor(0xFFFFFFFF);
-                        m_dNeedRefer[i].dHavevolume = 1;
-
-                        SetTextList();
-                        return;
-                    }
-                }
-            }
-            else if (
-                IsSameItem(&NeedAt(index).stGridItem, pItem->m_pItem, 1) &&
-                IsItemOption_Satisfaction(index, pItem->m_pItem) &&
-                !m_pGridNeedItem[i]->m_pItemList[0]
-            )
-            {
-            auto newItem = new STRUCT_ITEM(); // v52
-            newItem->sIndex = pItem->m_pItem->sIndex;
-
-            for (int kh = 0; kh < 3; ++kh)
-            {
-                newItem->stEffect[kh].cEffect = pItem->m_pItem->stEffect[kh].cEffect;
-                newItem->stEffect[kh].cValue = pItem->m_pItem->stEffect[kh].cValue;
-                newItem->stEffect[kh].sValue = pItem->m_pItem->stEffect[kh].sValue;
-            }
-
-            m_pGridNeedItem[i]->AddItem(new SGridControlItem(nullptr, newItem, 0.0f, 0.0f), 0, 0);
-
-            for (int j = 0; j < 4; ++j)
-            {
-                auto grid = m_pGridInvList[j];
-                for (int nY = 0; nY < 3; ++nY)
-                {
-                    for (int nX = 0; nX < 5; ++nX)
-                    {
-                        auto item = grid->GetItem(nX, nY);
-                        if (item && IsSameItem(item->m_pItem, pItem->m_pItem, 4))
-                            break;
-                    }
-                }
-
-                for (int ki = i; ki < 8; ++ki)
-                {
-                    if (!m_stCombineItem.Item[ki].sIndex)
-                    {
-                        pItem->m_GCObj.dwColor = -65536;
-                        memcpy((char*)&m_stCombineItem.Item[ki], pItem->m_pItem, sizeof(STRUCT_ITEM));
-
-                        m_stCombineItem.CarryPos[ki] = 15 * Sourpage + 5 * pItem->m_nCellIndexY + pItem->m_nCellIndexX;
-                        break;
-                    }
-                }
-
-                auto pName = static_cast<SText*>(m_pControlContainer->FindControl(T_ITEM_MIX_NAME_1 + j));
-                auto pVolume = static_cast<SText*>(m_pControlContainer->FindControl(T_ITEM_MIX_VOLUME_1 + j));
-
-                pName->SetTextColor(0xFFFFFFFF);
-                pVolume->SetTextColor(0xFFFFFFFF);
-                m_dNeedRefer[i].dHavevolume = 1;
-
-                SetTextList();
-                return;
-            }
-            }
-
-        }
-    }
+	if (matched && boundSlot >= 0 && boundSlot < 8)
+	{
+		UnpackNeedRefer(referRaw, m_dNeedRefer);
+		ApplyInvColors(m_pGridInvList, invColors);
+		if (m_pGridNeedItem[boundSlot])
+		{
+			auto* newItem = new STRUCT_ITEM(boundItem);
+			m_pGridNeedItem[boundSlot]->AddItem(new SGridControlItem(nullptr, newItem, 0.0f, 0.0f), 0, 0);
+		}
+		SetTextList();
+	}
 }
 
 void CItemMix::DoCombine(SMessagePanel* MessagePanel, SGridControl** GridInvList, int Coin)
 {
-    int count = 0;
+	uint32_t referRaw[24]{};
+	PackNeedRefer(m_dNeedRefer, referRaw);
 
-    for (int i = 0; i < 8; ++i)
-    {
-        if (m_dNeedRefer[i].dindex)
-            ++count;
-    }
+	uint8_t invItems[60 * 8]{};
+	uint8_t invPresent[60]{};
+	uint32_t invColors[60]{};
+	PackInvSnapshot(GridInvList, invItems, invPresent, invColors);
 
-    if (count)
-    {
-        if (count != 1 || m_dNeedRefer[0].dHavevolume >= NeedAt(m_dNeedRefer[0].dindex).dVolume)
-        {
-            for (int i = 0; i < count; ++i)
-            {
-                if (m_stCombineItem.CarryPos[i] < 0 && m_NPCHead != 54)
-                {
-                    MessagePanel->SetMessage(g_pMessageStringTable[412], 2000u);
-                    MessagePanel->SetVisible(1, 1);
+	uint8_t errMsg[128]{};
+	const int32_t ok = tmclient_mix_do_combine(
+		m_pRustMix,
+		reinterpret_cast<const uint8_t*>(stResult_itemList),
+		reinterpret_cast<const uint8_t*>(stNeed_itemList),
+		referRaw,
+		m_dResultIndex,
+		m_NPCHead,
+		m_dNPCX,
+		m_dNPCY,
+		invItems,
+		invPresent,
+		reinterpret_cast<uint8_t*>(&m_stCombineItem),
+		Coin,
+		reinterpret_cast<const uint8_t*>(g_pItemList),
+		reinterpret_cast<const uint8_t*>(g_pMessageStringTable),
+		errMsg);
 
-                    return;
-                }
-            }
-
-            if (stResult_itemList[m_dResultIndex].dCost <= (unsigned int)Coin)
-            {
-                if (HardCode(MessagePanel, GridInvList))
-                {
-                    m_stCombineItem.Header.Type = stResult_itemList[m_dResultIndex].sMSG;
-
-                    SendOneMessage((char*)&m_stCombineItem, sizeof m_stCombineItem);
-                }
-            }
-            else
-            {
-                MessagePanel->SetMessage(g_pMessageStringTable[414], 2000u);
-                MessagePanel->SetVisible(1, 1);
-            }
-        }
-        else
-        {
-            MessagePanel->SetMessage(g_pMessageStringTable[413], 2000u);
-            MessagePanel->SetVisible(1, 1);
-        }
-    }
-    else
-    {
-        MessagePanel->SetMessage(g_pMessageStringTable[412], 2000u);
-        MessagePanel->SetVisible(1, 1);
-    }
+	if (ok)
+	{
+		SendOneMessage(reinterpret_cast<char*>(&m_stCombineItem), sizeof(m_stCombineItem));
+	}
+	else if (MessagePanel)
+	{
+		MessagePanel->SetMessage(reinterpret_cast<char*>(errMsg), 2000u);
+		MessagePanel->SetVisible(1, 1);
+	}
 }
 
 int CItemMix::IsSameItem(STRUCT_MYITEM* Item1, STRUCT_ITEM* Item2, short deep)
 {
-    if (deep > 3)
-    {
-        if (Item1->sIndex != Item2->sIndex)
-            return 0;
-
-        deep = 3;
-    }
-
-    for (int i = 0; i < deep; ++i)
-    {
-        auto value = Item1->stEffect[i].cEffect;
-        if (value == EF_SANC)
-        {
-            auto nItemSanc = MYGetItemSanc(Item1);
-            if (nItemSanc > BASE_GetItemSanc(Item2))
-                return 0;
-        }
-        else if (value == EF_AMOUNT)
-        {
-            if (Item2->stEffect[i].cEffect != EF_AMOUNT)
-                return 0;
-
-            if (Item1->stEffect[i].cValue != Item2->stEffect[i].cValue)
-                return 0;
-        }
-    }
-
-    return 1;
+	return tmclient_mix_is_same_myitem(
+		reinterpret_cast<const uint8_t*>(Item1),
+		reinterpret_cast<const uint8_t*>(Item2),
+		deep);
 }
 
 int CItemMix::IsSameItem(STRUCT_ITEM* Item1, STRUCT_ITEM* Item2, short deep)
 {
-    if (deep > 3)
-    {
-        if (Item1->sIndex != Item2->sIndex)
-            return 0;
-
-        deep = 3;
-    }
-    for (int i = 0; i < deep; ++i)
-    {
-        if (Item1->stEffect[i].cEffect == EF_SANC)
-        {
-            if (BASE_GetItemSanc(Item1) > BASE_GetItemSanc(Item2))
-                return 0;
-        }
-        else if (Item1->stEffect[i].cEffect == EF_AMOUNT)
-        {
-            if (Item2->stEffect[i].cEffect != EF_AMOUNT)
-                return 0;
-
-            if (Item1->stEffect[i].cValue != Item2->stEffect[i].cValue)
-                return 0;
-        }
-    }
-    return 1;
+	return tmclient_mix_is_same_item(
+		reinterpret_cast<const uint8_t*>(Item1),
+		reinterpret_cast<const uint8_t*>(Item2),
+		deep);
 }
 
 int CItemMix::IsItemOption_Satisfaction(int index, STRUCT_ITEM* item)
 {
-    auto Return = 0;
-    if (index == 15)
-    {
-        if (item->sIndex >= 1901 && item->sIndex <= 1910)
-            Return = 1;
-        if (item->sIndex >= 1234 && item->sIndex <= 1237)
-            Return = 1;
-        if (item->sIndex >= 1369 && item->sIndex <= 1372)
-            Return = 1;
-        if (item->sIndex >= 1519 && item->sIndex <= 1522)
-            Return = 1;
-        if (item->sIndex >= 1669 && item->sIndex <= 1672)
-            Return = 1;
-        if (item->sIndex == 1714)
-            Return = 1;
-
-        if (!Return)
-            return 0;
-    }
-
-    if (index == 16)
-    {
-        if (item->sIndex >= 2491 && item->sIndex <= 2494)
-            Return = 1;
-        else if (item->sIndex >= 2551 && item->sIndex <= 2554)
-            Return = 1;
-        else if (item->sIndex >= 2611 && item->sIndex <= 2614)
-            Return = 1;
-        else if (item->sIndex >= 2671 && item->sIndex <= 2674)
-            Return = 1;
-        else if (item->sIndex >= 2731 && item->sIndex <= 2734)
-            Return = 1;
-        else if (item->sIndex >= 2791 && item->sIndex <= 2794)
-            Return = 1;
-        else if (item->sIndex >= 2859 && item->sIndex <= 2862)
-            Return = 1;
-        else if (item->sIndex >= 2863 && item->sIndex <= 2866)
-            Return = 1;
-        else if (item->sIndex >= 2895 && item->sIndex <= 2898)
-            Return = 1;
-        else if (item->sIndex >= 2935 && item->sIndex <= 2938)
-            Return = 1;
-        else
-        {
-            switch (item->sIndex)
-            {
-            case 1221:
-            case 1222:
-            case 1223:
-            case 1224:
-            case 1356:
-            case 1357:
-            case 1358:
-            case 1359:
-            case 1506:
-            case 1507:
-            case 1508:
-            case 1509:
-            case 1656:
-            case 1657:
-            case 1658:
-            case 1659:
-            case 1711:
-                Return = 1;
-                break;
-            }
-        }
-
-        if (!Return)
-            return 0;
-    }
-    if (NeedAt(index).stOption.dClass[0])
-    {
-        if (NeedAt(index).stOption.dClass[0] > (unsigned int)BASE_GetItemAbility(item, 112)
-            || NeedAt(index).stOption.dClass[1] < (unsigned int)BASE_GetItemAbility(item, 112))
-        {
-            return 0;
-        }
-        Return = 1;
-    }
-
-    if (index == 20)
-    {
-        auto target2grade = g_pItemList[item->sIndex].nUnique % 10;
-        auto target2pos = g_pItemList[item->sIndex].nPos;
-        auto target2look = BASE_GetItemAbility(item, 18);
-        if (!g_pItemList[item->sIndex].nUnique)
-            return 0;
-        if (target2look == 1 && target2grade <= 6 && target2grade)
-            return 0;
-        if (target2look != 1 && target2grade <= 5 && target2grade)
-            return 0;
-    }
-    if (NeedAt(index).stOption.dPOS[0])
-    {
-        if (NeedAt(index).stOption.dPOS[0] > (unsigned int)g_pItemList[item->sIndex].nPos || NeedAt(index).stOption.dPOS[1] < (unsigned int)g_pItemList[item->sIndex].nPos)
-            return 0;
-
-        Return = 1;
-    }
-
-    auto test = 0;
-    for (int i = 0; i < 2; ++i)
-    {
-        if (!NeedAt(index).stOption.dPOS[i] && !NeedAt(index).stOption.dClass[i])
-            ++test;
-    }
-
-    if (test >= 2)
-        Return = 1;
-
-    return Return;
+	return tmclient_mix_is_item_option_satisfaction(
+		m_pRustMix,
+		reinterpret_cast<const uint8_t*>(stResult_itemList),
+		reinterpret_cast<const uint8_t*>(stNeed_itemList),
+		index,
+		reinterpret_cast<const uint8_t*>(item),
+		reinterpret_cast<const uint8_t*>(g_pItemList));
 }
 
 void CItemMix::Read_MixListFile()
@@ -1135,11 +598,16 @@ void CItemMix::Read_MixListFile()
 void CItemMix::BASE_ReadMixList()
 {
 	if (!::BASE_ReadMixList(".\\Mixlist.bin", stResult_itemList, stNeed_itemList))
+	{
 		MessageBoxA(0, "Can't read Mixlist.bin (WYD Global format expected)", "ERROR", 0);
+		return;
+	}
+	tmclient_mix_sync_tables(
+		m_pRustMix,
+		reinterpret_cast<const uint8_t*>(stResult_itemList),
+		reinterpret_cast<const uint8_t*>(stNeed_itemList));
 }
 
-/// @brief A grade de ingrediente `index`. O dINDEX de Access 0 é índice de item (até 13000), e
-///        vários pontos liam stNeed_itemList[dINDEX] assim mesmo: fora da tabela, uma grade vazia.
 STRUCT_NEED_ITEMLIST& CItemMix::NeedAt(int index)
 {
 	static STRUCT_NEED_ITEMLIST s_empty;
@@ -1153,16 +621,13 @@ STRUCT_NEED_ITEMLIST& CItemMix::NeedAt(int index)
 
 void CItemMix::BASE_WriteMixItemList()
 {
-	FILE* fp{ nullptr };
-
+	FILE* fp = nullptr;
 	fopen_s(&fp, ".\\Mixlist.bin", "wb");
-
 	if (fp == nullptr)
 	{
 		MessageBoxA(0, "Can't generate Mixlist.bin file", "ERROR", 0);
 		return;
 	}
-
 	fwrite(stResult_itemList, sizeof(stResult_itemList), 1, fp);
 	fwrite(stNeed_itemList, sizeof(stNeed_itemList), 1, fp);
 	fclose(fp);
@@ -1170,355 +635,45 @@ void CItemMix::BASE_WriteMixItemList()
 
 int CItemMix::MYGetItemSanc(STRUCT_MYITEM* item)
 {
-    if (item->sIndex >= 2330 && item->sIndex < 2390)
-        return 0;
-    if (item->sIndex >= 3200 && item->sIndex < 3300)
-        return 0;
-    if (item->sIndex >= 3980 && item->sIndex < 4000)
-        return 0;
-    
-    auto sanc = 0;
-    if (item->stEffect[0].cEffect != EF_SANC && item->stEffect[1].cEffect != EF_SANC && item->stEffect[2].cEffect != EF_SANC)
-    {
-        bool isPainted = item->stEffect[0].cEffect >= EF_STARTCOL && item->stEffect[0].cEffect <= EF_MAXCOL;
-        if (isPainted)
-            sanc = item->stEffect[0].cValue;
-        else
-        {
-            isPainted = item->stEffect[1].cEffect >= EF_STARTCOL && item->stEffect[1].cEffect <= EF_MAXCOL;
-            if (isPainted)
-                sanc = item->stEffect[1].cValue;
-            else
-            {
-                isPainted = item->stEffect[2].cEffect >= EF_STARTCOL && item->stEffect[2].cEffect <= EF_MAXCOL;
-                if (isPainted)
-                    sanc = item->stEffect[2].cValue;
-            }
-        }
-    }
-    else if (item->stEffect[0].cEffect == 43)
-        sanc = item->stEffect[0].cValue;
-    else if (item->stEffect[1].cEffect == 43)
-        sanc = item->stEffect[1].cValue;
-    else
-        sanc = item->stEffect[2].cValue;
-
-    auto isanc = sanc;
-    if (item->sIndex != 786 && item->sIndex != 1936 && item->sIndex != 1937)
-    {
-        if ((signed int)sanc < 230)
-            isanc = sanc % 10;
-        else
-            isanc = sanc - 220;
-        if (isanc >= 10 && isanc <= 35)
-            isanc = (isanc - 10) / 4 + 10;
-    }
-
-    return isanc;
+	return tmclient_mix_my_get_item_sanc(reinterpret_cast<const uint8_t*>(item));
 }
 
 int CItemMix::HardCode(SMessagePanel* MessagePanel, SGridControl** GridInvList)
 {
-    if (m_NPCHead == 54 && m_dNPCX == 19 && m_dNPCY == 13)
-    {
-        auto Item = GridInvList[m_stCombineItem.CarryPos[0] / 15]->GetItem(
-            m_stCombineItem.CarryPos[0] % 15 % 5,
-            m_stCombineItem.CarryPos[0] % 15 / 5
-        );
-        
-        auto Item2 = GridInvList[m_stCombineItem.CarryPos[1] / 15]->GetItem(
-            m_stCombineItem.CarryPos[1] % 15 % 5,
-            m_stCombineItem.CarryPos[1] % 15 / 5
-        );
-        if (Item
-            && (Item->m_pItem->sIndex >= 1901 && Item->m_pItem->sIndex <= 1910
-                || Item->m_pItem->sIndex >= 1234 && Item->m_pItem->sIndex <= 1237
-                || Item->m_pItem->sIndex >= 1369 && Item->m_pItem->sIndex <= 1372
-                || Item->m_pItem->sIndex >= 1519 && Item->m_pItem->sIndex <= 1522
-                || Item->m_pItem->sIndex >= 1669 && Item->m_pItem->sIndex <= 1672
-                || Item->m_pItem->sIndex == 1714))
-        {
-            MessagePanel->SetMessage(g_pMessageStringTable[274], 2000u);
-            MessagePanel->SetVisible(1, 1);
-            return 0;
-        }
+	const int coin = (m_dResultIndex >= 0 && m_dResultIndex < MAX_MIX_RESULT)
+		? static_cast<int>(stResult_itemList[m_dResultIndex].dCost)
+		: 0;
+	uint32_t referRaw[24]{};
+	PackNeedRefer(m_dNeedRefer, referRaw);
 
-        if (!Item2)
-        {
-            MessagePanel->SetMessage(g_pMessageStringTable[274], 2000u);
-            MessagePanel->SetVisible(1, 1);
+	uint8_t invItems[60 * 8]{};
+	uint8_t invPresent[60]{};
+	uint32_t invColors[60]{};
+	PackInvSnapshot(GridInvList, invItems, invPresent, invColors);
 
-            return 0;
-        }
-    }
-    else if (m_NPCHead == 55)
-    {
-        for (int i = 0; i < 2; ++i)
-        {
-            auto Item = GridInvList[m_stCombineItem.CarryPos[i] / 15]->GetItem(
-                m_stCombineItem.CarryPos[0] % 15 % 5,
-                m_stCombineItem.CarryPos[0] % 15 / 5
-            ); // v22
+	MSG_CombineItem copyPkt = m_stCombineItem;
+	uint8_t errMsg[128]{};
+	const int32_t ok = tmclient_mix_do_combine(
+		m_pRustMix,
+		reinterpret_cast<const uint8_t*>(stResult_itemList),
+		reinterpret_cast<const uint8_t*>(stNeed_itemList),
+		referRaw,
+		m_dResultIndex,
+		m_NPCHead,
+		m_dNPCX,
+		m_dNPCY,
+		invItems,
+		invPresent,
+		reinterpret_cast<uint8_t*>(&copyPkt),
+		coin,
+		reinterpret_cast<const uint8_t*>(g_pItemList),
+		reinterpret_cast<const uint8_t*>(g_pMessageStringTable),
+		errMsg);
 
-            if (Item)
-            {
-                if (Item->m_pItem->sIndex >= 1901 && Item->m_pItem->sIndex <= 1910
-                    || Item->m_pItem->sIndex >= 1234 && Item->m_pItem->sIndex <= 1237
-                    || Item->m_pItem->sIndex >= 1369 && Item->m_pItem->sIndex <= 1372
-                    || Item->m_pItem->sIndex >= 1519 && Item->m_pItem->sIndex <= 1522
-                    || Item->m_pItem->sIndex >= 1669 && Item->m_pItem->sIndex <= 1672
-                    || Item->m_pItem->sIndex == 1714)
-                {
-                    MessagePanel->SetMessage(g_pMessageStringTable[274], 2000u);
-                    MessagePanel->SetVisible(1, 1);
-                    return 0;
-                }
-
-                if (BASE_GetItemAbility(Item->m_pItem, EF_TRANS) == 3)
-                {
-                    MessagePanel->SetMessage(g_pMessageStringTable[359], 2000u);
-                    MessagePanel->SetVisible(1, 1);
-                    return 0;
-                }
-            }
-        }
-
-        auto Item1 = GridInvList[m_stCombineItem.CarryPos[0] / 15]->GetItem(
-            m_stCombineItem.CarryPos[0] % 15 % 5,
-            m_stCombineItem.CarryPos[0] % 15 / 5
-        ); // v22
-
-        auto Item2 = GridInvList[m_stCombineItem.CarryPos[1] / 15]->GetItem(
-            m_stCombineItem.CarryPos[1] % 15 % 5,
-            m_stCombineItem.CarryPos[1] % 15 / 5
-        ); // v22
-
-        if (strcmp(g_pItemList[Item1->m_pItem->sIndex].Name, g_pItemList[Item2->m_pItem->sIndex].Name))
-        {
-            MessagePanel->SetMessage(g_pMessageStringTable[262], 2000u);
-            MessagePanel->SetVisible(1, 1);
-
-            return 0;
-        }
-    }
-    else if (m_NPCHead == 56)
-    {
-        auto Item = GridInvList[m_stCombineItem.CarryPos[0] / 15]->GetItem(
-            m_stCombineItem.CarryPos[0] % 15 % 5,
-            m_stCombineItem.CarryPos[0] % 15 / 5
-        ); // v7
-
-        auto target1grade = g_pItemList[Item->m_pItem->sIndex].nUnique % 10;
-        auto target1pos = g_pItemList[Item->m_pItem->sIndex].nPos;
-        auto target1look = BASE_GetItemAbility(Item->m_pItem, EF_CLASS);
-
-        bool bOK = true;
-        if (target1look == 1 && target1grade != 9)
-            bOK = false;
-
-        if (target1look != 1 && target1grade != 9)
-            bOK = 0;
-
-        if (!bOK)
-        {
-            MessagePanel->SetMessage(g_pMessageStringTable[273], 2000u);
-            MessagePanel->SetVisible(1, 1);
-
-            return 0;
-        }
-
-        if (!(target1pos & 63))
-        {
-            MessagePanel->SetMessage(g_pMessageStringTable[276], 2000u);
-            MessagePanel->SetVisible(1, 1);
-
-            return 0;
-        }
-
-        auto Item2 = GridInvList[m_stCombineItem.CarryPos[1] / 15]->GetItem(
-            m_stCombineItem.CarryPos[1] % 15 % 5,
-            m_stCombineItem.CarryPos[1] % 15 / 5
-        ); // v8
-
-        auto target2grade = g_pItemList[Item2->m_pItem->sIndex].nUnique % 10;
-        auto target2pos = g_pItemList[Item2->m_pItem->sIndex].nPos;
-        auto target2look = BASE_GetItemAbility(Item2->m_pItem, EF_CLASS);
-
-        bool bOKa = true;
-        if (g_pItemList[Item2->m_pItem->sIndex].nUnique)
-        {
-            if (target2look == 1 && target2grade <= 6 && target2grade)
-                bOKa = false;
-
-            if (target2look != 1 && target2grade <= 5 && target2grade)
-                bOKa = false;
-        }
-        else
-            bOKa = false;
-
-        if (target2look == 1 && target2grade == 9)
-            bOKa = false;
-        if (target2look != 1 && target2grade == 9)
-            bOKa = false;
-
-        if (!bOKa)
-        {
-            MessagePanel->SetMessage(g_pMessageStringTable[275], 2000u);
-            MessagePanel->SetVisible(1, 1);
-
-            return 0;
-        }
-
-        if (target1look != target2look)
-            bOKa = false;
-        if (target1pos != target2pos)
-            bOKa = false;
-
-        if (!bOKa)
-        {
-            MessagePanel->SetMessage(g_pMessageStringTable[276], 2000u);
-            MessagePanel->SetVisible(1, 1);
-
-            return 0;
-        }
-    }
-    else if (m_NPCHead == 67 && m_dNPCX == 25 && m_dNPCY == 13)
-    {
-        auto Item = GridInvList[m_stCombineItem.CarryPos[0] / 15]->GetItem(
-            m_stCombineItem.CarryPos[0] % 15 % 5,
-            m_stCombineItem.CarryPos[0] % 15 / 5
-        ); // v27
-
-        auto Item2 = GridInvList[m_stCombineItem.CarryPos[1] / 15]->GetItem(
-            m_stCombineItem.CarryPos[1] % 15 % 5,
-            m_stCombineItem.CarryPos[1] % 15 / 5
-        ); // v25
-
-        auto nItemSanc = BASE_GetItemSanc(Item->m_pItem);
-
-        if (Item->m_pItem->sIndex != 413
-            && Item->m_pItem->sIndex != 4127
-            && (Item->m_pItem->sIndex < 5110 || Item->m_pItem->sIndex > 5133)
-            && Item->m_pItem->sIndex != 421
-            && Item->m_pItem->sIndex != 4127
-            && Item->m_pItem->sIndex != 3448
-            && Item->m_pItem->sIndex != 4043
-            && ((Item->m_pItem->sIndex < 1901 || Item->m_pItem->sIndex > 1910)
-                && (Item->m_pItem->sIndex < 1234 || Item->m_pItem->sIndex > 1237)
-                && (Item->m_pItem->sIndex < 1369 || Item->m_pItem->sIndex > 1372)
-                && (Item->m_pItem->sIndex < 1519 || Item->m_pItem->sIndex > 1522)
-                && (Item->m_pItem->sIndex < 1669 || Item->m_pItem->sIndex > 1672)
-                && Item->m_pItem->sIndex != 1714
-                || nItemSanc != 9))
-        {
-            MessagePanel->SetMessage(g_pMessageStringTable[274], 2000u);
-            MessagePanel->SetVisible(1, 1);
-
-            return 0;
-        }
-
-        if (Item->m_pItem->sIndex >= 1901 && Item->m_pItem->sIndex <= 1910
-            || Item->m_pItem->sIndex >= 1234 && Item->m_pItem->sIndex <= 1237
-            || Item->m_pItem->sIndex >= 1369 && Item->m_pItem->sIndex <= 1372
-            || Item->m_pItem->sIndex >= 1519 && Item->m_pItem->sIndex <= 1522
-            || Item->m_pItem->sIndex >= 1669 && Item->m_pItem->sIndex <= 1672
-            || Item->m_pItem->sIndex == 1714)
-        {
-            bool check = false;
-            if (BASE_GetItemSanc(Item2->m_pItem) >= 15)
-            {
-                if (Item->m_pItem->sIndex == 1901 && Item2->m_pItem->sIndex >= 2491 && Item2->m_pItem->sIndex <= 2494)
-                    check = true;
-                else if (Item->m_pItem->sIndex == 1902 && Item2->m_pItem->sIndex >= 2551 && Item2->m_pItem->sIndex <= 2554)
-                    check = true;
-                else if (Item->m_pItem->sIndex == 1903 && Item2->m_pItem->sIndex >= 2611 && Item2->m_pItem->sIndex <= 2614)
-                    check = true;
-                else if (Item->m_pItem->sIndex == 1904 && Item2->m_pItem->sIndex >= 2671 && Item2->m_pItem->sIndex <= 2674)
-                    check = true;
-                else if (Item->m_pItem->sIndex == 1905 && Item2->m_pItem->sIndex >= 2731 && Item2->m_pItem->sIndex <= 2734)
-                    check = true;
-                else if (Item->m_pItem->sIndex == 1906 && Item2->m_pItem->sIndex >= 2791 && Item2->m_pItem->sIndex <= 2794)
-                    check = true;
-                else if (Item->m_pItem->sIndex == 1907 && Item2->m_pItem->sIndex >= 2859 && Item2->m_pItem->sIndex <= 2862)
-                    check = true;
-                else if (Item->m_pItem->sIndex == 1908 && Item2->m_pItem->sIndex >= 2863 && Item2->m_pItem->sIndex <= 2866)
-                    check = true;
-                else if (Item->m_pItem->sIndex == 1909 && Item2->m_pItem->sIndex >= 2895 && Item2->m_pItem->sIndex <= 2898)
-                    check = true;
-                else if (Item->m_pItem->sIndex == 1910 && Item2->m_pItem->sIndex >= 2935 && Item2->m_pItem->sIndex <= 2938)
-                    check = true;
-                else if (Item->m_pItem->sIndex == 1234 && Item2->m_pItem->sIndex == 1221)
-                    check = true;
-                else if (Item->m_pItem->sIndex == 1235 && Item2->m_pItem->sIndex == 1222)
-                    check = true;
-                else if (Item->m_pItem->sIndex == 1236 && Item2->m_pItem->sIndex == 1223)
-                    check = true;
-                else if (Item->m_pItem->sIndex == 1237 && Item2->m_pItem->sIndex == 1224)
-                    check = true;
-                else if (Item->m_pItem->sIndex == 1369 && Item2->m_pItem->sIndex == 1356)
-                    check = true;
-                else if (Item->m_pItem->sIndex == 1370 && Item2->m_pItem->sIndex == 1357)
-                    check = true;
-                else if (Item->m_pItem->sIndex == 1371 && Item2->m_pItem->sIndex == 1358)
-                    check = true;
-                else if (Item->m_pItem->sIndex == 1372 && Item2->m_pItem->sIndex == 1359)
-                    check = true;
-                else if (Item->m_pItem->sIndex == 1519 && Item2->m_pItem->sIndex == 1506)
-                    check = true;
-                else if (Item->m_pItem->sIndex == 1520 && Item2->m_pItem->sIndex == 1507)
-                    check = true;
-                else if (Item->m_pItem->sIndex == 1521 && Item2->m_pItem->sIndex == 1508)
-                    check = true;
-                else if (Item->m_pItem->sIndex == 1522 && Item2->m_pItem->sIndex == 1509)
-                    check = true;
-                else if (Item->m_pItem->sIndex == 1669 && Item2->m_pItem->sIndex == 1656)
-                    check = true;
-                else if (Item->m_pItem->sIndex == 1670 && Item2->m_pItem->sIndex == 1657)
-                    check = true;
-                else if (Item->m_pItem->sIndex == 1671 && Item2->m_pItem->sIndex == 1658)
-                    check = true;
-                else if (Item->m_pItem->sIndex == 1672 && Item2->m_pItem->sIndex == 1659)
-                    check = true;
-                else if (Item->m_pItem->sIndex == 1714 && Item2->m_pItem->sIndex == 1711)
-                    check = true;
-            }
-            else
-                check = false;
-
-            if (!check)
-            {
-                MessagePanel->SetMessage(g_pMessageStringTable[274], 2000u);
-                MessagePanel->SetVisible(1, 1);
-
-                return 0;
-            }
-
-            auto Item3 = GridInvList[m_stCombineItem.CarryPos[2] / 15]->GetItem(
-                m_stCombineItem.CarryPos[2] % 15 % 5,
-                m_stCombineItem.CarryPos[2] % 15 / 5);
-
-            bool checka = false;
-            if (Item->m_pItem->sIndex >= 1901 && Item->m_pItem->sIndex <= 1910 && Item3->m_pItem->sIndex == 772)
-                checka = true;
-            else if (Item->m_pItem->sIndex >= 1234 && Item->m_pItem->sIndex <= 1237 && Item3->m_pItem->sIndex == 542)
-                checka = true;
-            else if (Item->m_pItem->sIndex >= 1369 && Item->m_pItem->sIndex <= 1372 && Item3->m_pItem->sIndex == 542)
-                checka = true;
-            else if (Item->m_pItem->sIndex >= 1519 && Item->m_pItem->sIndex <= 1522 && Item3->m_pItem->sIndex == 542)
-                checka = true;
-            else if (Item->m_pItem->sIndex >= 1669 && Item->m_pItem->sIndex <= 1672 && Item3->m_pItem->sIndex == 542)
-                checka = true;
-            else if (Item->m_pItem->sIndex == 1714 && Item3->m_pItem->sIndex == 772)
-                checka = true;
-
-            if (!checka)
-            {
-                MessagePanel->SetMessage(g_pMessageStringTable[274], 2000u);
-                MessagePanel->SetVisible(1, 1);
-                return 0;
-            }
-        }
-    }
-
-    return 1;
+	if (!ok && MessagePanel)
+	{
+		MessagePanel->SetMessage(reinterpret_cast<char*>(errMsg), 2000u);
+		MessagePanel->SetVisible(1, 1);
+	}
+	return ok;
 }

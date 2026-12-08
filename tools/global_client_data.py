@@ -62,6 +62,7 @@ import w2_bin_csv as W  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 BASEDEF_CPP = REPO / "client" / "src" / "common" / "Basedef.cpp"
+TMCLIENT_TABLES_RS = REPO / "services" / "tmclient-common" / "src" / "tables.rs"
 
 ATTRIBUTE_MAP_SIZE = 1024 * 1024
 STRDEF_SIZE = 2000 * 128
@@ -191,18 +192,22 @@ def make_sn(real_name, recommended_name):
     return b"".join(n.ljust(SN_NAME, b"\0") for n in names) + struct.pack(f"<{SN_GROUPS}i", *counts)
 
 
-def serverlist_key(basedef_path=BASEDEF_CPP):
-    """Chave de 64 bytes de BASE_InitializeServerList (`szList` em Basedef.cpp)."""
+def serverlist_key(basedef_path=TMCLIENT_TABLES_RS):
+    """Chave de 64 bytes de BASE_InitializeServerList (`SERVER_LIST_CIPHER_KEY` em tmclient-common)."""
     src = Path(basedef_path).read_bytes()
-    m = re.search(rb"char szList\[(?:65)?\] = \{(.*?)\};", src, re.S)
-    if not m:
-        raise ValueError(f"szList não encontrado em {basedef_path}")
-    body = b"".join(re.findall(rb'"([^"]*)"', m.group(1)))
-    hex_bytes = re.findall(rb"\\x([0-9A-Fa-f]{2})", body)
-    if hex_bytes and len(hex_bytes) * 4 == len(body):
-        key = bytes(int(h, 16) for h in hex_bytes)
+    m_rs = re.search(rb"SERVER_LIST_CIPHER_KEY:\s*\[u8;\s*64\]\s*=\s*\[(.*?)\];", src, re.S)
+    if m_rs:
+        key = bytes(int(h, 16) for h in re.findall(rb"0x([0-9A-Fa-f]{2})", m_rs.group(1)))
     else:
-        key = body.decode("utf-8").encode("latin-1")
+        m = re.search(rb"char szList\[(?:65)?\] = \{(.*?)\};", src, re.S)
+        if not m:
+            raise ValueError(f"SERVER_LIST_CIPHER_KEY/szList não encontrado em {basedef_path}")
+        body = b"".join(re.findall(rb'"([^"]*)"', m.group(1)))
+        hex_bytes = re.findall(rb"\\x([0-9A-Fa-f]{2})", body)
+        if hex_bytes and len(hex_bytes) * 4 == len(body):
+            key = bytes(int(h, 16) for h in hex_bytes)
+        else:
+            key = body.decode("utf-8").encode("latin-1")
     if len(key) != SERVERLIST_FIELD:
         raise ValueError(f"chave do serverlist com {len(key)} bytes; o esperado é {SERVERLIST_FIELD}")
     return key
@@ -723,7 +728,7 @@ def selftest():
         "a4c3a4c5a4c7a4cba4cca4d0a4d1a4d3"
         "a4bfa4c4a4d3a4c7a4ccb0a1b3aab4d9"
     )
-    check(serverlist_key() == expected_key, "chave do serverlist lida de Basedef.cpp")
+    check(serverlist_key() == expected_key, "chave do serverlist lida de tmclient-common")
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)

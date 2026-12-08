@@ -96,22 +96,22 @@ jobs:
           i686-w64-mingw32-g++ --version | head -n1
           wine --version
 
-      - name: Cross-compile the client, link LoginClient and run the client tests under wine
-        env:
-          WINEDEBUG: -all
-          WINEPREFIX: ${{ runner.temp }}/wineprefix
-        run: python3 tools/mingw_check.py --jobs 4 --keep "$RUNNER_TEMP/mingw"
-
-      # O w2db (services/w2db) para o teste de jogo com as contas no Postgres. O Postgres é o do
-      # runner (initdb num diretório do teste, só Unix socket).
-      - name: Install Rust (stable)
+      - name: Install Rust (stable + i686-pc-windows-gnu for tmclient-ffi)
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: i686-pc-windows-gnu
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: services
           key: smoke
+
+      - name: Cross-compile the client, link LoginClient and run the client tests under wine
+        env:
+          WINEDEBUG: -all
+          WINEPREFIX: ${{ runner.temp }}/wineprefix
+        run: python3 tools/mingw_check.py --jobs 4 --keep "$RUNNER_TEMP/mingw"
 
       - name: Build the w2db, Rust DBSrv, and Rust TMSrv services
         working-directory: services
@@ -490,6 +490,17 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Install Rust (stable + i686-pc-windows-msvc for tmclient-ffi)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: i686-pc-windows-msvc
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: services
+          key: win32-msvc-tmclient-ffi
 
       - name: Configure CMake (Win32)
         run: cmake -S . -B build/win32-msvc -A Win32 -DW2PP_BUILD_CLIENT_PATCH=ON

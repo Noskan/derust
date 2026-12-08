@@ -79,17 +79,17 @@ void LOG_WRITELOGSTRING(const char* lpszFormat, ...)
 	va_start(va, lpszFormat);
 	nBuf = vsnprintf(szBuffer, 1024, lpszFormat, va);
 
-	if (g_hLogFile != -1 && _write(g_hLogFile, szBuffer, nBuf) == nBuf)
+	if (g_hLogFile >= 0 && _write(g_hLogFile, szBuffer, nBuf) == nBuf)
 		_commit(g_hLogFile);
 }
 
 void LOG_FINALIZELOG()
 {
-	if (g_hLogFile)
+	if (g_hLogFile >= 0)
 	{
 		_commit(g_hLogFile);
 		_close(g_hLogFile);
 	}
 
-	g_hLogFile = 0;
+	g_hLogFile = -1;
 }

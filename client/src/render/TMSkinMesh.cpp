@@ -4,6 +4,7 @@
 #include "effects/TMEffectSWSwing.h"
 #include "render/TMSkinMesh.h"
 #include "render/MeshManager.h"
+#include "render/tmclient_assets_ffi.h"
 #include "core/TMGlobal.h"
 #include "effects/TMEffectBillBoard.h"
 #include "entities/TMHuman.h"
@@ -40,8 +41,8 @@ TMSkinMesh::TMSkinMesh(LOOK_INFO* pLook, SANC_INFO* pSanc, int nBoneAniIndex, in
 	else
 		memset(&m_Sanc, 0, sizeof(m_Sanc));
 
-	for (int i = 0; i < MAX_VALID_FRAME_TO_ANIMATE; ++i)
-		m_pframeToAnimate[i] = 0;
+	for (int i = 0; i < MAX_FRAME_TO_ANIMATE; ++i)
+		m_pframeToAnimate[i] = nullptr;
 
 	// This is setted to tree, grass, etc
 	if (nBoneAniIndex >= MAX_ANI_TYPE)
@@ -94,8 +95,12 @@ TMSkinMesh::~TMSkinMesh()
 	{
 		SAFE_DELETE(m_pRoot);
 	}
+	else
+	{
+		m_pRoot = nullptr;
+	}
 
-	for (int i = 0; i < MAX_VALID_FRAME_TO_ANIMATE; ++i)
+	for (int i = 0; i < MAX_FRAME_TO_ANIMATE; ++i)
 	{
 		SAFE_DELETE(m_pframeToAnimate[i]);
 	}
@@ -120,7 +125,14 @@ HRESULT TMSkinMesh::RestoreDeviceObjects()
 {
 	m_bMeshGenerated = 0;
 
-	SAFE_DELETE(m_pRoot);
+	if (m_nBoneAniIndex < 0 || m_nBoneAniIndex >= MAX_BONE_ANIMATION_LIST)
+		return 0x80004005;
+
+	if (m_pRoot != m_pframeToAnimate[0] && m_pRoot != nullptr)
+		SAFE_DELETE(m_pRoot);
+	m_pRoot = nullptr;
+	for (int i = 0; i < MAX_FRAME_TO_ANIMATE; ++i)
+		SAFE_DELETE(m_pframeToAnimate[i]);
 
 	m_pRoot = new CFrame(0);
 
@@ -134,7 +146,7 @@ HRESULT TMSkinMesh::RestoreDeviceObjects()
 	{
 		unsigned int parent_ID = MeshManager::m_BoneAnimationList[m_nBoneAniIndex].pBone[2 * i];
 		unsigned int parent_temp = parent_ID;
-		if (parent_ID == -1)
+		if (parent_ID == static_cast<unsigned int>(-1))
 			parent_ID = 0;
 
 		unsigned int my_ID = MeshManager::m_BoneAnimationList[m_nBoneAniIndex].pBone[2 * i + 1];
@@ -145,20 +157,27 @@ HRESULT TMSkinMesh::RestoreDeviceObjects()
 
 		tmp->m_dwParentID = parent_temp;
 		tmp->m_pParentSkin = this;
-		m_pframeToAnimate[my_ID] = tmp;
+		if (my_ID < MAX_FRAME_TO_ANIMATE)
+			m_pframeToAnimate[my_ID] = tmp;
 
 		CFrame* parent = m_pRoot->FindFrame(parent_ID);
 		if (parent != nullptr)
 			parent->AddFrame(tmp);
+		else if (my_ID >= MAX_FRAME_TO_ANIMATE)
+			delete tmp;
 	}
 
-	char szName[32]{};
+	char szName[64]{};
 	char szTexture[64]{};
 
 	unsigned short* look = (unsigned short*)& m_Look;
 	unsigned char* sanc = (unsigned char*)& m_Sanc;
 
-	for (unsigned int i = 0; i < MeshManager::m_BoneAnimationList[m_nBoneAniIndex].numParts; ++i)
+	unsigned int numParts = MeshManager::m_BoneAnimationList[m_nBoneAniIndex].numParts;
+	if (numParts > 8)
+		numParts = 8;
+
+	for (unsigned int i = 0; i < numParts; ++i)
 	{
 		bool god2cos = false;
 		if (look[2 * i] == '_' || look[2 * i] == 'a' || look[2 * i] == 'N' || look[2 * i] == 'L')
@@ -422,37 +441,51 @@ HRESULT TMSkinMesh::RestoreDeviceObjects()
 	return 0;
 }
 
-// NOTE: This function is the mostly ugly function that this project have.
-// if you want to remake, be my guest!
-// also, i don't know if this really works! XD
 void TMSkinMesh::FrameMove(unsigned int dwServerTime)
 {
-	dwServerTime = m_dwStartTime + g_pTimerManager->GetServerTime();
-	dwServerTime -= m_dwStartOffset;
+	if (m_nBoneAniIndex < 0 || m_nBoneAniIndex >= MAX_BONE_ANIMATION_LIST ||
+		m_nAniIndex < 0 || m_nAniIndex >= 186)
+	{
+		return;
+	}
 
 	if (m_dwFPS == 0)
 		m_dwFPS = 30;
 
-	if (m_nBoneAniIndex >= 0 && m_nBoneAniIndex <= MAX_BONE_ANIMATION_LIST)
+	const unsigned int serverClock = g_pTimerManager->GetServerTime();
+	const unsigned int rawCut = MeshManager::m_BoneAnimationList[m_nBoneAniIndex].numAniCut[m_nAniIndex];
+	const unsigned int numAniFrame = MeshManager::m_BoneAnimationList[m_nBoneAniIndex].numAniFrame;
+	if (numAniFrame == 0 || numAniFrame > MAX_FRAME_TO_ANIMATE ||
+		MeshManager::m_BoneAnimationList[m_nBoneAniIndex].matAnimation == nullptr)
 	{
-		unsigned int dwOffset = dwServerTime / m_dwFPS;
-		unsigned int dwMod = MeshManager::m_BoneAnimationList[m_nBoneAniIndex].numAniCut[m_nAniIndex];
-		if (m_nBoneAniIndex == 49)
-			dwMod -= 2;
+		return;
+	}
 
-		if (dwMod == 0)
-			return;
+	TmSkinFrameParams tickParams{};
+	tickParams.bone_ani_index = m_nBoneAniIndex;
+	tickParams.server_time_ms = serverClock;
+	tickParams.start_time_ms = m_dwStartTime;
+	tickParams.start_offset_ms = m_dwStartOffset;
+	tickParams.fps = m_dwFPS;
+	tickParams.num_ani_cut = rawCut;
+	tickParams.ani_base_index = static_cast<uint32_t>(m_nAniBaseIndex >= 0 ? m_nAniBaseIndex : 0);
+	tickParams.num_ani_frame = numAniFrame;
 
-		dwOffset %= 4 * dwMod;
-		m_dwOffset = dwOffset / 4;
-		unsigned int dwTick = m_dwOffset + m_nAniBaseIndex;
-		unsigned int numBone = MeshManager::m_BoneAnimationList[m_nBoneAniIndex].numAniFrame;
-		unsigned int addr = numBone * dwTick;
-		unsigned int numAniFrame = MeshManager::m_BoneAnimationList[m_nBoneAniIndex].numAniFrame;
+	TmSkinFrameTick resolvedTick{};
+	if (!tmclient_assets_compute_skin_frame_tick(tickParams, &resolvedTick))
+		return;
 
-		if (numAniFrame < 0 || numAniFrame > 100)
-			return;
+	const unsigned int dwMod = (m_nBoneAniIndex == 49) ? (rawCut > 2 ? rawCut - 2 : 0) : rawCut;
+	if (dwMod == 0)
+		return;
 
+	dwServerTime = (m_dwStartTime + serverClock) - m_dwStartOffset;
+	unsigned int dwOffset = (dwServerTime / m_dwFPS) % (4 * dwMod);
+	m_dwOffset = resolvedTick.frame_offset;
+	unsigned int numBone = numAniFrame;
+	unsigned int addr = resolvedTick.matrix_base_addr;
+
+	{
 		if (dwMod == 1 || !TMSkinMesh::m_nSmooth || g_pDevice->m_fFPS < 10.0f)
 		{
 			for (size_t Frame = 0; Frame < numAniFrame; ++Frame)
@@ -711,7 +744,11 @@ int TMSkinMesh::Render(float fLen, float fScale, float fLen2)
 
 HRESULT TMSkinMesh::DeleteDeviceObjects()
 {
-	SAFE_DELETE(m_pRoot);
+	if (m_pRoot != m_pframeToAnimate[0] && m_pRoot != nullptr)
+		SAFE_DELETE(m_pRoot);
+	m_pRoot = nullptr;
+	for (int i = 0; i < MAX_FRAME_TO_ANIMATE; ++i)
+		SAFE_DELETE(m_pframeToAnimate[i]);
 	return 0;
 }
 
@@ -725,6 +762,12 @@ HRESULT TMSkinMesh::InvalidateDeviceObjects()
 
 int TMSkinMesh::SetAnimation(int nIndex)
 {
+	if (m_nBoneAniIndex < 0 || m_nBoneAniIndex >= MAX_BONE_ANIMATION_LIST ||
+		nIndex < 0 || nIndex >= 186)
+	{
+		return 0;
+	}
+
 	if (MeshManager::m_BoneAnimationList[m_nBoneAniIndex].numAniTypeCount <= static_cast<unsigned int>(nIndex))
 		return 0;
 
@@ -777,6 +820,13 @@ void TMSkinMesh::SetAngle(float fYaw, float fPitch, float fRoll)
 
 void TMSkinMesh::SetSwingMatrix()
 {
+	if (m_nBoneAniIndex < 0 || m_nBoneAniIndex >= 19 ||
+		m_nAniIndex < 0 || m_nAniIndex >= 186 ||
+		MeshManager::m_BoneAnimationList[m_nBoneAniIndex].matAnimation == nullptr)
+	{
+		return;
+	}
+
 	TMEffectSWSwing* pSW[2];
 
 	pSW[0] = m_pSwingEffect[0];
@@ -948,1056 +998,31 @@ void TMSkinMesh::SetHardcoreMantle(char* szTexture, char* szName)
 
 void TMSkinMesh::SetOldCostume(int costype, char* szTexture, char* szName)
 {
-	switch (costype + 1)
-	{
-	case 0:
-		SetRenewOldCostume(costype, szTexture, szName);
-		break;
-	case 1:
-		return;
-	case 2:
-		switch (m_Cos)
-		{
-		case 1:
-			strcpy(szTexture, "mesh\\ch020161.wyt");
-			strcpy(szName, "mesh\\ch020161.msh");
-			m_Cos = 2;
-			break;
-		case 2:
-			strcpy(szTexture, "mesh\\ch020261.wyt");
-			strcpy(szName, "mesh\\ch020261.msh");
-			m_Cos = 3;
-			break;
-		case 3:
-			strcpy(szTexture, "mesh\\ch020357.wyt");
-			strcpy(szName, "mesh\\ch020357.msh");
-			m_Cos = 4;
-			break;
-		case 4:
-			strcpy(szTexture, "mesh\\ch020457.wyt");
-			strcpy(szName, "mesh\\ch020457.msh");
-			m_Cos = 5;
-			break;
-		case 5:
-			strcpy(szTexture, "mesh\\ch020557.wyt");
-			strcpy(szName, "mesh\\ch020557.msh");
-			m_Cos = 6;
-			break;
-		case 6:
-			strcpy(szTexture, "mesh\\ch020657.wyt");
-			strcpy(szName, "mesh\\ch020657.msh");
-			m_Cos = 1;
-			break;
-		}
-		break;
-	case 3:
-		if (!strncmp(szTexture, "mesh\\ch0101", 11) || !strncmp(szTexture, "mesh\\ch0201", 11))
-		{
-			szTexture[strlen(szTexture) - 9] = '1';
-			szTexture[strlen(szTexture) - 6] = '3';
-			szTexture[strlen(szTexture) - 5] = '0';
-		}
-		else if (!strncmp(szTexture, "mesh\\ch01", 9) || !strncmp(szTexture, "mesh\\ch02", 9))
-		{
-			szTexture[strlen(szTexture) - 9] = '1';
-			szTexture[strlen(szTexture) - 6] = '3';
-			szTexture[strlen(szTexture) - 5] = '1';
-		}
-		if (!strncmp(szName, "mesh\\ch0101", 11) || !strncmp(szName, "mesh\\ch0201", 11))
-		{
-			szName[strlen(szName) - 9] = '1';
-			szName[strlen(szName) - 6] = '3';
-			szName[strlen(szName) - 5] = '0';
-		}
-		else if (!strncmp(szName, "mesh\\ch01", 9) || !strncmp(szName, "mesh\\ch02", 9))
-		{
-			szName[strlen(szName) - 9] = '1';
-			szName[strlen(szName) - 6] = '3';
-			szName[strlen(szName) - 5] = '1';
-		}
-		break;
-	case 4:
-		strcpy(szTexture, "mesh\\SpiderCos.wyt");
-		switch (m_Cos)
-		{
-		case 1:
-			strcpy(szName, "mesh\\ch020190.msh");
-			m_Cos = 2;
-			break;
-		case 2:
-			strcpy(szName, "mesh\\ch020290.msh");
-			m_Cos = 3;
-			break;
-		case 3:
-			strcpy(szName, "mesh\\ch020390.msh");
-			m_Cos = 4;
-			break;
-		case 4:
-			strcpy(szName, "mesh\\ch020490.msh");
-			m_Cos = 5;
-			break;
-		case 5:
-			strcpy(szName, "mesh\\ch020590.msh");
-			m_Cos = 6;
-			break;
-		case 6:
-			strcpy(szName, "mesh\\ch020690.msh");
-			m_Cos = 1;
-			break;
-		}
-		break;
-	case 5:
-		if (!strncmp(szTexture, "mesh\\ch0101", 11) || !strncmp(szTexture, "mesh\\ch0201", 11))
-		{
-			szTexture[strlen(szTexture) - 9] = '1';
-			szTexture[strlen(szTexture) - 6] = '3';
-			szTexture[strlen(szTexture) - 5] = '7';
-		}		
-		else if (!strncmp(szTexture, "mesh\\ch0102", 11) || !strncmp(szTexture, "mesh\\ch0201", 11))
-		{
-			szTexture[strlen(szTexture) - 9] = '1';
-			szTexture[strlen(szTexture) - 7] = '1';
-			szTexture[strlen(szTexture) - 6] = '3';
-			szTexture[strlen(szTexture) - 5] = '7';
-		}
-		else if (!strncmp(szTexture, "mesh\\ch01", 9) || !strncmp(szTexture, "mesh\\ch02", 9))
-		{
-			szTexture[strlen(szTexture) - 9] = '1';
-			szTexture[strlen(szTexture) - 6] = '3';
-			szTexture[strlen(szTexture) - 5] = '7';
-		}
-
-		if (!strncmp(szName, "mesh\\ch0101", 11) || !strncmp(szName, "mesh\\ch0201", 11))
-		{
-			szName[strlen(szName) - 9] = '1';
-			szName[strlen(szName) - 6] = '3';
-			szName[strlen(szName) - 5] = '7';
-		}
-		else if (!strncmp(szName, "mesh\\ch01", 9) || !strncmp(szName, "mesh\\ch02", 9u))
-		{
-			szName[strlen(szName) - 9] = '1';
-			szName[strlen(szName) - 6] = '3';
-			szName[strlen(szName) - 5] = '7';
-		}
-		break;
-	case 6:
-		switch (m_Cos)
-		{
-		case 1:
-			strcpy(szTexture, "mesh\\ch020117.wyt");
-			strcpy(szName, "mesh\\ch020117.msh");
-			m_Cos = 2;
-			break;
-		case 2:
-			strcpy(szTexture, "mesh\\ch020117.wyt");
-			strcpy(szName, "mesh\\ch020217.msh");
-			m_Cos = 3;
-			break;
-		case 3:
-			strcpy(szTexture, "mesh\\ch020317.wyt");
-			strcpy(szName, "mesh\\ch020317.msh");
-			m_Cos = 4;
-			break;
-		case 4:
-			strcpy(szTexture, "mesh\\ch020417.wyt");
-			strcpy(szName, "mesh\\ch020417.msh");
-			m_Cos = 5;
-			break;
-		case 5:
-			strcpy(szTexture, "mesh\\ch020517.wyt");
-			strcpy(szName, "mesh\\ch020517.msh");
-			m_Cos = 6;
-			break;
-		case 6:
-			strcpy(szTexture, "mesh\\ch020617.wyt");
-			strcpy(szName, "mesh\\ch020617.msh");
-			m_Cos = 1;
-			break;
-		}
-		break;
-	case 7:
-		strcpy(szTexture, "mesh\\ch010195.wyt");
-		switch (m_Cos)
-		{
-		case 1:
-			strcpy(szName, "mesh\\ch010195.msh");
-			m_Cos = 2;
-			break;
-		case 2:
-			strcpy(szName, "mesh\\ch010295.msh");
-			m_Cos = 3;
-			break;
-		case 3:
-			strcpy(szName, "mesh\\ch010395.msh");
-			m_Cos = 4;
-			break;
-		case 4:
-			strcpy(szName, "mesh\\ch010495.msh");
-			m_Cos = 5;
-			break;
-		case 5:
-			strcpy(szName, "mesh\\ch010595.msh");
-			m_Cos = 6;
-			break;
-		case 6:
-			strcpy(szName, "mesh\\ch010695.msh");
-			m_Cos = 1;
-			break;
-		}
-		break;
-	case 8:
-		switch (m_Cos)
-		{
-		case 1:
-			strcpy(szTexture, "mesh\\ch020197.wyt");
-			strcpy(szName, "mesh\\ch020197.msh");
-			m_Cos = 2;
-			break;
-		case 2:
-			strcpy(szTexture, "mesh\\ch020297.wyt");
-			strcpy(szName, "mesh\\ch020297.msh");
-			m_Cos = 3;
-			break;
-		case 3:
-			strcpy(szTexture, "mesh\\ch020397.wyt");
-			strcpy(szName, "mesh\\ch020397.msh");
-			m_Cos = 4;
-			break;
-		case 4:
-			strcpy(szTexture, "mesh\\ch020497.wyt");
-			strcpy(szName, "mesh\\ch020497.msh");
-			m_Cos = 5;
-			break;
-		case 5:
-			strcpy(szTexture, "mesh\\ch020597.wyt");
-			strcpy(szName, "mesh\\ch020597.msh");
-			m_Cos = 6;
-			break;
-		case 6:
-			strcpy(szTexture, "mesh\\ch020697.wyt");
-			strcpy(szName, "mesh\\ch020697.msh");
-			m_Cos = 1;
-			break;
-		}
-		break;
-	}
+	tmclient_assets_apply_costume(costype, &m_Cos, szTexture, 64, szName, 64);
 }
 
 void TMSkinMesh::SetRenewOldCostume(int costype, char* szTexture, char* szName)
 {
-	strcpy(szTexture, "mesh\\ch0101115.wys");
-	switch (m_Cos)
-	{
-	case 1:
-		strcpy(szName, "mesh\\ch0101115.msh");
-		m_Cos = 2;
-		break;
-	case 2:
-		strcpy(szName, "mesh\\ch0102115.msh");
-		m_Cos = 3;
-		break;
-	case 3:
-		strcpy(szName, "mesh\\ch0103115.msh");
-		m_Cos = 4;
-		break;
-	case 4:
-		strcpy(szName, "mesh\\ch0104115.msh");
-		m_Cos = 5;
-		break;
-	case 5:
-		strcpy(szName, "mesh\\ch0105115.msh");
-		m_Cos = 6;
-		break;
-	case 6:
-		strcpy(szName, "mesh\\ch0106115.msh");
-		m_Cos = 1;
-		break;
-	}
+	(void)costype;
+	tmclient_assets_apply_costume(-1, &m_Cos, szTexture, 64, szName, 64);
 }
 
 void TMSkinMesh::SetCostume(int Costype, char* szTexture, char* szName)
 {
-	if (Costype == 8 || Costype == 9)
-	{
-		if (Costype == 9)
-			strcpy(szTexture, "mesh\\WhiteSanta.wyt");
-		else
-			strcpy(szTexture, "mesh\\RedSanta.wyt");
-		switch (m_Cos)
-		{
-		case 1:
-			strcpy(szName, "mesh\\ch020196.msh");
-			m_Cos = 2;
-			break;
-		case 2:
-			strcpy(szName, "mesh\\ch020296.msh");
-			m_Cos = 3;
-			break;
-		case 3:
-			strcpy(szName, "mesh\\ch020396.msh");
-			m_Cos = 4;
-			break;
-		case 4:
-			strcpy(szName, "mesh\\ch020496.msh");
-			m_Cos = 5;
-			break;
-		case 5:
-			strcpy(szName, "mesh\\ch020596.msh");
-			m_Cos = 6;
-			break;
-		case 6:
-			strcpy(szName, "mesh\\ch020696.msh");
-			m_Cos = 1;
-			break;
-		}
-	}
-	else if (Costype == 10 || Costype == 11)
-	{
-		if (Costype == 11)
-			strcpy(szTexture, "mesh\\BlueRudol.wyt");
-		else
-			strcpy(szTexture, "mesh\\PurpleRudol.wyt");
-		switch (m_Cos)
-		{
-		case 1:
-			strcpy(szName, "mesh\\ch020194.msh");
-			m_Cos = 2;
-			break;
-		case 2:
-			strcpy(szName, "mesh\\ch020294.msh");
-			m_Cos = 3;
-			break;
-		case 3:
-			strcpy(szName, "mesh\\ch020394.msh");
-			m_Cos = 4;
-			break;
-		case 4:
-			strcpy(szName, "mesh\\ch020494.msh");
-			m_Cos = 5;
-			break;
-		case 5:
-			strcpy(szName, "mesh\\ch020594.msh");
-			m_Cos = 6;
-			break;
-		case 6:
-			strcpy(szName, "mesh\\ch020694.msh");
-			m_Cos = 1;
-			break;
-		}
-	}
-	else if (Costype == 12 || Costype == 13 || Costype == 34)
-	{
-		if (Costype == 13)
-			strcpy(szTexture, "mesh\\WhitePolice.wys");
-		else if (Costype == 34)
-			strcpy(szTexture, "mesh\\GreenPolice.wys");
-		else
-			strcpy(szTexture, "mesh\\BlackPolice.wys");
-		switch (m_Cos)
-		{
-		case 1:
-			strcpy(szName, "mesh\\ch020195.msh");
-			m_Cos = 2;
-			break;
-		case 2:
-			strcpy(szName, "mesh\\ch020295.msh");
-			m_Cos = 3;
-			break;
-		case 3:
-			strcpy(szName, "mesh\\ch020395.msh");
-			m_Cos = 4;
-			break;
-		case 4:
-			strcpy(szName, "mesh\\ch020495.msh");
-			m_Cos = 5;
-			break;
-		case 5:
-			strcpy(szName, "mesh\\ch020595.msh");
-			m_Cos = 6;
-			break;
-		case 6:
-			strcpy(szName, "mesh\\ch020695.msh");
-			m_Cos = 1;
-			break;
-		}
-	}
-	else if (Costype == 19 || Costype == 20)
-	{
-		if (Costype == 19)
-			strcpy(szTexture, "mesh\\ch0101103.wys");
-		else
-			strcpy(szTexture, "mesh\\ch0102103.wys");
-		switch (m_Cos)
-		{
-		case 1:
-			strcpy(szName, "mesh\\ch0101103.msh");
-			m_Cos = 2;
-			break;
-		case 2:
-			strcpy(szName, "mesh\\ch0102103.msh");
-			m_Cos = 3;
-			break;
-		case 3:
-			strcpy(szName, "mesh\\ch0103103.msh");
-			m_Cos = 4;
-			break;
-		case 4:
-			strcpy(szName, "mesh\\ch0104103.msh");
-			m_Cos = 5;
-			break;
-		case 5:
-			strcpy(szName, "mesh\\ch0105103.msh");
-			m_Cos = 6;
-			break;
-		case 6:
-			strcpy(szName, "mesh\\ch0106103.msh");
-			m_Cos = 1;
-			break;
-		}
-	}
-	else if (Costype == 21 || Costype == 22)
-	{
-		strcpy(szTexture, "mesh\\ch0101102.wys");
-		switch (m_Cos)
-		{
-		case 1:
-			strcpy(szName, "mesh\\ch0101102.msh");
-			m_Cos = 2;
-			break;
-		case 2:
-			strcpy(szName, "mesh\\ch0102102.msh");
-			m_Cos = 3;
-			break;
-		case 3:
-			strcpy(szName, "mesh\\ch0103102.msh");
-			m_Cos = 4;
-			break;
-		case 4:
-			strcpy(szName, "mesh\\ch0104102.msh");
-			m_Cos = 5;
-			break;
-		case 5:
-			strcpy(szName, "mesh\\ch0105102.msh");
-			m_Cos = 6;
-			break;
-		case 6:
-			strcpy(szName, "mesh\\ch0106102.msh");
-			m_Cos = 1;
-			break;
-		}
-	}
-	else
-	{
-		switch (Costype)
-		{
-		case 14:
-			strcpy(szTexture, "mesh\\DeathCos2.wys");
-			switch (m_Cos)
-			{
-			case 1:
-				strcpy(szName, "mesh\\ch010189.msh");
-				m_Cos = 2;
-				break;
-			case 2:
-				strcpy(szName, "mesh\\ch010289.msh");
-				m_Cos = 3;
-				break;
-			case 3:
-				strcpy(szName, "mesh\\ch010389.msh");
-				m_Cos = 4;
-				break;
-			case 4:
-				strcpy(szName, "mesh\\ch010489.msh");
-				m_Cos = 5;
-				break;
-			case 5:
-				strcpy(szName, "mesh\\ch010589.msh");
-				m_Cos = 6;
-				break;
-			case 6:
-				strcpy(szName, "mesh\\ch010689.msh");
-				m_Cos = 1;
-				break;
-			}
-			break;
-		case 15:
-			strcpy(szTexture, "mesh\\DeathCos.wys");
-			switch (m_Cos)
-			{
-			case 1:
-				strcpy(szName, "mesh\\ch020189.msh");
-				m_Cos = 2;
-				break;
-			case 2:
-				strcpy(szName, "mesh\\ch020289.msh");
-				m_Cos = 3;
-				break;
-			case 3:
-				strcpy(szName, "mesh\\ch020389.msh");
-				m_Cos = 4;
-				break;
-			case 4:
-				strcpy(szName, "mesh\\ch020489.msh");
-				m_Cos = 5;
-				break;
-			case 5:
-				strcpy(szName, "mesh\\ch020589.msh");
-				m_Cos = 6;
-				break;
-			case 6:
-				strcpy(szName, "mesh\\ch020689.msh");
-				m_Cos = 1;
-				break;
-			}
-			break;
-		case 16:
-			strcpy(szTexture, "mesh\\ch010199.wys");
-			switch (m_Cos)
-			{
-			case 1:
-				strcpy(szName, "mesh\\ch010199.msh");
-				m_Cos = 2;
-				break;
-			case 2:
-				strcpy(szName, "mesh\\ch010299.msh");
-				m_Cos = 3;
-				break;
-			case 3:
-				strcpy(szName, "mesh\\ch010399.msh");
-				m_Cos = 4;
-				break;
-			case 4:
-				strcpy(szName, "mesh\\ch010499.msh");
-				m_Cos = 5;
-				break;
-			case 5:
-				strcpy(szName, "mesh\\ch010599.msh");
-				m_Cos = 6;
-				break;
-			case 6:
-				strcpy(szName, "mesh\\ch010699.msh");
-				m_Cos = 1;
-				break;
-			}
-			break;
-		case 17:
-			strcpy(szTexture, "mesh\\ch0101100.wys");
-			switch (m_Cos)
-			{
-			case 1:
-				strcpy(szName, "mesh\\ch0101100.msh");
-				m_Cos = 2;
-				break;
-			case 2:
-				strcpy(szName, "mesh\\ch0102100.msh");
-				m_Cos = 3;
-				break;
-			case 3:
-				strcpy(szName, "mesh\\ch0103100.msh");
-				m_Cos = 4;
-				break;
-			case 4:
-				strcpy(szName, "mesh\\ch0104100.msh");
-				m_Cos = 5;
-				break;
-			case 5:
-				strcpy(szName, "mesh\\ch0105100.msh");
-				m_Cos = 6;
-				break;
-			case 6:
-				strcpy(szName, "mesh\\ch0106100.msh");
-				m_Cos = 1;
-				break;
-			}
-			break;
-		case 18:
-			strcpy(szTexture, "mesh\\ch0101101.wys");
-			switch (m_Cos)
-			{
-			case 1:
-				strcpy(szName, "mesh\\ch0101101.msh");
-				m_Cos = 2;
-				break;
-			case 2:
-				strcpy(szName, "mesh\\ch0102101.msh");
-				m_Cos = 3;
-				break;
-			case 3:
-				strcpy(szName, "mesh\\ch0103101.msh");
-				m_Cos = 4;
-				break;
-			case 4:
-				strcpy(szName, "mesh\\ch0104101.msh");
-				m_Cos = 5;
-				break;
-			case 5:
-				strcpy(szName, "mesh\\ch0105101.msh");
-				m_Cos = 6;
-				break;
-			case 6:
-				strcpy(szName, "mesh\\ch0106101.msh");
-				m_Cos = 1;
-				break;
-			}
-			break;
-		case 23:
-			strcpy(szTexture, "mesh\\ch0101104.wys");
-			switch (m_Cos)
-			{
-			case 1:
-				strcpy(szName, "mesh\\ch0101104.msh");
-				m_Cos = 2;
-				break;
-			case 2:
-				strcpy(szName, "mesh\\ch0102104.msh");
-				m_Cos = 3;
-				break;
-			case 3:
-				strcpy(szName, "mesh\\ch0103104.msh");
-				m_Cos = 4;
-				break;
-			case 4:
-				strcpy(szName, "mesh\\ch0104104.msh");
-				m_Cos = 5;
-				break;
-			case 5:
-				strcpy(szName, "mesh\\ch0105104.msh");
-				m_Cos = 6;
-				break;
-			case 6:
-				strcpy(szName, "mesh\\ch0106104.msh");
-				m_Cos = 1;
-				break;
-			}
-			break;
-		case 24:
-			strcpy(szTexture, "mesh\\ch0101106.wys");
-			switch (m_Cos)
-			{
-			case 1:
-				strcpy(szName, "mesh\\ch0101106.msh");
-				m_Cos = 2;
-				break;
-			case 2:
-				strcpy(szName, "mesh\\ch0102106.msh");
-				m_Cos = 3;
-				break;
-			case 3:
-				strcpy(szName, "mesh\\ch0103106.msh");
-				m_Cos = 4;
-				break;
-			case 4:
-				strcpy(szName, "mesh\\ch0104106.msh");
-				m_Cos = 5;
-				break;
-			case 5:
-				strcpy(szName, "mesh\\ch0105106.msh");
-				m_Cos = 6;
-				break;
-			case 6:
-				strcpy(szName, "mesh\\ch0106106.msh");
-				m_Cos = 1;
-				break;
-			}
-			break;
-		case 25:
-			strcpy(szTexture, "mesh\\ch0101105.wys");
-			switch (m_Cos)
-			{
-			case 1:
-				strcpy(szName, "mesh\\ch0101105.msh");
-				m_Cos = 2;
-				break;
-			case 2:
-				strcpy(szName, "mesh\\ch0102105.msh");
-				m_Cos = 3;
-				break;
-			case 3:
-				strcpy(szName, "mesh\\ch0103105.msh");
-				m_Cos = 4;
-				break;
-			case 4:
-				strcpy(szName, "mesh\\ch0104105.msh");
-				m_Cos = 5;
-				break;
-			case 5:
-				strcpy(szName, "mesh\\ch0105105.msh");
-				m_Cos = 6;
-				break;
-			case 6:
-				strcpy(szName, "mesh\\ch0106105.msh");
-				m_Cos = 1;
-				break;
-			}
-			break;
-		case 26:
-			strcpy(szTexture, "mesh\\ch0101107.wys");
-			switch (m_Cos)
-			{
-			case 1:
-				strcpy(szName, "mesh\\ch0101107.msh");
-				m_Cos = 2;
-				break;
-			case 2:
-				strcpy(szName, "mesh\\ch0102107.msh");
-				m_Cos = 3;
-				break;
-			case 3:
-				strcpy(szName, "mesh\\ch0103107.msh");
-				m_Cos = 4;
-				break;
-			case 4:
-				strcpy(szName, "mesh\\ch0104107.msh");
-				m_Cos = 5;
-				break;
-			case 5:
-				strcpy(szName, "mesh\\ch0105107.msh");
-				m_Cos = 6;
-				break;
-			case 6:
-				strcpy(szName, "mesh\\ch0106107.msh");
-				m_Cos = 1;
-				break;
-			}
-			break;
-		case 27:
-			strcpy(szTexture, "mesh\\ch0101108.wys");
-			switch (m_Cos)
-			{
-			case 1:
-				strcpy(szName, "mesh\\ch0101108.msh");
-				m_Cos = 2;
-				break;
-			case 2:
-				strcpy(szName, "mesh\\ch0102108.msh");
-				m_Cos = 3;
-				break;
-			case 3:
-				strcpy(szName, "mesh\\ch0103108.msh");
-				m_Cos = 4;
-				break;
-			case 4:
-				strcpy(szName, "mesh\\ch0104108.msh");
-				m_Cos = 5;
-				break;
-			case 5:
-				strcpy(szName, "mesh\\ch0105108.msh");
-				m_Cos = 6;
-				break;
-			case 6:
-				strcpy(szName, "mesh\\ch0106108.msh");
-				m_Cos = 1;
-				break;
-			}
-			break;
-		case 28:
-			strcpy(szTexture, "mesh\\ch0101109.wys");
-			switch (m_Cos)
-			{
-			case 1:
-				strcpy(szName, "mesh\\ch0101109.msh");
-				m_Cos = 2;
-				break;
-			case 2:
-				strcpy(szName, "mesh\\ch0102109.msh");
-				m_Cos = 3;
-				break;
-			case 3:
-				strcpy(szName, "mesh\\ch0103109.msh");
-				m_Cos = 4;
-				break;
-			case 4:
-				strcpy(szName, "mesh\\ch0104109.msh");
-				m_Cos = 5;
-				break;
-			case 5:
-				strcpy(szName, "mesh\\ch0105109.msh");
-				m_Cos = 6;
-				break;
-			case 6:
-				strcpy(szName, "mesh\\ch0106109.msh");
-				m_Cos = 1;
-				break;
-			}
-			break;
-		case 29:
-			strcpy(szTexture, "mesh\\ch0101110.wys");
-			switch (m_Cos)
-			{
-			case 1:
-				strcpy(szName, "mesh\\ch0101110.msh");
-				m_Cos = 2;
-				break;
-			case 2:
-				strcpy(szName, "mesh\\ch0102110.msh");
-				m_Cos = 3;
-				break;
-			case 3:
-				strcpy(szName, "mesh\\ch0103110.msh");
-				m_Cos = 4;
-				break;
-			case 4:
-				strcpy(szName, "mesh\\ch0104110.msh");
-				m_Cos = 5;
-				break;
-			case 5:
-				strcpy(szName, "mesh\\ch0105110.msh");
-				m_Cos = 6;
-				break;
-			case 6:
-				strcpy(szName, "mesh\\ch0106110.msh");
-				m_Cos = 1;
-				break;
-			}
-			break;
-		case 30:
-			strcpy(szTexture, "mesh\\ch0101111.wys");
-			switch (m_Cos)
-			{
-			case 1:
-				strcpy(szName, "mesh\\ch0101111.msh");
-				m_Cos = 2;
-				break;
-			case 2:
-				strcpy(szName, "mesh\\ch0102111.msh");
-				m_Cos = 3;
-				break;
-			case 3:
-				strcpy(szName, "mesh\\ch0103111.msh");
-				m_Cos = 4;
-				break;
-			case 4:
-				strcpy(szName, "mesh\\ch0104111.msh");
-				m_Cos = 5;
-				break;
-			case 5:
-				strcpy(szName, "mesh\\ch0105111.msh");
-				m_Cos = 6;
-				break;
-			case 6:
-				strcpy(szName, "mesh\\ch0106111.msh");
-				m_Cos = 1;
-				break;
-			}
-			break;
-		case 31:
-			strcpy(szTexture, "mesh\\ch0101112.wys");
-			switch (m_Cos)
-			{
-			case 1:
-				strcpy(szName, "mesh\\ch0101112.msh");
-				m_Cos = 2;
-				break;
-			case 2:
-				strcpy(szName, "mesh\\ch0102112.msh");
-				m_Cos = 3;
-				break;
-			case 3:
-				strcpy(szName, "mesh\\ch0103112.msh");
-				m_Cos = 4;
-				break;
-			case 4:
-				strcpy(szName, "mesh\\ch0104112.msh");
-				m_Cos = 5;
-				break;
-			case 5:
-				strcpy(szName, "mesh\\ch0105112.msh");
-				m_Cos = 6;
-				break;
-			case 6:
-				strcpy(szName, "mesh\\ch0106112.msh");
-				m_Cos = 1;
-				break;
-			}
-			break;
-		case 32:
-			strcpy(szTexture, "mesh\\ch0101113.wys");
-			switch (m_Cos)
-			{
-			case 1:
-				strcpy(szName, "mesh\\ch0101113.msh");
-				m_Cos = 2;
-				break;
-			case 2:
-				strcpy(szName, "mesh\\ch0102113.msh");
-				m_Cos = 3;
-				break;
-			case 3:
-				strcpy(szName, "mesh\\ch0103113.msh");
-				m_Cos = 4;
-				break;
-			case 4:
-				strcpy(szName, "mesh\\ch0104113.msh");
-				m_Cos = 5;
-				break;
-			case 5:
-				strcpy(szName, "mesh\\ch0105113.msh");
-				m_Cos = 6;
-				break;
-			case 6:
-				strcpy(szName, "mesh\\ch0106113.msh");
-				m_Cos = 1;
-				break;
-			}
-			break;
-		case 33:
-			strcpy(szTexture, "mesh\\ch0101114.wys");
-			switch (m_Cos)
-			{
-			case 1:
-				strcpy(szName, "mesh\\ch0101114.msh");
-				m_Cos = 2;
-				break;
-			case 2:
-				strcpy(szName, "mesh\\ch0102114.msh");
-				m_Cos = 3;
-				break;
-			case 3:
-				strcpy(szName, "mesh\\ch0103114.msh");
-				m_Cos = 4;
-				break;
-			case 4:
-				strcpy(szName, "mesh\\ch0104114.msh");
-				m_Cos = 5;
-				break;
-			case 5:
-				strcpy(szName, "mesh\\ch0105114.msh");
-				m_Cos = 6;
-				break;
-			case 6:
-				strcpy(szName, "mesh\\ch0106114.msh");
-				m_Cos = 1;
-				break;
-			}
-			break;
-		default:
-			SetOldCostume(Costype, szTexture, szName);
-			break;
-		}
-	}
+	tmclient_assets_apply_costume(Costype, &m_Cos, szTexture, 64, szName, 64);
 }
 
 int TMSkinMesh::MantleException(char* texture)
 {
-	if (!strcmp(texture, "mesh\\mt0101170.wyt"))
-		return 1;
-	if (!strcmp(texture, "mesh\\mt0101171.wyt"))
-		return 1;
-	if (!strcmp(texture, "mesh\\mt0101172.wyt"))
-		return 1;
-	if (!strcmp(texture, "mesh\\mt0101173.wyt"))
-		return 1;
-	if (!strcmp(texture, "mesh\\mt0101174.wyt"))
-		return 1;
-	if (!strcmp(texture, "mesh\\mt0101175.wyt"))
-		return 1;
-	if (!strcmp(texture, "mesh\\mt0101176.wyt"))
-		return 1;
-	if (!strcmp(texture, "mesh\\mt0101177.wyt"))
-		return 1;
-	if (!strcmp(texture, "mesh\\mt0101178.wyt"))
-		return 1;
-	if (!strcmp(texture, "mesh\\mt0101179.wyt"))
-		return 1;
-	if (!strcmp(texture, "mesh\\mt0101180.wyt"))
-		return 1;
-	if (!strcmp(texture, "mesh\\mt0101181.wyt"))
-		return 1;
-	if (!strcmp(texture, "mesh\\mt0101182.wyt"))
-		return 1;
-	if (!strcmp(texture, "mesh\\mt0101183.wyt"))
-		return 1;
-	if (!strcmp(texture, "mesh\\mt0101184.wyt"))
-		return 1;
-	if (!strcmp(texture, "mesh\\mt0101185.wyt"))
-		return 1;
-	if (!strcmp(texture, "mesh\\mt0101186.wyt"))
-		return 1;
-	if (!strcmp(texture, "mesh\\mt0101187.wyt"))
-		return 1;
-	if (!strcmp(texture, "mesh\\mt0101188.wyt"))
-		return 1;
-	if (!strcmp(texture, "mesh\\mt0101189.wyt"))
-		return 1;
-	if (!strcmp(texture, "mesh\\mt0101190.wyt"))
-		return 1;
-	if (!strcmp(texture, "mesh\\mt0101191.wyt"))
-		return 1;
-	if (!strcmp(texture, "mesh\\mt0101192.wyt"))
-		return 1;
-	if (!strcmp(texture, "mesh\\mt0101193.wyt"))
-		return 1;
-	if (!strcmp(texture, "mesh\\mt0101195.wyt"))
-		return 1;
-	if (!strcmp(texture, "mesh\\mt0101196.wyt"))
-		return 1;
-	if (!strcmp(texture, "mesh\\mt0101197.wyt"))
-		return 1;
-	if (!strcmp(texture, "mesh\\mt0101198.wyt"))
-		return 1;
-	if (!strcmp(texture, "mesh\\mt0101199.wyt"))
-		return 1;
-	if (!strcmp(texture, "mesh\\mt0101200.wyt"))
-		return 1;
-
-	return 0;
+	return tmclient_assets_is_mantle_exception(texture);
 }
 
 BOOL TMSkinMesh::God2Exception(int i)
 {
-	return MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[5] == 'g'
-		|| MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[5] == 'o'
-		|| MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[5] == 'd'
-		&& MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[6] == 'r'
-		&& MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[8] == '2'
-		&& i == 1
-		|| MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[5] == 'd'
-		&& MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[6] == 'r'
-		&& MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[8] == '1'
-		|| MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[5] == 'b'
-		&& MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[6] == 'd'
-		&& i == 1
-		|| MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[5] == 'b'
-		&& MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[6] == 'e'
-		|| MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[5] == 'b'
-		&& MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[6] == 'o'
-		|| MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[5] == 'b'
-		&& MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[6] == 'm'
-		|| MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[5] == 'h'
-		&& MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[6] == 'y'
-		|| MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[5] == 's'
-		&& MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[6] == 'p'
-		|| MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[5] == 'c'
-		&& MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[6] == 'r'
-		|| MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[5] == 'w'
-		&& MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[6] == 'b'
-		|| MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[5] == 'w'
-		&& MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[6] == 'f'
-		|| MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[5] == 'b'
-		&& MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[6] == 'e'
-		|| MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[5] == 'c'
-		&& MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[6] == 'b'
-		|| MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[5] == 'm'
-		&& MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[6] == 'i'
-		|| MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[5] == 'm'
-		&& MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[6] == 'o'
-		|| MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[5] == 't'
-		&& MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[6] == 'w'
-		|| MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[5] == 't'
-		&& MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[6] == 'r'
-		|| MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[5] == 'h'
-		&& MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[6] == 's'
-		&& i == 1
-		|| MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[5] == 'e'
-		&& MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[6] == 't'
-		|| MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[5] == 'b'
-		&& MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[6] == 'n'
-		|| MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[5] == 'r'
-		&& MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[6] == 'c'
-		|| MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[5] == 'f'
-		&& MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[6] == 'n'
-		|| MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[5] == 'b'
-		&& MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[6] == 'l'
-		|| MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[5] == 't'
-		&& MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName[6] == 'g';
+	if (m_nBoneAniIndex < 0 || m_nBoneAniIndex >= MAX_BONE_ANIMATION_LIST)
+		return FALSE;
+
+	return tmclient_assets_is_god2_exception(
+		MeshManager::m_BoneAnimationList[m_nBoneAniIndex].szAniName,
+		i);
 }

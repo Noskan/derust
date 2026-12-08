@@ -4,6 +4,7 @@
 #include "render/TMCamera.h"
 #include "scene/TMFieldScene.h"
 #include "entities/TMHuman.h"
+#include "ui/ImGuiOverlay.h"
 
 EventTranslator::EventTranslator()
 {
@@ -224,6 +225,15 @@ int EventTranslator::ReadInputEventData()
     button[0] = dims2.rgbButtons[0] & 0x80;
     button[1] = dims2.rgbButtons[1] & 0x80;
     button[2] = dims2.rgbButtons[2] & 0x80;
+
+    if (ImGuiOverlay::WantCaptureMouse())
+    {
+        button[0] = 0;
+        button[1] = 0;
+        button[2] = 0;
+        wheel = 0;
+        viewchange = 0;
+    }
 
     if (button[0])
         OnLMousePressed();

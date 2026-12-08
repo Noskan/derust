@@ -4,6 +4,7 @@
 #include "render/MeshManager.h"
 #include "render/TMFont2.h"
 #include "render/RenderDevice.h"
+#include "ui/ImGuiOverlay.h"
 #include "core/TMGlobal.h"
 #include "core/TMLog.h"
 #include "world/TMSky.h"
@@ -611,6 +612,7 @@ HRESULT RenderDevice::RestoreDeviceObjects()
 
 	InitializeRenderingState();
 	InitVertexShader();
+	ImGuiOverlay::OnRestoreDevice();
 	// Not used
 	//InitPixelShader();
 
@@ -625,6 +627,7 @@ HRESULT RenderDevice::RestoreDeviceObjects()
 
 HRESULT RenderDevice::InvalidateDeviceObjects()
 {
+	ImGuiOverlay::OnInvalidateDevice();
 	if (m_pTextureManager != nullptr)
 		m_pTextureManager->ReleaseTexture();
 	if (m_pMeshManager != nullptr)

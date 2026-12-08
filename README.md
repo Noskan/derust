@@ -4,7 +4,7 @@ Monorepo unificando o servidor (**W2PP**) e o cliente (**TMProject**) do *With Y
 
 ## Estrutura do Projeto
 
-- `services/` — Servidores, suítes de teste e utilitários em Rust (`#![forbid(unsafe_code)]` em `dbsrv*`, `tmsrv*`, `loadbot`, `tmfuzz` e `tmscenario`):
+- `services/` — Servidores, suítes de teste e utilitários em Rust (`#![forbid(unsafe_code)]` em `dbsrv*`, `tmsrv*`, `launcher`, `loadbot`, `tmfuzz` e `tmscenario`):
   - `services/dbsrv-core/` + `services/dbsrv/` (`DBSrv`) — Servidor de banco de dados em Rust (gRPC para `w2db`, flat-file legado e métricas Prometheus).
   - `services/tmsrv-core/` + `services/tmsrv/` (`TMSrv`) — Game server completo em Rust (26 slices migrados + daemon assíncrono).
   - `services/tmscenario/` (`tmscenario`) — 82 cenários funcionais + 9 varreduras de dados (~27.350 casos) contra o `TMSrv` de produção em Rust (`coverage_map.py` mede cobertura `llvm-cov` de 60/60 handlers).
@@ -12,7 +12,7 @@ Monorepo unificando o servidor (**W2PP**) e o cliente (**TMProject**) do *With Y
   - `services/tmfuzz/` (`tmfuzz`) — Fuzzing em Rust seguro do `PacketFramer` e do `TmWorld` real (`tools/fuzz_tmsrv.py`).
   - `services/w2db/` (`w2db`) — Serviço de persistência PostgreSQL via gRPC em Unix socket. Ver [`docs/W2DB.md`](docs/W2DB.md).
   - `services/w2gm/` (`w2gm`) — Painel web de GM e bot Discord. Ver [`docs/GM.md`](docs/GM.md).
-  - `services/launcher/` (`Launcher.exe`) — Atualizador Win32 do cliente. Ver [`docs/LAUNCHER.md`](docs/LAUNCHER.md).
+  - `services/launcher/` (`Launcher` / `Launcher.exe`) — Atualizador multiplataforma do cliente em `eframe`/`egui`. Ver [`docs/LAUNCHER.md`](docs/LAUNCHER.md).
 - `shared/protocol/` (`w2_shared`) — Cabeçalhos compartilhados (`GameStructs.h`, `Opcodes.h`, `ItemEffect.h`, `Language.h` e `account_layout.txt`).
 - [`client/`](client/README.md) — Cliente C++ DirectX 9 importado de [Noskan/tm-project](https://github.com/Noskan/tm-project), organizado em:
   - `client/src/` (`TMProject`) — `core/`, `common/`, `net/`, `crypto/` (`tm_crypto`), `render/`, `audio/`, `ui/`, `scene/`, `world/`, `entities/`, `skills/`, `effects/`, `gameplay/` e `resources/`.

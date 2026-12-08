@@ -1,5 +1,6 @@
 #include "core/pch.h"
 #include "ui/SGrid.h"
+#include "ui/tmclient_inventory_ffi.h"
 #include "core/TMGlobal.h"
 #include "ui/SControlContainer.h"
 #include "render/TMMesh.h"
@@ -113,7 +114,7 @@ SGridControl::~SGridControl()
 {
 	Empty();
 
-	auto pControlContainer = g_pCurrentScene->m_pControlContainer;
+	auto pControlContainer = g_pCurrentScene ? g_pCurrentScene->m_pControlContainer : nullptr;
 	if (pControlContainer)
 	{
 		if (m_bDrawGrid == 1)
@@ -275,22 +276,14 @@ void SGridControl::FrameMove2(stGeomList* pDrawList, TMVector2 ivParentPos, int 
 
 int SGridControl::CanItAdd(int* bFilledBuffer, int inCellIndexX, int inCellIndexY, int inCellWidth, int inCellHeight)
 {
-	if (!bFilledBuffer)
-		return 0;
-	if (inCellWidth + inCellIndexX > m_nColumnGridCount)
-		return 0;
-	if (inCellHeight + inCellIndexY > m_nRowGridCount)
-		return 0;
-	for (int nY = 0; nY < inCellHeight; ++nY)
-	{
-		for (int nX = 0; nX < inCellWidth; ++nX)
-		{
-			if (bFilledBuffer[nX + inCellIndexX + m_nColumnGridCount * (nY + inCellIndexY)] == 1)
-				return 0;
-		}
-	}
-
-	return 1;
+	return tmclient_grid_can_it_add(
+		bFilledBuffer,
+		m_nRowGridCount,
+		m_nColumnGridCount,
+		inCellIndexX,
+		inCellIndexY,
+		inCellWidth,
+		inCellHeight);
 }
 
 int SGridControl::AddItem(SGridControlItem* ipNewItem, int inCellIndexX, int inCellIndexY)
@@ -378,40 +371,25 @@ int SGridControl::SetItem(SGridControlItem* ipNewItem, int inCellIndexX, int inC
 
 IVector2 SGridControl::AddItemInEmpty(SGridControlItem* ipNewItem)
 {
-	IVector2 vec{ -1, -1 };
-	for (int nY = 0; nY <= m_nRowGridCount - ipNewItem->m_nCellHeight; ++nY)
-	{
-		for (int nX = 0; nX <= m_nColumnGridCount - ipNewItem->m_nCellWidth; ++nX)
-		{
-			if (AddItem(ipNewItem, nX, nY) == 1)
-			{
-				vec.x = nX;
-				vec.y = nY;				
-				return vec;
-			}
-		}
-	}
-
-	return vec;
+	if (!ipNewItem)
+		return IVector2{-1, -1};
+	IVector2 slot = CanAddItemInEmpty(ipNewItem->m_nCellWidth, ipNewItem->m_nCellHeight);
+	if (slot.x >= 0 && slot.y >= 0)
+		AddItem(ipNewItem, slot.x, slot.y);
+	return slot;
 }
 
 IVector2 SGridControl::CanAddItemInEmpty(int nWidth, int nHeight)
 {
-	IVector2 vec{ -1, -1 };
-
-	for (int nX = 0; nX <= m_nColumnGridCount - nWidth; ++nX)
-	{
-		for (int nY = 0; nY <= m_nRowGridCount - nHeight; ++nY)
-		{
-			if (CanItAdd(m_pbFilled, nX, nY, nWidth, nHeight) == 1)
-			{
-				vec.x = nX;
-				vec.y = nY;				
-				return vec;
-			}
-		}
-	}
-
+	IVector2 vec{-1, -1};
+	tmclient_grid_can_add_in_empty(
+		m_pbFilled,
+		m_nRowGridCount,
+		m_nColumnGridCount,
+		nWidth,
+		nHeight,
+		&vec.x,
+		&vec.y);
 	return vec;
 }
 
@@ -426,6 +404,10 @@ int SGridControl::CanChangeItem(SGridControlItem* ipNewItem, int inCellIndexX, i
 
 	if (!sType)
 	{
+		const int charSlot = static_cast<int>(g_pObjectManager->m_cCharacterSlot);
+		const int origFace = (charSlot >= 0 && charSlot < 4)
+			? g_pObjectManager->m_stSelCharData.Equip[charSlot][0].sIndex
+			: 0;
 		unsigned int nItemType = BASE_GetItemAbility(ipNewItem->m_pItem, 17);
 		if (m_dwControlID == 65556)
 		{
@@ -437,7 +419,7 @@ int SGridControl::CanChangeItem(SGridControlItem* ipNewItem, int inCellIndexX, i
 					sPos,
 					pMobData->Equip[0].sIndex,
 					pMobData->Equip,
-					g_pObjectManager->m_stSelCharData.Equip[g_pObjectManager->m_cCharacterSlot][0].sIndex,
+					origFace,
 					pMobData->HasSoulSkill());
 			}
 			if (nItemType == 64 || nItemType == 192)
@@ -450,7 +432,7 @@ int SGridControl::CanChangeItem(SGridControlItem* ipNewItem, int inCellIndexX, i
 						6,
 						pMobData->Equip[0].sIndex,
 						pMobData->Equip,
-						g_pObjectManager->m_stSelCharData.Equip[g_pObjectManager->m_cCharacterSlot][0].sIndex,
+						origFace,
 						pMobData->HasSoulSkill())
 						&& !bOnlyCheck)
 					{
@@ -486,7 +468,7 @@ int SGridControl::CanChangeItem(SGridControlItem* ipNewItem, int inCellIndexX, i
 			sPos,
 			pMobData->Equip[0].sIndex,
 			pMobData->Equip,
-			g_pObjectManager->m_stSelCharData.Equip[g_pObjectManager->m_cCharacterSlot][0].sIndex,
+			origFace,
 			pMobData->HasSoulSkill());
 	}
 	else if (sType == 1)
@@ -494,14 +476,20 @@ int SGridControl::CanChangeItem(SGridControlItem* ipNewItem, int inCellIndexX, i
 	else
 	{
 		int page = 40 * (m_dwControlID - 67328);
-		int nPos = ipNewItem->m_nCellIndexX + 5 * ipNewItem->m_nCellIndexY;
+		if (page < 0 || page > 80)
+			page = 0;
+		int nPos = ipNewItem->m_nCellIndexX + 8 * ipNewItem->m_nCellIndexY;
 
 		STRUCT_ITEM stCargo[128]{};
 		memcpy(stCargo, g_pObjectManager->m_stItemCargo, sizeof(stCargo));
-		if (ipNewItem->m_pGridControl->m_eGridType == TMEGRIDTYPE::GRID_CARGO)
-			memset(&stCargo[nPos], 0, sizeof(STRUCT_ITEM));
+		if (ipNewItem->m_pGridControl && ipNewItem->m_pGridControl->m_eGridType == TMEGRIDTYPE::GRID_CARGO)
+		{
+			int srcPage = 40 * (ipNewItem->m_pGridControl->m_dwControlID - 67328);
+			if (srcPage >= 0 && srcPage <= 80 && srcPage + nPos >= 0 && srcPage + nPos < 128)
+				memset(&stCargo[srcPage + nPos], 0, sizeof(STRUCT_ITEM));
+		}
 
-		return 1;
+		return BASE_CanCargo(ipNewItem->m_pItem, &stCargo[page], inCellIndexX, inCellIndexY);
 	}
 
 	return 0;
@@ -726,53 +714,12 @@ void SGridControl::Empty()
 
 short SGridControl::CheckType(TMEITEMTYPE eType, TMEGRIDTYPE eGridType)
 {
-	if (eType != TMEITEMTYPE::ITEMTYPE_NONE)
-		return 0;
-
-	if (eGridType == TMEGRIDTYPE::GRID_CARGO)
-		return 2;
-
-	return 1;
+	return tmclient_grid_check_type(static_cast<int32_t>(eType), static_cast<int32_t>(eGridType));
 }
 
 short SGridControl::CheckPos(TMEITEMTYPE eType)
 {
-	switch (eType)
-	{
-	case TMEITEMTYPE::ITEMTYPE_HELM:
-		return 1;
-	case TMEITEMTYPE::ITEMTYPE_COAT:
-		return 2;
-	case TMEITEMTYPE::ITEMTYPE_PANTS:
-		return 3;
-	case TMEITEMTYPE::ITEMTYPE_GLOVES:
-		return 4;
-	case TMEITEMTYPE::ITEMTYPE_BOOTS:
-		return 5;
-	case TMEITEMTYPE::ITEMTYPE_RIGHT:
-		return 7;
-	case TMEITEMTYPE::ITEMTYPE_LEFT:
-		return 6;
-	case TMEITEMTYPE::ITEMTYPE_RING:
-		return 8;
-	case TMEITEMTYPE::ITEMTYPE_NECKLACE:
-		return 9;
-	case TMEITEMTYPE::ITEMTYPE_ORB:
-		return 10;
-	case TMEITEMTYPE::ITEMTYPE_CABUNCLE:
-		return 11;
-	case TMEITEMTYPE::ITEMTYPE_GUILD:
-		return 12;
-	case TMEITEMTYPE::ITEMTYPE_EVENT:
-		return 13;
-	case TMEITEMTYPE::ITEMTYPE_MOUNT:
-		return 14;
-	case TMEITEMTYPE::ITEMTYPE_MANTUA:
-		return 15;
-		break;
-	}
-
-	return -1;
+	return tmclient_grid_check_pos(static_cast<int32_t>(eType));
 }
 
 SGridControlItem::SGridControlItem(SGridControl* pParent, STRUCT_ITEM* pItem, float inX, float inY)
@@ -780,132 +727,57 @@ SGridControlItem::SGridControlItem(SGridControl* pParent, STRUCT_ITEM* pItem, fl
 {
 	m_GCEnable = GeomControl(RENDERCTRLTYPE::RENDER_IMAGE_STRETCH, -2, 0.0f, 0.0f, 1.0f, 1.0f, 0, 0x33FF0000);
 	m_GCText = GeomControl(RENDERCTRLTYPE::RENDER_TEXT, -1, 0.0f, 0.0f, 0.0f, 0.0f, 0, 0xFFFFFFFF);
-
 	m_pItem = pItem;
+	m_pGridControl = pParent;
+	m_GCText.strString[0] = 0;
+	m_GCText.pFont = &m_Font;
+	m_bSelect = 0;
+	m_fTimer = 1.0f;
+	m_nCellWidth = 1;
+	m_nCellHeight = 1;
 
-	if (m_pItem && pItem->sIndex >= 0 && pItem->sIndex <= 11600)
+	TmGridItemVisualC vis{};
+	if (m_pItem
+		&& m_pItem->sIndex >= 0
+		&& m_pItem->sIndex <= 11600
+		&& tmclient_resolve_grid_item_visual(
+			reinterpret_cast<const uint8_t*>(m_pItem),
+			reinterpret_cast<const uint8_t*>(g_pItemList),
+			g_itemicon,
+			reinterpret_cast<const uint8_t*>(g_pItemMixHelp),
+			11500,
+			&vis))
 	{
-		m_GCObj.n3DObjIndex = g_pItemList[pItem->sIndex].nIndexMesh;
-		m_pGridControl = pParent;
-		m_GCText.strString[0] = 0;
-		m_GCText.pFont = &m_Font;
-		m_bSelect = 0;
-		m_fTimer = 1.0f;
-
-		int nSizeIndex = BASE_GetItemAbility(pItem, 33);
-		int nType = BASE_GetItemAbility(pItem, 38);
-		if (nSizeIndex > 7 || nSizeIndex < 0)
-			nSizeIndex = 0;
-
-		m_nCellWidth = g_pItemGridXY[nSizeIndex][0];
-		m_nCellHeight = g_pItemGridXY[nSizeIndex][1];
-		m_nWidth = BASE_ScreenResize((float)SControl::m_nGridCellSize);
-		m_nHeight = BASE_ScreenResize((float)SControl::m_nGridCellSize);
-
-		if (m_pItem->sIndex >= 5000 && m_pItem->sIndex <= 5102
-			|| m_pItem->sIndex >= 5400 && m_pItem->sIndex <= 5447)
-		{
-			m_GCObj.eRenderType = RENDERCTRLTYPE::RENDER_IMAGE_STRETCH;
-			m_GCObj.nTextureSetIndex = 199;
-			m_GCObj.nTextureIndex = g_pItemList[m_pItem->sIndex].nIndexTexture;
-			m_nWidth = (float)m_nCellWidth * (23.0f * RenderDevice::m_fWidthRatio);
-			m_nHeight = (float)m_nCellHeight * (23.0f * RenderDevice::m_fHeightRatio);
-			m_GCObj.nWidth = m_nWidth;
-			m_GCObj.nHeight = m_nHeight;
-			m_GCObj.m_fWidth = m_nWidth;
-			m_GCObj.m_fHeight = m_nHeight;
-			return;
-		}
-
+		m_GCObj.n3DObjIndex = vis.mesh_index;
+		m_nCellWidth = vis.cell_w;
+		m_nCellHeight = vis.cell_h;
 		m_GCObj.eRenderType = RENDERCTRLTYPE::RENDER_IMAGE_STRETCH;
-		m_GCObj.nTextureSetIndex = 526;
-		m_GCObj.nTextureIndex = g_itemicon[m_pItem->sIndex] - 1;
-		if (m_pItem->sIndex > 6500 && m_pItem->sIndex < 11500)
-			m_GCObj.nTextureIndex = g_pItemMixHelp[m_pItem->sIndex].Icon - 1;
-		if (m_pItem->sIndex >= 11500 && m_pItem->sIndex <= 11600)
-		{
-			int INDEX = m_pItem->sIndex - 11500;
-			m_GCObj.nTextureIndex = INDEX + 900;
-			if (INDEX >= 50)
-				m_GCObj.nTextureIndex = 13;
-		}
+		m_GCObj.nTextureSetIndex = vis.texture_set_index;
+		m_GCObj.nTextureIndex = vis.texture_index;
+		m_GCObj.sLegend = vis.legend;
+		m_GCObj.sSanc = vis.sanc;
 
-		m_nWidth = 35.0f * RenderDevice::m_fWidthRatio;
-		m_nHeight = 35.0f * RenderDevice::m_fHeightRatio;
+		if (vis.texture_set_index == 199)
+		{
+			m_nWidth = static_cast<float>(m_nCellWidth) * (23.0f * RenderDevice::m_fWidthRatio);
+			m_nHeight = static_cast<float>(m_nCellHeight) * (23.0f * RenderDevice::m_fHeightRatio);
+		}
+		else
+		{
+			m_nWidth = 35.0f * RenderDevice::m_fWidthRatio;
+			m_nHeight = 35.0f * RenderDevice::m_fHeightRatio;
+			m_GCObj.pFont = &m_Font;
+			if (vis.label_str[0] != 0)
+			{
+				memcpy(m_GCObj.strString, vis.label_str, sizeof(vis.label_str));
+				m_GCObj.strString[sizeof(vis.label_str) - 1] = '\0';
+				m_GCObj.pFont->SetText(m_GCObj.strString, vis.label_color, 0);
+			}
+		}
 		m_GCObj.nWidth = m_nWidth;
 		m_GCObj.nHeight = m_nHeight;
 		m_GCObj.m_fWidth = m_nWidth;
 		m_GCObj.m_fHeight = m_nHeight;
-		int nAmount = BASE_GetItemAmount(pItem);
-		if (pItem->sIndex >= 2330 && pItem->sIndex < 2390)
-			nAmount = 0;
-
-		m_GCObj.pFont = &m_Font;
-
-		if (nAmount > 0)
-		{
-			sprintf(m_GCObj.strString, "%2d", nAmount);
-			m_GCObj.pFont->SetText(m_GCObj.strString, m_GCObj.dwColor, 0);
-		}
-
-		m_GCObj.sLegend = g_pItemList[pItem->sIndex].nGrade;
-		int sMultiTexture = BASE_GetItemSanc(pItem);
-
-		if (sMultiTexture > 0 && BASE_GetItemAbility(pItem, 17) > 0)
-		{
-			sprintf(m_GCObj.strString, "+%d", sMultiTexture);
-			if (sMultiTexture < 1 || sMultiTexture > 9)
-				m_GCObj.pFont->SetText(m_GCObj.strString, 0xFFFFFF55, 0);
-			else
-				m_GCObj.pFont->SetText(m_GCObj.strString, 0xFFFFFFFF, 0);
-		}
-		if (sMultiTexture > 12)
-			sMultiTexture = 12;
-
-		if ((g_pItemList[pItem->sIndex].nUnique == 51 || m_GCObj.sLegend) && m_GCObj.sLegend <= 4 && sMultiTexture > 9)
-			m_GCObj.sLegend = (unsigned char)BASE_GetItemTenColor(pItem) + 4;
-
-		if (sMultiTexture > 9)
-			sMultiTexture = 9;
-
-		if (BASE_GetItemAbility(pItem, 17) > 0)
-			m_GCObj.sSanc = sMultiTexture;
-
-		switch (BASE_GetItemColorEffect(pItem))
-		{
-		case 116:
-			m_GCObj.sLegend = 116;
-			break;
-		case 117:
-			m_GCObj.sLegend = 117;
-			break;
-		case 118:
-			m_GCObj.sLegend = 118;
-			break;
-		case 119:
-			m_GCObj.sLegend = 119;
-			break;
-		case 120:
-			m_GCObj.sLegend = 120;
-			break;
-		case 121:
-			m_GCObj.sLegend = 121;
-			break;
-		case 122:
-			m_GCObj.sLegend = 122;
-			break;
-		case 123:
-			m_GCObj.sLegend = 123;
-			break;
-		case 124:
-			m_GCObj.sLegend = 124;
-			break;
-		case 125:
-			m_GCObj.sLegend = 125;
-			break;
-		}
-		if (pItem->sIndex >= 2330 && pItem->sIndex < 2390)
-			m_GCObj.sLegend = 0;
 	}
 }
 
@@ -913,28 +785,24 @@ SGridControlItem::~SGridControlItem()
 {
 	if (m_pItem && m_pItem->sIndex <= 11600 && m_pItem->sIndex >= 0)
 	{
-		auto pControlContainer = g_pCurrentScene->m_pControlContainer;
-		if (g_pItemList[m_pItem->sIndex].nIndexMesh < 0)
+		auto pControlContainer = g_pCurrentScene ? g_pCurrentScene->m_pControlContainer : nullptr;
+		const short meshIdx = (m_pItem->sIndex < MAX_ITEMLIST) ? g_pItemList[m_pItem->sIndex].nIndexMesh : 0;
+		if (meshIdx < 0)
 		{
 			if (pControlContainer && m_GCObj.nLayer >= 0)
 				RemoveRenderControlItem(pControlContainer->m_pDrawControl, &m_GCObj, m_GCObj.nLayer);
 		}
-		else if (pControlContainer)
+		else if (pControlContainer && m_GCText.nLayer >= 0 && strlen(m_GCText.strString))
 		{
-			if (m_GCText.nLayer >= 0)
-			{
-				if (strlen(m_GCText.strString))
-					RemoveRenderControlItem(pControlContainer->m_pDrawControl, &m_GCText, m_GCText.nLayer);
-			}
+			RemoveRenderControlItem(pControlContainer->m_pDrawControl, &m_GCText, m_GCText.nLayer);
 		}
 		if (pControlContainer && m_GCEnable.nLayer >= 0)
 			RemoveRenderControlItem(pControlContainer->m_pDrawControl, &m_GCEnable, m_GCEnable.nLayer);
-
-		if (m_pItem)
-		{
-			delete m_pItem;
-			m_pItem = nullptr;
-		}
+	}
+	if (m_pItem)
+	{
+		delete m_pItem;
+		m_pItem = nullptr;
 	}
 }
 

@@ -1,5 +1,6 @@
 #include "core/pch.h"
 #include "scene/TMFieldScene.h"
+#include "scene/tmclient_scene_ffi.h"
 #include "core/TMGlobal.h"
 #include "core/TMLog.h"
 #include "audio/dsutil.h"
@@ -567,24 +568,14 @@ int TMFieldScene::Affect_Main(unsigned int dwServerTime)
 				}
 
 				++nAvailCount;
-				if (!m_dwAffectBlinkTime[i] && sTime <= 10 && sTime > 1)
-					m_dwAffectBlinkTime[i] = dwServerTime;
-				else if (!m_dwAffectBlinkTime[i] || sTime >= 10)
-					m_pAffectIcon[i]->SetVisible(1);
-				else
-				{
-					unsigned int dwDelay = 3 * nTime * nTime + 200;
-					if (dwServerTime - m_dwAffectBlinkTime[i] >= dwDelay)
-					{
-						m_pAffectIcon[i]->SetVisible(m_pAffectIcon[i]->m_bVisible == 0);
-						m_dwAffectBlinkTime[i] = dwServerTime;
-					}
-				}
-				if (nTime >= 10)
-				{
-					m_pAffectIcon[i]->SetVisible(1);
-					m_dwAffectBlinkTime[i] = 0;
-				}
+				int32_t vis = m_pAffectIcon[i]->m_bVisible;
+				tmclient_scene_step_affect_blink(
+					sTime,
+					nTime,
+					dwServerTime,
+					reinterpret_cast<uint32_t*>(&m_dwAffectBlinkTime[i]),
+					&vis);
+				m_pAffectIcon[i]->SetVisible(vis);
 			}
 		}
 	}
@@ -605,7 +596,7 @@ int TMFieldScene::Affect_Main(unsigned int dwServerTime)
 			}
 			else
 			{
-				m_pTargetAffectIcon[i]->m_GCPanel.nTextureIndex = g_AffectSkillType[index];
+				m_pTargetAffectIcon[i]->m_GCPanel.nTextureIndex = tmclient_scene_affect_skill_type(index);
 				++nAvailCount;
 
 				auto vecTitleProgressBar = m_pMyHuman->m_pTitleProgressBar->GetPos();
@@ -699,7 +690,7 @@ int TMFieldScene::Affect_Main(unsigned int dwServerTime)
 				}
 				else
 				{
-					m_pPartyAffectIcon[i][j]->m_GCPanel.nTextureIndex = g_AffectSkillType[index];
+					m_pPartyAffectIcon[i][j]->m_GCPanel.nTextureIndex = tmclient_scene_affect_skill_type(index);
 					++nAvailCount;
 
 					auto vecPartyListPos = m_pPartyList->GetPos();
@@ -745,7 +736,7 @@ int TMFieldScene::Affect_Main(unsigned int dwServerTime)
 	return 1;
 }
 
-/// Executa ciclo de automacao/macro de combate e uso de pocoes.
+/// Executa ciclo de automacao/macro de combate e uso de pocoes (`tmclient-scene`).
 void TMFieldScene::GameAuto()
 {
 	if (!g_GameAuto)
@@ -761,377 +752,294 @@ void TMFieldScene::GameAuto()
 		return;
 
 	unsigned int dwServerTime = g_pApp->m_pTimerManager->GetServerTime();
-	if (m_dwAttackDelay)
+	const int nSX = static_cast<int>(m_pMyHuman->m_vecPosition.x);
+	const int nSY = static_cast<int>(m_pMyHuman->m_vecPosition.y);
+
+	TmAutoHuntStateC autoSt{};
+	autoSt.game_auto_mode = g_GameAuto;
+	autoSt.hp_pct_threshold = g_GameAuto_hpValue;
+	autoSt.mount_pct_threshold = g_GameAuto_mountValue;
+	autoSt.auto_hp_mp_mode = m_AutoHpMp;
+	autoSt.position_mode = m_AutoPostionUse;
+	autoSt.anchor_x = m_AutoStartPointX;
+	autoSt.anchor_y = m_AutoStartPointY;
+	autoSt.auto_target_id = m_pAutoTarget ? m_pAutoTarget->m_dwID : 0u;
+	autoSt.scene_attack_delay = m_dwAttackDelay;
+	autoSt.old_attack_time = m_dwOldAttackTime;
+	autoSt.skill_belt_switch = m_bSkillBeltSwitch;
+
+	TmAutoHuntCtxC autoCtx{};
+	autoCtx.my_id = m_pMyHuman->m_dwID;
+	autoCtx.my_x = nSX;
+	autoCtx.my_y = nSY;
+	autoCtx.my_motion = static_cast<int32_t>(m_pMyHuman->m_eMotion);
+	autoCtx.server_time = dwServerTime;
+	autoCtx.my_hide = static_cast<uint8_t>(m_pMyHuman->m_cHide == 1);
+	autoCtx.my_die = static_cast<uint8_t>(m_pMyHuman->m_cDie != 0);
+	autoCtx.my_delay_del = static_cast<uint8_t>(m_pMyHuman->m_dwDelayDel != 0);
+	autoCtx.my_skill_black = static_cast<uint8_t>(m_pMyHuman->m_bSkillBlack == 1);
+	autoCtx.my_jewel_glasses = static_cast<uint8_t>(m_pMyHuman->m_JewelGlasses != 0);
+	autoCtx.my_in_town = static_cast<uint8_t>(m_pMyHuman->IsInTown() == 1);
+	autoCtx.has_pending_transition = static_cast<uint8_t>(m_dwLastLogout || m_dwLastTown || m_dwLastTeleport);
+	memcpy(autoCtx.short_skills, g_pObjectManager->m_cShortSkill, sizeof(autoCtx.short_skills));
+	memcpy(autoCtx.skill_last_time, m_dwSkillLastTime, sizeof(autoCtx.skill_last_time));
+	memcpy(autoCtx.my_affects, m_pMyHuman->m_stAffect, sizeof(autoCtx.my_affects));
+
+	uint8_t skipPotions = 1;
+	if (!(dwServerTime % 3) && !autoSt.scene_attack_delay && !autoCtx.has_pending_transition && !autoCtx.my_delay_del && !autoCtx.my_die)
 	{
-		if (dwServerTime - m_dwAttackDelay > 2000)
-			m_dwAttackDelay = 0;
-		m_pAutoTarget = nullptr;
-		return;
-	}
-	if (m_dwLastLogout || m_dwLastTown || m_dwLastTeleport || m_pMyHuman->m_dwDelayDel)
-	{
-		m_dwAttackDelay = dwServerTime;
-		m_pAutoTarget = nullptr;
-		return;
-	}
+		const auto& mob = g_pObjectManager->m_stMobData;
+		const int nMountHP = BASE_GetItemAbility(const_cast<STRUCT_ITEM*>(&mob.Equip[14]), 80);
+		const int nMountFeed = BASE_GetItemAbility(const_cast<STRUCT_ITEM*>(&mob.Equip[14]), 82);
+		const int nMountMaxHp = tmclient_scene_gameauto_mount_max_hp(mob.Equip[14].sIndex);
+		const int checkMountHp = g_GameAuto_mountValue ? (g_GameAuto_mountValue * nMountMaxHp / 100) : 0;
+		const int charMaxHp = g_GameAuto_hpValue * mob.CurrentScore.MaxHp / 100;
+		const int charMaxMp = g_GameAuto_hpValue * mob.CurrentScore.MaxMp / 100;
 
-	int CharHp = g_pObjectManager->m_stMobData.CurrentScore.Hp;
-	if (m_pMyHuman->m_cDie)
-	{
-		m_pAutoTarget = nullptr;
-		return;
-	}
-
-	int nSX = (int)m_pMyHuman->m_vecPosition.x;
-	int nSY = (int)m_pMyHuman->m_vecPosition.y;
-	int CharMaxHp = g_pObjectManager->m_stMobData.CurrentScore.MaxHp;
-	int CharMp = g_pObjectManager->m_stMobData.CurrentScore.Mp;
-	int CharMaxMp = g_pObjectManager->m_stMobData.CurrentScore.MaxMp;
-	int nMountHP = BASE_GetItemAbility(&g_pObjectManager->m_stMobData.Equip[14], 80);
-	int nMountFeed = BASE_GetItemAbility(&g_pObjectManager->m_stMobData.Equip[14], 82);
-	int sIndex = g_pObjectManager->m_stMobData.Equip[14].sIndex - 2045;
-	int _nEquipIdx = g_pObjectManager->m_stMobData.Equip[14].sIndex;
-	if (_nEquipIdx >= 2387 && _nEquipIdx <= 2388)
-		sIndex = 336;
-	else if (_nEquipIdx >= 3980 && _nEquipIdx <= 3982)
-		sIndex = _nEquipIdx - 3638;
-	else if (_nEquipIdx >= 3983 && _nEquipIdx <= 3985)
-		sIndex = _nEquipIdx - 3641;
-	else if (_nEquipIdx >= 3986 && _nEquipIdx <= 3988)
-		sIndex = _nEquipIdx - 3644;
-
-	int nMountMaxHPIndex = sIndex - 315;
-	if (sIndex - 315 < 0)
-		nMountMaxHPIndex = 0;
-
-	switch (g_pObjectManager->m_stMobData.Equip[14].sIndex - 2378)
-	{
-	case 0:
-		nMountMaxHPIndex = 18;
-		break;
-	case 1:
-		nMountMaxHPIndex = 19;
-		break;
-	case 2:
-		nMountMaxHPIndex = 21;
-		break;
-	case 3:
-		nMountMaxHPIndex = 20;
-		break;
-	case 4:
-	case 5:
-	case 6:
-	case 7:
-	case 8:
-		break;
-	case 9:
-		nMountMaxHPIndex = 20;
-		break;
-	case 10:
-		nMountMaxHPIndex = 21;
-		break;
-	case 11:
-		nMountMaxHPIndex = 22;
-		break;
-	}
-
-	int nMountMaxHp = g_nMountHPTable[nMountMaxHPIndex];
-	int CheckMountHp = 0;
-
-	if (g_GameAuto_mountValue)
-		CheckMountHp = g_GameAuto_mountValue * nMountMaxHp / 100;
-	else
-		CheckMountHp = 0;
-
-	CharMaxHp = g_GameAuto_hpValue * CharMaxHp / 100;
-	CharMaxMp = g_GameAuto_hpValue * CharMaxMp / 100;
-
-	if (!(dwServerTime % 3))
-	{
-		if (nMountHP > 0 && nMountHP < CheckMountHp && FeedMount())
+		if (nMountHP > 0 && nMountHP < checkMountHp && FeedMount())
 			return;
-
-		if (CharHp < CharMaxHp && UseHPotion())
+		if (mob.CurrentScore.Hp < charMaxHp && UseHPotion())
 			return;
-
-		if (m_AutoHpMp != 3 && CharMp < CharMaxMp && UseMPotion())
+		if (m_AutoHpMp != 3 && mob.CurrentScore.Mp < charMaxMp && UseMPotion())
 			return;
-
 		if (nMountFeed > 0 && nMountFeed < 6 && FeedMount())
 			return;
 	}
 
-	if ((int)m_pMyHuman->m_eMotion > 1)
-		return;
-
-	if (m_bSkillBeltSwitch && m_bSkillBeltSwitch != 1)
-		m_bSkillBeltSwitch = 0;
-
-	for (int i = 10 * m_bSkillBeltSwitch; i < 10 * m_bSkillBeltSwitch + 10; ++i)
+	while (true)
 	{
-		int idxSkill = (char)g_pObjectManager->m_cShortSkill[i];
-		if (idxSkill == -1)
-			continue;
+		uint8_t slot = 0;
+		const int32_t act = tmclient_scene_gameauto_upkeep(
+			&autoSt,
+			&autoCtx,
+			reinterpret_cast<const uint8_t*>(&g_pObjectManager->m_stMobData),
+			reinterpret_cast<const uint8_t*>(g_pItemList),
+			reinterpret_cast<const uint8_t*>(g_pSpell),
+			skipPotions,
+			&slot);
 
-		if (idxSkill == 3 || idxSkill == 5 || idxSkill == 53 || idxSkill == 54 || idxSkill == 9 || idxSkill == 11 || idxSkill == 37 ||
-			idxSkill == 41 || idxSkill == 43 || idxSkill == 44 || idxSkill == 45 || idxSkill == 46 || idxSkill == 64 || idxSkill == 66 ||
-			idxSkill == 68 || idxSkill == 70 || idxSkill == 71 || idxSkill == 87 || idxSkill == 75 || idxSkill == 76 || idxSkill == 77 ||
-			idxSkill == 81 || idxSkill == 85 || idxSkill == 89 || idxSkill == 92)
+		m_dwAttackDelay = autoSt.scene_attack_delay;
+		m_bSkillBeltSwitch = autoSt.skill_belt_switch;
+		m_AutoStartPointX = autoSt.anchor_x;
+		m_AutoStartPointY = autoSt.anchor_y;
+		if (autoSt.auto_target_id == 0)
+			m_pAutoTarget = nullptr;
+
+		if (act == 5 && slot < 20)
 		{
-			int useSkill = 1;
-			for (int j = 0; j < 32; ++j)
-			{
-				if ((unsigned char)m_pMyHuman->m_stAffect[j].Type <= 0)
-					continue;
-
-				if (idxSkill == 64 || idxSkill == 66 || idxSkill == 68 || idxSkill == 70 || idxSkill == 71)
-				{
-					if (g_AffectSkillType[(unsigned char)m_pMyHuman->m_stAffect[j].Type] == 71 && m_pMyHuman->m_stAffect[j].Time > 3)
-					{
-						useSkill = 0;
-						break;
-					}
-				}
-				else if (g_AffectSkillType[(unsigned char)m_pMyHuman->m_stAffect[j].Type] == idxSkill && m_pMyHuman->m_stAffect[j].Time > 3)
-				{
-					useSkill = 0;
-					break;
-				}
-			}
-			if (useSkill)
-			{
-				int DelayTime = 0;
-				if (idxSkill == 3 || idxSkill == 5 || idxSkill == 53 || idxSkill == 54 || idxSkill == 74 || idxSkill == 76 || idxSkill == 77)
-					DelayTime = 100 * g_pSpell[idxSkill].AffectTime * g_pObjectManager->m_stMobData.CurrentScore.Special[1];
-				else if (idxSkill == 9 || idxSkill == 11 || idxSkill == 13 || idxSkill == 15 || idxSkill == 37 || idxSkill == 86 || idxSkill == 87)
-					DelayTime = 100 * g_pSpell[idxSkill].AffectTime * g_pObjectManager->m_stMobData.CurrentScore.Special[2];
-				else if (idxSkill == 41 || idxSkill == 43 || idxSkill == 44 || idxSkill == 45 || idxSkill == 46 || idxSkill == 64 || idxSkill == 66 ||
-					idxSkill == 68 || idxSkill == 70 || idxSkill == 71 || idxSkill == 89 || idxSkill == 90)
-				{
-					DelayTime = 100 * g_pSpell[idxSkill].AffectTime * g_pObjectManager->m_stMobData.CurrentScore.Special[3];
-				}
-
-				if (DelayTime + m_dwSkillLastTime[idxSkill] <= dwServerTime)
-				{
-					g_pObjectManager->m_cSelectShortSkill = i;
-					if (SkillUse(nSX, nSY, GroundGetPickPos(), dwServerTime, 1, 0) == 1)
-						return;
-				}
-			}
-			continue;
-		}
-		if ((idxSkill == 56 || idxSkill == 57 || idxSkill == 58 || idxSkill == 59 || idxSkill == 60 || idxSkill == 61 || idxSkill == 62 || idxSkill == 63) &&
-			m_dwSkillLastTime[idxSkill] + 80000 <= dwServerTime)
-		{
-			g_pObjectManager->m_cSelectShortSkill = i;
-			SkillUse(nSX, nSY, GroundGetPickPos(), dwServerTime, 1, 0);
-			return;
-		}
-	}
-
-	if (g_GameAuto == 3)
-		return;
-
-	if ((int)m_pMyHuman->m_vecPosition.x >= 2362 && (int)m_pMyHuman->m_vecPosition.x <= 2370 &&
-		(int)m_pMyHuman->m_vecPosition.y >= 3927 && (int)m_pMyHuman->m_vecPosition.y <= 3935)
-		return;
-
-	if (m_AutoPostionUse == 1 && !m_pAutoTarget)
-	{
-		if ((nSX != m_AutoStartPointX || nSY != m_AutoStartPointY) && BASE_GetDistance(nSX, nSY, m_AutoStartPointX, m_AutoStartPointY) <= 10)
-		{
-			if (dwServerTime - m_pMyHuman->m_dwOldMovePacketTime > 1000 && !m_pMyHuman->m_cDie)
-			{
-				m_pMyHuman->m_LastSendTargetPos = m_vecMyNext;
-
-				MSG_Action stAction{};
-				stAction.Header.ID = m_pMyHuman->m_dwID;
-				stAction.PosX = m_pMyHuman->m_LastSendTargetPos.x;
-				stAction.PosY = m_pMyHuman->m_LastSendTargetPos.y;
-				stAction.Effect = 0;
-				stAction.Header.Type = MSG_Action_Opcode;
-				stAction.Speed = g_nMyHumanSpeed;
-				stAction.TargetX = m_AutoStartPointX;
-				stAction.TargetY = m_AutoStartPointY;
-
-				for (int k = 0; k < 23; ++k)
-					stAction.Route[k] = 0;
-
-				g_bLastStop = stAction.Header.Type;
-				m_stMoveStop.LastX = stAction.PosX;
-				m_stMoveStop.LastY = stAction.PosY;
-				m_stMoveStop.NextX = stAction.TargetX;
-				m_stMoveStop.NextY = stAction.TargetY;
-				SendOneMessage((char*)&stAction, sizeof(stAction));
-				m_pMyHuman->OnPacketEvent(MSG_Action_Opcode, (char*)&stAction);
-				m_pMyHuman->m_dwOldMovePacketTime = g_pTimerManager->GetServerTime();
+			const int idxSkill = static_cast<signed char>(g_pObjectManager->m_cShortSkill[slot]);
+			g_pObjectManager->m_cSelectShortSkill = static_cast<char>(slot);
+			const int used = SkillUse(nSX, nSY, GroundGetPickPos(), dwServerTime, 1, 0);
+			if (used == 1 || (idxSkill >= 56 && idxSkill <= 63))
 				return;
-			}
+			autoCtx.short_skills[slot] = -1;
+			continue;
 		}
+		if (act != 0)
+			return;
+		break;
 	}
 
-	if (m_pMyHuman->IsInTown() == 1)
-		return;
+	constexpr int kCCChaseRadius = 8;
+	constexpr int kCCSpotAcquireRadius = 10;
+	constexpr int kCCSpotKeepRadius = 12;
+
+	auto isTargetStillPresentAndValid = [&](TMHuman* pCand) -> bool
+	{
+		if (!pCand || pCand->m_cDie == 1 || pCand->m_cHide == 1)
+			return false;
+		if (pCand->m_cShadow == 1 && pCand->m_nClass == 66 && !m_pMyHuman->m_JewelGlasses)
+			return false;
+		bool bFound = false;
+		for (auto* pNode = (TMHuman*)m_pHumanContainer->m_pDown;
+			pNode && pNode->m_pNextLink;
+			pNode = (TMHuman*)pNode->m_pNextLink)
+		{
+			if (pNode == pCand)
+			{
+				bFound = true;
+				break;
+			}
+		}
+		if (!bFound)
+			return false;
+		const int tx = (int)pCand->m_vecPosition.x;
+		const int ty = (int)pCand->m_vecPosition.y;
+		if (BASE_GetDistance(nSX, nSY, tx, ty) > 15)
+			return false;
+		if (m_AutoPostionUse == 1
+			&& BASE_GetDistance(m_AutoStartPointX, m_AutoStartPointY, tx, ty) > kCCSpotKeepRadius)
+		{
+			return false;
+		}
+		return true;
+	};
 
 	if (g_GameAuto == 1)
 	{
-		if (!m_pAutoTarget)
-		{
+		if (m_pAutoTarget && !isTargetStillPresentAndValid(m_pAutoTarget))
 			m_pAutoTarget = nullptr;
 
-			auto pTarget = (TMHuman*)m_pHumanContainer->m_pDown;
-			while (pTarget && pTarget->m_pNextLink)
-			{
-				if (pTarget == m_pMyHuman)
-					pTarget = (TMHuman*)pTarget->m_pNextLink;
-				else
-				{
-					if (m_pMyHuman->MAutoAttack(pTarget, 0) == 1)
-					{
-						m_pAutoTarget = pTarget;
-						return;
-					}
-
-					pTarget = (TMHuman*)pTarget->m_pNextLink;
-				}
-			}
-
-			if (m_pAutoTarget || m_AutoPostionUse == 2)
+		if (m_pAutoTarget)
+		{
+			const int bAllowMove = (m_AutoPostionUse == 2) ? 0 : 1;
+			const int rnt = m_pMyHuman->MAutoAttack(m_pAutoTarget, bAllowMove);
+			if (rnt == 1 || rnt == 2)
 				return;
+			if (dwServerTime < m_dwOldAttackTime + 1000 || m_pMyHuman->_dwAttackDelay != 0)
+				return;
+			m_pAutoTarget = nullptr;
+		}
 
-			auto pNode = (TMHuman*)m_pHumanContainer->m_pDown;
-			while (pNode && pNode->m_pNextLink)
+		for (auto* pTarget = (TMHuman*)m_pHumanContainer->m_pDown;
+			pTarget && pTarget->m_pNextLink;
+			pTarget = (TMHuman*)pTarget->m_pNextLink)
+		{
+			if (pTarget == m_pMyHuman)
+				continue;
+			if (m_AutoPostionUse == 1
+				&& BASE_GetDistance(
+					m_AutoStartPointX,
+					m_AutoStartPointY,
+					(int)pTarget->m_vecPosition.x,
+					(int)pTarget->m_vecPosition.y) > kCCSpotAcquireRadius)
+			{
+				continue;
+			}
+			if (m_pMyHuman->MAutoAttack(pTarget, 0) == 1)
+			{
+				m_pAutoTarget = pTarget;
+				return;
+			}
+		}
+
+		if (m_AutoPostionUse != 2)
+		{
+			for (auto* pNode = (TMHuman*)m_pHumanContainer->m_pDown;
+				pNode && pNode->m_pNextLink;
+				pNode = (TMHuman*)pNode->m_pNextLink)
 			{
 				if (pNode == m_pMyHuman)
-				{
-					pNode = (TMHuman*)pNode->m_pNextLink;
 					continue;
-				}
 
 				int nTX = (int)pNode->m_vecPosition.x;
 				int nTY = (int)pNode->m_vecPosition.y;
-
-				if (BASE_GetDistance(nSX, nSY, nTX, nTY) > 8)
+				if (BASE_GetDistance(nSX, nSY, nTX, nTY) > kCCChaseRadius)
+					continue;
+				if (m_AutoPostionUse == 1
+					&& BASE_GetDistance(m_AutoStartPointX, m_AutoStartPointY, nTX, nTY) > kCCSpotAcquireRadius)
 				{
-					pNode = (TMHuman*)pNode->m_pNextLink;
 					continue;
 				}
 
-				int nSpecForce = 0;
-				if (g_pObjectManager->m_stMobData.LearnedSkill[0] & 0x20000000)
-					nSpecForce = 1;
-
-				int nMobAttackRange = nSpecForce + BASE_GetMobAbility(&g_pObjectManager->m_stMobData, 27);
 				BASE_GetHitPosition(nSX, nSY, &nTX, &nTY, (char*)g_pCurrentScene->m_HeightMapData, 8);
-
 				if (nTX != (int)pNode->m_vecPosition.x || nTY != (int)pNode->m_vecPosition.y)
-				{
-					pNode = (TMHuman*)pNode->m_pNextLink;
 					continue;
-				}
 
-				int attack = 0;
-				if (pNode)
-					attack = m_pMyHuman->MAutoAttack(pNode, 1);
-				if (attack == 1)
+				const int attack = m_pMyHuman->MAutoAttack(pNode, 1);
+				if (attack == 1 || attack == 2)
 				{
 					m_pAutoTarget = pNode;
 					return;
 				}
-				if (attack == 2)
-					return;
-
-				pNode = (TMHuman*)pNode->m_pNextLink;
 			}
-
-			return;
 		}
-
-		int rnt = 0;
-		auto pNode = (TMHuman*)m_pHumanContainer->m_pDown;
-		while (pNode && pNode->m_pNextLink)
-		{
-			if (pNode == m_pMyHuman)
-			{
-				pNode = (TMHuman*)pNode->m_pNextLink;
-				continue;
-			}
-
-			if (pNode == m_pAutoTarget)
-			{
-				rnt = m_pMyHuman->MAutoAttack(m_pAutoTarget, m_AutoPostionUse == 2 ? 0 : 1);
-				if (m_pAutoTarget->m_cShadow == 1 && m_pAutoTarget->m_nClass == 66)
-					m_pAutoTarget = nullptr;
-			}
-
-			pNode = (TMHuman*)pNode->m_pNextLink;
-			if (!rnt)
-				m_pAutoTarget = nullptr;
-		}
-
-		return;
 	}
-
-	if (g_GameAuto == 2)
+	else if (g_GameAuto == 2)
 	{
 		if (m_pMyHuman->m_bSkillBlack == 1)
 			return;
 
-		if (!m_pAutoTarget)
-		{
+		if (m_pAutoTarget && !isTargetStillPresentAndValid(m_pAutoTarget))
 			m_pAutoTarget = nullptr;
 
-			auto pNode = (TMHuman*)m_pHumanContainer->m_pDown;
-			while (pNode && pNode->m_pNextLink)
+		if (m_pAutoTarget)
+		{
+			const int itx = (int)m_pAutoTarget->m_vecPosition.x;
+			const int ity = (int)m_pAutoTarget->m_vecPosition.y;
+			const int bAllowMove = (m_AutoPostionUse == 2) ? 0 : 1;
+			const int rnt = AutoSkillUse(
+				itx,
+				ity,
+				D3DXVECTOR3(m_pAutoTarget->m_vecPosition.x, m_pAutoTarget->m_fHeight, m_pAutoTarget->m_vecPosition.y),
+				0,
+				bAllowMove,
+				m_pAutoTarget);
+			if (rnt == 1 || rnt == 2)
+				return;
+			if (dwServerTime < m_dwOldAttackTime + 1000)
+				return;
+			m_pAutoTarget = nullptr;
+		}
+
+		for (auto* pNode = (TMHuman*)m_pHumanContainer->m_pDown;
+			pNode && pNode->m_pNextLink;
+			pNode = (TMHuman*)pNode->m_pNextLink)
+		{
+			if (pNode == m_pMyHuman)
+				continue;
+			const int nX = (int)pNode->m_vecPosition.x;
+			const int nY = (int)pNode->m_vecPosition.y;
+			if (m_AutoPostionUse == 1
+				&& BASE_GetDistance(m_AutoStartPointX, m_AutoStartPointY, nX, nY) > kCCSpotAcquireRadius)
+			{
+				continue;
+			}
+			if (AutoSkillUse(nX, nY, D3DXVECTOR3(pNode->m_vecPosition.x, pNode->m_fHeight, pNode->m_vecPosition.y), 0, 0, pNode) == 1)
+			{
+				m_pAutoTarget = pNode;
+				return;
+			}
+		}
+
+		if (m_AutoPostionUse != 2)
+		{
+			for (auto* pNode = (TMHuman*)m_pHumanContainer->m_pDown;
+				pNode && pNode->m_pNextLink;
+				pNode = (TMHuman*)pNode->m_pNextLink)
 			{
 				if (pNode == m_pMyHuman)
+					continue;
+
+				int nTX = (int)pNode->m_vecPosition.x;
+				int nTY = (int)pNode->m_vecPosition.y;
+				if (BASE_GetDistance(nSX, nSY, nTX, nTY) > kCCChaseRadius)
+					continue;
+				if (m_AutoPostionUse == 1
+					&& BASE_GetDistance(m_AutoStartPointX, m_AutoStartPointY, nTX, nTY) > kCCSpotAcquireRadius)
 				{
-					pNode = (TMHuman*)pNode->m_pNextLink;
 					continue;
 				}
 
-				int nX = (int)pNode->m_vecPosition.x;
-				int nY = (int)pNode->m_vecPosition.y;
+				BASE_GetHitPosition(nSX, nSY, &nTX, &nTY, (char*)g_pCurrentScene->m_HeightMapData, 8);
+				if (nTX != (int)pNode->m_vecPosition.x || nTY != (int)pNode->m_vecPosition.y)
+					continue;
 
-				if (AutoSkillUse(nX, nY, D3DXVECTOR3(pNode->m_vecPosition.x, pNode->m_fHeight, pNode->m_vecPosition.y), 0, 0, pNode) == 1)
+				const int attack = AutoSkillUse(
+					nTX,
+					nTY,
+					D3DXVECTOR3(pNode->m_vecPosition.x, pNode->m_fHeight, pNode->m_vecPosition.y),
+					0,
+					1,
+					pNode);
+				if (attack == 1 || attack == 2)
 				{
 					m_pAutoTarget = pNode;
 					return;
 				}
-
-				pNode = (TMHuman*)pNode->m_pNextLink;
 			}
-
-			return;
 		}
+	}
 
-		int CheckAtt = 0;
-		auto pNode = (TMHuman*)m_pHumanContainer->m_pDown;
-		while (pNode && pNode->m_pNextLink)
+	if (m_AutoPostionUse == 1 && !m_pAutoTarget && !m_pMyHuman->m_cDie)
+	{
+		if ((nSX != m_AutoStartPointX || nSY != m_AutoStartPointY)
+			&& dwServerTime >= m_dwOldAttackTime + 1100)
 		{
-			if (pNode == m_pMyHuman)
-			{
-				pNode = (TMHuman*)pNode->m_pNextLink;
-				continue;
-			}
-
-			if (pNode == m_pAutoTarget)
-			{
-				int itx = (int)m_pAutoTarget->m_vecPosition.x;
-				int ity = (int)m_pAutoTarget->m_vecPosition.y;
-
-				if (!AutoSkillUse(itx, ity, D3DXVECTOR3(m_pAutoTarget->m_vecPosition.x, m_pAutoTarget->m_fHeight, m_pAutoTarget->m_vecPosition.y), 0, 0, m_pAutoTarget))
-				{
-					m_pAutoTarget = 0;
-					CheckAtt = 1;
-					break;
-				}
-			}
-
-			pNode = (TMHuman*)pNode->m_pNextLink;
+			m_vecMyNext.x = m_AutoStartPointX;
+			m_vecMyNext.y = m_AutoStartPointY;
+			m_pMyHuman->SetSpeed(m_bMountDead);
+			m_pMyHuman->GetRoute(m_vecMyNext, 0, 0);
 		}
-
-		if (!CheckAtt)
-			m_pAutoTarget = 0;
 	}
 }

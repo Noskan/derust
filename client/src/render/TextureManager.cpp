@@ -1,33 +1,148 @@
 #include "core/pch.h"
 #include "render/TextureManager.h"
+#include "render/tmclient_assets_ffi.h"
 #include "common/Basedef.h"
 #include "core/TMGlobal.h"
 #include "core/TMLog.h"
 #include <stdexcept>
+#include <vector>
 
-/// Le um arquivo de lista de textura no formato do WYD Global (registros de
-/// TEXTURE_LIST_RECORD_SIZE bytes) para `pList`, ate `nMax` registros. Devolve quantos leu, ou -1
-/// quando o arquivo nao abre. Os tempos de uso comecam zerados.
-static int ReadTextureListFile(const char* szPath, stTextureListInfo* pList, int nMax)
+static_assert(
+	sizeof(stTextureListInfo) == sizeof(TmTextureListInfo),
+	"stTextureListInfo must match TmTextureListInfo C ABI layout");
+static_assert(
+	sizeof(ControlTextureCoord) == sizeof(TmTextureCoordRect),
+	"ControlTextureCoord must match TmTextureCoordRect C ABI layout");
+
+static bool ReadBinaryFileBytes(const char* szPath, std::vector<uint8_t>& outBytes)
 {
-	FILE* fpBin = fopen(szPath, "rb");
-	if (!fpBin)
-		return -1;
+	outBytes.clear();
+	if (szPath == nullptr || szPath[0] == '\0')
+		return false;
 
-	memset(pList, 0, sizeof(stTextureListInfo) * nMax);
+	int handle = _open(szPath, _O_BINARY);
+	if (handle < 0)
+		return false;
 
-	unsigned char byRecord[TEXTURE_LIST_RECORD_SIZE];
-	int nCount = 0;
-	while (nCount < nMax && fread(byRecord, sizeof(byRecord), 1, fpBin) == 1)
+	const long nFileLength = _filelength(handle);
+	if (nFileLength < 0)
 	{
-		byRecord[TEXTURE_LIST_RECORD_NAME - 1] = 0;
-		strncpy(pList[nCount].szFileName, reinterpret_cast<char*>(byRecord), sizeof(pList[nCount].szFileName) - 1);
-		pList[nCount].cAlpha = static_cast<char>(byRecord[TEXTURE_LIST_RECORD_ALPHA]);
-		++nCount;
+		_close(handle);
+		return false;
 	}
 
-	fclose(fpBin);
-	return nCount;
+	if (nFileLength > 0)
+	{
+		outBytes.resize(static_cast<size_t>(nFileLength));
+		const int nRead = _read(handle, outBytes.data(), static_cast<unsigned int>(nFileLength));
+		if (nRead <= 0)
+		{
+			_close(handle);
+			outBytes.clear();
+			return false;
+		}
+		outBytes.resize(static_cast<size_t>(nRead));
+	}
+
+	_close(handle);
+	return true;
+}
+
+static int IsWysTexturePath(const char* szFileName)
+{
+	if (szFileName == nullptr)
+		return 0;
+
+	const char* dot = strrchr(szFileName, '.');
+	if (dot == nullptr)
+		return 0;
+
+	return _stricmp(dot, TextureList_FileFormat) == 0 ? 1 : 0;
+}
+
+static int LoadCategoryTextureD3D(
+	uint8_t category,
+	int nIndex,
+	const char* szFormatFileName,
+	const char* szSourcePath,
+	char cAlphaTag,
+	IDirect3DTexture9** ppOutTex,
+	D3DXIMAGE_INFO* pSrcInfo = nullptr)
+{
+	if (ppOutTex == nullptr || g_pDevice == nullptr || g_pDevice->m_pd3dDevice == nullptr)
+		return 0;
+
+	std::vector<uint8_t> raw;
+	if (!ReadBinaryFileBytes(szSourcePath, raw) || raw.empty())
+		return 0;
+
+	const int isWys = IsWysTexturePath(szFormatFileName);
+	const size_t outCap = tmclient_assets_transcoded_tex_size(raw.size(), isWys);
+	if (outCap == 0)
+		return 0;
+
+	std::vector<uint8_t> transcoded(outCap);
+	const size_t outLen = tmclient_assets_transcode_texture(
+		raw.data(),
+		raw.size(),
+		isWys,
+		transcoded.data(),
+		transcoded.size());
+	if (outLen == 0)
+		return 0;
+
+	const int supportsHwDxt =
+		(g_pDevice->m_bDXT1 == 1 && g_pDevice->m_bDXT3 == 1 && D3DDevice::m_bDxt == 1) ? 1 : 0;
+	const int force16Bit =
+		(g_pDevice->m_bVoodoo == 1 || g_pDevice->m_dwBitCount == 16) ? 1 : 0;
+
+	const TmTextureLoadPolicy pol = tmclient_assets_eval_tex_policy(
+		category,
+		isWys,
+		static_cast<uint8_t>(cAlphaTag),
+		nIndex,
+		static_cast<uint32_t>(g_pDevice->m_eFormat),
+		supportsHwDxt,
+		force16Bit,
+		D3DDevice::m_nMipMap);
+
+	if (FAILED(D3DXCreateTextureFromFileInMemoryEx(
+		g_pDevice->m_pd3dDevice,
+		transcoded.data(),
+		static_cast<UINT>(outLen),
+		D3DX_DEFAULT,
+		D3DX_DEFAULT,
+		pol.mip_levels,
+		0,
+		static_cast<D3DFORMAT>(pol.d3d_format),
+		D3DPOOL::D3DPOOL_MANAGED,
+		pol.filter,
+		pol.filter,
+		pol.color_key,
+		pSrcInfo,
+		nullptr,
+		ppOutTex)))
+	{
+		SAFE_RELEASE(*ppOutTex);
+		return 0;
+	}
+
+	return 1;
+}
+
+/// Le um arquivo de lista de textura no formato do WYD Global (registros de
+/// TEXTURE_LIST_RECORD_SIZE bytes) via Safe Rust FFI para `pList`, ate `nMax` registros.
+static int ReadTextureListFile(const char* szPath, stTextureListInfo* pList, int nMax)
+{
+	std::vector<uint8_t> raw;
+	if (!ReadBinaryFileBytes(szPath, raw))
+		return -1;
+
+	return tmclient_assets_read_tex_list_bytes(
+		raw.empty() ? nullptr : raw.data(),
+		raw.size(),
+		reinterpret_cast<TmTextureListInfo*>(pList),
+		nMax);
 }
 
 int TextureManager::DYNAMIC_TEXTURE_WIDTH = 256;
@@ -276,177 +391,25 @@ int TextureManager::InitUITextureList()
 
 int TextureManager::LoadUITexture(int nIndex, int nSrcIndex)
 {
+	if (nIndex < 0 || nIndex >= MAX_UI_TEXTURE)
+		return 0;
+
 	if (nSrcIndex < 0)
 		nSrcIndex = nIndex;
 
+	if (nSrcIndex < 0 || nSrcIndex >= MAX_UI_TEXTURE)
+		return 0;
+
 	if (m_ppUITexture[nIndex] != nullptr)
 		return 0;
 
-	int bDDsType = 0;
-	for (int i = 0; i < 255; ++i)
-	{
-		if (m_stUITextureList[nIndex].szFileName[i] == '.')
-		{
-			if (!strcmp(&m_stUITextureList[nIndex].szFileName[i], TextureList_FileFormat))
-			{
-				bDDsType = 1;
-				break;
-			}
-		}
-	}
-
-	int handle = _open(m_stUITextureList[nSrcIndex].szFileName, _O_BINARY);
-	if (handle == -1)
-		return 0;
-
-	char szHeader[5]{};
-	int nLength = _filelength(handle);
-	D3DFORMAT texFormat = g_pDevice->m_eFormat;
-	int PlusLength = 18;
-	unsigned int ColorKey = 0xFF000000;
-
-	char* pBuffer = nullptr;
-
-	if (bDDsType == 0)
-	{
-		nLength = nLength - 4;
-		pBuffer = new char[nLength + PlusLength];
-		_read(handle, szHeader, 4);
-		_read(handle, pBuffer, nLength);
-		memcpy(&pBuffer[nLength], m_szTGAHeader, 18);
-		_close(handle);
-
-		if (m_stUITextureList[nIndex].cAlpha == 'A')
-		{
-			if (g_pDevice->m_bVoodoo != 1 && g_pDevice->m_dwBitCount != 16)
-				texFormat = D3DFORMAT::D3DFMT_UNKNOWN;
-			else
-				texFormat = D3DFORMAT::D3DFMT_A4R4G4B4;
-		}
-		else if (m_stUITextureList[nIndex].cAlpha == 'a')
-		{
-			if (g_pDevice->m_bVoodoo != 1 && g_pDevice->m_dwBitCount != 16)
-				texFormat = D3DFORMAT::D3DFMT_UNKNOWN;
-			else
-				texFormat = D3DFORMAT::D3DFMT_A1R5G5B5;
-		}
-	}
-	else
-	{
-		nLength = nLength - 1;
-		PlusLength = 0;
-		pBuffer = new char[nLength];
-
-		char szDDSHeader[5]{};
-		_read(handle, szHeader, 1);
-		_read(handle, pBuffer, nLength);
-		memcpy(pBuffer, m_szDDSHeader, 3);
-
-		if (pBuffer[84] == '2')
-			sprintf(szDDSHeader, "DXT1");
-		else
-			sprintf(szDDSHeader, "DXT3");
-
-		memcpy(&pBuffer[84], szDDSHeader, 4);
-		_close(handle);
-
-		if (g_pDevice->m_bDXT1 == 1 && g_pDevice->m_bDXT3 == 1 && D3DDevice::m_bDxt == 1)
-		{
-			if (SUCCEEDED(D3DXCreateTextureFromFileInMemoryEx(
-				g_pDevice->m_pd3dDevice,
-				pBuffer,
-				nLength,
-				-1,
-				-1,
-				1,
-				0,
-				D3DFORMAT::D3DFMT_UNKNOWN,
-				D3DPOOL::D3DPOOL_MANAGED,
-				1,
-				1,
-				0,
-				0,
-				0,
-				&m_ppUITexture[nIndex])))
-			{
-				delete[] pBuffer;
-				return 1;
-			}
-
-			SAFE_DELETE(m_ppUITexture[nIndex]);
-			delete[] pBuffer;
-			return 0;
-		}
-
-		ColorKey = 0;
-		texFormat = g_pDevice->m_eFormat;
-		if (m_stUITextureList[nIndex].cAlpha == 'A'	|| 	m_stUITextureList[nIndex].cAlpha == 'a'	||
-			m_stUITextureList[nIndex].cAlpha == 'C')
-		{
-			if (g_pDevice->m_bVoodoo != 1 && g_pDevice->m_dwBitCount != 16)
-				texFormat = D3DFORMAT::D3DFMT_A8R8G8B8;
-			else
-				texFormat = D3DFORMAT::D3DFMT_A4R4G4B4;
-		}
-		if (m_stUITextureList[nIndex].cAlpha == 'N')
-		{
-			if (g_pDevice->m_bVoodoo == 1 || g_pDevice->m_dwBitCount == 16)
-			{
-				if (SUCCEEDED(D3DXCreateTextureFromFileInMemoryEx(
-					g_pDevice->m_pd3dDevice,
-					pBuffer,
-					nLength,
-					-1,
-					-1,
-					1,
-					0,
-					D3DFORMAT::D3DFMT_X1R5G5B5,
-					D3DPOOL::D3DPOOL_MANAGED,
-					1,
-					1,
-					0,
-					0,
-					0,
-					&m_ppUITexture[nIndex])))
-				{
-					delete[] pBuffer;
-					return 1;
-				}
-
-				SAFE_DELETE(m_ppUITexture[nIndex]);
-				delete[] pBuffer;
-				return 0;
-			}
-			texFormat = D3DFORMAT::D3DFMT_X8R8G8B8;
-		}
-	}
-
-	if (SUCCEEDED(D3DXCreateTextureFromFileInMemoryEx(
-		g_pDevice->m_pd3dDevice,
-		pBuffer,
-		PlusLength + nLength,
-		-1,
-		-1,
-		1,
+	return LoadCategoryTextureD3D(
 		0,
-		texFormat,
-		D3DPOOL::D3DPOOL_MANAGED,
-		1,
-		1,
-		ColorKey,
-		0,
-		0,
-		&m_ppUITexture[nIndex])))
-	{
-		delete[] pBuffer;
-		return 1;
-	}
-
-	if (m_ppUITexture[nIndex] != nullptr)
-		m_ppUITexture[nIndex] = nullptr;
-
-	delete[] pBuffer;
-	return 0;
+		nIndex,
+		m_stUITextureList[nIndex].szFileName,
+		m_stUITextureList[nSrcIndex].szFileName,
+		m_stUITextureList[nIndex].cAlpha,
+		&m_ppUITexture[nIndex]);
 }
 
 IDirect3DTexture9* TextureManager::GetUITexture(int nIndex, DWORD showTime)
@@ -474,63 +437,17 @@ int TextureManager::LoadItemIconTexture(int nSheet)
 
 	char szPath[64]{};
 	sprintf_s(szPath, "UI\\itemicon%02d.wyt", nSheet);
-	int handle = _open(szPath, _O_BINARY);
-	if (handle == -1)
+
+	D3DXIMAGE_INFO srcInfo{};
+	if (!LoadCategoryTextureD3D(0, nSheet, szPath, szPath, 'A', &m_ppItemIconTexture[nSheet], &srcInfo))
 	{
 		sprintf_s(szPath, "UI\\ItemIcon%02d.wyt", nSheet);
-		handle = _open(szPath, _O_BINARY);
-		if (handle == -1)
+		if (!LoadCategoryTextureD3D(0, nSheet, szPath, szPath, 'A', &m_ppItemIconTexture[nSheet], &srcInfo))
 			return 0;
 	}
 
-	const int nFileLength = _filelength(handle);
-	if (nFileLength <= 4)
-	{
-		_close(handle);
-		return 0;
-	}
-
-	const int nLength = nFileLength - 4;
-	const int PlusLength = 18;
-	char* pBuffer = new char[nLength + PlusLength];
-	char szHeader[5]{};
-	_read(handle, szHeader, 4);
-	_read(handle, pBuffer, nLength);
-	memcpy(&pBuffer[nLength], m_szTGAHeader, PlusLength);
-	_close(handle);
-
-	D3DFORMAT texFormat = g_pDevice->m_eFormat;
-	if (g_pDevice->m_bVoodoo != 1 && g_pDevice->m_dwBitCount != 16)
-		texFormat = D3DFORMAT::D3DFMT_UNKNOWN;
-	else
-		texFormat = D3DFORMAT::D3DFMT_A4R4G4B4;
-
-	D3DXIMAGE_INFO srcInfo{};
-	if (SUCCEEDED(D3DXCreateTextureFromFileInMemoryEx(
-		g_pDevice->m_pd3dDevice,
-		pBuffer,
-		PlusLength + nLength,
-		-1,
-		-1,
-		1,
-		0,
-		texFormat,
-		D3DPOOL::D3DPOOL_MANAGED,
-		1,
-		1,
-		0xFF000000,
-		&srcInfo,
-		0,
-		&m_ppItemIconTexture[nSheet])))
-	{
-		m_nItemIconSheetWidth[nSheet] = srcInfo.Width > 0 ? static_cast<int>(srcInfo.Width) : 1000;
-		delete[] pBuffer;
-		return 1;
-	}
-
-	m_ppItemIconTexture[nSheet] = nullptr;
-	delete[] pBuffer;
-	return 0;
+	m_nItemIconSheetWidth[nSheet] = srcInfo.Width > 0 ? static_cast<int>(srcInfo.Width) : 1000;
+	return 1;
 }
 
 IDirect3DTexture9* TextureManager::GetItemIconTexture(int nIconIndex, DWORD showTime, ControlTextureCoord* pOutCoord)
@@ -564,41 +481,33 @@ IDirect3DTexture9* TextureManager::GetItemIconTexture(int nIconIndex, DWORD show
 
 int TextureManager::InitUITextureSetList()
 {
-	FILE* fp = fopen(TextureSetList_Path, "rt");
+	ReleaseUITextureSetList();
+	memset(m_UITextureSetList, 0, sizeof(m_UITextureSetList));
 
-	if (!fp)
+	std::vector<uint8_t> raw;
+	if (!ReadBinaryFileBytes(TextureSetList_Path, raw))
 		return 0;
 
-	char szSetName[128];
-	int nSetIndex;
-	int nItemCount;
+	if (tmclient_assets_parse_ui_atlas(raw.empty() ? nullptr : raw.data(), raw.size()) < 0)
+		return 0;
 
-	while (fscanf(fp, "%s\r\nSetIndex: %d\r\nItemCount: %d\r\n", szSetName,
-		&nSetIndex, &nItemCount) != -1)
+	for (int nSetIndex = 0; nSetIndex < MAX_UI_TEXTURE_SET_LIST; ++nSetIndex)
 	{
-		if (nSetIndex >= MAX_UI_TEXTURE_SET_LIST)
-		{
-			LOG_WRITELOG("Cannot read [%s] in UI TextureSetList\r\n", szSetName);
+		const int nItemCount = tmclient_assets_copy_ui_atlas_set(nSetIndex, nullptr, 0);
+		if (nItemCount < 0)
 			continue;
-		}
 
 		m_UITextureSetList[nSetIndex].nCount = nItemCount;
-		m_UITextureSetList[nSetIndex].pTextureCoord = new ControlTextureCoord[nItemCount];
-
-		for (int nCount = 0; nCount < nItemCount; ++nCount)
+		if (nItemCount > 0)
 		{
-			fscanf(fp, "%d,%d,%d,%d,%d,%d,%d\r\n",
-				&m_UITextureSetList[nSetIndex].pTextureCoord[nCount].nTextureIndex,
-				&m_UITextureSetList[nSetIndex].pTextureCoord[nCount].nStartX,
-				&m_UITextureSetList[nSetIndex].pTextureCoord[nCount].nStartY,
-				&m_UITextureSetList[nSetIndex].pTextureCoord[nCount].nWidth,
-				&m_UITextureSetList[nSetIndex].pTextureCoord[nCount].nHeight,
-				&m_UITextureSetList[nSetIndex].pTextureCoord[nCount].nDestX,
-				&m_UITextureSetList[nSetIndex].pTextureCoord[nCount].nDestY);
+			m_UITextureSetList[nSetIndex].pTextureCoord = new ControlTextureCoord[nItemCount];
+			tmclient_assets_copy_ui_atlas_set(
+				nSetIndex,
+				reinterpret_cast<TmTextureCoordRect*>(m_UITextureSetList[nSetIndex].pTextureCoord),
+				static_cast<size_t>(nItemCount));
 		}
 	}
 
-	fclose(fp);
 	return 1;
 }
 
@@ -624,21 +533,10 @@ ControlTextureSet* TextureManager::GetUITextureSet(int nIndex)
 
 int TextureManager::GetUITextureIndex(char* szTextureName)
 {
-	if (szTextureName == nullptr)
-		return -1;
-
-	int nStrLen = strlen(szTextureName);
-	for (int i = 0; i < MAX_UI_TEXTURE; i++)
-	{
-		int nStrLen2 = strlen(m_stUITextureList[i].szFileName);
-		sprintf((char*)&szTextureName[nStrLen - 3], 
-			(char*)&m_stUITextureList[i].szFileName[nStrLen2 - 3]);
-
-		if (!strcmp(szTextureName, m_stUITextureList[i].szFileName))
-			return i;
-	}
-
-	return -1;
+	return tmclient_assets_find_tex_index_by_stem(
+		reinterpret_cast<const TmTextureListInfo*>(m_stUITextureList),
+		MAX_UI_TEXTURE,
+		szTextureName);
 }
 
 int TextureManager::InitEffectTextureList()
@@ -657,159 +555,16 @@ int TextureManager::InitEffectTextureList()
 
 int TextureManager::LoadEffectTexture(int nIndex)
 {
-	if (m_ppEffectTexture[nIndex] != nullptr)
+	if (nIndex < 0 || nIndex >= MAX_EFFECT_TEXTURE || m_ppEffectTexture[nIndex] != nullptr)
 		return 0;
 
-	int bDDsType = 0;
-	for (int i = 0; i < 255; ++i)
-	{
-		if (m_stEffectTextureList[nIndex].szFileName[i] == '.')
-		{
-			if (!strcmp(&m_stEffectTextureList[nIndex].szFileName[i], TextureList_FileFormat))
-			{
-				bDDsType = 1;
-				break;
-			}
-		}
-	}
-
-	int PlusLength = 18;
-	int ColorKey = 0xFF000000;
-	int handle = _open(m_stEffectTextureList[nIndex].szFileName, _O_BINARY, 0);
-	if (handle == -1)
-		return 0;
-
-	char szHeader[5]{};
-	int nLength = _filelength(handle);
-	D3DFORMAT texFormat = g_pDevice->m_eFormat;
-
-	char* pBuffer = nullptr;
-	if (bDDsType == 0)
-	{
-		nLength -= 4;
-		pBuffer = new char[nLength + PlusLength];
-		_read(handle, szHeader, 4);
-		_read(handle, pBuffer, nLength);
-		memcpy(&pBuffer[nLength], m_szTGAHeader, sizeof(m_szTGAHeader));
-		_close(handle);
-		if (m_stEffectTextureList[nIndex].cAlpha == 'A')
-		{
-			if (g_pDevice->m_bVoodoo != 1 && g_pDevice->m_dwBitCount != 16)
-				texFormat = D3DFORMAT::D3DFMT_UNKNOWN;
-			else
-				texFormat = D3DFORMAT::D3DFMT_A4R4G4B4;
-		}
-		else if (m_stEffectTextureList[nIndex].cAlpha == 'a')
-		{
-			if (g_pDevice->m_bVoodoo != 1 && g_pDevice->m_dwBitCount != 16)
-				texFormat = D3DFORMAT::D3DFMT_UNKNOWN;
-			else
-				texFormat = D3DFORMAT::D3DFMT_A1R5G5B5;
-		}
-	}
-	else
-	{
-		nLength -= 1;
-		PlusLength = 0;
-		pBuffer = new char[nLength];
-		_read(handle, szHeader, 1);
-		_read(handle, pBuffer, nLength);
-		memcpy(pBuffer, m_szDDSHeader, 3);
-
-		char szDDSHeader[5]{};
-		if (pBuffer[84] == '2')
-			sprintf(szDDSHeader, "DXT1");
-		else
-			sprintf(szDDSHeader, "DXT3");
-
-		memcpy(&pBuffer[84], szDDSHeader, 4);
-		_close(handle);
-
-		if (g_pDevice->m_bDXT1 == 1 && g_pDevice->m_bDXT3 == 1 && D3DDevice::m_bDxt == 1)
-		{
-			ColorKey = 0;
-			texFormat = D3DFORMAT::D3DFMT_UNKNOWN;
-		}
-		else
-		{
-			ColorKey = 0;
-			texFormat = g_pDevice->m_eFormat;
-			if (m_stEffectTextureList[nIndex].cAlpha == 'A' ||
-				m_stEffectTextureList[nIndex].cAlpha == 'C')
-			{
-				if (g_pDevice->m_bVoodoo != 1 && g_pDevice->m_dwBitCount != 16)
-					texFormat = D3DFORMAT::D3DFMT_A8R8G8B8;
-				else
-					texFormat = D3DFORMAT::D3DFMT_A4R4G4B4;
-			}
-			else if (m_stEffectTextureList[nIndex].cAlpha == 'a')
-			{
-				if (g_pDevice->m_bVoodoo != 1 && g_pDevice->m_dwBitCount != 16)
-					texFormat = D3DFORMAT::D3DFMT_A8R8G8B8;
-				else
-					texFormat = D3DFORMAT::D3DFMT_A1R5G5B5;
-			}
-			if (m_stEffectTextureList[nIndex].cAlpha == 'N')
-			{
-				if (g_pDevice->m_bVoodoo != 1 && g_pDevice->m_dwBitCount != 16)
-					texFormat = D3DFORMAT::D3DFMT_X8R8G8B8;
-				else
-					texFormat = D3DFORMAT::D3DFMT_X1R5G5B5;
-			}
-		}
-	}
-	int bMipMapType = 1;
-	if (D3DDevice::m_nMipMap < 10)
-		bMipMapType = 0;
-
-	if (bMipMapType != 0)
-	{
-		if (FAILED(D3DXCreateTextureFromFileInMemoryEx(
-			g_pDevice->m_pd3dDevice,
-			pBuffer,
-			PlusLength + nLength,
-			-1,
-			-1,
-			4,
-			0,
-			texFormat,
-			D3DPOOL::D3DPOOL_MANAGED,
-			5,
-			5,
-			ColorKey,
-			0,
-			0,
-			&m_ppEffectTexture[nIndex])))
-		{
-			m_ppEffectTexture[nIndex] = 0;
-			delete[] pBuffer;
-			return 0;
-		}
-	}
-	else if (FAILED(D3DXCreateTextureFromFileInMemoryEx(
-		g_pDevice->m_pd3dDevice,
-		pBuffer,
-		PlusLength + nLength,
-		-1,
-		-1,
+	return LoadCategoryTextureD3D(
 		1,
-		0,
-		texFormat,
-		D3DPOOL::D3DPOOL_MANAGED,
-		1,
-		1,
-		ColorKey,
-		0,
-		0,
-		&m_ppEffectTexture[nIndex])))
-	{
-		m_ppEffectTexture[nIndex] = 0;
-		delete[] pBuffer;
-		return 0;
-	}
-
-	delete[] pBuffer;
-	return 1;
+		nIndex,
+		m_stEffectTextureList[nIndex].szFileName,
+		m_stEffectTextureList[nIndex].szFileName,
+		m_stEffectTextureList[nIndex].cAlpha,
+		&m_ppEffectTexture[nIndex]);
 }
 
 IDirect3DTexture9* TextureManager::GetEffectTexture(int nIndex, DWORD showTime)
@@ -830,21 +585,10 @@ IDirect3DTexture9* TextureManager::GetEffectTexture(int nIndex, DWORD showTime)
 
 int TextureManager::GetEffectTextureIndex(char* szTextureName)
 {
-	if (szTextureName == nullptr)
-		return -1;
-
-	int nStrLen = strlen(szTextureName);
-	for (int i = 0; i < MAX_EFFECT_TEXTURE; i++)
-	{
-		int nStrLen2 = strlen(m_stEffectTextureList[i].szFileName);
-		sprintf((char*)&szTextureName[nStrLen - 3],
-			(char*)&m_stEffectTextureList[i].szFileName[nStrLen2 - 3]);
-
-		if (!strcmp(szTextureName, m_stEffectTextureList[i].szFileName))
-			return i;
-	}
-
-	return -1;
+	return tmclient_assets_find_tex_index_by_stem(
+		reinterpret_cast<const TmTextureListInfo*>(m_stEffectTextureList),
+		MAX_EFFECT_TEXTURE,
+		szTextureName);
 }
 
 int TextureManager::InitModelTextureList()
@@ -862,175 +606,16 @@ int TextureManager::InitModelTextureList()
 
 int TextureManager::LoadModelTexture(int nIndex)
 {
-	if (m_ppModelTexture[nIndex] != nullptr)
+	if (nIndex < 0 || nIndex >= MAX_MODEL_TEXTURE || m_ppModelTexture[nIndex] != nullptr)
 		return 0;
 
-	int bDDsType = 0;
-	for (int i = 0; i < 255; ++i)
-	{
-		if (m_stModelTextureList[nIndex].szFileName[i] == '.')
-		{
-			if (!strcmp(&m_stModelTextureList[nIndex].szFileName[i], TextureList_FileFormat))
-			{
-				bDDsType = 1;
-				break;
-			}
-		}
-	}
-
-	int handle = _open(m_stModelTextureList[nIndex].szFileName, _O_BINARY, 0);
-	if (handle == -1)
-		return 0;
-
-	int nLength = _filelength(handle);
-	D3DFORMAT texFormat = g_pDevice->m_eFormat;
-	int PlusLength = 18;
-	int ColorKey = 0xFF000000;
-
-	char* pBuffer;
-	char szHeader[5]{};
-	char szDDSHeader[5]{};
-
-	if (bDDsType == 0)
-	{
-		nLength = nLength - 4;
-		pBuffer = new char[nLength + PlusLength];
-		_read(handle, szHeader, 4);
-		_read(handle, pBuffer, nLength);
-		memcpy(&pBuffer[nLength], m_szTGAHeader, sizeof(m_szTGAHeader));
-		_close(handle);
-
-		if (m_stModelTextureList[nIndex].cAlpha == 'A')
-		{
-			if (g_pDevice->m_bVoodoo != 1 && g_pDevice->m_dwBitCount != 16)
-				texFormat = D3DFORMAT::D3DFMT_UNKNOWN;
-			else
-				texFormat = D3DFORMAT::D3DFMT_A4R4G4B4;
-		}
-		else if (m_stModelTextureList[nIndex].cAlpha == 'a')
-		{
-			if (g_pDevice->m_bVoodoo != 1 && g_pDevice->m_dwBitCount != 16)
-				texFormat = D3DFORMAT::D3DFMT_UNKNOWN;
-			else
-				texFormat = D3DFORMAT::D3DFMT_A1R5G5B5;
-		}
-	}
-	else
-	{
-		nLength = nLength - 1;
-		PlusLength = 0;
-		pBuffer = new char[nLength];
-		_read(handle, szHeader, 1);
-		_read(handle, pBuffer, nLength);
-		memcpy(pBuffer, m_szDDSHeader, 3);
-		if (pBuffer[84] == '2')
-			sprintf(szDDSHeader, "DXT1");
-		else
-			sprintf(szDDSHeader, "DXT3");
-
-		memcpy(&pBuffer[84], szDDSHeader, 4u);
-		_close(handle);
-		if (g_pDevice->m_bDXT1 != 1 || g_pDevice->m_bDXT3 != 1 || D3DDevice::m_bDxt != 1)
-		{
-			ColorKey = 0;
-			texFormat = g_pDevice->m_eFormat;
-			if (m_stModelTextureList[nIndex].cAlpha == 'A' || m_stModelTextureList[nIndex].cAlpha == 'C')
-			{
-				if (g_pDevice->m_bVoodoo != 1 && g_pDevice->m_dwBitCount != 16)
-					texFormat = D3DFORMAT::D3DFMT_A8R8G8B8;
-				else
-					texFormat = D3DFORMAT::D3DFMT_A4R4G4B4;
-			}
-			else if (m_stModelTextureList[nIndex].cAlpha == 'a')
-			{
-				if (g_pDevice->m_bVoodoo != 1 && g_pDevice->m_dwBitCount != 16)
-					texFormat = D3DFORMAT::D3DFMT_A8R8G8B8;
-				else
-					texFormat = D3DFORMAT::D3DFMT_A1R5G5B5;
-			}
-			if (m_stModelTextureList[nIndex].cAlpha == 'N')
-			{
-				if (g_pDevice->m_bVoodoo != 1 && g_pDevice->m_dwBitCount != 16)
-					texFormat = D3DFORMAT::D3DFMT_X8R8G8B8;
-				else
-					texFormat = D3DFORMAT::D3DFMT_X1R5G5B5;
-			}
-		}
-		else
-		{
-			ColorKey = 0;
-			texFormat = D3DFORMAT::D3DFMT_UNKNOWN;
-		}
-	}
-
-	int bMipMapType = 0;
-	if (D3DDevice::m_nMipMap >= 50)
-	{
-		bMipMapType = 1;
-	}
-	else if (D3DDevice::m_nMipMap >= 40 && D3DDevice::m_nMipMap < 50)
-	{
-		if (nIndex > 11)
-			bMipMapType = 1;
-	}
-	else if (D3DDevice::m_nMipMap >= 30 && D3DDevice::m_nMipMap < 40)
-	{
-		if (nIndex < 400 && nIndex > 11)
-			bMipMapType = 1;
-	}
-	else if (D3DDevice::m_nMipMap < 30)
-	{
-		bMipMapType = 0;
-	}
-
-	if (bMipMapType)
-	{
-		if (FAILED(D3DXCreateTextureFromFileInMemoryEx(
-			g_pDevice->m_pd3dDevice,
-			pBuffer,
-			PlusLength + nLength,
-			-1,
-			-1,
-			4,
-			0,
-			texFormat,
-			D3DPOOL::D3DPOOL_MANAGED,
-			5,
-			5,
-			ColorKey,
-			0,
-			0,
-			&m_ppModelTexture[nIndex])))
-		{
-			m_ppModelTexture[nIndex] = nullptr;
-			delete[] pBuffer;
-			return 0;
-		}
-	}
-	else if (FAILED(D3DXCreateTextureFromFileInMemoryEx(
-		g_pDevice->m_pd3dDevice,
-		pBuffer,
-		PlusLength + nLength,
-		-1,
-		-1,
-		1,
-		0,
-		texFormat,
-		D3DPOOL::D3DPOOL_MANAGED,
-		1,
-		1,
-		ColorKey,
-		0,
-		0,
-		&m_ppModelTexture[nIndex])))
-	{
-		m_ppModelTexture[nIndex] = nullptr;
-		delete[] pBuffer;
-		return 0;
-	}
-
-	delete[] pBuffer;
-	return 1;
+	return LoadCategoryTextureD3D(
+		2,
+		nIndex,
+		m_stModelTextureList[nIndex].szFileName,
+		m_stModelTextureList[nIndex].szFileName,
+		m_stModelTextureList[nIndex].cAlpha,
+		&m_ppModelTexture[nIndex]);
 }
 
 int TextureManager::IsValidModelTexture(int nIndex)
@@ -1058,6 +643,9 @@ IDirect3DTexture9* TextureManager::GetModelTexture(int nIndex, DWORD showTime)
 
 IDirect3DTexture9* TextureManager::GetModelTexture(char* szTextureName, DWORD showTime)
 {
+	if (szTextureName == nullptr)
+		return nullptr;
+
 	int nIndex = 0;
 	bool bFind = false;
 
@@ -1086,25 +674,17 @@ IDirect3DTexture9* TextureManager::GetModelTexture(char* szTextureName, DWORD sh
 
 int TextureManager::GetModelTextureIndex(char* szTextureName)
 {
-	if (szTextureName == nullptr)
-		return -1;
-
-	int nStrLen = strlen(szTextureName);
-	for (int i = 0; i < MAX_MODEL_TEXTURE; i++)
-	{
-		int nStrLen2 = strlen(m_stModelTextureList[i].szFileName);
-		sprintf((char*)&szTextureName[nStrLen - 3],
-			(char*)&m_stModelTextureList[i].szFileName[nStrLen2 - 3]);
-
-		if (!strcmp(szTextureName, m_stModelTextureList[i].szFileName))
-			return i;
-	}
-
-	return -1;
+	return tmclient_assets_find_tex_index_by_stem(
+		reinterpret_cast<const TmTextureListInfo*>(m_stModelTextureList),
+		MAX_MODEL_TEXTURE,
+		szTextureName);
 }
 
 int TextureManager::IsModelTextureAlpha(int nIndex)
 {
+	if (nIndex < 0 || nIndex >= MAX_MODEL_TEXTURE)
+		return 0;
+
 	return m_stModelTextureList[nIndex].cAlpha == 'A' || m_stModelTextureList[nIndex].cAlpha == 'a';
 }
 
@@ -1123,160 +703,16 @@ int TextureManager::InitEnvTextureList()
 
 int TextureManager::LoadEnvTexture(int nIndex)
 {
-	if (m_ppEnvTexture[nIndex] != nullptr)
+	if (nIndex < 0 || nIndex >= MAX_ENV_TEXTURE || m_ppEnvTexture[nIndex] != nullptr)
 		return 0;
 
-	int bDDsType = 0;
-	for (int i = 0; i < 255; ++i)
-	{
-		if (m_stEnvTextureList[nIndex].szFileName[i] == '.')
-		{
-			if (!strcmp(&m_stEnvTextureList[nIndex].szFileName[i], TextureList_FileFormat))
-			{
-				bDDsType = 1;
-				break;
-			}
-		}
-	}
-
-	int handle = _open(m_stEnvTextureList[nIndex].szFileName, _O_BINARY, 0);
-	if (handle == -1)
-		return 0;
-
-	int nLength = _filelength(handle);
-	D3DFORMAT texFormat = g_pDevice->m_eFormat;
-	int PlusLength = 18;
-	int ColorKey = 0xFF000000;
-
-	char* pBuffer;
-	char szHeader[5]{};
-
-	if (bDDsType == 0)
-	{
-		nLength = nLength - 4;
-		pBuffer = new char[nLength + PlusLength];
-		_read(handle, szHeader, 4u);
-		_read(handle, pBuffer, nLength);
-		memcpy(&pBuffer[nLength], m_szTGAHeader, 18);
-		_close(handle);
-		if (m_stEnvTextureList[nIndex].cAlpha == 'A')
-		{
-			if (g_pDevice->m_bVoodoo != 1 && g_pDevice->m_dwBitCount != 16)
-				texFormat = D3DFORMAT::D3DFMT_UNKNOWN;
-			else
-				texFormat = D3DFORMAT::D3DFMT_A4R4G4B4;
-		}
-		else if (m_stEnvTextureList[nIndex].cAlpha == 'a')
-		{
-			if (g_pDevice->m_bVoodoo != 1 && g_pDevice->m_dwBitCount != 16)
-				texFormat = D3DFORMAT::D3DFMT_UNKNOWN;
-			else
-				texFormat = D3DFORMAT::D3DFMT_A1R5G5B5;
-		}
-	}
-	else
-	{
-		nLength = nLength - 1;
-		PlusLength = 0;
-		pBuffer = new char[nLength];
-
-		char szDDSHeader[5]{};
-		_read(handle, szHeader, 1);
-		_read(handle, pBuffer, nLength);
-		memcpy(pBuffer, m_szDDSHeader, 3);
-
-		if (pBuffer[84] == '2')
-			sprintf(szDDSHeader, "DXT1");
-		else
-			sprintf(szDDSHeader, "DXT3");
-
-		memcpy(&pBuffer[84], szDDSHeader, 4);
-		_close(handle);
-		if (g_pDevice->m_bDXT1 != 1 || g_pDevice->m_bDXT3 != 1 || D3DDevice::m_bDxt != 1)
-		{
-			ColorKey = 0;
-			texFormat = g_pDevice->m_eFormat;
-			if (m_stEnvTextureList[nIndex].cAlpha == 'A' || 
-				m_stEnvTextureList[nIndex].cAlpha == 'C')
-			{
-				if (g_pDevice->m_bVoodoo != 1 && g_pDevice->m_dwBitCount != 16)
-					texFormat = D3DFORMAT::D3DFMT_A8R8G8B8;
-				else
-					texFormat = D3DFORMAT::D3DFMT_A4R4G4B4;
-			}
-			else if (m_stEnvTextureList[nIndex].cAlpha == 'a')
-			{
-				if (g_pDevice->m_bVoodoo != 1 && g_pDevice->m_dwBitCount != 16)
-					texFormat = D3DFORMAT::D3DFMT_A8R8G8B8;
-				else
-					texFormat = D3DFORMAT::D3DFMT_A1R5G5B5;
-			}
-			if (m_stEnvTextureList[nIndex].cAlpha == 'N')
-			{
-				if (g_pDevice->m_bVoodoo != 1 && g_pDevice->m_dwBitCount != 16)
-					texFormat = D3DFORMAT::D3DFMT_X8R8G8B8;
-				else
-					texFormat = D3DFORMAT::D3DFMT_X1R5G5B5;
-			}
-		}
-		else
-		{
-			ColorKey = 0;
-			texFormat = D3DFORMAT::D3DFMT_UNKNOWN;
-		}
-	}
-	int bMipMapType = 1;
-	if (D3DDevice::m_nMipMap < 20)
-		bMipMapType = 0;
-
-	if (bMipMapType != 0)
-	{
-		if (FAILED(D3DXCreateTextureFromFileInMemoryEx(
-			g_pDevice->m_pd3dDevice,
-			pBuffer,
-			nLength + PlusLength,
-			-1,
-			-1,
-			4,
-			0,
-			texFormat,
-			D3DPOOL::D3DPOOL_MANAGED,
-			5,
-			5,
-			ColorKey,
-			0,
-			0,
-			&m_ppEnvTexture[nIndex])))
-		{
-			m_ppEnvTexture[nIndex] = nullptr;
-			delete[] pBuffer;
-			return 0;
-		}
-	}
-	else if (FAILED(D3DXCreateTextureFromFileInMemoryEx(
-		g_pDevice->m_pd3dDevice,
-		pBuffer,
-		PlusLength + nLength,
-		-1,
-		-1,
-		1,
-		0,
-		texFormat,
-		D3DPOOL::D3DPOOL_MANAGED,
-		1,
-		1,
-		ColorKey,
-		0,
-		0,
-		&m_ppEnvTexture[nIndex])))
-	{
-		m_ppEnvTexture[nIndex] = nullptr;
-		delete[] pBuffer;
-		return 0;
-	}
-
-	delete[] pBuffer;
-	return 1;
+	return LoadCategoryTextureD3D(
+		3,
+		nIndex,
+		m_stEnvTextureList[nIndex].szFileName,
+		m_stEnvTextureList[nIndex].szFileName,
+		m_stEnvTextureList[nIndex].cAlpha,
+		&m_ppEnvTexture[nIndex]);
 }
 
 IDirect3DTexture9* TextureManager::GetEnvTexture(int nIndex, DWORD showTime)
@@ -1312,17 +748,13 @@ int TextureManager::IsValidDynamicTexture(int nIndex)
 
 int TextureManager::GenerateTexture(int nDestUIIndex, int nSrcUIIndex, int nDestX, int nDestY, int nSrcX, int nSrcY, int nWidth, int nHeight)
 {
-	if (TextureManager::DYNAMIC_TEXTURE_WIDTH == 256)
+	if (nDestUIIndex < 0 || nDestUIIndex >= MAX_UI_TEXTURE ||
+		nSrcUIIndex < 0 || nSrcUIIndex >= MAX_UI_TEXTURE ||
+		TextureManager::DYNAMIC_TEXTURE_WIDTH <= 0 ||
+		TextureManager::DYNAMIC_TEXTURE_HEIGHT <= 0)
 	{
-		nWidth /= 2;
-		nHeight /= 2;
-		nDestX /= 2;
-		nDestY /= 2;
+		return 0;
 	}
-	if (nWidth > TextureManager::DYNAMIC_TEXTURE_WIDTH)
-		nWidth = TextureManager::DYNAMIC_TEXTURE_WIDTH;
-	if (nHeight > TextureManager::DYNAMIC_TEXTURE_HEIGHT)
-		nHeight = TextureManager::DYNAMIC_TEXTURE_HEIGHT;
 
 	if (!m_ppUITexture[nSrcUIIndex])
 	{
@@ -1333,19 +765,23 @@ int TextureManager::GenerateTexture(int nDestUIIndex, int nSrcUIIndex, int nDest
 
 	LPDIRECT3DSURFACE9 lpSrcSurface = nullptr;
 	LPDIRECT3DSURFACE9 lpDestSurface = nullptr;
-	m_ppUITexture[nSrcUIIndex]->GetSurfaceLevel(0, &lpSrcSurface);
+	if (FAILED(m_ppUITexture[nSrcUIIndex]->GetSurfaceLevel(0, &lpSrcSurface)) || lpSrcSurface == nullptr)
+		return 0;
 
-	D3DSURFACE_DESC SrcDesc;
-	D3DSURFACE_DESC DestDesc;
-	D3DLOCKED_RECT srcRect3d;
-	D3DLOCKED_RECT destRect3d;
+	D3DSURFACE_DESC SrcDesc{};
+	D3DSURFACE_DESC DestDesc{};
+	D3DLOCKED_RECT srcRect3d{};
+	D3DLOCKED_RECT destRect3d{};
 
 	lpSrcSurface->GetDesc(&SrcDesc);
-	lpSrcSurface->LockRect(&srcRect3d, 0, 0);
+	if (FAILED(lpSrcSurface->LockRect(&srcRect3d, nullptr, 0)))
+	{
+		SAFE_RELEASE(lpSrcSurface);
+		return 0;
+	}
 
 	if (m_ppUITexture[nDestUIIndex] == nullptr)
 	{
-		D3DFORMAT texFormat = SrcDesc.Format;
 		if (FAILED(D3DXCreateTexture(
 			g_pDevice->m_pd3dDevice,
 			TextureManager::DYNAMIC_TEXTURE_WIDTH,
@@ -1357,23 +793,32 @@ int TextureManager::GenerateTexture(int nDestUIIndex, int nSrcUIIndex, int nDest
 			&m_ppUITexture[nDestUIIndex])))
 		{
 			m_ppUITexture[nDestUIIndex] = nullptr;
-
+			lpSrcSurface->UnlockRect();
 			SAFE_RELEASE(lpSrcSurface);
 			return 0;
 		}
-		m_ppUITexture[nDestUIIndex]->GetSurfaceLevel(0, &lpDestSurface);
+		if (FAILED(m_ppUITexture[nDestUIIndex]->GetSurfaceLevel(0, &lpDestSurface)) || lpDestSurface == nullptr)
+		{
+			lpSrcSurface->UnlockRect();
+			SAFE_RELEASE(lpSrcSurface);
+			return 0;
+		}
 	}
 	else
 	{
-		m_ppUITexture[nDestUIIndex]->GetSurfaceLevel(0, &lpDestSurface);
+		if (FAILED(m_ppUITexture[nDestUIIndex]->GetSurfaceLevel(0, &lpDestSurface)) || lpDestSurface == nullptr)
+		{
+			lpSrcSurface->UnlockRect();
+			SAFE_RELEASE(lpSrcSurface);
+			return 0;
+		}
 		lpDestSurface->GetDesc(&DestDesc);
 
 		if (SrcDesc.Format != DestDesc.Format)
 		{
-			SAFE_RELEASE(lpSrcSurface);
+			SAFE_RELEASE(lpDestSurface);
 			SAFE_RELEASE(m_ppUITexture[nDestUIIndex]);
 
-			D3DFORMAT texFormat = SrcDesc.Format;
 			if (FAILED(D3DXCreateTexture(
 				g_pDevice->m_pd3dDevice,
 				TextureManager::DYNAMIC_TEXTURE_WIDTH,
@@ -1382,120 +827,68 @@ int TextureManager::GenerateTexture(int nDestUIIndex, int nSrcUIIndex, int nDest
 				0,
 				SrcDesc.Format,
 				D3DPOOL::D3DPOOL_MANAGED,
-				&m_ppUITexture[nDestUIIndex])))
+				&m_ppUITexture[nDestUIIndex])) ||
+				FAILED(m_ppUITexture[nDestUIIndex]->GetSurfaceLevel(0, &lpDestSurface)) ||
+				lpDestSurface == nullptr)
 			{
-				m_ppUITexture[nDestUIIndex] = nullptr;
-
+				SAFE_RELEASE(m_ppUITexture[nDestUIIndex]);
+				lpSrcSurface->UnlockRect();
+				SAFE_RELEASE(lpSrcSurface);
 				SAFE_RELEASE(lpDestSurface);
 				return 0;
 			}
 		}
 	}
 
-	HRESULT hResult = lpDestSurface->LockRect(&destRect3d, 0, 0);
-	if (hResult != 0)
+	if (FAILED(lpDestSurface->LockRect(&destRect3d, nullptr, 0)))
+	{
+		lpSrcSurface->UnlockRect();
+		SAFE_RELEASE(lpSrcSurface);
+		SAFE_RELEASE(lpDestSurface);
 		return 0;
+	}
+
+	TmDynamicBlitParams blitParams{};
+	blitParams.src_surface_w = static_cast<size_t>(SrcDesc.Width);
+	blitParams.src_surface_h = static_cast<size_t>(SrcDesc.Height);
+	blitParams.dst_surface_w = static_cast<size_t>(TextureManager::DYNAMIC_TEXTURE_WIDTH);
+	blitParams.dst_surface_h = static_cast<size_t>(TextureManager::DYNAMIC_TEXTURE_HEIGHT);
+	blitParams.dst_x = nDestX;
+	blitParams.dst_y = nDestY;
+	blitParams.src_x = nSrcX;
+	blitParams.src_y = nSrcY;
+	blitParams.width = nWidth;
+	blitParams.height = nHeight;
 
 	if (g_pDevice->m_dwBitCount == 16)
 	{
-		if (SrcDesc.Format != 23 && SrcDesc.Format != 24 && SrcDesc.Format != 25)
-		{
-			unsigned short* pSrc = (unsigned short*)srcRect3d.pBits;
-			unsigned short* pDst = (unsigned short*)destRect3d.pBits;
-			if (nWidth + nDestX >= TextureManager::DYNAMIC_TEXTURE_WIDTH)
-				nWidth = TextureManager::DYNAMIC_TEXTURE_WIDTH - nDestX;
-			if (nHeight + nDestY >= TextureManager::DYNAMIC_TEXTURE_HEIGHT)
-				nHeight = TextureManager::DYNAMIC_TEXTURE_HEIGHT - nDestY;
-
-			if (TextureManager::DYNAMIC_TEXTURE_WIDTH == 256)
-			{
-				for (int i = 0; i < nHeight; ++i)
-				{
-					for (int j = 0; j < nWidth; ++j)
-					{
-						pDst[TextureManager::DYNAMIC_TEXTURE_WIDTH * (i + nDestY) + nDestX + j] = pSrc[2
-							* SrcDesc.Width
-							* (i + nSrcY)
-							+ 2 * j
-							+ nSrcX];
-					}
-				}
-			}
-			else
-			{
-				for (int k = 0; k < nHeight; ++k)
-				{
-					memcpy(
-						&pDst[TextureManager::DYNAMIC_TEXTURE_WIDTH * (k + nDestY) + nDestX],
-						&pSrc[SrcDesc.Width * (k + nSrcY) + nSrcX],
-						2 * nWidth);
-				}
-			}
-		}
-		else
-		{
-			unsigned short* pSrc = (unsigned short*)srcRect3d.pBits;
-			unsigned short* pDest = (unsigned short*)destRect3d.pBits;
-			if (nWidth + nDestX >= TextureManager::DYNAMIC_TEXTURE_WIDTH)
-				nWidth = TextureManager::DYNAMIC_TEXTURE_WIDTH - nDestX;
-			if (nHeight + nDestY >= TextureManager::DYNAMIC_TEXTURE_HEIGHT)
-				nHeight = TextureManager::DYNAMIC_TEXTURE_HEIGHT - nDestY;
-			if (TextureManager::DYNAMIC_TEXTURE_WIDTH == 256)
-			{
-				for (int nY = 0; nY < nHeight; ++nY)
-				{
-					for (int nX = 0; nX < nWidth; ++nX)
-					{
-						pDest[TextureManager::DYNAMIC_TEXTURE_WIDTH * (nY + nDestY) + nDestX + nX] = pSrc[2
-							* SrcDesc.Width
-							* (nY + nSrcY)
-							+ 2 * nX
-							+ nSrcX];
-					}
-				}
-			}
-			else
-			{
-				for (int l = 0; l < nHeight; ++l)
-				{
-					memcpy(
-						&pDest[TextureManager::DYNAMIC_TEXTURE_WIDTH * (l + nDestY) + nDestX],
-						&pSrc[SrcDesc.Width * (l + nSrcY) + nSrcX],
-						2 * nWidth);
-				}
-			}
-		}
+		const size_t srcPitch = srcRect3d.Pitch > 0
+			? static_cast<size_t>(srcRect3d.Pitch) / sizeof(uint16_t)
+			: static_cast<size_t>(SrcDesc.Width);
+		const size_t dstPitch = destRect3d.Pitch > 0
+			? static_cast<size_t>(destRect3d.Pitch) / sizeof(uint16_t)
+			: static_cast<size_t>(TextureManager::DYNAMIC_TEXTURE_WIDTH);
+		tmclient_assets_blit_dynamic_16(
+			static_cast<const uint16_t*>(srcRect3d.pBits),
+			srcPitch,
+			static_cast<uint16_t*>(destRect3d.pBits),
+			dstPitch,
+			blitParams);
 	}
 	else
 	{
-		unsigned int* pSrc = (unsigned int*)srcRect3d.pBits;
-		unsigned int* pDst = (unsigned int*)destRect3d.pBits;
-		if (nWidth + nDestX >= TextureManager::DYNAMIC_TEXTURE_WIDTH)
-			nWidth = TextureManager::DYNAMIC_TEXTURE_WIDTH - nDestX;
-		if (nHeight + nDestY >= TextureManager::DYNAMIC_TEXTURE_HEIGHT)
-			nHeight = TextureManager::DYNAMIC_TEXTURE_HEIGHT - nDestY;
-		if (TextureManager::DYNAMIC_TEXTURE_WIDTH == 256)
-		{
-			for (int m = 0; m < nHeight; ++m)
-			{
-				for (int n = 0; n < nWidth; ++n)
-				{
-					pDst[TextureManager::DYNAMIC_TEXTURE_WIDTH * (m + nDestY) + nDestX + n] = pSrc[2 * SrcDesc.Width * (m + nSrcY)
-						+ 2 * n
-						+ nSrcX];
-				}
-			}
-		}
-		else
-		{
-			for (int ii = 0; ii < nHeight; ++ii)
-			{
-				memcpy(
-					&pDst[TextureManager::DYNAMIC_TEXTURE_WIDTH * (ii + nDestY) + nDestX],
-					&pSrc[SrcDesc.Width * (ii + nSrcY) + nSrcX],
-					4 * nWidth);
-			}
-		}
+		const size_t srcPitch = srcRect3d.Pitch > 0
+			? static_cast<size_t>(srcRect3d.Pitch) / sizeof(uint32_t)
+			: static_cast<size_t>(SrcDesc.Width);
+		const size_t dstPitch = destRect3d.Pitch > 0
+			? static_cast<size_t>(destRect3d.Pitch) / sizeof(uint32_t)
+			: static_cast<size_t>(TextureManager::DYNAMIC_TEXTURE_WIDTH);
+		tmclient_assets_blit_dynamic_32(
+			static_cast<const uint32_t*>(srcRect3d.pBits),
+			srcPitch,
+			static_cast<uint32_t*>(destRect3d.pBits),
+			dstPitch,
+			blitParams);
 	}
 
 	lpSrcSurface->UnlockRect();

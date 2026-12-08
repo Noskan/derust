@@ -5,6 +5,7 @@
 #include "core/TMGlobal.h"
 #include "common/Basedef.h"
 #include "ui/SControlContainer.h"
+#include "ui/tmclient_ui_ffi.h"
 #include "scene/TMFieldScene.h"
 
 /// @file SControl_List.cpp
@@ -293,58 +294,53 @@ SListBox::~SListBox()
 
 int SListBox::AddItem(SListBoxItem* ipNewItem)
 {
-	bool bAtBottom = (m_nNumItem <= m_nVisibleCount) || (m_nStartItemIndex >= m_cEditable + m_nNumItem - m_nVisibleCount);
+	if (!ipNewItem)
+		return 0;
 
-	if (m_nNumItem >= m_nMaxCount - m_cEditable)
+	TmListBoxAddPlanC plan{};
+	const int hasScroll = (m_cScrollBar != 0 && m_pScrollBar != nullptr) ? 1 : 0;
+	if (!tmclient_ui_listbox_plan_add(
+		m_nNumItem,
+		m_nMaxCount,
+		m_nVisibleCount,
+		m_nStartItemIndex,
+		static_cast<int>(m_cEditable),
+		hasScroll,
+		m_dwSetTime != 0 ? 1 : 0,
+		&plan))
+	{
+		return 0;
+	}
+
+	if (plan.evict_head)
 	{
 		SAFE_DELETE(m_pItemList[0]);
-
 		for (int i = 1; i < m_nNumItem; ++i)
 			m_pItemList[i - 1] = m_pItemList[i];
 
+		m_nNumItem = plan.new_num_item;
 		m_pItemList[m_nNumItem - 1] = ipNewItem;
-
-		if (m_dwSetTime != 0)
+		if (plan.stamp_time)
 		{
 			m_pItemList[m_nNumItem - 1]->m_dwTime = timeGetTime();
 			m_pItemList[m_nNumItem - 1]->m_GCText.bVisible = 1;
 		}
-
-		if (m_cScrollBar != 0 && m_pScrollBar != nullptr)
-		{
-			if (bAtBottom && m_nNumItem >= m_nVisibleCount)
-			{
-				int nBottom = m_cEditable + m_nNumItem - m_nVisibleCount;
-				SetStartItemIndex(nBottom);
-				m_pScrollBar->SetMaxValue(m_nNumItem);
-				m_pScrollBar->SetCurrentPos(nBottom);
-			}
-			else if (!bAtBottom && m_nStartItemIndex > 0)
-			{
-				--m_nStartItemIndex;
-				m_pScrollBar->SetCurrentPos(m_nStartItemIndex);
-			}
-		}
-
-		return 1;
+	}
+	else
+	{
+		m_pItemList[m_nNumItem] = ipNewItem;
+		if (plan.stamp_time)
+			m_pItemList[m_nNumItem]->m_dwTime = timeGetTime();
+		m_nNumItem = plan.new_num_item;
 	}
 
-	m_pItemList[m_nNumItem] = ipNewItem;
-	if (m_dwSetTime)
-		m_pItemList[m_nNumItem]->m_dwTime = timeGetTime();
-
-	++m_nNumItem;
-
-	if (m_cScrollBar != 0 && m_pScrollBar != nullptr)
+	m_nStartItemIndex = plan.new_start_idx;
+	if (hasScroll)
 	{
-		m_pScrollBar->SetMaxValue(m_nNumItem);
-		if (bAtBottom && m_nNumItem >= m_nVisibleCount)
-		{
-			int nBottom = m_cEditable + m_nNumItem - m_nVisibleCount;
-			SetStartItemIndex(nBottom);
-			m_pScrollBar->SetMaxValue(m_nNumItem);
-			m_pScrollBar->SetCurrentPos(nBottom);
-		}
+		if (plan.update_scroll_max)
+			m_pScrollBar->SetMaxValue(plan.scroll_max);
+		if (plan.update_scroll_pos)
+			m_pScrollBar->SetCurrentPos(plan.scroll_pos);
 	}
 
 	return 1;
@@ -365,7 +361,8 @@ int SListBox::AddWrappedText(const char* istrText, unsigned int idwFontColor, fl
 
 int SListBox::DeleteItem(int inItemIndex)
 {
-	if (m_nNumItem <= inItemIndex || inItemIndex < 0)
+	int32_t newNum = 0;
+	if (!tmclient_ui_listbox_plan_delete(m_nNumItem, inItemIndex, &newNum))
 		return 0;
 
 	SAFE_DELETE(m_pItemList[inItemIndex]);
@@ -373,10 +370,10 @@ int SListBox::DeleteItem(int inItemIndex)
 	for (int i = inItemIndex + 1; i < m_nNumItem; ++i)
 		m_pItemList[i - 1] = m_pItemList[i];
 
-	m_pItemList[m_nNumItem - 1] = 0;
-	m_nNumItem--;
+	m_pItemList[newNum] = nullptr;
+	m_nNumItem = newNum;
 
-	if (m_cScrollBar != 0)
+	if (m_cScrollBar != 0 && m_pScrollBar != nullptr)
 		m_pScrollBar->SetMaxValue(m_nNumItem);
 
 	return 1;
@@ -384,30 +381,19 @@ int SListBox::DeleteItem(int inItemIndex)
 
 int SListBox::DeleteItem(SListBoxItem* ipItem)
 {
-	int i = 0;
-	for (i = 0; ; ++i)
-	{
-		if (i >= m_nNumItem)
-			return 0;
+	if (!ipItem)
+		return 0;
 
+	int targetIdx = -1;
+	for (int i = 0; i < m_nNumItem; ++i)
+	{
 		if (m_pItemList[i] == ipItem)
+		{
+			targetIdx = i;
 			break;
+		}
 	}
-
-	if (m_pItemList[i] != nullptr)
-	{
-		SAFE_DELETE(m_pItemList[i]);
-	}
-
-	for (int j = i + 1; j < m_nNumItem; ++j)
-		m_pItemList[j - 1] = m_pItemList[j];
-
-	--m_nNumItem;
-
-	if (m_cScrollBar != 0)
-		m_pScrollBar->SetMaxValue(m_nNumItem);
-
-	return 1;
+	return DeleteItem(targetIdx);
 }
 
 SListBoxItem* SListBox::GetItem(int inItemIndex)

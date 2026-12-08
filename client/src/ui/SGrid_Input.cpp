@@ -1,5 +1,6 @@
 #include "core/pch.h"
 #include "ui/SGrid.h"
+#include "ui/tmclient_inventory_ffi.h"
 #include "core/TMGlobal.h"
 #include "ui/SControlContainer.h"
 #include "render/TMMesh.h"
@@ -167,36 +168,8 @@ int SGridControl::OnMouseEvent(unsigned int dwFlags, unsigned int wParam, int nX
 	}
 	else if (dwFlags == 513 && g_pEventTranslator->m_bShift)
 	{
-		auto pItem = SelectItem(nCellX, nCellY);	
-		if (!pItem)
-			return 0;
-
-		int nAmount = BASE_GetItemAmount(pItem->m_pItem);
-		if (nAmount <= 1)
-			return 0;
-		
-		bool itemcheck = 0;
-
-		if (pItem->m_pItem->sIndex == 412)
-			itemcheck = true;
-		else if (pItem->m_pItem->sIndex == 413)
-			itemcheck = true;
-		else if (pItem->m_pItem->sIndex == 415)
-			itemcheck = true;
-		else if (pItem->m_pItem->sIndex == 419)
-			itemcheck = true;
-		else if (pItem->m_pItem->sIndex == 420)
-			itemcheck = true;
-		else if (pItem->m_pItem->sIndex == 4049)
-			itemcheck = true;
-		else if (pItem->m_pItem->sIndex >= 2390 && pItem->m_pItem->sIndex <= 2419)
-			itemcheck = true;
-		else if (pItem->m_pItem->sIndex >= 3200 && pItem->m_pItem->sIndex <= 3220)
-			itemcheck = true;
-		else if (BASE_IsQuestStackItem(pItem->m_pItem->sIndex))
-			itemcheck = true;
-
-		if (!itemcheck)
+		auto pItem = SelectItem(nCellX, nCellY);
+		if (!pItem || !pItem->m_pItem || !tmclient_is_shift_splittable(reinterpret_cast<const uint8_t*>(pItem->m_pItem)))
 			return 0;
 
 		SGridControl::m_pSellItem = pItem;
@@ -280,8 +253,12 @@ int SGridControl::OnMouseEvent(unsigned int dwFlags, unsigned int wParam, int nX
 
 				if (sDestPos == -1)
 				{
+					const int charSlot = static_cast<int>(g_pObjectManager->m_cCharacterSlot);
+					const int origFace = (charSlot >= 0 && charSlot < 4)
+						? g_pObjectManager->m_stSelCharData.Equip[charSlot][0].sIndex
+						: 0;
 					if (!BASE_CanEquip(pItem->m_pItem, &pMobData->CurrentScore, sDestPos, pMobData->Equip[0].sIndex, pMobData->Equip, 
-						g_pObjectManager->m_stSelCharData.Equip[g_pObjectManager->m_cCharacterSlot][0].sIndex, pMobData->HasSoulSkill()))
+						origFace, pMobData->HasSoulSkill()))
 						return 0;
 
 					if (NewItemPos >= 64 && NewItemPos <= 192)
@@ -305,7 +282,7 @@ int SGridControl::OnMouseEvent(unsigned int dwFlags, unsigned int wParam, int nX
 							NewItemPosConv = 6;
 
 						if (!BASE_CanEquip(pItem->m_pItem, &pMobData->CurrentScore,	6, pMobData->Equip[0].sIndex, pMobData->Equip,
-							g_pObjectManager->m_stSelCharData.Equip[g_pObjectManager->m_cCharacterSlot][0].sIndex, pMobData->HasSoulSkill()) &&
+							origFace, pMobData->HasSoulSkill()) &&
 							NewItemPos != 128)
 						{
 							return 0;
@@ -373,7 +350,7 @@ int SGridControl::OnMouseEvent(unsigned int dwFlags, unsigned int wParam, int nX
 					}
 				}
 
-				if (j == 3)
+				if (vecGrid.x == -1)
 					return 0;
 				if (SourPage < 0 || SourPage > 45)
 					SourPage = 0;
@@ -443,29 +420,27 @@ int SGridControl::OnKeyDownEvent(unsigned int iKeyCode)
 			}
 		}
 
-		if (pScene->m_pGridSkillBelt3->IsVisible() == 1)
-			nDelIndex += 10;
 		if (nDelIndex >= 0)
-			g_pObjectManager->m_cShortSkill[nDelIndex] = -1;
-
-		MSG_SetShortSkill stSetShortSkill{};
-		stSetShortSkill.Header.ID = g_pCurrentScene->m_pMyHuman->m_dwID;
-		stSetShortSkill.Header.Type = MSG_SetShortSkill_Opcode;
-		memcpy(stSetShortSkill.Skill, g_pObjectManager->m_cShortSkill, sizeof(stSetShortSkill.Skill));
-
-		for (int ia = 0; ia < 20; ++ia)
 		{
-			if (stSetShortSkill.Skill[ia] >= 0 && stSetShortSkill.Skill[ia] < 96)
-			{
-				stSetShortSkill.Skill[ia] -= 24 * g_pObjectManager->m_stMobData.Class;
-			}
-			else if (stSetShortSkill.Skill[ia] >= 105 && stSetShortSkill.Skill[ia] < 153)
-			{
-				stSetShortSkill.Skill[ia] -= 12 * g_pObjectManager->m_stMobData.Class;
-			}
+			if (pScene->m_pGridSkillBelt3->IsVisible() == 1)
+				nDelIndex += 10;
+			if (nDelIndex < 20)
+				g_pObjectManager->m_cShortSkill[nDelIndex] = -1;
 		}
 
-		SendOneMessage((char*)&stSetShortSkill, sizeof(stSetShortSkill));
+		uint8_t rawPkt[36]{};
+		const int pktLen = tmclient_encode_inventory_packet(
+			5,
+			static_cast<uint16_t>(g_pCurrentScene->m_pMyHuman->m_dwID),
+			g_pObjectManager->m_stMobData.Class,
+			0,
+			0,
+			0,
+			0,
+			reinterpret_cast<const uint8_t*>(g_pObjectManager->m_cShortSkill),
+			rawPkt);
+		if (pktLen == 32)
+			SendOneMessage(reinterpret_cast<char*>(rawPkt), 32);
 		pScene->UpdateScoreUI(0);
 		pScene->UpdateSkillBelt();
 	}
@@ -826,8 +801,8 @@ void SGridControl::RButton(int nCellX, int nCellY, int bPtInRect)
 
 			if (g_pCurrentScene->m_eSceneType == ESCENE_TYPE::ESCENE_FIELD)
 				pFScene->UpdateScoreUI(0);
-			if (nAmount <= 1)
-				memset(&g_pObjectManager->m_stMobData.Carry[SourPos], 0, sizeof(STRUCT_ITEM));
+			if (nAmount <= 1 && Page + SourPos >= 0 && Page + SourPos < MAX_CARRY)
+				memset(&g_pObjectManager->m_stMobData.Carry[Page + SourPos], 0, sizeof(STRUCT_ITEM));
 		}
 		if (nItemSIndex == 3336 && g_pCurrentScene->m_eSceneType == ESCENE_TYPE::ESCENE_FIELD)
 		{
@@ -950,189 +925,5 @@ void SGridControl::RButton(int nCellX, int nCellY, int bPtInRect)
 
 int SGridControl::Check_ItemRightClick(int nType, int nItemSIndex)
 {
-	switch (nType)
-	{
-	case 1:
-		return 1;
-	case 12:
-		return 1;
-	case 6:
-		return 1;
-	case 7:
-		return 1;
-	case 8:
-		return 1;
-	case 10:
-		return 1;
-	case 15:
-		return 1;
-	case 18:
-		return 1;
-	case 140:
-		return 1;
-	case 170:
-		return 1;
-	case 171:
-		return 1;
-	case 172:
-		return 1;
-	case 200:
-		return 1;
-	case 201:
-		return 1;
-	case 202:
-		return 1;
-	case 173:
-		return 1;
-	case 174:
-		return 1;
-	case 175:
-		return 1;
-	case 176:
-		return 1;
-	case 177:
-		return 1;
-	case 178:
-		return 1;
-	case 203:
-		return 1;
-	case 204:
-		return 1;
-	case 205:
-		return 1;
-	case 188:
-		return 1;
-	case 189:
-		return 1;
-	case 191:
-		return 1;
-	case 192:
-		return 1;
-	case 193:
-		return 1;
-	case 194:
-		return 1;
-	case 197:
-		return 1;
-	case 198:
-		return 1;
-	case 206:
-		return 1;
-	case 210:
-		return 1;
-	case 208:
-		return 1;
-	}
-
-	if (nType >= 19 && nType <= 28)
-		return 1;
-	if (nType == 30)
-		return 1;
-	if (nType >= 31 && nType <= 36)
-		return 1;
-	if (nType >= 40 && nType <= 58)
-		return 1;
-	if (nType >= 60 && nType <= 69)
-		return 1;
-	if (nType >= 70 && nType < 90)
-		return 1;
-	if (nType >= 131 && nType < 139)
-		return 1;
-	if (nType >= 161 && nType < 169)
-		return 1;
-	if (nType >= 184 && nType < 186)
-		return 1;
-	
-	switch (nItemSIndex)
-	{
-	case 4146:
-		return 1;
-	case 4147:
-		return 1;
-	case 5338:
-		return 1;
-	case 3451:
-	case 3452:
-		return 1;
-	case 3453:
-	case 3454:
-		return 1;
-	case 5137:
-		return 1;
-	case 5453:
-		return 1;
-	case 5454:
-		return 1;
-	case 646:
-		return 1;
-	case 647:
-		return 1;
-	case 3378:
-		return 1;
-	case 4030:
-		return 1;
-	case 4031:
-		return 1;
-	case 4014:
-		return 1;
-	case 3020:
-		return 1;
-	case 1773:
-		return 1;
-	case 4148:
-		return 1;
-	case 4044:
-		return 1;
-	case 4045:
-		return 1;
-	case 4046:
-		return 1;
-	case 4047:
-		return 1;
-	case 415:
-		return 1;
-	case 679:
-		return 1;
-	case 3478:
-		return 1;
-	case 241:
-		return 1;
-	case 3473:
-		return 1;
-	case 3475:
-		return 1;
-	case 473:
-		return 1;
-	case 4149:
-		return 1;
-	case 489:
-		return 1;
-	case 3479:
-		return 1;
-	case 3480:
-		return 1;
-	case 3210:
-		return 1;
-	}
-
-	if (nItemSIndex >= 3021 && nItemSIndex <= 3026)
-		return 1;
-	if (nItemSIndex >= 3445 && nItemSIndex <= 3448)
-		return 1;	
-	if (nItemSIndex >= 3200 && nItemSIndex < 3300)
-		return 1;
-	if (nItemSIndex >= 3457 && nItemSIndex <= 3459)
-		return 1;
-	if (nItemSIndex == 4048)
-		return 1;
-	if (nItemSIndex == 4049)
-		return 1;
-	if (nItemSIndex >= 1777 && nItemSIndex <= 1779)
-		return 1;	
-	if (nItemSIndex >= 4900 && nItemSIndex <= 4910)
-		return 1;
-	if (nItemSIndex >= 4911 && nItemSIndex <= 4915)
-		return 1;
-
-	return 0;
+	return tmclient_check_item_right_click(nType, static_cast<int16_t>(nItemSIndex));
 }

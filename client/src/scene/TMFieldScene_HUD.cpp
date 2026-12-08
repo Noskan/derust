@@ -6,6 +6,7 @@
 #include "audio/DirShow.h"
 #include "ui/SControlContainer.h"
 #include "ui/SGrid.h"
+#include "ui/tmclient_ui_ffi.h"
 #include "gameplay/Mission.h"
 #include "gameplay/MrItemMix.h"
 #include "world/TMGround.h"
@@ -63,861 +64,534 @@
 /// Atualiza os textos e barras de HUD (HP, MP, EXP, atributos, buffs e status do personagem).
 void TMFieldScene::UpdateScoreUI(unsigned int unFlag)
 {
+	if (!g_pObjectManager || !m_pMyHuman)
+		return;
+
 	auto pMobData = &g_pObjectManager->m_stMobData;
-	if (g_pObjectManager->m_stMobData.Equip[13].sIndex == 769)
+	const int rawSlotIdx = static_cast<int>(g_pObjectManager->m_cSelectShortSkill);
+	const int selSkill = (rawSlotIdx >= 0 && rawSlotIdx < 20)
+		? static_cast<int>(g_pObjectManager->m_cShortSkill[rawSlotIdx])
+		: -1;
+	if (!(unFlag & 0x10) && selSkill >= 0 && selSkill < 248)
+		SetMyHumanMagic();
+
+	const int charSlot = static_cast<int>(g_pObjectManager->m_cCharacterSlot);
+	const int16_t origFace = (charSlot >= 0 && charSlot < 4)
+		? g_pObjectManager->m_stSelCharData.Equip[charSlot][0].sIndex
+		: pMobData->Equip[0].sIndex;
+
+	TmHudEvalInC inp{};
+	inp.exp = pMobData->Exp;
+	inp.un_flag = unFlag;
+	inp.fake_exp = g_pObjectManager->m_nFakeExp;
+	inp.rmb_count = g_pObjectManager->m_RMBCount;
+	inp.cargo_coin = g_pObjectManager->m_nCargoCoin;
+	inp.bet_coin = m_nBet;
+	inp.weather = g_nWeather;
+	inp.weapon_damage = GetWeaponDamage();
+	inp.pos_x = static_cast<int32_t>(m_pMyHuman->m_vecPosition.x);
+	inp.pos_y = static_cast<int32_t>(m_pMyHuman->m_vecPosition.y);
+	inp.human_class = m_pMyHuman->m_nClass;
+	inp.mount_skin_mesh_type = m_pMyHuman->m_nMountSkinMeshType;
+	inp.current_max_speed = m_pMyHuman->m_fMaxSpeed;
+	inp.total_kill = m_pMyHuman->m_nTotalKill;
+	inp.orig_face_s_index = origFace;
+	inp.helm_index = m_pMyHuman->m_sHelmIndex;
+	inp.score_bonus = pMobData->ScoreBonus;
+	inp.special_bonus = pMobData->SpecialBonus;
+	inp.skill_bonus = pMobData->SkillBonus;
+	for (int r = 0; r < 4; ++r)
+		inp.resist[r] = pMobData->Resist[r];
+	inp.select_short_skill = static_cast<int8_t>(g_pObjectManager->m_cSelectShortSkill);
+	for (int s = 0; s < 20; ++s)
+		inp.short_skills[s] = static_cast<int8_t>(g_pObjectManager->m_cShortSkill[s]);
+	inp.mount_dead = m_bMountDead ? 1u : 0u;
+	inp.only_move = m_pMyHuman->m_cOnlyMove ? 1u : 0u;
+	inp.face_mesh = static_cast<uint8_t>(m_pMyHuman->m_stLookInfo.FaceMesh);
+	inp.speed_up = static_cast<int8_t>(m_pMyHuman->m_cSpeedUp);
+	inp.speed_down = static_cast<int8_t>(m_pMyHuman->m_cSpeedDown);
+	inp.freeze = static_cast<int8_t>(m_pMyHuman->m_cFreeze);
+	inp.has_mantua = (m_pMyHuman->m_pMantua != nullptr) ? 1u : 0u;
+	inp.mantua_skin0 = m_pMyHuman->m_pMantua ? static_cast<uint8_t>(m_pMyHuman->m_pMantua->m_Look.Skin0) : 0u;
+	inp.mounted = (m_pMyHuman->m_cMount == 1) ? 1u : 0u;
+	inp.mount_mesh0 = static_cast<uint8_t>(m_pMyHuman->m_stMountLook.Mesh0);
+	inp.running = g_bRunning ? 1u : 0u;
+
+	TmHudEvalOutC out{};
+	if (!tmclient_ui_eval_hud_score(
+		reinterpret_cast<const uint8_t*>(pMobData),
+		reinterpret_cast<const uint8_t*>(g_pItemList),
+		reinterpret_cast<const uint8_t*>(g_pSpell),
+		&inp,
+		&out))
 	{
-		int sanc = BASE_GetItemSanc(&pMobData->Equip[13]);
-		int hpprogress = 0;
-
-		if (sanc > 6)
-			hpprogress = 545;
-		else if (sanc > 3)
-			hpprogress = 546;
-		else if (sanc > 0)
-			hpprogress = 547;
-		else
-			hpprogress = 538;
-		m_pHPBar->m_GCProgress.nTextureSetIndex = hpprogress;
-		m_pHPBar->Update();
+		return;
 	}
-	else
+
+	pMobData->CurrentScore.Hp = out.clamped_hp;
+	if (m_pHPBar)
 	{
-		m_pHPBar->m_GCProgress.nTextureSetIndex = 538;
+		m_pHPBar->m_GCProgress.nTextureSetIndex = out.hp_bar_tex;
 		m_pHPBar->Update();
+		m_pHPBar->SetMaxProgress(out.max_hp);
+		m_pHPBar->SetCurrentProgress(out.clamped_hp);
 	}
-
-	if (pMobData->CurrentScore.Hp > pMobData->CurrentScore.MaxHp)
-		pMobData->CurrentScore.Hp = pMobData->CurrentScore.MaxHp;
-
-	if (m_pHPBar)
-		m_pHPBar->SetMaxProgress(pMobData->CurrentScore.MaxHp);
-
-	if (m_pHPBar)
-		m_pHPBar->SetCurrentProgress(pMobData->CurrentScore.Hp);
 
 	char szStr[128]{};
-	sprintf(szStr, "%d", pMobData->CurrentScore.Hp);
+	snprintf(szStr, sizeof(szStr), "%d", out.clamped_hp);
 	if (m_pCHP)
 		m_pCHP->SetText(szStr, 0);
-
-	// HP on "C"
-	sprintf(szStr, "%d", pMobData->CurrentScore.Hp);
 	if (m_pCIHP)
 		m_pCIHP->SetText(szStr, 0);
-	if (m_pMPBar)
-		m_pMPBar->SetMaxProgress(pMobData->CurrentScore.MaxMp);
-	if (m_pMPBar)
-		m_pMPBar->SetCurrentProgress(pMobData->CurrentScore.Mp);
 
-	// MP on "C"
-	sprintf(szStr, "%d", pMobData->CurrentScore.Mp);
+	if (m_pMPBar)
+	{
+		m_pMPBar->SetMaxProgress(out.max_mp);
+		m_pMPBar->SetCurrentProgress(out.mp);
+	}
+	snprintf(szStr, sizeof(szStr), "%d", out.mp);
 	if (m_pCMP)
 		m_pCMP->SetText(szStr, 0);
 	if (m_pCIMP)
 		m_pCIMP->SetText(szStr, 0);
-
 	if (m_pMainCharName)
 		m_pMainCharName->SetText(pMobData->MobName, 0);
 
-	if (!(unFlag & 0x10))
+	if (!out.has_exp_hud)
+		return;
+
+	pMobData->Class = out.resolved_class;
+
+	snprintf(szStr, sizeof(szStr), "%lld", static_cast<long long>(pMobData->Exp));
+	if (m_pCIEXP)
 	{
-		sprintf(szStr, "%I64d", pMobData->Exp);
-		if (m_pCIEXP)
-		{
-			m_pCIEXP->m_cComma = 1;
-			m_pCIEXP->SetText(szStr, 0);
-		}
+		m_pCIEXP->m_cComma = 1;
+		m_pCIEXP->SetText(szStr, 0);
+	}
 
-		long long nLevelCount = 0;
-		int ckind = m_pMyHuman->Is2stClass();
-		int CurLevel = pMobData->CurrentScore.Level;
-		if (ckind == 2)
-			nLevelCount = (g_pNextLevel_G2[CurLevel + 1] + g_pNextLevel_G2[CurLevel]) / 10;
-		else
-			nLevelCount = (g_pNextLevel[CurLevel + 1] + g_pNextLevel[CurLevel]) / 10;
+	snprintf(szStr, sizeof(szStr), g_pMessageStringTable[304], g_pObjectManager->m_nFakeExp, out.fake_exp_pct);
+	if (m_pGridCharFace)
+	{
+		m_pGridCharFace->m_GCPanel.nTextureSetIndex = 541;
+		m_pGridCharFace->m_GCPanel.nTextureIndex = out.char_face_tex_idx;
+	}
+	if (m_pCIFakeExp)
+	{
+		m_pCIFakeExp->SetText(szStr, 0);
+		m_pCIFakeExp->SetTextColor(out.fake_exp_color);
+	}
+	if (m_pExpHold)
+		m_pExpHold->SetVisible(out.exp_hold_visible ? 1 : 0);
 
-		nLevelCount = static_cast<int>((((float)g_pObjectManager->m_nFakeExp * 100.0f) / (float)nLevelCount));
-		sprintf(szStr, g_pMessageStringTable[304], g_pObjectManager->m_nFakeExp, nLevelCount);
-		if (m_pGridCharFace)
-		{
-			m_pGridCharFace->m_GCPanel.nTextureSetIndex = 541;
-			m_pGridCharFace->m_GCPanel.nTextureIndex = ckind + 3 * pMobData->Class;
-		}
-		if (m_pCIFakeExp)
-		{
-			m_pCIFakeExp->SetText(szStr, 0);
-			if (nLevelCount < 80)
-				m_pCIFakeExp->SetTextColor(0xFFFFFFFF);
-			else
-				m_pCIFakeExp->SetTextColor(0xFFFF0000);
-		}
-		if (m_pExpHold)
-		{
-			if (g_pObjectManager->m_nFakeExp <= 0)
-				m_pExpHold->SetVisible(0);
-			else
-				m_pExpHold->SetVisible(1);
-		}
+	m_Level = out.display_level;
+	snprintf(szStr, sizeof(szStr), "%d", out.display_level);
+	if (m_pCLevel)
+		m_pCLevel->SetText(szStr, 0);
+	if (m_pMainInfo2_Lv)
+		m_pMainInfo2_Lv->SetText(szStr, 0);
 
-		sprintf(szStr, "%d", pMobData->CurrentScore.Level + 1);
-		m_Level = pMobData->CurrentScore.Level + 1;
-		if (m_pCLevel)
-			m_pCLevel->SetText(szStr, 0);
-		if (m_pMainInfo2_Lv)
-			m_pMainInfo2_Lv->SetText(szStr, 0);
+	snprintf(szStr, sizeof(szStr), "%lld", static_cast<long long>(out.next_level_exp));
+	if (m_pCIEXPE)
+	{
+		m_pCIEXPE->m_cComma = 1;
+		m_pCIEXPE->SetText(szStr, 0);
+	}
 
-		ckind = m_pMyHuman->Is2stClass();
-		CurLevel = pMobData->CurrentScore.Level;
-		if (ckind == 2)
-			sprintf(szStr, "%I64d", g_pNextLevel_G2[CurLevel + 1]);
-		else
-			sprintf(szStr, "%I64d", g_pNextLevel[CurLevel + 1]);
+	snprintf(szStr, sizeof(szStr), "%d", pMobData->ScoreBonus);
+	if (m_pScBonus)
+		m_pScBonus->SetText(szStr, 0);
+	snprintf(szStr, sizeof(szStr), "%d", pMobData->SpecialBonus);
+	if (m_pSpBonus)
+		m_pSpBonus->SetText(szStr, 0);
+	snprintf(szStr, sizeof(szStr), "%d", pMobData->SkillBonus);
+	if (m_pSkBonus)
+		m_pSkBonus->SetText(szStr, 0);
 
-		char strEXP[256]{};
-		if (m_pCIEXPE)
-		{
-			m_pCIEXPE->m_cComma = 1;
-			m_pCIEXPE->SetText(szStr, 0);
-		}
+	char szMoney[64]{};
+	char szRMoney[64]{};
+	snprintf(szMoney, sizeof(szMoney), "%10d", pMobData->Coin);
+	snprintf(szRMoney, sizeof(szRMoney), "%10d", g_pObjectManager->m_RMBCount);
+	m_Coin = pMobData->Coin;
+	m_RMB = g_pObjectManager->m_RMBCount;
+	if (m_pMoney1)
+	{
+		m_pMoney1->m_cComma = 1;
+		m_pMoney1->SetText(szMoney, 0);
+	}
+	if (m_pMoney4)
+	{
+		m_pMoney4->m_cComma = 1;
+		m_pMoney4->SetText(szRMoney, 0);
+	}
+	if (m_pMoney2)
+	{
+		m_pMoney2->m_cComma = 1;
+		m_pMoney2->SetText(szMoney, 0);
+	}
+	snprintf(szMoney, sizeof(szMoney), "%10d", pMobData->Coin - m_nBet);
+	if (m_pMoney3)
+	{
+		m_pMoney3->m_cComma = 1;
+		m_pMoney3->SetText(szMoney, 0);
+	}
 
-		sprintf(szStr, "%d", pMobData->ScoreBonus);
-		if (m_pScBonus)
-			m_pScBonus->SetText(szStr, 0);
+	char szNameTemp[128]{};
+	snprintf(szNameTemp, sizeof(szNameTemp), "[%s]:%d", pMobData->MobName, static_cast<int>(strlen(pMobData->MobName)));
+	if (m_pCIName)
+		m_pCIName->SetText(szNameTemp, 1);
 
-		sprintf(szStr, "%d", pMobData->SpecialBonus);
-		if (m_pSpBonus)
-			m_pSpBonus->SetText(szStr, 0);
-
-		// Os pontos de técnica (compra de skills) são o SkillBonus; o texto repetia o SpecialBonus
-		// das maestrias, e os dois pareciam descer juntos.
-		sprintf(szStr, "%d", pMobData->SkillBonus);
-		if (m_pSkBonus)
-			m_pSkBonus->SetText(szStr, 0);
-
-		char szMoeny[64]{};
-		char szRMoeny[64]{};
-		sprintf(szMoeny, "%10d", pMobData->Coin);
-		sprintf(szRMoeny, "%10d", g_pObjectManager->m_RMBCount);
-		m_Coin = pMobData->Coin;
-		m_RMB = g_pObjectManager->m_RMBCount;
-		if (m_pMoney1)
-		{
-			m_pMoney1->m_cComma = 1;
-			m_pMoney1->SetText(szMoeny, 0);
-		}
-		if (m_pMoney4)
-		{
-			m_pMoney4->m_cComma = 1;
-			m_pMoney4->SetText(szRMoeny, 0);
-		}
-		if (m_pMoney2)
-		{
-			m_pMoney2->m_cComma = 1;
-			m_pMoney2->SetText(szMoeny, 0);
-		}
-
-		sprintf(szMoeny, "%10d", pMobData->Coin - m_nBet);
-		if (m_pMoney3)
-		{
-			m_pMoney3->m_cComma = 1;
-			m_pMoney3->SetText(szMoeny, 0);
-		}
-
-		char szNameTemp[128]{};
-		sprintf(szNameTemp, "[%s]:%d", pMobData->MobName, strlen(pMobData->MobName));
-		if (m_pCIName)
-			m_pCIName->SetText(szNameTemp, 1);
-
-		static const char* szClass[4] = {
-			g_pMessageStringTable[121],
-			g_pMessageStringTable[122],
-			g_pMessageStringTable[123],
-			g_pMessageStringTable[124]
-		};
-			
-		char szValue[256]{};
-		sprintf(szValue, "%d", m_pMyHuman->m_nTotalKill);
+	char szValue[64]{};
+	snprintf(szValue, sizeof(szValue), "%d", m_pMyHuman->m_nTotalKill);
+	if (m_pMyHuman->m_pKillLabel)
 		m_pMyHuman->m_pKillLabel->SetText(szValue, 0);
+	if (m_pCIGuild)
+	{
 		m_pCIGuild->SetText(szValue, 0);
 		m_pCIGuild->SetTextColor(0xFFAAAAAA);
-		if (pMobData->Equip[0].sIndex >= 40)
-		{
-			m_pCIClass->SetText((char*)"Monster", 0);
-			m_pCIClass2->SetText((char*)" ", 0);
-		}
-		else if (pMobData->Equip[0].sIndex % 10 >= 6)
-		{
-			m_pCIClass->SetText((char*)szClass[pMobData->Class], 0);
-			m_pCIClass2->SetText((char*)szClass[pMobData->Equip[0].sIndex / 10], 0);
-		}
-		else
-		{
-			m_pCIClass->SetText((char*)szClass[pMobData->Class], 0);
-			m_pCIClass2->SetText((char*)" ", 0);
-		}
+	}
 
-		sprintf(szStr, "%d", pMobData->CurrentScore.Str);
-		if (m_pCIStr)
-			m_pCIStr->SetText(szStr, 0);
-		sprintf(szStr, "%d", pMobData->CurrentScore.Int);
-		if (m_pCIInt)
-			m_pCIInt->SetText(szStr, 0);
-		sprintf(szStr, "%d", pMobData->CurrentScore.Dex);
-		if (m_pCIDex)
-			m_pCIDex->SetText(szStr, 0);
-		sprintf(szStr, "%d", pMobData->CurrentScore.Con);
-		if (m_pCICon)
-			m_pCICon->SetText(szStr, 0);
+	const int clsIdx = out.resolved_class < 4 ? static_cast<int>(out.resolved_class) : 0;
+	const int faceIdx = pMobData->Equip[0].sIndex;
+	if (faceIdx >= 40)
+	{
+		if (m_pCIClass)
+			m_pCIClass->SetText(const_cast<char*>("Monster"), 0);
+		if (m_pCIClass2)
+			m_pCIClass2->SetText(const_cast<char*>(" "), 0);
+	}
+	else if (faceIdx >= 0 && faceIdx % 10 >= 6)
+	{
+		const int baseCls = (faceIdx / 10 >= 0 && faceIdx / 10 < 4) ? (faceIdx / 10) : 0;
+		if (m_pCIClass)
+			m_pCIClass->SetText(g_pMessageStringTable[121 + clsIdx], 0);
+		if (m_pCIClass2)
+			m_pCIClass2->SetText(g_pMessageStringTable[121 + baseCls], 0);
+	}
+	else
+	{
+		if (m_pCIClass)
+			m_pCIClass->SetText(g_pMessageStringTable[121 + clsIdx], 0);
+		if (m_pCIClass2)
+			m_pCIClass2->SetText(const_cast<char*>(" "), 0);
+	}
 
-		int nMaxLevel = 0;
-		if (m_pMyHuman->Is2stClass() == 2)
+	snprintf(szStr, sizeof(szStr), "%d", pMobData->CurrentScore.Str);
+	if (m_pCIStr)
+		m_pCIStr->SetText(szStr, 0);
+	snprintf(szStr, sizeof(szStr), "%d", pMobData->CurrentScore.Int);
+	if (m_pCIInt)
+		m_pCIInt->SetText(szStr, 0);
+	snprintf(szStr, sizeof(szStr), "%d", pMobData->CurrentScore.Dex);
+	if (m_pCIDex)
+		m_pCIDex->SetText(szStr, 0);
+	snprintf(szStr, sizeof(szStr), "%d", pMobData->CurrentScore.Con);
+	if (m_pCICon)
+		m_pCICon->SetText(szStr, 0);
+
+	SText* specialWidgets[4] = { m_pCISpecial1, m_pCISpecial2, m_pCISpecial3, m_pCISpecial4 };
+	for (int s = 0; s < 4; ++s)
+	{
+		snprintf(szStr, sizeof(szStr), "%3d/%3d", pMobData->CurrentScore.Special[s], out.mastery_caps[s]);
+		if (specialWidgets[s])
+			specialWidgets[s]->SetText(szStr, 0);
+	}
+
+	for (int l = 0; l < 3; ++l)
+	{
+		if (m_pExpLamp[l])
+			m_pExpLamp[l]->m_GCPanel.nTextureIndex = out.lamps[l];
+	}
+	for (int n = 0; n < 10; ++n)
+	{
+		if (m_pExpProgress[n])
 		{
-			nMaxLevel = 200;
+			m_pExpProgress[n]->SetMaxProgress(out.bars_max[n]);
+			m_pExpProgress[n]->SetCurrentProgress(out.bars_cur[n]);
 		}
-		else
+	}
+
+	if (!(unFlag & 1))
+	{
+		for (int i = 0; i < 24; ++i)
 		{
-			nMaxLevel = 3 * (pMobData->CurrentScore.Level + 1) / 2;
-			if (nMaxLevel > 200)
-				nMaxLevel = 200;
-		}
-
-		int nMax3 = nMaxLevel;
-		int nMax2 = nMaxLevel;
-		int nMax1 = nMaxLevel;
-		if (!pMobData->Class && IsValidSkill(205) == 1)
-			nMaxLevel = 280;
-		else if (pMobData->Class == 2 && IsValidSkill(233) == 1)
-			nMaxLevel = 230;
-		if (pMobData->Class == 3 && IsValidSkill(238) == 1)
-			nMax1 = 400;
-		else if (IsValidSkill(200) == 1)
-			nMax1 = 320;
-		else if (IsValidSkill(31) == 1)
-			nMax1 = 255;
-		if (IsValidSkill(204) == 1)
-			nMax2 = 320;
-		else if (IsValidSkill(39) == 1)
-			nMax2 = 255;
-		if (IsValidSkill(208) == 1)
-			nMax3 = 320;
-		else if (IsValidSkill(47) == 1)
-			nMax3 = 255;
-
-		sprintf(szStr, "%3d/%3d", pMobData->CurrentScore.Special[0], nMaxLevel);
-		if (m_pCISpecial1)
-			m_pCISpecial1->SetText(szStr, 0);
-		sprintf(szStr, "%3d/%3d", pMobData->CurrentScore.Special[1], nMax1);
-		if (m_pCISpecial2)
-			m_pCISpecial2->SetText(szStr, 0);
-		sprintf(szStr, "%3d/%3d", pMobData->CurrentScore.Special[2], nMax2);
-		if (m_pCISpecial3)
-			m_pCISpecial3->SetText(szStr, 0);
-		sprintf(szStr, "%3d/%3d", pMobData->CurrentScore.Special[3], nMax3);
-		if (m_pCISpecial4)
-			m_pCISpecial4->SetText(szStr, 0);
-
-		long long nMax = 0;
-		long long nCur = 0;
-		if (ckind == 2)
-		{
-			nMax = (g_pNextLevel_G2[CurLevel + 1] - g_pNextLevel_G2[CurLevel]);
-			nCur = pMobData->Exp - g_pNextLevel_G2[CurLevel];
-		}
-		else
-		{
-			nMax = g_pNextLevel[CurLevel + 1] -g_pNextLevel[CurLevel];
-			nCur = pMobData->Exp - g_pNextLevel[CurLevel];
-		}
-
-		int nLamp = static_cast<int>(nMax / 4);
-		int nGrid = 4;
-
-		if (nCur >= nMax / 4)
-		{
-			if (nCur < static_cast<long long>(2 * static_cast<long long>(nLamp)))
+			if (!m_pSkillSecGrid[i])
+				continue;
+			const int16_t want = out.sec_mortal[i];
+			if (want < 0)
 			{
-				nGrid = 2;
-			}
-			else
-			{				
-				if (nCur < static_cast<long long>(3 * static_cast<long long>(nLamp)))
-					nGrid = 3;
-			}
-		}
-		else
-		{
-			nGrid = 1;
-		}
-
-		for (int l = 0; l < 3; ++l)
-		{
-			if (m_pExpLamp[l])
-				m_pExpLamp[l]->m_GCPanel.nTextureIndex = l < nGrid - 1;
-		}
-
-		nCur -= (static_cast<long long>(nGrid) - 1) * static_cast<long long>(nLamp);
-		nMax = static_cast<long long>((double)nLamp * 0.1);
-
-		for (int n = 0; n < 10; ++n)
-		{
-			if (nCur > nMax)
-			{
-				nCur -= nMax;
-				if (m_pExpProgress[n])
-				{
-					m_pExpProgress[n]->SetMaxProgress(static_cast<int>(nMax));
-					m_pExpProgress[n]->SetCurrentProgress(static_cast<int>(nMax));
-				}
-			}
-			else if (m_pExpProgress[n])
-			{
-				m_pExpProgress[n]->SetMaxProgress(static_cast<int>(nMax));
-				m_pExpProgress[n]->SetCurrentProgress(static_cast<int>(nCur));
-				nCur = 0;
-			}
-		}
-
-		int face = pMobData->Equip[0].sIndex;
-		int cls = 0;
-		if (face < 40)
-		{
-			if (face == 32)
-			{
-				cls = 2;
-			}
-			else
-			{
-				int mod = face % 10;
-				int div = face / 10;
-				if (face % 10 < 6 || mod > 9)
-					cls = div;
-				else
-					cls = mod - 6;
-			}
-			pMobData->Class = cls;
-		}
-
-		if (!(unFlag & 1))
-		{
-			int sIndex = 0;
-			int ItemIndex = 0;
-			// Skill list on "S"
-			for (int i = 0; i < 24; ++i)
-			{
-				unsigned int dwBit = 1 << i;
-
-				if (!m_pSkillSecGrid[i])
-					continue;
-
-				if ((dwBit & pMobData->LearnedSkill[0]) != dwBit)
-				{
-					m_pSkillSecGrid[i]->Empty();
-					continue;
-				}
-
-				auto pSkillItem = m_pSkillSecGrid[i]->GetItem(0, 0);
-				sIndex = 24 * pMobData->Class + i + 5000;
-
-				if (pSkillItem)
-				{
-					auto pstOldItem = pSkillItem->GetItem();
-					ItemIndex = pstOldItem->sIndex;
-
-					if (ItemIndex > 0 && sIndex == ItemIndex)
-					{
-						pSkillItem = 0;
-						continue;
-					}
-				}
-
 				m_pSkillSecGrid[i]->Empty();
-
-				auto pStructItem = new STRUCT_ITEM;
-				memset(pStructItem, 0, sizeof(STRUCT_ITEM));
-
-				pStructItem->sIndex = sIndex;
-
-				auto ipCtrlItem = new SGridControlItem(0, pStructItem, 0.0f, 0.0f);
-				if(ipCtrlItem)
-					m_pSkillSecGrid[i]->AddItemInEmpty(ipCtrlItem);
+				continue;
 			}
-			// Skill bar 2
-			for (int i = 0; i < 12; ++i)
+			auto* pOld = m_pSkillSecGrid[i]->GetItem(0, 0);
+			if (pOld && pOld->GetItem() && pOld->GetItem()->sIndex == want)
+				continue;
+			m_pSkillSecGrid[i]->Empty();
+			auto* pStructItem = new STRUCT_ITEM{};
+			pStructItem->sIndex = want;
+			if (auto* ipCtrlItem = new SGridControlItem(nullptr, pStructItem, 0.0f, 0.0f))
+				m_pSkillSecGrid[i]->AddItemInEmpty(ipCtrlItem);
+		}
+		for (int i = 0; i < 12; ++i)
+		{
+			if (!m_pSkillSecGrid2[i])
+				continue;
+			const int16_t want = out.sec_sephira[i];
+			if (want < 0)
 			{
-				if (!m_pSkillSecGrid2[i])
-					continue;
-
-				if (((1 << i) & pMobData->LearnedSkill[1]) != 1 << i)
-				{
-					m_pSkillSecGrid2[i]->Empty();
-					continue;
-				}
-
-				SGridControlItem* pSkillItem = m_pSkillSecGrid2[i]->GetItem(0, 0);
-				sIndex = 12 * pMobData->Class + i + 5400;
-
-				if (pSkillItem)
-				{
-					auto pstOldItem = pSkillItem->GetItem();
-					if (ItemIndex > 0 && sIndex == ItemIndex)
-					{
-						pSkillItem = nullptr;
-						continue;
-					}
-				}
-
 				m_pSkillSecGrid2[i]->Empty();
-
-				auto pStructItem = new STRUCT_ITEM;
-				memset(pStructItem, 0, sizeof(STRUCT_ITEM));
-
-				pStructItem->sIndex = sIndex;
-
-				auto ipCtrlItem = new SGridControlItem(0, pStructItem, 0.0f, 0.0f);
-				if (ipCtrlItem)
-					m_pSkillSecGrid2[i]->AddItemInEmpty(ipCtrlItem);
+				continue;
 			}
-			// Skill bar 1
+			auto* pOld = m_pSkillSecGrid2[i]->GetItem(0, 0);
+			if (pOld && pOld->GetItem() && pOld->GetItem()->sIndex == want)
+				continue;
+			m_pSkillSecGrid2[i]->Empty();
+			auto* pStructItem = new STRUCT_ITEM{};
+			pStructItem->sIndex = want;
+			if (auto* ipCtrlItem = new SGridControlItem(nullptr, pStructItem, 0.0f, 0.0f))
+				m_pSkillSecGrid2[i]->AddItemInEmpty(ipCtrlItem);
+		}
+		if (m_pGridSkillBelt)
+		{
 			for (int i = 0; i < 8; ++i)
 			{
-				unsigned int dwBit = 1 << (i + 24);
-				if (!m_pGridSkillBelt)
+				const int16_t want = out.belt_passive[i];
+				auto* pCur = m_pGridSkillBelt->GetItem(i % 4, i / 4);
+				const int16_t curIdx = (pCur && pCur->GetItem()) ? pCur->GetItem()->sIndex : -1;
+				if (curIdx == want)
 					continue;
-
-				auto pSkillItem = m_pGridSkillBelt->GetItem(i % 4, i / 4);
-				sIndex = i + 5096;
-				if (pSkillItem)
+				auto* pOldItem = m_pGridSkillBelt->PickupItem(i % 4, i / 4);
+				if (want >= 0)
 				{
-					auto pstOldItem = pSkillItem->GetItem();
-					ItemIndex = pstOldItem->sIndex;
-					if (ItemIndex > 0 && sIndex == ItemIndex)
-					{
-						pSkillItem = 0;
-						continue;
-					}				
+					auto* pItem = new STRUCT_ITEM{};
+					pItem->sIndex = want;
+					m_pGridSkillBelt->AddItem(new SGridControlItem(nullptr, pItem, 0.0f, 0.0f), i % 4, i / 4);
 				}
-
-				auto pOldItem = m_pGridSkillBelt->PickupItem(i % 4, i / 4);
-				if ((dwBit & pMobData->LearnedSkill[0]) == dwBit)
-				{
-					auto pItem = new STRUCT_ITEM;
-					memset(pItem, 0, sizeof(STRUCT_ITEM));
-					pItem->sIndex = i + 5096;
-
-					m_pGridSkillBelt->AddItem(new SGridControlItem(0, pItem, 0.0f, 0.0f), i % 4, i / 4);
-				}
-				if (g_pCursor->m_pAttachedItem && g_pCursor->m_pAttachedItem == pOldItem)
-					g_pCursor->m_pAttachedItem = 0;
-
-				//TODO: check this strange bOld
-				bool bOld = false;
-				if (bOld != 1 && pOldItem)
-				{
-					SAFE_DELETE(pOldItem);
-				}
+				if (g_pCursor && g_pCursor->m_pAttachedItem == pOldItem)
+					g_pCursor->m_pAttachedItem = nullptr;
+				SAFE_DELETE(pOldItem);
 			}
 		}
-		if (m_pSLPanel1 && !pMobData->Class)
-			m_pSLPanel1->SetVisible(0);
-		else if (m_pSLPanel1)
-		{
-			m_pSLPanel1->SetVisible(1);
-			if (pMobData->Class == 1)
-				m_pSLPanel1->m_GCPanel.nTextureIndex = 0;
-			if (pMobData->Class == 2)
-				m_pSLPanel1->m_GCPanel.nTextureIndex = 1;
-			if (pMobData->Class == 3)
-				m_pSLPanel1->m_GCPanel.nTextureIndex = 2;
-		}
-		if (m_pSLPanel2 && !pMobData->Class)
-			m_pSLPanel2->SetVisible(0);
-		else if (m_pSLPanel2)
-		{
-			m_pSLPanel2->SetVisible(1);
-			if (pMobData->Class == 1)
-				m_pSLPanel2->m_GCPanel.nTextureIndex = 0;
-			if (pMobData->Class == 2)
-				m_pSLPanel2->m_GCPanel.nTextureIndex = 1;
-			if (pMobData->Class == 3)
-				m_pSLPanel2->m_GCPanel.nTextureIndex = 2;
-		}
-		if (m_pSLPanel3 && !pMobData->Class)
-			m_pSLPanel3->SetVisible(0);
-		else if (m_pSLPanel3)
-		{
-			m_pSLPanel3->SetVisible(1);
-			if (pMobData->Class == 1)
-				m_pSLPanel3->m_GCPanel.nTextureIndex = 0;
-			if (pMobData->Class == 2)
-				m_pSLPanel3->m_GCPanel.nTextureIndex = 1;
-			if (pMobData->Class == 3)
-				m_pSLPanel3->m_GCPanel.nTextureIndex = 2;
-		}
-		if (m_pSkillCover && !pMobData->Class)
-			m_pSkillCover->SetVisible( 0);
-		else if (m_pSkillCover)
-		{
-			m_pSkillCover->SetVisible(1);
-			if (pMobData->Class == 1)
-				m_pSkillCover->m_GCPanel.nTextureIndex = 0;
-			if (pMobData->Class == 2)
-				m_pSkillCover->m_GCPanel.nTextureIndex = 1;
-			if (pMobData->Class == 3)
-				m_pSkillCover->m_GCPanel.nTextureIndex = 2;
-		}
+	}
 
-		switch (pMobData->Class)
+	SPanel* slPanels[4] = { m_pSLPanel1, m_pSLPanel2, m_pSLPanel3, m_pSkillCover };
+	for (auto* pPanel : slPanels)
+	{
+		if (!pPanel)
+			continue;
+		pPanel->SetVisible(out.sl_panel_visible ? 1 : 0);
+		if (out.sl_panel_visible)
+			pPanel->m_GCPanel.nTextureIndex = out.sl_panel_tex_idx;
+	}
+
+	SText* captionWidgets[7] = {
+		m_pCISp1Caption, m_pCISp2Caption, m_pCISp3Caption, m_pCISp4Caption,
+		m_pSkillSec1, m_pSkillSec2, m_pSkillSec3
+	};
+	for (int c = 0; c < 7; ++c)
+	{
+		if (captionWidgets[c])
+			captionWidgets[c]->SetText(g_pMessageStringTable[out.caption_msg_indices[c]], 0);
+	}
+
+	snprintf(szStr, sizeof(szStr), "%d", pMobData->CurrentScore.Damage);
+	if (m_pDamage)
+		m_pDamage->SetText(szStr, 0);
+
+	snprintf(szStr, sizeof(szStr), "%d", out.skill_damage);
+	if (m_pSkillDam)
+	{
+		m_pSkillDam->SetText(szStr, 0);
+		if (out.skill_dam_tinted)
+			m_pSkillDam->SetTextColor(0xFFBBBBFF);
+	}
+
+	if (!m_pMyHuman->m_cOnlyMove)
+		m_pMyHuman->m_fMaxSpeed = out.new_max_speed;
+
+	snprintf(szStr, sizeof(szStr), "%d", out.speed_int);
+	if (m_pSpeed)
+		m_pSpeed->SetText(szStr, 0);
+
+	snprintf(szStr, sizeof(szStr), "%d", pMobData->CurrentScore.Ac);
+	if (m_pDefence)
+		m_pDefence->SetText(szStr, 0);
+
+	snprintf(szStr, sizeof(szStr), "%d%%", out.attack_speed_pct);
+	if (m_pAttackSpeed)
+		m_pAttackSpeed->SetText(szStr, 0);
+
+	snprintf(szStr, sizeof(szStr), "%d.%d%%", out.critical_tenths / 10, out.critical_tenths % 10);
+	if (m_pCritical)
+		m_pCritical->SetText(szStr, 0);
+
+	SText* resistWidgets[4] = { m_pRegist1, m_pRegist2, m_pRegist3, m_pRegist4 };
+	for (int r = 0; r < 4; ++r)
+	{
+		snprintf(szStr, sizeof(szStr), "%d", out.resists_display[r]);
+		if (resistWidgets[r])
+			resistWidgets[r]->SetText(szStr, 0);
+	}
+
+	TmHudAffectsOutC affOut{};
+	tmclient_ui_eval_affects_soa(
+		m_pMyHuman->m_usAffect,
+		reinterpret_cast<const uint8_t*>(m_pMyHuman->m_stAffect),
+		m_nYear,
+		m_nDays,
+		&affOut);
+
+	for (int i = 0; i < 32; ++i)
+	{
+		if (m_pAffectL[i])
 		{
-		case 0:
-			m_pCISp1Caption->SetText(g_pMessageStringTable[242], 0);
-			m_pCISp2Caption->SetText(g_pMessageStringTable[243], 0);
-			m_pCISp3Caption->SetText(g_pMessageStringTable[244], 0);
-			m_pCISp4Caption->SetText(g_pMessageStringTable[245], 0);
-			m_pSkillSec1->SetText(g_pMessageStringTable[107], 0);
-			m_pSkillSec2->SetText(g_pMessageStringTable[108], 0);
-			m_pSkillSec3->SetText(g_pMessageStringTable[109], 0);
-			break;
-		case 1:
-			m_pCISp1Caption->SetText(g_pMessageStringTable[246], 0);
-			m_pCISp2Caption->SetText(g_pMessageStringTable[247], 0);
-			m_pCISp3Caption->SetText(g_pMessageStringTable[248], 0);
-			m_pCISp4Caption->SetText(g_pMessageStringTable[249], 0);
-			m_pSkillSec1->SetText(g_pMessageStringTable[110], 0);
-			m_pSkillSec2->SetText(g_pMessageStringTable[111], 0);
-			m_pSkillSec3->SetText(g_pMessageStringTable[112], 0);
-			break;
-		case 2:
-			m_pCISp1Caption->SetText(g_pMessageStringTable[250], 0);
-			m_pCISp2Caption->SetText(g_pMessageStringTable[251], 0);
-			m_pCISp3Caption->SetText(g_pMessageStringTable[252], 0);
-			m_pCISp4Caption->SetText(g_pMessageStringTable[253], 0);
-			m_pSkillSec1->SetText(g_pMessageStringTable[113], 0);
-			m_pSkillSec2->SetText(g_pMessageStringTable[114], 0);
-			m_pSkillSec3->SetText(g_pMessageStringTable[115], 0);
-			break;
-		case 3:
-			m_pCISp1Caption->SetText(g_pMessageStringTable[254], 0);
-			m_pCISp2Caption->SetText(g_pMessageStringTable[255], 0);
-			m_pCISp3Caption->SetText(g_pMessageStringTable[256], 0);
-			m_pCISp4Caption->SetText(g_pMessageStringTable[257], 0);
-			m_pSkillSec1->SetText(g_pMessageStringTable[133], 0);
-			m_pSkillSec2->SetText(g_pMessageStringTable[134], 0);
-			m_pSkillSec3->SetText(g_pMessageStringTable[135], 0);
-			break;
-		}
-
-		int nRate = pMobData->CurrentScore.Special[0];
-		int nDamageValue = pMobData->CurrentScore.Damage;
-		if (nRate > 100)
-			nRate = 100;
-
-		sprintf(szStr, "%d", nDamageValue);
-		if (m_pDamage)
-			m_pDamage->SetText(szStr, 0);
-
-		int cSkillIndex = g_pObjectManager->m_cShortSkill[g_pObjectManager->m_cSelectShortSkill];
-		if (cSkillIndex >= 0 && cSkillIndex < 248)
-		{
-			SetMyHumanMagic();
-			int nIdx = g_pObjectManager->m_stMobData.Equip[6].sIndex;
-			int nWeather = g_nWeather;
-			if (g_nWeather == 3)
-				nWeather = 2;
-
-			if ((int)m_pMyHuman->m_vecPosition.x >> 7 > 26 && (int)m_pMyHuman->m_vecPosition.x >> 7 < 31 && 
-				(int)m_pMyHuman->m_vecPosition.y >> 7 > 20 && (int)m_pMyHuman->m_vecPosition.y >> 7 < 25)
-				nWeather = 2;
-
-			int nSkillDam = BASE_GetSkillDamage(cSkillIndex, pMobData, nWeather, GetWeaponDamage(),
-				g_pObjectManager->m_stSelCharData.Equip[g_pObjectManager->m_cCharacterSlot][0].sIndex);
-			if (nSkillDam >= 0)
-			{
-				sprintf(szStr, "%d", nSkillDam);
-				if (m_pSkillDam)
-					m_pSkillDam->SetText(szStr, 0);
-				if (m_pSkillDam)
-					m_pSkillDam->SetTextColor(0xFFBBBBFF);
-			}
+			const int t = affOut.label_type_idx[i];
+			if (t >= 0 && t < 50)
+				m_pAffectL[i]->SetText(g_pAffectTable[t], 0);
 			else
+				m_pAffectL[i]->SetText(const_cast<char*>(" "), 0);
+		}
+	}
+
+	char szVal[64]{};
+	for (int i = 0; i < 32; ++i)
+	{
+		if ((affOut.active_mask & (1u << i)) != 0)
+		{
+			if (m_pMyHuman->m_stAffect[i].Time < 1000000u)
+				snprintf(szVal, sizeof(szVal), "%5u", m_pMyHuman->m_stAffect[i].Time);
+			else if (affOut.is_rental[i])
+				snprintf(szVal, sizeof(szVal), g_pMessageStringTable[291], affOut.rental_free_days[i]);
+
+			if (i == 0 && m_pAffectL[0] && m_pAffect[0] && affOut.has_slot0_color)
+				m_pAffect[0]->SetTextColor(affOut.slot0_food_color);
+
+			if (m_pMiniPanel && m_pAffectIcon[i])
 			{
-				sprintf(szStr, "%d", -nSkillDam);
-				if (m_pSkillDam)
-					m_pSkillDam->SetText(szStr, 0);
-				if (m_pSkillDam)
-					m_pSkillDam->SetTextColor(0xFFBBBBFF);
+				m_pAffectIcon[i]->m_GCPanel.nTextureIndex = affOut.icon_tex[i];
+				m_pAffectIcon[i]->m_GCPanel.nLayer = 29;
 			}
 		}
 		else
 		{
-			sprintf(szStr, "%d", 0);
-			if (m_pSkillDam)
-				m_pSkillDam->SetText(szStr, 0);
-		}
-
-		if (!m_pMyHuman->m_cOnlyMove)
-			m_pMyHuman->SetSpeed(m_bMountDead);
-
-		int nSpeedValue = (int)m_pMyHuman->m_fMaxSpeed;
-
-		sprintf(szStr, "%d", nSpeedValue);
-		if (m_pSpeed)
-			m_pSpeed->SetText(szStr, 0);
-
-		int nACValue = pMobData->CurrentScore.Ac;
-		sprintf(szStr, "%d", nACValue);
-		if (m_pDefence)
-			m_pDefence->SetText(szStr, 0);
-
-		int nDef = BASE_GetMobAbility(pMobData, 53) + (BASE_GetMobAbility(pMobData, 3) + pMobData->BaseScore.Ac);
-		sprintf(szStr, "%d", nDef);
-		int nSpeedClass = 0;
-
-		if (m_pMyHuman->m_nClass == 26 && !m_pMyHuman->m_stLookInfo.FaceMesh)
-		{
-			nSpeedClass = 10;
-			if (pMobData->LearnedSkill[0] & 0x20000)
-				nSpeedClass = 20;
-		}
-		else if (m_pMyHuman->m_nClass == 26 && m_pMyHuman->m_stLookInfo.FaceMesh == 1)
-			nSpeedClass = 0;
-		else if (m_pMyHuman->m_nClass == 33)
-		{
-			nSpeedClass = 20;
-			if (pMobData->LearnedSkill[0] & 0x200000)
-				nSpeedClass = 40;
-		}
-		else if(m_pMyHuman->m_nClass == 40)
-			nSpeedClass = 20;
-		else if (m_pMyHuman->m_nClass == 63)
-			nSpeedClass = 30;
-		
-		int nAttSpeedValue = (pMobData->CurrentScore.Special[2] / 10 + 10)
-			* (m_pMyHuman->m_cSpeedUp - m_pMyHuman->m_cSpeedDown)
-			+ pMobData->CurrentScore.Dex / 5
-			+ nSpeedClass
-			+ BASE_GetMobAbility(pMobData, 26)
-			+ 100;
-
-		if (m_pMyHuman->m_cFreeze == 1)
-			nAttSpeedValue -= 30;
-
-		sprintf(szStr, "%d%%", nAttSpeedValue);
-		if (m_pAttackSpeed)
-			m_pAttackSpeed->SetText(szStr, 0);
-		int nCriticalValue = pMobData->Critical;
-		nCriticalValue *= 4;
-
-		sprintf(szStr, "%d.%d%%", nCriticalValue / 10, nCriticalValue % 10);
-		if (m_pCritical)
-			m_pCritical->SetText(szStr, 0);
-		sprintf(szStr, "%d", pMobData->Resist[2]);
-		if (m_pRegist1)
-			m_pRegist1->SetText(szStr, 0);
-		sprintf(szStr, "%d", pMobData->Resist[3]);
-		if (m_pRegist2)
-			m_pRegist2->SetText(szStr, 0);
-		sprintf(szStr, "%d", pMobData->Resist[0]);
-		if (m_pRegist3)
-			m_pRegist3->SetText(szStr, 0);
-		sprintf(szStr, "%d", pMobData->Resist[1]);
-		if (m_pRegist4)
-			m_pRegist4->SetText(szStr, 0);
-
-		for (int i = 0; i < 32; ++i)
-		{
-			int nType = (signed int)m_pMyHuman->m_usAffect[i] >> 8;
 			if (m_pAffectL[i])
+				m_pAffectL[i]->SetVisible(0);
+			if (m_pAffectIcon[i] && m_pMiniPanel)
 			{
-				if (nType >= 0 && nType < 50)
-					m_pAffectL[i]->SetText(g_pAffectTable[nType], 0);
-				else
-					m_pAffectL[i]->SetText((char*)" ", 0);
+				m_pAffectIcon[i]->SetVisible(0);
+				m_dwAffectBlinkTime[i] = 0;
 			}
 		}
+	}
 
-		char szVal[32]{};
+	if (m_pCargoCoin)
+	{
+		snprintf(szVal, sizeof(szVal), "%10d", g_pObjectManager->m_nCargoCoin);
+		m_pCargoCoin->m_cComma = 1;
+		m_pCargoCoin->SetText(szVal, 0);
+		if (m_pMyCargoCoin)
+			m_pMyCargoCoin->SetText(szVal, 0);
+	}
 
-		for (int i = 0; i < 32; ++i)
+	if (m_pKingDomFlag)
+	{
+		if (!out.kingdom_flag_visible)
 		{
-			if (m_pMyHuman->m_stAffect[i].Type > 0)
-			{
-				if (m_pMyHuman->m_stAffect[i].Time < 1000000)
-				{
-					sprintf(szVal, "%5d", m_pMyHuman->m_stAffect[i].Time);					
-				}
-				else
-				{
-					int add = m_pMyHuman->m_stAffect[i].Time / 1000000;
-					int Year = m_pMyHuman->m_stAffect[i].Time % 1000000 / 10000;
-					int Day = m_pMyHuman->m_stAffect[i].Time % 10000;
-					int nYearDay = 365;
-					if (!(Year % 4))
-						nYearDay = 366;
-					int nDafaultDay = 0;
-					switch (add)
-					{
-					case 4:
-						nDafaultDay = 7;
-						break;
-					case 5:
-						nDafaultDay = 15;
-						break;
-					case 6:
-						nDafaultDay = 30;
-						break;
-					}
-
-					if (add)
-					{
-						int freeDay = nDafaultDay - nYearDay * (m_nYear - Year) - (m_nDays - Day);
-						sprintf(szVal, g_pMessageStringTable[291], freeDay);
-					}
-				}
-				if (m_pAffectL[i] && !i)
-				{
-					int sTime = m_pMyHuman->m_stAffect[0].Time;
-					if (sTime >= 7375)
-					{
-						m_pAffect[i]->SetTextColor(0xFFFFFFFF);
-					}
-					else
-					{
-						for (int nJ = 0; nJ < 7; ++nJ)
-						{
-							if (sTime < g_sTimeTable[nJ])
-							{
-								m_pAffect[i]->SetTextColor(g_dwFoodColor[nJ]);
-								break;
-							}
-						}
-					}
-				}
-				if (m_pMiniPanel)
-				{
-					if (m_pMyHuman->m_stAffect[i].Type < 50)
-						m_pAffectIcon[i]->m_GCPanel.nTextureIndex = g_AffectSkillType[m_pMyHuman->m_stAffect[i].Type];
-					else
-						m_pAffectIcon[i]->m_GCPanel.nTextureIndex = 0;
-					m_pAffectIcon[i]->m_GCPanel.nLayer = 29;
-				}
-			}	
-			else
-			{
-				if (m_pAffectL[i])
-					m_pAffectL[i]->SetVisible(0);
-				if (m_pAffectIcon[i] && m_pMiniPanel)
-				{
-					m_pAffectIcon[i]->SetVisible(0);
-					m_dwAffectBlinkTime[i] = 0;
-				}
-			}
-		}
-		if (m_pCargoCoin)
-		{
-			sprintf(szVal, "%10d", g_pObjectManager->m_nCargoCoin);
-			m_pCargoCoin->m_cComma = 1;
-			m_pCargoCoin->SetText(szVal, 0);
-			if (m_pMyCargoCoin)
-				m_pMyCargoCoin->SetText(szVal, 0);
-		}
-
-		if (!m_pMyHuman->m_pMantua)
 			m_pKingDomFlag->SetVisible(0);
-		else if (m_pMyHuman->m_pMantua->m_Look.Skin0 == 19)
-			m_pKingDomFlag->SetVisible(0);
+		}
 		else
 		{
 			char szTemp[256]{};
-			m_pKingDomFlag->m_GCPanel.nTextureIndex = m_pMyHuman->m_pMantua->m_Look.Skin0;
-			if ((m_pMyHuman->m_sHelmIndex == 3503 || m_pMyHuman->m_sHelmIndex == 3504 || 
-				m_pMyHuman->m_sHelmIndex == 3505 || m_pMyHuman->m_sHelmIndex == 3506) && 
-				m_pMyHuman->m_pMantua->m_Look.Skin0 == 2)
+			m_pKingDomFlag->m_GCPanel.nTextureIndex = out.kingdom_flag_tex_idx;
+			const int mantleIdx = pMobData->Equip[15].sIndex;
+			if (m_pFlagDescText[0] && mantleIdx >= 0 && mantleIdx < MAX_ITEMLIST)
+				m_pFlagDescText[0]->SetText(g_pItemList[mantleIdx].Name, 0);
+			if (m_pFlagDescText[1])
 			{
-				m_pKingDomFlag->m_GCPanel.nTextureIndex = 33;
+				snprintf(szTemp, sizeof(szTemp), "%s %d", g_pMessageStringTable[80], BASE_GetItemAbility(&pMobData->Equip[15], 3));
+				m_pFlagDescText[1]->SetText(szTemp, 0);
 			}
-
-			m_pKingDomFlag->m_GCPanel.nTextureIndex = m_pMyHuman->UnSetCitizenMantle(m_pKingDomFlag->m_GCPanel.nTextureIndex);
-			m_pFlagDescText[0]->SetText(g_pItemList[pMobData->Equip[15].sIndex].Name, 0);
-
-			sprintf(szTemp, "%s %d", g_pMessageStringTable[80], BASE_GetItemAbility(&pMobData->Equip[15], 3));
-			m_pFlagDescText[1]->SetText(szTemp, 0);
-
-			sprintf(szTemp, "%s %d", g_pMessageStringTable[81], BASE_GetItemAbility(&pMobData->Equip[15], 4));
-			m_pFlagDescText[2]->SetText(szTemp, 0);
+			if (m_pFlagDescText[2])
+			{
+				snprintf(szTemp, sizeof(szTemp), "%s %d", g_pMessageStringTable[81], BASE_GetItemAbility(&pMobData->Equip[15], 4));
+				m_pFlagDescText[2]->SetText(szTemp, 0);
+			}
 			m_pKingDomFlag->SetVisible(1);
 		}
+	}
 
-		if (m_pMyHuman->m_cMount == 1 && 
-			(m_pMyHuman->m_nMountSkinMeshType == 31	|| m_pMyHuman->m_nMountSkinMeshType == 40 || 
-			 m_pMyHuman->m_nMountSkinMeshType == 20 && m_pMyHuman->m_stMountLook.Mesh0 != 7 || m_pMyHuman->m_nMountSkinMeshType == 39))
+	if (m_pBtnMountRun)
+	{
+		if (out.mount_run_enabled)
 		{
-			if (m_pBtnMountRun)
-			{
-				m_pBtnMountRun->m_bEnable = 1;
-				m_pBtnMountRun->m_bSelected = g_bRunning;
-			}
+			m_pBtnMountRun->m_bEnable = 1;
+			m_pBtnMountRun->m_bSelected = out.mount_run_selected ? 1 : 0;
 		}
-		else if (m_pBtnMountRun)
+		else
 		{
 			m_pBtnMountRun->m_bEnable = 0;
 		}
-
-		SetPosPKRun();
 	}
+
+	SetPosPKRun();
 }
 
 void TMFieldScene::UpdateSkillBelt()
 {
-	auto pSkillBelt2 = m_pGridSkillBelt2;
-	for (int i = 0; i < 10; ++i)
+	if (!g_pObjectManager)
+		return;
+
+	int16_t bar1[10]{};
+	int16_t bar2[10]{};
+	int8_t highlight = -1;
+	tmclient_ui_eval_skill_belts(
+		reinterpret_cast<const int8_t*>(g_pObjectManager->m_cShortSkill),
+		static_cast<int8_t>(g_pObjectManager->m_cSelectShortSkill),
+		bar1,
+		bar2,
+		&highlight);
+
+	if (m_pGridSkillBelt2)
 	{
-		auto pReturnItem2 = pSkillBelt2->PickupItem(i, 0);
-		if ((unsigned char)g_pObjectManager->m_cShortSkill[i] < 248)
+		for (int i = 0; i < 10; ++i)
 		{
-			auto pStructItem2 = new STRUCT_ITEM;
-			memset(pStructItem2, 0, sizeof(STRUCT_ITEM));
-
-			pStructItem2->sIndex = (unsigned char)g_pObjectManager->m_cShortSkill[i] < 105 ? (unsigned char)g_pObjectManager->m_cShortSkill[i] + 5000 :
-				(unsigned char)g_pObjectManager->m_cShortSkill[i] + 5295;
-			
-			auto pSkillItem = new SGridControlItem(0, pStructItem2, 0.0f, 0.0f);
-
-			if (pSkillItem)
-				pSkillBelt2->AddSkillItem(pSkillItem, i, 0);
-
-			if (g_pObjectManager->m_cSelectShortSkill == i)
-				pSkillItem->m_GCObj.nTextureSetIndex = 200;
+			auto* pReturnItem2 = m_pGridSkillBelt2->PickupItem(i, 0);
+			if (bar1[i] >= 0)
+			{
+				auto* pStructItem2 = new STRUCT_ITEM{};
+				pStructItem2->sIndex = bar1[i];
+				if (auto* pSkillItem = new SGridControlItem(nullptr, pStructItem2, 0.0f, 0.0f))
+				{
+					m_pGridSkillBelt2->AddSkillItem(pSkillItem, i, 0);
+					if (highlight == i)
+						pSkillItem->m_GCObj.nTextureSetIndex = 200;
+				}
+			}
+			if (g_pCursor && g_pCursor->m_pAttachedItem == pReturnItem2)
+				g_pCursor->m_pAttachedItem = nullptr;
+			SAFE_DELETE(pReturnItem2);
 		}
-		if (g_pCursor->m_pAttachedItem && g_pCursor->m_pAttachedItem == pReturnItem2)
-			g_pCursor->m_pAttachedItem = nullptr;
-
-		SAFE_DELETE(pReturnItem2);
 	}
 
-	auto pSkillBelt3 = m_pGridSkillBelt3;
-	for (int i = 0; i < 10; ++i)
+	if (m_pGridSkillBelt3)
 	{
-		auto pReturnItem3 = pSkillBelt3->PickupItem(i, 0);
-		if ((unsigned char)g_pObjectManager->m_cShortSkill[i + 10] < 248)
+		for (int i = 0; i < 10; ++i)
 		{
-			auto pStructItem3 = new STRUCT_ITEM;
-			memset(pStructItem3, 0, sizeof(STRUCT_ITEM));
-
-			pStructItem3->sIndex = (unsigned char)g_pObjectManager->m_cShortSkill[i + 10] < 105 ? (unsigned char)g_pObjectManager->m_cShortSkill[i + 10] + 5000 :
-				(unsigned char)g_pObjectManager->m_cShortSkill[i + 10] + 5295;
-
-			auto pSkillItem = new SGridControlItem(0, pStructItem3, 0.0f, 0.0f);
-
-			if (pSkillItem)
-				pSkillBelt3->AddSkillItem(pSkillItem, i, 0);
-
-			if (g_pObjectManager->m_cSelectShortSkill == i + 10)
-				pSkillItem->m_GCObj.nTextureSetIndex = 200;
+			auto* pReturnItem3 = m_pGridSkillBelt3->PickupItem(i, 0);
+			if (bar2[i] >= 0)
+			{
+				auto* pStructItem3 = new STRUCT_ITEM{};
+				pStructItem3->sIndex = bar2[i];
+				if (auto* pSkillItem = new SGridControlItem(nullptr, pStructItem3, 0.0f, 0.0f))
+				{
+					m_pGridSkillBelt3->AddSkillItem(pSkillItem, i, 0);
+					if (highlight == i + 10)
+						pSkillItem->m_GCObj.nTextureSetIndex = 200;
+				}
+			}
+			if (g_pCursor && g_pCursor->m_pAttachedItem == pReturnItem3)
+				g_pCursor->m_pAttachedItem = nullptr;
+			SAFE_DELETE(pReturnItem3);
 		}
-		if (g_pCursor->m_pAttachedItem && g_pCursor->m_pAttachedItem == pReturnItem3)
-			g_pCursor->m_pAttachedItem = nullptr;
-
-		SAFE_DELETE(pReturnItem3);
 	}
 }
 
@@ -1025,79 +699,55 @@ void TMFieldScene::SetAutoSkillNum(int nCount)
 
 void TMFieldScene::SetCameraView()
 {
-	auto pCamera = g_pObjectManager->m_pCamera;
+	SetCameraViewMode(-1);
+}
+
+void TMFieldScene::SetCameraViewMode(int targetMode)
+{
+	if (!g_pObjectManager || !g_pObjectManager->m_pCamera)
+		return;
+
+	auto* pCamera = g_pObjectManager->m_pCamera;
 	if (pCamera->m_dwSetTime)
 		return;
 
-	m_nCameraMode += 1;
-	if (m_nCameraMode > 2)
-		m_nCameraMode = 0;
+	auto* pFocused = pCamera->GetFocusedObject();
+	const int32_t posX = pFocused ? static_cast<int32_t>(pFocused->m_vecPosition.x)
+		: (m_pMyHuman ? static_cast<int32_t>(m_pMyHuman->m_vecPosition.x) : 0);
+	const int32_t posY = pFocused ? static_cast<int32_t>(pFocused->m_vecPosition.y)
+		: (m_pMyHuman ? static_cast<int32_t>(m_pMyHuman->m_vecPosition.y) : 0);
 
-	if (m_bIsDungeon == 1 && m_nCameraMode == 1)
-		m_nCameraMode = 2;
-
-	if (m_nCameraMode == 0)
+	TmCameraPresetC cam{};
+	if (!tmclient_ui_eval_camera(
+		m_nCameraMode,
+		targetMode,
+		m_bIsDungeon,
+		posX,
+		posY,
+		pCamera->m_fMaxCamLen,
+		&cam))
 	{
-		TMVector2 Pos = g_pObjectManager->m_pCamera->GetFocusedObject()->m_vecPosition;
-		if ((int)Pos.x >> 7 > 26 && (int)Pos.x >> 7 < 31 && 
-			(int)Pos.y >> 7 > 20 && (int)Pos.y >> 7 < 25)
-		{
-			pCamera->m_fVerticalAngle = -0.64114136f;
-			pCamera->m_fHorizonAngle = 1.013417f;
-		}
-		else
-		{
-			pCamera->m_fVerticalAngle = -0.76999825f;
-			pCamera->m_fHorizonAngle = 0.80142671f;
-		}
-
-		pCamera->m_nQuaterView = 0;
-		pCamera->m_fSightLength = pCamera->m_fMaxCamLen;
-		pCamera->m_fWantLength = pCamera->m_fMaxCamLen;
-		pCamera->m_fCamHeight = 0.33f;
-		g_pDevice->m_bFog = 1;
-		m_pSky->m_bVisible = 0;
-		m_bQuater = 0;
-	}
-	else if (m_nCameraMode == 1)
-	{
-		TMVector2 Pos = g_pObjectManager->m_pCamera->GetFocusedObject()->m_vecPosition;
-		if ((int)Pos.x >> 7 > 26 && (int)Pos.x >> 7 < 31 && 
-			(int)Pos.y >> 7 > 20 && (int)Pos.y >> 7 < 25)
-		{
-			pCamera->m_fVerticalAngle = -0.64114136f;
-			pCamera->m_fHorizonAngle = 1.013417f;
-		}
-		else
-		{
-			pCamera->m_fVerticalAngle = -0.76999825f;
-			pCamera->m_fHorizonAngle = 0.80142671f;
-		}
-
-		pCamera->m_nQuaterView = 0;
-		pCamera->m_fSightLength = 11.0f;
-		pCamera->m_fWantLength = 11.0f;
-		pCamera->m_fCamHeight = 0.33f;
-		g_pDevice->m_bFog = 1;
-		m_pSky->m_bVisible = 0;
-		m_bQuater = 0;
-	}
-	else if (m_nCameraMode == 2)
-	{
-		pCamera->m_nQuaterView = 0;
-		pCamera->m_fVerticalAngle = 0.1f;
-		pCamera->m_fSightLength = 3.5f;
-		pCamera->m_fWantLength = 3.5f;
-		pCamera->m_fCamHeight = 0.33f;
-		pCamera->m_fHorizonAngle = 3.1415927f;
-		g_pDevice->m_bFog = 1;
-		m_pSky->m_bVisible = 0;
-		m_bQuater = 0;
+		return;
 	}
 
-	auto pBtnCamera = (SButton*)m_pControlContainer->FindControl(308);
-	if (pBtnCamera)
-		pBtnCamera->SetSelected(m_bQuater);
+	m_nCameraMode = cam.new_mode;
+	pCamera->m_nQuaterView = 0;
+	pCamera->m_fVerticalAngle = cam.vertical_angle;
+	pCamera->m_fHorizonAngle = cam.horizon_angle;
+	pCamera->m_fSightLength = cam.sight_length;
+	pCamera->m_fWantLength = cam.sight_length;
+	pCamera->m_fCamHeight = cam.cam_height;
+	if (g_pDevice)
+		g_pDevice->m_bFog = 1;
+	if (m_pSky)
+		m_pSky->m_bVisible = 0;
+	m_bQuater = 0;
+
+	if (m_pControlContainer)
+	{
+		if (auto* pBtnCamera = static_cast<SButton*>(m_pControlContainer->FindControl(308)))
+			pBtnCamera->SetSelected(m_bQuater);
+	}
 }
 
 void TMFieldScene::InitCameraView()

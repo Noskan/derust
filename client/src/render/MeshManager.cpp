@@ -1,9 +1,11 @@
 #include "core/pch.h"
 #include "render/TMMesh.h"
 #include "render/MeshManager.h"
+#include "render/tmclient_assets_ffi.h"
 #include "core/TMGlobal.h"
 #include "core/TMLog.h"
 #include "core/TMPaths.h"
+#include <vector>
 
 int g_nMaxSizeOffset[MAX_BONE_ANIMATION_LIST];
 
@@ -107,30 +109,57 @@ int MeshManager::InitBoneAnimation()
 	for (int Count = 0; Count < MAX_BONE_ANIMATION_LIST; ++Count)
 	{
 		int nFullTickCount = 0;
-		if (fscanf(fpList, "%d %d %d %s\r\n", &nCount, &nAniTypeCount, &nParts, temp) == -1)
+		if (fscanf(fpList, "%d %d %d %255s\r\n", &nCount, &nAniTypeCount, &nParts, temp) == -1)
 			break;
 
-		MeshManager::m_BoneAnimationList[nCount].numAniTypeCount = nAniTypeCount;
-		MeshManager::m_BoneAnimationList[nCount].numParts = nParts;
+		if (nCount < 0 || nCount >= MAX_BONE_ANIMATION_LIST || nAniTypeCount < 0 || nParts < 0)
+			continue;
 
-		sprintf(MeshManager::m_BoneAnimationList[nCount].szAniName, "%s", temp);
+		const unsigned int cappedAniTypeCount =
+			static_cast<unsigned int>(nAniTypeCount > 186 ? 186 : nAniTypeCount);
+		MeshManager::m_BoneAnimationList[nCount].numAniTypeCount = cappedAniTypeCount;
+		MeshManager::m_BoneAnimationList[nCount].numParts = static_cast<unsigned int>(nParts);
 
-		char szTemp[128];
-		sprintf(szTemp, "%s.bon", MeshManager::m_BoneAnimationList[nCount].szAniName);
+		snprintf(
+			MeshManager::m_BoneAnimationList[nCount].szAniName,
+			sizeof(MeshManager::m_BoneAnimationList[nCount].szAniName),
+			"%s",
+			temp);
+
+		char szTemp[256]{};
+		snprintf(szTemp, sizeof(szTemp), "%s.bon", MeshManager::m_BoneAnimationList[nCount].szAniName);
 
 		int handle = _open(szTemp, _O_BINARY);
-		int sz = _filelength(handle);
+		if (handle < 0)
+			continue;
 
-		MeshManager::m_BoneAnimationList[nCount].pBone = (unsigned int*)malloc(sz);
+		const int sz = _filelength(handle);
+		if (sz <= 0)
+		{
+			_close(handle);
+			continue;
+		}
+
+		MeshManager::m_BoneAnimationList[nCount].pBone = (unsigned int*)malloc(static_cast<size_t>(sz));
+		if (MeshManager::m_BoneAnimationList[nCount].pBone == nullptr)
+		{
+			_close(handle);
+			continue;
+		}
 
 		_read(handle, MeshManager::m_BoneAnimationList[nCount].pBone, sz);
 		_close(handle);
 
-		MeshManager::m_BoneAnimationList[nCount].numBone = sz / 8;
+		MeshManager::m_BoneAnimationList[nCount].numBone = static_cast<unsigned int>(sz / 8);
 		unsigned int dwFileIndex = 0;
 		for (size_t nFI = 0; nFI < MeshManager::m_BoneAnimationList[nCount].numAniTypeCount; ++nFI)
 		{
-			sprintf(szTemp,	"%s%04d.ani", MeshManager::m_BoneAnimationList[nCount].szAniName, m_stValidAniList[nCount][nFI].nI + 1);
+			snprintf(
+				szTemp,
+				sizeof(szTemp),
+				"%s%04d.ani",
+				MeshManager::m_BoneAnimationList[nCount].szAniName,
+				m_stValidAniList[nCount][nFI].nI + 1);
 			handle = _open(szTemp, _O_BINARY, 0);
 
 			if (handle >= 0)
@@ -139,66 +168,97 @@ int MeshManager::InitBoneAnimation()
 				_read(handle, &numAniTick, 4);
 				_read(handle, &MeshManager::m_BoneAnimationList[nCount].numAniFrame, 4);
 				_close(handle);
-				nFullTickCount += numAniTick;
+				if (numAniTick > 0)
+					nFullTickCount += numAniTick;
 				++dwFileIndex;
 			}
 		}
 
 		MeshManager::m_nFullCount = nFullTickCount;
-		MeshManager::m_BoneAnimationList[nCount].matAnimation = (LPD3DXMATRIX)malloc(
-			MeshManager::m_BoneAnimationList[nCount].numAniFrame
-			* (nFullTickCount * sizeof(D3DXMATRIX)));
+		const size_t totalMatrixCount =
+			static_cast<size_t>(MeshManager::m_BoneAnimationList[nCount].numAniFrame) *
+			static_cast<size_t>(nFullTickCount > 0 ? nFullTickCount : 0);
+		if (totalMatrixCount == 0)
+			continue;
+
+		MeshManager::m_BoneAnimationList[nCount].matAnimation =
+			(LPD3DXMATRIX)malloc(totalMatrixCount * sizeof(D3DXMATRIX));
+		if (MeshManager::m_BoneAnimationList[nCount].matAnimation == nullptr)
+			continue;
 
 		// This is used on characters animation/bone read. (ch01/02)
 		if (nCount == 0 || nCount == 1)
 		{
-			MeshManager::m_BoneAnimationList[nCount].matQuaternion = (LPD3DXQUATERNION)malloc(
-				MeshManager::m_BoneAnimationList[nCount].numAniFrame
-				* (sizeof(D3DXQUATERNION)
-				* nFullTickCount));
-		}		
-		
+			MeshManager::m_BoneAnimationList[nCount].matQuaternion =
+				(LPD3DXQUATERNION)malloc(totalMatrixCount * sizeof(D3DXQUATERNION));
+		}
+
 		dwFileIndex = 0;
 		int nOffset = 0;
 
 		// This loop is related with weapon animations
 		for (size_t nFI = 0; nFI < MeshManager::m_BoneAnimationList[nCount].numAniTypeCount; ++nFI)
 		{
-			sprintf(szTemp,	"%s%04d.ani", MeshManager::m_BoneAnimationList[nCount].szAniName, m_stValidAniList[nCount][nFI].nI + 1);
+			snprintf(
+				szTemp,
+				sizeof(szTemp),
+				"%s%04d.ani",
+				MeshManager::m_BoneAnimationList[nCount].szAniName,
+				m_stValidAniList[nCount][nFI].nI + 1);
 			handle = _open(szTemp, _O_BINARY, 0);
 
 			if (handle < 0)
 				continue;
 
-			unsigned int buffer;
+			unsigned int buffer = 0;
 			_read(handle, &buffer, 4);
 			_read(handle, &MeshManager::m_BoneAnimationList[nCount].numAniFrame, 4);
-			MeshManager::m_BoneAnimationList[nCount].numAniCut[dwFileIndex] = buffer;
-			_read(handle, &MeshManager::m_BoneAnimationList[nCount].matAnimation[nOffset],
-				MeshManager::m_BoneAnimationList[nCount].numAniFrame * (buffer * sizeof(D3DXMATRIX)));
+			if (dwFileIndex < 186)
+				MeshManager::m_BoneAnimationList[nCount].numAniCut[dwFileIndex] = buffer;
 
-			if (nCount == 0 || nCount == 1)
+			const size_t clipMatrices =
+				static_cast<size_t>(MeshManager::m_BoneAnimationList[nCount].numAniFrame) *
+				static_cast<size_t>(buffer);
+			if (static_cast<size_t>(nOffset) + clipMatrices <= totalMatrixCount && clipMatrices > 0)
 			{
-				for (size_t j = 0; j < MeshManager::m_BoneAnimationList[nCount].numAniFrame * buffer; ++j)
+				_read(
+					handle,
+					&MeshManager::m_BoneAnimationList[nCount].matAnimation[nOffset],
+					static_cast<unsigned int>(clipMatrices * sizeof(D3DXMATRIX)));
+
+				if ((nCount == 0 || nCount == 1) &&
+					MeshManager::m_BoneAnimationList[nCount].matQuaternion != nullptr)
 				{
-					D3DXQuaternionRotationMatrix(
-						&MeshManager::m_BoneAnimationList[nCount].matQuaternion[j + nOffset],
-						&MeshManager::m_BoneAnimationList[nCount].matAnimation[j + nOffset]);
-				}				
+					tmclient_assets_quat_batch_from_matrices(
+						reinterpret_cast<const float*>(
+							&MeshManager::m_BoneAnimationList[nCount].matAnimation[nOffset]),
+						reinterpret_cast<float*>(
+							&MeshManager::m_BoneAnimationList[nCount].matQuaternion[nOffset]),
+						clipMatrices);
+				}
 			}
 
-			nOffset += MeshManager::m_BoneAnimationList[nCount].numAniFrame * buffer;
+			nOffset += static_cast<int>(clipMatrices);
 			_close(handle);
+
+			const auto writeAniSlot = [&](int cls, int wpn, int mot, short val) {
+				if (cls >= 0 && cls < MAX_ANI_CLASS &&
+					wpn >= 0 && wpn < MAX_ANI_TYPE &&
+					mot >= 0 && mot < MAX_ANI_MOTION)
+				{
+					MeshManager::m_sAnimationArray[cls][wpn][mot] = val;
+				}
+			};
 
 			if (nCount == 0 || nCount == 1)
 			{
 				int nArrayIndex = m_stValidAniList[nCount][nFI].nI + 1;
 				int nWeapon = nArrayIndex / 100 - 1;
 				int nAnimation = nArrayIndex % 100 - 1;
-				MeshManager::m_sAnimationArray[nCount][nWeapon][nAnimation] = dwFileIndex;
+				writeAniSlot(nCount, nWeapon, nAnimation, static_cast<short>(dwFileIndex));
 
 				// TK-BM
-				if (nCount == 0)
+				if (nCount == 0 && nWeapon >= 0 && nWeapon < MAX_ANI_TYPE)
 				{
 					if (nAnimation >= 4 && nAnimation < 9)
 					{
@@ -225,7 +285,7 @@ int MeshManager::InitBoneAnimation()
 						}
 					}
 				}
-				else if (nCount == 1)
+				else if (nCount == 1 && nWeapon >= 0 && nWeapon < MAX_ANI_TYPE)
 				{
 					if (nAnimation >= 4 && nAnimation < 9)
 					{
@@ -252,14 +312,14 @@ int MeshManager::InitBoneAnimation()
 					}
 				}
 			}
-			else if(nCount == 2)
+			else if (nCount == 2)
 			{
 				int nArrayIndex = m_stValidAniList[2][nFI].nI + 1;
 				int nWeapon = nArrayIndex / 100 - 1;
 				int nAnimation = nArrayIndex % 100 - 1;
-				MeshManager::m_sAnimationArray[2][nWeapon][nAnimation] = dwFileIndex;
+				writeAniSlot(2, nWeapon, nAnimation, static_cast<short>(dwFileIndex));
 
-				if (nAnimation == 3)
+				if (nAnimation == 3 && nWeapon >= 0 && nWeapon < MAX_ANI_TYPE)
 				{
 					for (int i = 4; i < 5; ++i)
 						MeshManager::m_sAnimationArray[nCount][nWeapon][i] = MeshManager::m_sAnimationArray[nCount][nWeapon][nAnimation];
@@ -283,7 +343,7 @@ int MeshManager::InitBoneAnimation()
 				int nArrayIndex = m_stValidAniList[5][nFI].nI + 1;
 				int nWeapon = nArrayIndex / 100 - 1;
 				int nAnimation = nArrayIndex % 100 - 1;
-				MeshManager::m_sAnimationArray[5][nWeapon][nAnimation] = dwFileIndex;
+				writeAniSlot(5, nWeapon, nAnimation, static_cast<short>(dwFileIndex));
 				if (nArrayIndex == 111)
 				{
 					for (int nAniTypeNum = 1; nAniTypeNum < MAX_ANI_TYPE; ++nAniTypeNum)
@@ -298,7 +358,7 @@ int MeshManager::InitBoneAnimation()
 				int nArrayIndex = m_stValidAniList[3][nFI].nI + 1;
 				int nWeapon = nArrayIndex / 100 - 1;
 				int nAnimation = nArrayIndex % 100 - 1;
-				MeshManager::m_sAnimationArray[3][nWeapon][nAnimation] = dwFileIndex;
+				writeAniSlot(3, nWeapon, nAnimation, static_cast<short>(dwFileIndex));
 				if (nArrayIndex == 108)
 				{
 					for (int nAniTypeNum = 1; nAniTypeNum < MAX_ANI_TYPE; ++nAniTypeNum)
@@ -313,9 +373,9 @@ int MeshManager::InitBoneAnimation()
 				int nArrayIndex = m_stValidAniList[4][nFI].nI + 1;
 				int nWeapon = nArrayIndex / 100 - 1;
 				int nAnimation = nArrayIndex % 100 - 1;
-				MeshManager::m_sAnimationArray[4][nWeapon][nAnimation] = dwFileIndex;
+				writeAniSlot(4, nWeapon, nAnimation, static_cast<short>(dwFileIndex));
 
-				if (nAnimation == 3)
+				if (nAnimation == 3 && nWeapon >= 0 && nWeapon < MAX_ANI_TYPE)
 				{
 					for (int ll = 4; ll < 5; ++ll)
 						MeshManager::m_sAnimationArray[nCount][nWeapon][ll] = MeshManager::m_sAnimationArray[nCount][nWeapon][nAnimation];
@@ -329,7 +389,7 @@ int MeshManager::InitBoneAnimation()
 					}
 				}
 			}
-			else if(nCount == 28 || nCount == 7)
+			else if (nCount == 28 || nCount == 7)
 			{
 				if (m_stValidAniList[nCount][nFI].nI == 107)
 				{
@@ -406,8 +466,6 @@ void MeshManager::ReleaseNotUsingMesh()
 
 int MeshManager::ReadObjectMask()
 {
-	int nCheckSum = 0;
-
 	FILE* fp = nullptr;
 	fopen_s(&fp, ObjectMask_Path, "rb");
 
@@ -417,30 +475,26 @@ int MeshManager::ReadObjectMask()
 		return 0;
 	}
 
-	for (int MaskNum = 0; MaskNum < MAX_OBJECT_MASK; ++MaskNum)
+	fseek(fp, 0, SEEK_END);
+	const long nFileLen = ftell(fp);
+	fseek(fp, 0, SEEK_SET);
+	if (nFileLen <= 0)
 	{
-		for (int MaskY = 0; MaskY < 16; ++MaskY)
-		{
-			fread(MeshManager::m_aObjectMask[MaskNum][MaskY], 16, 1, fp);
-
-			for (int i = 0; i < 16; ++i)
-			{
-				nCheckSum += MeshManager::m_aObjectMask[MaskNum][MaskY][i] % 4 + 2 * MaskY + 5 * MaskNum;
-			}
-		}
+		fclose(fp);
+		MessageBox(0, "Can't read object.bin", "ERROR", MB_OK);
+		return 0;
 	}
 
-	char* pTemp = (char*)MeshManager::m_aObjectMask;
-
-	int nLen = strlen((char*)ObjectMaskEncKeys);
-	for (int j = 0; j < sizeof(MeshManager::m_aObjectMask); ++j)
-		pTemp[j] = pTemp[j] - ObjectMaskEncKeys[j % nLen] - j;
-
-	int nRCheckSum = 0;
-	fread(&nRCheckSum, 4u, 1u, fp);
+	std::vector<uint8_t> raw(static_cast<size_t>(nFileLen));
+	const size_t nRead = fread(raw.data(), 1, raw.size(), fp);
 	fclose(fp);
+	raw.resize(nRead);
 
-	if (nCheckSum != nRCheckSum)
+	if (!tmclient_assets_decrypt_object_mask(
+		raw.empty() ? nullptr : raw.data(),
+		raw.size(),
+		MAX_OBJECT_MASK,
+		reinterpret_cast<uint8_t*>(MeshManager::m_aObjectMask)))
 	{
 		MessageBoxA(0, "Object.bin File Crashed", "CheckSum Error", MB_OK);
 		return 0;
@@ -451,6 +505,9 @@ int MeshManager::ReadObjectMask()
 
 int MeshManager::LoadCommonMesh(int nIndex, int bEffect)
 {
+	if (nIndex < 0 || nIndex >= MAX_COMMON_MESH)
+		return 0;
+
 	Sleep(0);
 
 	if (m_stCommonMesh[nIndex].pMesh != nullptr)
@@ -491,6 +548,9 @@ TMMesh* MeshManager::GetCommonMesh(int nIndex, int bEffect, DWORD showTime)
 
 int MeshManager::GetSkinMeshIndex(char* szSkinMeshName)
 {
+	if (szSkinMeshName == nullptr)
+		return -1;
+
 	for (int nIndex = 0; nIndex < MAX_SKIN_MESH_LIST; ++nIndex)
 	{
 		if (m_stSkinMeshList[nIndex].pMesh != nullptr)

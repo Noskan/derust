@@ -8,7 +8,7 @@ use crate::dispatch::unicast::{send_client_message, send_item};
 use crate::items::ability::get_item_ability;
 use crate::items::clear_item;
 use crate::items::inventory::{carry_usable, next_carry, update_item};
-use crate::items::stack::{is_quest_stack_item, stack_item_in_carry};
+use crate::items::stack::{is_stackable_item, stack_item_in_carry};
 use crate::packets::send_packets::encode_standard_parm;
 use crate::packets::{MSG_CREATE_ITEM_SIZE, MsgCreateItem, wr_i32};
 use crate::systems::item_spawn_soa::{GroundItemSoA, ItemSpawnContext, ItemSpawnSink, for_each_decay_segment};
@@ -47,7 +47,7 @@ pub fn get_empty_item(ctx: &ItemSpawnContext<'_, '_>) -> usize {
     get_empty_item_scalar(ctx.world.ground_items)
 }
 
-/// Inserts `item` into player `conn`'s carry inventory, stacking quest items when `b_stack` is true (`PutItem`).
+/// Inserts `item` into player `conn`'s carry inventory, auto-stacking stackable items when `b_stack` is true (`PutItem`).
 pub fn put_item(
     ctx: &mut ItemSpawnContext<'_, '_>,
     sink: &mut dyn ItemSpawnSink,
@@ -61,7 +61,7 @@ pub fn put_item(
     if ctx.world.users[conn].mode != USER_PLAY || item.index <= 0 {
         return false;
     }
-    if b_stack && is_quest_stack_item(item.index) {
+    if b_stack && is_stackable_item(item.index) {
         let mut modified = Vec::with_capacity(MAX_CARRY);
         let Some(count) = stack_item_in_carry(&mut ctx.world.mobs[conn].mob.carry, item, &mut modified) else {
             if let Some(raw) = ctx.world.lang.get_raw(NN_YOU_HAVE_NO_SPACE_TO_TRADE) {

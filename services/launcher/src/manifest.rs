@@ -28,6 +28,7 @@ pub const RESERVED: &[&str] = &[
     "Launcher.exe.old",
     "Launcher.idx",
     "Launcher.log",
+    "Launcher.prefs",
 ];
 /// Sufixo do arquivo temporário de um download em andamento.
 pub const TMP_SUFFIX: &str = ".derust-tmp";

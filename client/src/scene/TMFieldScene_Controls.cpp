@@ -6,6 +6,7 @@
 #include "audio/DirShow.h"
 #include "ui/SControlContainer.h"
 #include "ui/SGrid.h"
+#include "ui/tmclient_ui_ffi.h"
 #include "gameplay/Mission.h"
 #include "gameplay/MrItemMix.h"
 #include "world/TMGround.h"
@@ -441,10 +442,17 @@ int TMFieldScene::OnControl_ChatInput(unsigned int idwControlID, unsigned int id
 		}
 
 		m_sWhisperIndex = 0;
-		auto pChatText = pEditChat->GetText();
-		if (strlen(pChatText) > nCmdLen + 2)
+		const char* pChatText = pEditChat->GetText();
+		const char* pScan = (pChatText && pChatText[0] == '/') ? (pChatText + 1) : "";
+		while (*pScan == ' ')
+			++pScan;
+		while (*pScan != '\0' && *pScan != ' ')
+			++pScan;
+		while (*pScan == ' ')
+			++pScan;
+		if (*pScan != '\0')
 		{
-			snprintf(stMsgWhisper.String, sizeof(stMsgWhisper.String), "%s", &pChatText[nCmdLen + 2]);
+			snprintf(stMsgWhisper.String, sizeof(stMsgWhisper.String), "%s", pScan);
 		}
 
 		BASE_TransCurse(stMsgWhisper.String);
@@ -467,8 +475,8 @@ int TMFieldScene::OnControl_ChatInput(unsigned int idwControlID, unsigned int id
 		}
 		else if (!strcmp(str1, g_pMessageStringTable[389]))
 		{
-			sprintf(stMsgWhisper.MobName, "%s", "spk");
-			strcpy(m_cWhisperName, g_pMessageStringTable[389]);
+			snprintf(stMsgWhisper.MobName, sizeof(stMsgWhisper.MobName), "%s", "spk");
+			snprintf(m_cWhisperName, sizeof(m_cWhisperName), "%s", g_pMessageStringTable[389]);
 			SendOneMessage((char*)&stMsgWhisper, sizeof(stMsgWhisper));
 		}
 		else if (!strcmp(str1, g_pMessageStringTable[386]))
@@ -586,7 +594,7 @@ int TMFieldScene::OnControl_ChatInput(unsigned int idwControlID, unsigned int id
 	}
 
 	m_dwChatTime = g_pTimerManager->GetServerTime();
-	if (strncmp(Chat, "+set ", 4) && !idx)
+	if (strncmp(Chat, "+set ", 5) && !idx)
 		m_pMyHuman->SetChatMessage(istrText);
 	return 0;
 }
@@ -638,372 +646,309 @@ int TMFieldScene::OnControl_Money(unsigned int idwControlID, unsigned int idwEve
 /// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_InputOk(unsigned int idwControlID, unsigned int idwEvent)
 {
+	(void)idwControlID;
+	(void)idwEvent;
 	auto pInputText = static_cast<SEditableText*>(m_pControlContainer->FindControl(E_INPUT_GOLD));
+	if (!pInputText)
+		return 1;
 
 	char* inputText = pInputText->GetText();
-
-	int inputTextLen = strlen(inputText);
-
-	if (strcmp(inputText, "all"))
+	const int inputTextLen = static_cast<int>(strlen(inputText));
+	for (int n = 0; n < inputTextLen; ++n)
 	{
-		bool bFind = false;
+		if (inputText[n] == '%')
+			inputText[n] = '!';
+	}
 
-		for (int n = 0; n < inputTextLen; ++n)
+	int32_t nVal = 0;
+	int32_t coinStatus = 0;
+	tmclient_ui_validate_coin_input(
+		reinterpret_cast<const uint8_t*>(inputText),
+		m_nCoinMsgType,
+		g_pObjectManager->m_stMobData.Coin,
+		g_pObjectManager->m_nCargoCoin,
+		&nVal,
+		&coinStatus);
+
+	if (coinStatus == 1 || coinStatus == 2)
+	{
+		if (coinStatus == 1)
 		{
-			if (inputText[n] < '0' || inputText[n] > '9')
-			{
-				bFind = true;
-				break;
-			}
+			char szFill[32]{};
+			snprintf(szFill, sizeof(szFill), "%d", nVal);
+			pInputText->SetText(szFill);
 		}
+		return 1;
+	}
+	if (coinStatus == -1)
+	{
+		m_pControlContainer->SetFocusedControl(pInputText);
+		return 1;
+	}
+	if (coinStatus == -2)
+	{
+		m_pMessagePanel->SetMessage(g_pMessageStringTable[34], 1000);
+		m_pMessagePanel->SetVisible(1, 1);
+		m_pControlContainer->SetFocusedControl(pInputText);
+		m_pChatSelectPanel->SetVisible(0);
+		return 1;
+	}
+	if (coinStatus == -3)
+	{
+		m_pMessagePanel->SetMessage(g_pMessageStringTable[409], 1000);
+		m_pMessagePanel->SetVisible(1, 1);
+		m_pControlContainer->SetFocusedControl(pInputText);
+		return 1;
+	}
+	if (coinStatus == -4)
+	{
+		char istrMessage[128]{};
+		snprintf(istrMessage, sizeof(istrMessage), g_pMessageStringTable[143], 2000000000);
+		m_pMessagePanel->SetMessage(istrMessage, 1000);
+		m_pMessagePanel->SetVisible(1, 1);
+		m_pControlContainer->SetFocusedControl(pInputText);
+		return 1;
+	}
 
-		for (int n = 0; n < inputTextLen; ++n)
-		{
-			if (inputText[n] == '%')
-				inputText[n] = '!';
-		}
-
-		long long nInputValue = _atoi64(pInputText->GetText());
-
-		if (strlen(pInputText->GetText()) <= 0)
-		{
-			m_pControlContainer->SetFocusedControl(pInputText);
-			return 1;
-		}
-
-		if (m_nCoinMsgType != 12 &&
-			m_nCoinMsgType != 11 &&
-			m_nCoinMsgType != 8 &&
-			m_nCoinMsgType != 3 &&
-			m_nCoinMsgType != 6)
-		{
-			if (bFind == true || nInputValue < 0 || nInputValue > g_pObjectManager->m_stMobData.Coin && !m_nCoinMsgType)
-			{
-				m_pMessagePanel->SetMessage(g_pMessageStringTable[34], 1000);
-				m_pMessagePanel->SetVisible(1, 1);
-				m_pControlContainer->SetFocusedControl(pInputText);
-				m_pChatSelectPanel->SetVisible(0);
-				return 1;
-			}
-		}
-
-		if (bFind == true && m_nCoinMsgType == 12)
-		{
-			m_pMessagePanel->SetMessage(g_pMessageStringTable[409], 1000);
-			m_pMessagePanel->SetVisible(1, 1);
-			m_pControlContainer->SetFocusedControl(pInputText);
-			return 1;
-		}
-
-		if (m_nCoinMsgType == 4 && nInputValue > 1999999999)
-		{
-			char istrMessage[128]{};
-
-			sprintf_s(istrMessage, g_pMessageStringTable[143], 2000000000);
-
-			m_pMessagePanel->SetMessage(istrMessage, 1000);
-			m_pMessagePanel->SetVisible(1, 1);
-
-			m_pControlContainer->SetFocusedControl(pInputText);
-			return 1;
-		}
-
-		switch (m_nCoinMsgType)
-		{
-		case 2:
-		{
-			MSG_STANDARDPARM stWithdraw{};
-
-			stWithdraw.Header.Type = MSG_Withdraw_Opcode;
-			stWithdraw.Header.ID = m_pMyHuman->m_dwID;
-			stWithdraw.Parm = static_cast<int>(nInputValue);
-			SendOneMessage((char*)&stWithdraw, sizeof(stWithdraw));
-		}
-		break;
-		case 0:
-		{
-			MSG_STANDARDPARM stDeposit{};
-
-			stDeposit.Header.Type = MSG_Deposit_Opcode;
-			stDeposit.Header.ID = m_pMyHuman->m_dwID;
-			stDeposit.Parm = static_cast<int>(nInputValue);
-			SendOneMessage((char*)&stDeposit, sizeof(stDeposit));
-		}
-		break;
-		case 1:
-		{
-			auto pMyCheckButton = static_cast<SButton*>(m_pControlContainer->FindControl(617u));
-			auto pOpCheckButton = static_cast<SButton*>(m_pControlContainer->FindControl(601u));
-
+	switch (m_nCoinMsgType)
+	{
+	case 2:
+	{
+		MSG_STANDARDPARM stWithdraw{};
+		stWithdraw.Header.Type = MSG_Withdraw_Opcode;
+		stWithdraw.Header.ID = m_pMyHuman->m_dwID;
+		stWithdraw.Parm = nVal;
+		SendOneMessage(reinterpret_cast<char*>(&stWithdraw), sizeof(stWithdraw));
+	}
+	break;
+	case 0:
+	{
+		MSG_STANDARDPARM stDeposit{};
+		stDeposit.Header.Type = MSG_Deposit_Opcode;
+		stDeposit.Header.ID = m_pMyHuman->m_dwID;
+		stDeposit.Parm = nVal;
+		SendOneMessage(reinterpret_cast<char*>(&stDeposit), sizeof(stDeposit));
+	}
+	break;
+	case 1:
+	{
+		auto pMyCheckButton = static_cast<SButton*>(m_pControlContainer->FindControl(617u));
+		auto pOpCheckButton = static_cast<SButton*>(m_pControlContainer->FindControl(601u));
+		if (pMyCheckButton)
 			pMyCheckButton->m_bSelected = 0;
+		if (pOpCheckButton)
 			pOpCheckButton->m_bSelected = 0;
 
-			m_dwLastCheckTime = g_pApp->m_pTimerManager->GetServerTime();
+		m_dwLastCheckTime = g_pApp->m_pTimerManager->GetServerTime();
+		g_pObjectManager->m_stTrade.MyCheck = pMyCheckButton ? static_cast<char>(pMyCheckButton->m_bSelected) : 0;
+		g_pObjectManager->m_stTrade.TradeMoney = nVal;
+		g_pObjectManager->m_stTrade.Header.Type = MSG_Trade_Opcode;
+		SendOneMessage(reinterpret_cast<char*>(&g_pObjectManager->m_stTrade), sizeof(g_pObjectManager->m_stTrade));
 
-			g_pObjectManager->m_stTrade.MyCheck = pMyCheckButton->m_bSelected;
-			g_pObjectManager->m_stTrade.TradeMoney = static_cast<int>(nInputValue);
-			g_pObjectManager->m_stTrade.Header.Type = MSG_Trade_Opcode;
-
-			SendOneMessage((char*)&g_pObjectManager->m_stTrade, sizeof(g_pObjectManager->m_stTrade));
-
-			auto pMyGold = static_cast<SText*>(m_pControlContainer->FindControl(619u));
-
-			char szText[11]{};
-
-			sprintf_s(szText, "%10lld", nInputValue);
-
+		if (auto pMyGold = static_cast<SText*>(m_pControlContainer->FindControl(619u)))
+		{
+			char szText[32]{};
+			snprintf(szText, sizeof(szText), "%10d", nVal);
 			pMyGold->SetText(szText, 0);
 		}
-		break;
-		case 3:
-		{
-			auto pATradeTitle = (SText*)m_pControlContainer->FindControl(TMT_ATRADE_TITLE);
-			auto pATradeName = (SText*)m_pControlContainer->FindControl(TMT_ATRADE_ID);
-
-			if (pATradeTitle)
-			{
-				pATradeTitle->SetText(pInputText->GetText(), 0);
-			}
-
+	}
+	break;
+	case 3:
+	{
+		auto pATradeTitle = static_cast<SText*>(m_pControlContainer->FindControl(TMT_ATRADE_TITLE));
+		auto pATradeName = static_cast<SText*>(m_pControlContainer->FindControl(TMT_ATRADE_ID));
+		if (pATradeTitle)
+			pATradeTitle->SetText(pInputText->GetText(), 0);
+		if (pATradeName)
 			pATradeName->SetText(m_pMyHuman->m_szName, 1);
 
-			m_stAutoTrade.TargetID = m_pMyHuman->m_dwID;
+		m_stAutoTrade.TargetID = m_pMyHuman->m_dwID;
+		snprintf(m_stAutoTrade.Desc, sizeof(m_stAutoTrade.Desc), "%s", pInputText->GetText());
+		if (m_pInputBG2)
+			m_pInputBG2->SetVisible(0);
+		pInputText->m_nMaxStringLen = 10;
 
-			sprintf_s(m_stAutoTrade.Desc, "%s", pInputText->GetText());
-
-			if (m_pInputBG2)
-				m_pInputBG2->SetVisible(0);
-
-			pInputText->m_nMaxStringLen = 10;
-
-			for (int i = 0; i < 10; ++i)
-			{
-				SGridControlItem* pAutoTradeItem = m_pGridAutoTrade[i]->PickupAtItem(0, 0);
-
-				auto pCargoItem = m_pCargoGrid->GetAtItem(m_stAutoTrade.CarryPos[i] % 5, m_stAutoTrade.CarryPos[i] / 5);
-
-				if (pCargoItem)
-					pCargoItem->m_GCObj.dwColor = -1;
-
-				if (g_pCursor->m_pAttachedItem && g_pCursor->m_pAttachedItem == pAutoTradeItem)
-					g_pCursor->m_pAttachedItem = nullptr;
-
-				if (pAutoTradeItem)
-				{
-					delete pAutoTradeItem;
-
-					pAutoTradeItem = nullptr;
-				}
-			}
-			SetVisibleAutoTrade(1, 1);
-		}
-		break;
-		case 11:
+		for (int i = 0; i < 10; ++i)
 		{
-			sprintf_s(m_stPass, "%s", pInputText->GetText());
-
-			m_pitemPassGrid->SellItem2();
-
-			memset(m_stPass, 0, sizeof(m_stPass));
+			SGridControlItem* pAutoTradeItem = m_pGridAutoTrade[i] ? m_pGridAutoTrade[i]->PickupAtItem(0, 0) : nullptr;
+			auto pCargoItem = m_pCargoGrid ? m_pCargoGrid->GetAtItem(m_stAutoTrade.CarryPos[i] % 5, m_stAutoTrade.CarryPos[i] / 5) : nullptr;
+			if (pCargoItem)
+				pCargoItem->m_GCObj.dwColor = 0xFFFFFFFFu;
+			if (g_pCursor && g_pCursor->m_pAttachedItem == pAutoTradeItem)
+				g_pCursor->m_pAttachedItem = nullptr;
+			SAFE_DELETE(pAutoTradeItem);
 		}
-		break;
-		case 4:
-		{
-			if (m_nLastAutoTradePos >= 0)
-			{
-				for (int j = 0; j < 10; ++j)
-				{
-					SGridControl* pParent = m_pGridAutoTrade[j];
-					SGridControlItem* pAutoTradeItem = pParent->GetAtItem(0, 0);
-
-					SGridControl* pCargoGrid = m_pCargoGridList[m_nLastAutoTradePos / 40];
-					SGridControlItem* pCargoItem = pCargoGrid->GetAtItem(m_nLastAutoTradePos % 40 % 5, m_nLastAutoTradePos % 40 / 5);
-
-					if (!pAutoTradeItem)
-					{
-						if (!pCargoItem)
-							return 1;
-
-						auto pItem = new STRUCT_ITEM;
-
-						memcpy(pItem, pCargoItem->m_pItem, sizeof(STRUCT_ITEM));
-
-						pParent->AddItem(new SGridControlItem(pParent, pItem, 0.0f, 0.0f), 0, 0);
-
-						pCargoItem->m_GCObj.dwColor = 0xFFFF0000;
-
-						m_stAutoTrade.CarryPos[j] = m_nLastAutoTradePos;
-						m_stAutoTrade.TradeMoney[j] = static_cast<int>(nInputValue);
-
-						memcpy(&m_stAutoTrade.Item[j], pItem, sizeof(STRUCT_ITEM));
-
-						pParent->m_nTradeMoney = static_cast<int>(nInputValue);
-						break;
-					}
-
-					if (pAutoTradeItem && j == 11)
-					{
-						m_pMessagePanel->SetMessage(g_pMessageStringTable[1], 2000);
-						m_pMessagePanel->SetVisible(1, 1);
-
-						pCargoItem->m_GCObj.dwColor = 0xFFFFFFFF;
-					}
-				}
-				m_nLastAutoTradePos = -1;
-			}
-		}
-		break;
-		case 6:
-			SendCapsuleItem();
-			break;
-		case 7:
-		{
-			MSG_STANDARDPARM stPacket{};
-
-			stPacket.Header.Type = 977;
-			stPacket.Header.ID = m_pMyHuman->m_dwID;
-			stPacket.Parm = static_cast<int>(nInputValue);
-			SendOneMessage((char*)&stPacket, sizeof(stPacket));
-		}
-		break;
-		case 8:
-		{
-			char str2[128]{};
-
-			sprintf_s(str2, "%s %s", m_pPGTOver->m_szName, inputText);
-
-			MSG_MessageWhisper stMessageWhisper{};
-
-			stMessageWhisper.Header.ID = g_pObjectManager->m_dwCharID;
-			stMessageWhisper.Header.Type = MSG_MessageWhisper_Opcode;
-			sprintf_s(stMessageWhisper.MobName, "subcreate");
-			sprintf_s(stMessageWhisper.String, "%s", str2);
-
-			if (strlen(str2) >= 16)
-			{
-				str2[15] = 0;
-				str2[14] = 0;
-			}
-
-			if (!CheckGuildName(stMessageWhisper.String, 1))
-			{
-				m_pMessagePanel->SetMessage(g_pMessageStringTable[370], 2000);
-				m_pMessagePanel->SetVisible(1, 1);
-				return 1;
-			}
-			if (m_szWhisperList[0][0])
-			{
-				if (strcmp((char*)m_szWhisperList, str2) != 0)
-				{
-					for (int i = 4; i > 0; --i)
-						memcpy(m_szWhisperList[i], m_szWhisperList[i - 1], 16);
-
-					sprintf_s(m_szWhisperList[0], "%s", str2);
-				}
-			}
-			else
-			{
-				for (int i = 0; i < 5; ++i)
-					sprintf_s(m_szWhisperList[i], "%s", str2);
-			}
-			m_sWhisperIndex = 0;
-
-			char* text = pInputText->GetText();
-
-			if (text[strlen(str2) + 1])
-			{
-				sprintf(stMessageWhisper.String, "%s", &text[strlen(str2) + 2]);
-			}
-
-			BASE_TransCurse(stMessageWhisper.String);
-			pInputText->SetText((char*)"");
-			SendOneMessage((char*)&stMessageWhisper, sizeof(stMessageWhisper));
-		}
-		break;
-		case 9:
-		{
-			MSG_STANDARDPARM stPacket{};
-
-			stPacket.Header.Type = MSG_UseDeclarationOfWar_Opcode;
-			stPacket.Header.ID = m_pMyHuman->m_dwID;
-			stPacket.Parm = static_cast<int>(nInputValue);
-			SendOneMessage((char*)&stPacket, sizeof(stPacket));
-		}
-		break;
-		case 10:
-		{
-			MSG_STANDARDPARM stPacket{};
-
-			stPacket.Header.Type = 0xED8;
-			stPacket.Header.ID = m_pMyHuman->m_dwID;
-			stPacket.Parm = static_cast<int>(nInputValue);
-			SendOneMessage((char*)&stPacket, sizeof(stPacket));
-		}
-		break;
-		case 12:
-		{
-			int nItemAmount = BASE_GetItemAmount(SGridControl::m_pSellItem->m_pItem);
-
-			if (nInputValue >= nItemAmount)
-			{
-				m_pControlContainer->SetFocusedControl(nullptr);
-				m_pInputGoldPanel->SetVisible(0);
-				pInputText->SetText((char*)"");
-				return 0;
-			}
-
-			if (m_pGridInv->CheckType(
-				SGridControl::m_pSellItem->m_pGridControl->m_eItemType,
-				SGridControl::m_pSellItem->m_pGridControl->m_eGridType) != 1)
-			{
-				return 1;
-			}
-
-			int pos = SGridControl::m_pSellItem->m_nCellIndexX + 5 * SGridControl::m_pSellItem->m_nCellIndexY;
-			int page = 15 * (SGridControl::m_pSellItem->m_pGridControl->m_dwControlID - 67072);
-
-			if (page < 0 || page > 45)
-				page = 0;
-
-			pos += page;
-
-			MSG_STANDARDPARM3 stPacket{};
-
-			stPacket.Header.Type = MSG_SplitItem_Opcode;
-			stPacket.Header.ID = m_pMyHuman->m_dwID;
-			stPacket.Parm1 = pos;
-			stPacket.Parm2 = SGridControl::m_pSellItem->m_pItem->sIndex;
-			stPacket.Parm3 = static_cast<int>(nInputValue);
-			SendOneMessage((char*)&stPacket, sizeof(stPacket));
-		}
-		break;
-		}
-
-		m_pControlContainer->SetFocusedControl(0);
-		m_pInputGoldPanel->SetVisible(0);
-
-		pInputText->SetText((char*)"");
-
-		if (g_nKeyType == 1)
-			m_pControlContainer->SetFocusedControl(m_pEditChat);
+		SetVisibleAutoTrade(1, 1);
 	}
-	else
+	break;
+	case 11:
 	{
-		char szText[11]{};
-
-		if (!m_nCoinMsgType || m_nCoinMsgType == 1 || m_nCoinMsgType == 7)
+		snprintf(m_stPass, sizeof(m_stPass), "%s", pInputText->GetText());
+		if (m_pitemPassGrid)
+			m_pitemPassGrid->SellItem2();
+		memset(m_stPass, 0, sizeof(m_stPass));
+	}
+	break;
+	case 4:
+	{
+		if (m_nLastAutoTradePos >= 0 && m_nLastAutoTradePos < 120)
 		{
-			sprintf_s(szText, "%d", g_pObjectManager->m_stMobData.Coin);
+			SGridControl* pCargoGrid = m_pCargoGridList[m_nLastAutoTradePos / 40];
+			SGridControlItem* pCargoItem = pCargoGrid
+				? pCargoGrid->GetAtItem(m_nLastAutoTradePos % 40 % 5, m_nLastAutoTradePos % 40 / 5)
+				: nullptr;
+			bool bPlaced = false;
+			for (int j = 0; j < 10; ++j)
+			{
+				SGridControl* pParent = m_pGridAutoTrade[j];
+				if (!pParent)
+					continue;
+				SGridControlItem* pAutoTradeItem = pParent->GetAtItem(0, 0);
+				if (!pAutoTradeItem)
+				{
+					if (!pCargoItem || !pCargoItem->m_pItem)
+						return 1;
 
-			pInputText->SetText(szText);
-		}
-		else if (m_nCoinMsgType == 2)
-		{
-			sprintf_s(szText, "%d", g_pObjectManager->m_nCargoCoin);
+					auto* pItem = new STRUCT_ITEM{};
+					memcpy(pItem, pCargoItem->m_pItem, sizeof(STRUCT_ITEM));
+					pParent->AddItem(new SGridControlItem(pParent, pItem, 0.0f, 0.0f), 0, 0);
+					pCargoItem->m_GCObj.dwColor = 0xFFFF0000u;
 
-			pInputText->SetText(szText);
+					m_stAutoTrade.CarryPos[j] = static_cast<char>(m_nLastAutoTradePos);
+					m_stAutoTrade.TradeMoney[j] = nVal;
+					memcpy(&m_stAutoTrade.Item[j], pItem, sizeof(STRUCT_ITEM));
+					pParent->m_nTradeMoney = nVal;
+					bPlaced = true;
+					break;
+				}
+			}
+			if (!bPlaced)
+			{
+				m_pMessagePanel->SetMessage(g_pMessageStringTable[1], 2000);
+				m_pMessagePanel->SetVisible(1, 1);
+				if (pCargoItem)
+					pCargoItem->m_GCObj.dwColor = 0xFFFFFFFFu;
+			}
+			m_nLastAutoTradePos = -1;
 		}
 	}
+	break;
+	case 6:
+		SendCapsuleItem();
+		break;
+	case 7:
+	{
+		MSG_STANDARDPARM stPacket{};
+		stPacket.Header.Type = 977;
+		stPacket.Header.ID = m_pMyHuman->m_dwID;
+		stPacket.Parm = nVal;
+		SendOneMessage(reinterpret_cast<char*>(&stPacket), sizeof(stPacket));
+	}
+	break;
+	case 8:
+	{
+		if (!m_pPGTOver)
+			return 1;
+
+		char str2[128]{};
+		snprintf(str2, sizeof(str2), "%s %s", m_pPGTOver->m_szName, inputText);
+
+		MSG_MessageWhisper stMessageWhisper{};
+		stMessageWhisper.Header.ID = g_pObjectManager->m_dwCharID;
+		stMessageWhisper.Header.Type = MSG_MessageWhisper_Opcode;
+		snprintf(stMessageWhisper.MobName, sizeof(stMessageWhisper.MobName), "%s", "subcreate");
+		snprintf(stMessageWhisper.String, sizeof(stMessageWhisper.String), "%s", str2);
+
+		if (strlen(str2) >= 16)
+		{
+			str2[15] = 0;
+			str2[14] = 0;
+		}
+
+		if (!CheckGuildName(stMessageWhisper.String, 1))
+		{
+			m_pMessagePanel->SetMessage(g_pMessageStringTable[370], 2000);
+			m_pMessagePanel->SetVisible(1, 1);
+			return 1;
+		}
+		if (m_szWhisperList[0][0])
+		{
+			if (strcmp(m_szWhisperList[0], str2) != 0)
+			{
+				for (int i = 4; i > 0; --i)
+					memcpy(m_szWhisperList[i], m_szWhisperList[i - 1], 16);
+				snprintf(m_szWhisperList[0], sizeof(m_szWhisperList[0]), "%s", str2);
+			}
+		}
+		else
+		{
+			for (int i = 0; i < 5; ++i)
+				snprintf(m_szWhisperList[i], sizeof(m_szWhisperList[i]), "%s", str2);
+		}
+		m_sWhisperIndex = 0;
+
+		BASE_TransCurse(stMessageWhisper.String);
+		pInputText->SetText(const_cast<char*>(""));
+		SendOneMessage(reinterpret_cast<char*>(&stMessageWhisper), sizeof(stMessageWhisper));
+	}
+	break;
+	case 9:
+	{
+		MSG_STANDARDPARM stPacket{};
+		stPacket.Header.Type = MSG_UseDeclarationOfWar_Opcode;
+		stPacket.Header.ID = m_pMyHuman->m_dwID;
+		stPacket.Parm = nVal;
+		SendOneMessage(reinterpret_cast<char*>(&stPacket), sizeof(stPacket));
+	}
+	break;
+	case 10:
+	{
+		MSG_STANDARDPARM stPacket{};
+		stPacket.Header.Type = 0xED8;
+		stPacket.Header.ID = m_pMyHuman->m_dwID;
+		stPacket.Parm = nVal;
+		SendOneMessage(reinterpret_cast<char*>(&stPacket), sizeof(stPacket));
+	}
+	break;
+	case 12:
+	{
+		auto* pSell = SGridControl::m_pSellItem;
+		if (!pSell || !pSell->m_pItem || !pSell->m_pGridControl || !m_pGridInv)
+			return 1;
+
+		const int nItemAmount = BASE_GetItemAmount(pSell->m_pItem);
+		if (nVal >= nItemAmount)
+		{
+			m_pControlContainer->SetFocusedControl(nullptr);
+			m_pInputGoldPanel->SetVisible(0);
+			pInputText->SetText(const_cast<char*>(""));
+			return 0;
+		}
+		if (m_pGridInv->CheckType(pSell->m_pGridControl->m_eItemType, pSell->m_pGridControl->m_eGridType) != 1)
+			return 1;
+
+		int pos = pSell->m_nCellIndexX + 5 * pSell->m_nCellIndexY;
+		int page = 15 * (static_cast<int>(pSell->m_pGridControl->m_dwControlID) - 67072);
+		if (page < 0 || page > 45)
+			page = 0;
+		pos += page;
+
+		MSG_STANDARDPARM3 stPacket{};
+		stPacket.Header.Type = MSG_SplitItem_Opcode;
+		stPacket.Header.ID = m_pMyHuman->m_dwID;
+		stPacket.Parm1 = pos;
+		stPacket.Parm2 = pSell->m_pItem->sIndex;
+		stPacket.Parm3 = nVal;
+		SendOneMessage(reinterpret_cast<char*>(&stPacket), sizeof(stPacket));
+	}
+	break;
+	}
+
+	m_pControlContainer->SetFocusedControl(0);
+	m_pInputGoldPanel->SetVisible(0);
+	pInputText->SetText(const_cast<char*>(""));
+	if (g_nKeyType == 1)
+		m_pControlContainer->SetFocusedControl(m_pEditChat);
 
 	return 1;
 }
@@ -1012,84 +957,157 @@ int TMFieldScene::OnControl_InputOk(unsigned int idwControlID, unsigned int idwE
 /// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_ChatSelect(unsigned int idwControlID, unsigned int idwEvent)
 {
-	auto pBtn = static_cast<SButton*>(m_pControlContainer->FindControl(idwControlID));
+	(void)idwEvent;
+	auto* pBtn = static_cast<SButton*>(m_pControlContainer->FindControl(idwControlID));
+	const char* btnLabel = pBtn ? pBtn->m_GCPanel.strString : "";
 
-	switch (idwControlID)
-	{
-	case B_CHAT_SELECT_NOMAL:
-		strcpy(m_cChatType, "");
-		break;
-	case B_CHAT_SELECT_WHISPER:
-		sprintf(m_cChatType, "/%s ", m_cWhisperName);
-		break;
-	case B_CHAT_SELECT_PARTY:
-		strcpy(m_cChatType, "=");
-		break;
-	case B_CHAT_SELECT_GUILD:
-		strcpy(m_cChatType, "-");
-		break;
-	case B_CHAT_SELECT_GUILD2:
-		strcpy(m_cChatType, "--");
-		break;
-	case B_CHAT_SELECT_CITY:
-		strcpy(m_cChatType, "@");
-		break;
-	case B_CHAT_SELECT_KINGDOM:
-		strcpy(m_cChatType, "@@");
-		break;
-	case B_CHAT_SELECT_SHOUT:
-		char src[128]{};
-		sprintf(src, "/%s ", g_pMessageStringTable[389]);
-		strcpy(m_cChatType, src);
-		break;
-	}
+	tmclient_ui_eval_chat_select(
+		idwControlID,
+		reinterpret_cast<const uint8_t*>(m_cWhisperName),
+		reinterpret_cast<const uint8_t*>(g_pMessageStringTable[389]),
+		reinterpret_cast<const uint8_t*>(btnLabel),
+		reinterpret_cast<uint8_t*>(m_cChatType),
+		reinterpret_cast<uint8_t*>(m_cChatSelect));
 
-	strcpy(m_cChatSelect, pBtn->m_GCPanel.strString);
+	if (auto* pChatSelectBtn = static_cast<SButton*>(m_pControlContainer->FindControl(B_CHAT_SELECT)))
+		pChatSelectBtn->SetText(const_cast<char*>(btnLabel));
 
-	auto pChatSelectBtn = static_cast<SButton*>(m_pControlContainer->FindControl(B_CHAT_SELECT));
-
-	pChatSelectBtn->SetText(pBtn->m_GCPanel.strString);
-
-	m_pChatListPanel->SetVisible(0);
-
-	m_pEditChat->SetText(m_cChatType);
+	if (m_pChatListPanel)
+		m_pChatListPanel->SetVisible(0);
+	if (m_pEditChat)
+		m_pEditChat->SetText(m_cChatType);
 
 	return 0;
 }
 
-/// Diálogo do modo CC (`P_CCMODE_DLG_PONT`).
-/// @return Valor devolvido por OnControlEvent para este controle.
+void TMFieldScene::ApplyCCMutation(int op, int arg, bool bCapturePos, bool bNotifyChat)
+{
+	TmCcSyncC cc{};
+	cc.game_auto = g_GameAuto;
+	cc.position_mode = m_AutoPostionUse;
+	cc.anchor_x = m_AutoStartPointX;
+	cc.anchor_y = m_AutoStartPointY;
+	cc.hp_threshold = g_GameAuto_hpValue;
+	cc.mount_threshold = g_GameAuto_mountValue;
+	cc.potion_mode = m_AutoHpMp;
+	cc.skill_belt_page = m_bSkillBeltSwitch;
+
+	const int hasPos = (bCapturePos && m_pMyHuman != nullptr) ? 1 : 0;
+	const int posX = m_pMyHuman ? static_cast<int>(m_pMyHuman->m_vecPosition.x) : m_AutoStartPointX;
+	const int posY = m_pMyHuman ? static_cast<int>(m_pMyHuman->m_vecPosition.y) : m_AutoStartPointY;
+
+	const uint8_t* msgA = nullptr;
+	const uint8_t* msgB = nullptr;
+	if (op == 5 || op == 6)
+	{
+		msgA = reinterpret_cast<const uint8_t*>(g_pMessageStringTable[479]);
+		msgB = reinterpret_cast<const uint8_t*>(g_pMessageStringTable[480]);
+	}
+	else if (op == 7 || op == 8)
+	{
+		msgA = reinterpret_cast<const uint8_t*>(g_pMessageStringTable[477]);
+		msgB = reinterpret_cast<const uint8_t*>(g_pMessageStringTable[478]);
+	}
+
+	if (!tmclient_ui_cc_mutate(op, arg, hasPos, posX, posY, bNotifyChat ? 1 : 0, msgA, msgB, &cc))
+		return;
+
+	g_GameAuto = cc.game_auto;
+	m_AutoPostionUse = cc.position_mode;
+	m_AutoStartPointX = cc.anchor_x;
+	m_AutoStartPointY = cc.anchor_y;
+	g_GameAuto_hpValue = cc.hp_threshold;
+	g_GameAuto_mountValue = cc.mount_threshold;
+	m_AutoHpMp = cc.potion_mode;
+	m_bSkillBeltSwitch = cc.skill_belt_page;
+
+	if (cc.reset_auto_target)
+		m_pAutoTarget = nullptr;
+	if (cc.reset_attack_delay && m_pMyHuman)
+		m_pMyHuman->_dwAttackDelay = 0;
+
+	if (op == 1 || op == 2)
+	{
+		if (m_pSGameAutoBtn)
+			m_pSGameAutoBtn->SetVisible(cc.sub_buttons_visible ? 1 : 0);
+		if (m_pSetType)
+			m_pSetType->SetVisible(cc.sub_buttons_visible ? 1 : 0);
+	}
+
+	if (m_pMGameAutoBtn)
+	{
+		m_pMGameAutoBtn->SetTextureSetIndex(cc.main_btn_tex);
+		if (m_pMGameAutoBtn->m_pAltText && cc.main_btn_ui_str_idx >= 0 && cc.main_btn_ui_str_idx < 1000)
+			m_pMGameAutoBtn->m_pAltText->SetText(g_UIString[cc.main_btn_ui_str_idx], 0);
+	}
+	if (m_pSGameAutoBtn)
+		m_pSGameAutoBtn->SetTextureSetIndex(cc.potion_btn_tex);
+
+	if (m_pSetType)
+	{
+		m_pSetType->SetTextureSetIndex(cc.pos_btn_tex);
+		char* szTooltip = reinterpret_cast<char*>(cc.tooltip);
+		if (szTooltip[0] != '\0')
+		{
+			if (!m_pSetType->m_pAltText)
+			{
+				m_pSetType->m_pAltText = new SText(
+					-1,
+					szTooltip,
+					0xFFFFFFFF,
+					m_pSetType->m_nWidth - 10.0f,
+					0.0f,
+					static_cast<float>(strlen(szTooltip)) * 8.0f,
+					static_cast<float>(RenderDevice::m_nFontSize),
+					0,
+					0xFF333333,
+					1u,
+					0);
+				m_pSetType->m_pAltText->SetVisible(0);
+				m_pSetType->m_pAltText->SetAlwaysOnTop(1);
+			}
+			else
+			{
+				m_pSetType->m_pAltText->m_nWidth = static_cast<float>(strlen(szTooltip)) * 8.0f;
+				m_pSetType->m_pAltText->SetText(szTooltip, 0);
+			}
+		}
+	}
+
+	if ((op == 5 || op == 6) && m_pCCModeHpSte)
+		m_pCCModeHpSte->SetText(reinterpret_cast<char*>(cc.percent_label), 0);
+	if ((op == 7 || op == 8) && m_pCCModeMountSte)
+		m_pCCModeMountSte->SetText(reinterpret_cast<char*>(cc.percent_label), 0);
+
+	if (cc.has_chat_notice && m_pChatList && cc.chat_notice[0] != 0)
+	{
+		if (auto* pChatItem = new SListBoxItem(
+			reinterpret_cast<const char*>(cc.chat_notice),
+			0xFFFFAAAA, 0.0f, 0.0f, 300.0f, 16.0f, 0, 0x77777777u, 1u, 0))
+		{
+			m_pChatList->AddItem(pChatItem);
+		}
+	}
+}
+
+void TMFieldScene::SyncCCPositionModeUI(bool bCaptureAnchor, bool bNotifyChat)
+{
+	ApplyCCMutation(4, m_AutoPostionUse, bCaptureAnchor, bNotifyChat);
+}
+
+void TMFieldScene::SetSkillBeltPage(int page)
+{
+	if (page == 0)
+		OnControl_ShortSkillToggle1(0, 0);
+	else
+		OnControl_ShortSkillToggle2(0, 0);
+}
+
 int TMFieldScene::OnControl_CCModeDialog(unsigned int idwControlID, unsigned int idwEvent)
 {
-	int posX = 0;
-	int posY = 0;
-
-	if (++m_AutoPostionUse >= 3)
-		m_AutoPostionUse = 0;
-
-	if (m_AutoPostionUse == 0)
-	{
-		m_pSetType->SetTextureSetIndex(463);
-		m_pSetType->m_pAltText->SetText(g_UIString[232], 0);
-	}
-	else if (m_AutoPostionUse == 1)
-	{
-		m_pSetType->SetTextureSetIndex(464);
-
-		posX = static_cast<int>(m_pMyHuman->m_vecPosition.x);
-		posY = static_cast<int>(m_pMyHuman->m_vecPosition.y);
-
-		m_pSetType->m_pAltText->SetText(g_UIString[233], 0);
-	}
-	else if (m_AutoPostionUse == 2)
-	{
-		m_pSetType->SetTextureSetIndex(465);
-		m_pSetType->m_pAltText->SetText((char*)"", 0);
-	}
-
-	m_AutoStartPointX = posX;
-	m_AutoStartPointY = posY;
-
+	(void)idwControlID;
+	(void)idwEvent;
+	ApplyCCMutation(3, 0, true, true);
 	return 0;
 }
 
@@ -1271,7 +1289,9 @@ int TMFieldScene::OnControl_QuestMemo(unsigned int idwControlID, unsigned int id
 			pMobData->CurrentScore.Level + 1,
 			pMobData->Equip[0].sIndex % 10);
 
-		switch (m_pLevelQuest[pMobData->CurrentScore.Level])
+		const int lvlIdx = pMobData->CurrentScore.Level;
+		const char qVal = (lvlIdx >= 0 && lvlIdx < 500) ? m_pLevelQuest[lvlIdx] : 0;
+		switch (qVal)
 		{
 		case 97:
 			OnControlEvent(1054259, 0);
@@ -1285,91 +1305,24 @@ int TMFieldScene::OnControl_QuestMemo(unsigned int idwControlID, unsigned int id
 		case 101:
 			OnControlEvent(1054268, 0);
 			break;
-		}		
-	}	
+		}
+	}
 	return 1;
 }
 
-/// Comando de ataque do modo CC (`B_CCATTACK`).
-/// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_CCAttack(unsigned int idwControlID, unsigned int idwEvent)
 {
-	if (++g_GameAuto >= 4)
-		g_GameAuto = 0;
-	if (m_pMyHuman)
-		m_pMyHuman->_dwAttackDelay = 0;
-	if (g_GameAuto)
-	{
-		m_pSGameAutoBtn->SetVisible(1);
-		m_pSetType->SetVisible(1);
-	}
-	else
-	{
-		m_pSGameAutoBtn->SetVisible(0);
-		m_pSetType->SetVisible(0);
-	}
-
-	switch (g_GameAuto)
-	{
-	case 0:
-		m_pMGameAutoBtn->SetTextureSetIndex(458);
-		m_pMGameAutoBtn->m_pAltText->SetText(
-			g_UIString[229],
-			0);
-		break;
-	case 1:
-		m_pMGameAutoBtn->SetTextureSetIndex(455);
-		m_pMGameAutoBtn->m_pAltText->SetText(
-			g_UIString[226],
-			0);
-		break;
-	case 2:
-		m_pMGameAutoBtn->SetTextureSetIndex(456);
-		m_pMGameAutoBtn->m_pAltText->SetText(
-			g_UIString[227],
-			0);
-		break;
-	case 3:
-		m_pMGameAutoBtn->SetTextureSetIndex(459);
-		m_pMGameAutoBtn->m_pAltText->SetText(
-			g_UIString[230],
-			0);
-		break;
-	}
+	(void)idwControlID;
+	(void)idwEvent;
+	ApplyCCMutation(1, 1, true, false);
 	return 1;
 }
 
-/// Comando de movimento do modo CC (`B_CCMOVE`).
-/// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_CCMove(unsigned int idwControlID, unsigned int idwEvent)
 {
-	if (++m_AutoPostionUse >= 3)
-		m_AutoPostionUse = 0;
-
-	int nAutoPostionUse = m_AutoPostionUse;
-
-	int startX = 0;
-	int startY = 0;
-	if (!nAutoPostionUse)
-	{
-		m_pSetType->SetTextureSetIndex(463);
-		m_pSetType->m_pAltText->SetText(g_UIString[233], 0);
-	}
-	else if (nAutoPostionUse == 1)
-	{
-		m_pSetType->SetTextureSetIndex(464);
-		startX = (int)m_pMyHuman->m_vecPosition.x;
-		startY = (int)m_pMyHuman->m_vecPosition.y;
-		m_pSetType->m_pAltText->SetText(g_UIString[234], 0);
-	}
-	else if (nAutoPostionUse == 2)
-	{
-		m_pSetType->SetTextureSetIndex(465);
-		m_pSetType->m_pAltText->SetText(g_UIString[232], 0);
-	}
-
-	m_AutoStartPointX = startX;
-	m_AutoStartPointY = startY;
+	(void)idwControlID;
+	(void)idwEvent;
+	ApplyCCMutation(3, 0, true, true);
 	return 1;
 }
 
@@ -1711,39 +1664,30 @@ int TMFieldScene::OnControl_PlayerMenu639(unsigned int idwControlID, unsigned in
 /// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_AddSpecial1(unsigned int idwControlID, unsigned int idwEvent, STRUCT_MOB* pMobData)
 {
+	(void)idwControlID;
+	(void)idwEvent;
 	if (m_pMyHuman->m_cDie == 1)
 		return 1;
 	if (pMobData->SpecialBonus <= 0)
 		return 0;
 
-	int totalSpecial = 0;
-	if (m_pMyHuman->Is2stClass() != 2)
+	uint8_t pkt20[20]{};
+	const int res = tmclient_ui_eval_add_special(
+		0,
+		0,
+		pMobData->SpecialBonus,
+		pMobData->CurrentScore.Special[0],
+		pMobData->Class,
+		pMobData->CurrentScore.Level,
+		m_pMyHuman->Is2stClass(),
+		pMobData->LearnedSkill,
+		static_cast<uint16_t>(m_pMyHuman->m_dwID),
+		pkt20);
+	if (res == 1)
 	{
-		totalSpecial = 3 * (pMobData->CurrentScore.Level + 1) / 2;
+		SendOneMessage(reinterpret_cast<char*>(pkt20), sizeof(pkt20));
 	}
-	else if (!pMobData->Class && IsValidSkill(205) == 1)
-	{
-		totalSpecial = 280;
-	}
-	else if (pMobData->Class != 2 || IsValidSkill(233) != 1)
-	{
-		totalSpecial = 200;
-	}
-	else
-	{
-		totalSpecial = 230;
-	}
-
-	if (pMobData->CurrentScore.Special[0] < totalSpecial)
-	{
-		MSG_ApplyBonus stApplyBonus{};
-		stApplyBonus.Header.ID = m_pMyHuman->m_dwID;
-		stApplyBonus.Header.Type = MSG_ApplyBonus_Opcode;
-		stApplyBonus.BonusType = 1;
-		stApplyBonus.Detail = 0;
-		SendOneMessage((char*)&stApplyBonus, sizeof(stApplyBonus));
-	}
-	else
+	else if (res == 2)
 	{
 		m_pMessagePanel->SetMessage(g_pMessageStringTable[39], 2000);
 		m_pMessagePanel->SetVisible(1, 1);
@@ -1751,47 +1695,32 @@ int TMFieldScene::OnControl_AddSpecial1(unsigned int idwControlID, unsigned int 
 	return 1;
 }
 
-/// Distribuição de ponto especial 2 (controle 65757, `SpecialBonus`).
-/// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_AddSpecial2(unsigned int idwControlID, unsigned int idwEvent, STRUCT_MOB* pMobData)
 {
+	(void)idwControlID;
+	(void)idwEvent;
 	if (m_pMyHuman->m_cDie == 1)
 		return 1;
 	if (pMobData->SpecialBonus <= 0)
 		return 0;
 
-	int totalSpecial = 0;
-	if (m_pMyHuman->Is2stClass() == 2)
-		totalSpecial = 200;
-	else
-		totalSpecial = 3 * (pMobData->CurrentScore.Level + 1) / 2;
-	if (pMobData->Class == 3 && IsValidSkill(238) == 1)
+	uint8_t pkt20[20]{};
+	const int res = tmclient_ui_eval_add_special(
+		1,
+		0,
+		pMobData->SpecialBonus,
+		pMobData->CurrentScore.Special[1],
+		pMobData->Class,
+		pMobData->CurrentScore.Level,
+		m_pMyHuman->Is2stClass(),
+		pMobData->LearnedSkill,
+		static_cast<uint16_t>(m_pMyHuman->m_dwID),
+		pkt20);
+	if (res == 1)
 	{
-		totalSpecial = 400;
+		SendOneMessage(reinterpret_cast<char*>(pkt20), sizeof(pkt20));
 	}
-	else if (IsValidSkill(200) == 1)
-	{
-		totalSpecial = 320;
-	}
-	else if (IsValidSkill(31) == 1)
-	{
-		totalSpecial = 255;
-	}
-	else if (totalSpecial > 200)
-	{
-		totalSpecial = 200;
-	}
-
-	if (pMobData->CurrentScore.Special[1] < totalSpecial)
-	{
-		MSG_ApplyBonus stApplyBonus{};
-		stApplyBonus.Header.ID = m_pMyHuman->m_dwID;
-		stApplyBonus.Header.Type = MSG_ApplyBonus_Opcode;
-		stApplyBonus.BonusType = 1;
-		stApplyBonus.Detail = 1;
-		SendOneMessage((char*)&stApplyBonus, sizeof(stApplyBonus));
-	}
-	else
+	else if (res == 2)
 	{
 		m_pMessagePanel->SetMessage(g_pMessageStringTable[39], 2000);
 		m_pMessagePanel->SetVisible(1, 1);
@@ -1799,43 +1728,32 @@ int TMFieldScene::OnControl_AddSpecial2(unsigned int idwControlID, unsigned int 
 	return 1;
 }
 
-/// Distribuição de ponto especial 3 (controle 65760, `SpecialBonus`).
-/// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_AddSpecial3(unsigned int idwControlID, unsigned int idwEvent, STRUCT_MOB* pMobData)
 {
+	(void)idwControlID;
+	(void)idwEvent;
 	if (m_pMyHuman->m_cDie == 1)
 		return 1;
 	if (pMobData->SpecialBonus <= 0)
 		return 0;
 
-	int totalSpecial = 0;
-	if (m_pMyHuman->Is2stClass() == 2)
-		totalSpecial = 200;
-	else
-		totalSpecial = 3 * (pMobData->CurrentScore.Level + 1) / 2;
-	if (IsValidSkill(204) == 1)
+	uint8_t pkt20[20]{};
+	const int res = tmclient_ui_eval_add_special(
+		2,
+		0,
+		pMobData->SpecialBonus,
+		pMobData->CurrentScore.Special[2],
+		pMobData->Class,
+		pMobData->CurrentScore.Level,
+		m_pMyHuman->Is2stClass(),
+		pMobData->LearnedSkill,
+		static_cast<uint16_t>(m_pMyHuman->m_dwID),
+		pkt20);
+	if (res == 1)
 	{
-		totalSpecial = 320;
+		SendOneMessage(reinterpret_cast<char*>(pkt20), sizeof(pkt20));
 	}
-	else if (IsValidSkill(39) == 1)
-	{
-		totalSpecial = 255;
-	}
-	else if (totalSpecial > 200)
-	{
-		totalSpecial = 200;
-	}
-
-	if (pMobData->CurrentScore.Special[2] < totalSpecial)
-	{
-		MSG_ApplyBonus stApplyBonus{};
-		stApplyBonus.Header.ID = m_pMyHuman->m_dwID;
-		stApplyBonus.Header.Type = MSG_ApplyBonus_Opcode;
-		stApplyBonus.BonusType = 1;
-		stApplyBonus.Detail = 2;
-		SendOneMessage((char*)&stApplyBonus, sizeof(stApplyBonus));
-	}
-	else
+	else if (res == 2)
 	{
 		m_pMessagePanel->SetMessage(g_pMessageStringTable[39], 2000);
 		m_pMessagePanel->SetVisible(1, 1);
@@ -1843,41 +1761,32 @@ int TMFieldScene::OnControl_AddSpecial3(unsigned int idwControlID, unsigned int 
 	return 1;
 }
 
-/// Distribuição de ponto especial 4 (controle 65763, `SpecialBonus`).
-/// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_AddSpecial4(unsigned int idwControlID, unsigned int idwEvent, STRUCT_MOB* pMobData)
 {
+	(void)idwControlID;
+	(void)idwEvent;
 	if (m_pMyHuman->m_cDie == 1)
 		return 1;
 	if (pMobData->SpecialBonus <= 0)
 		return 0;
 
-	int totalSpecial = 3 * (pMobData->CurrentScore.Level + 1) / 2;
-	if (m_pMyHuman->Is2stClass() == 2)
-		totalSpecial = 200;
-	if (IsValidSkill(208) == 1)
+	uint8_t pkt20[20]{};
+	const int res = tmclient_ui_eval_add_special(
+		3,
+		0,
+		pMobData->SpecialBonus,
+		pMobData->CurrentScore.Special[3],
+		pMobData->Class,
+		pMobData->CurrentScore.Level,
+		m_pMyHuman->Is2stClass(),
+		pMobData->LearnedSkill,
+		static_cast<uint16_t>(m_pMyHuman->m_dwID),
+		pkt20);
+	if (res == 1)
 	{
-		totalSpecial = 320;
+		SendOneMessage(reinterpret_cast<char*>(pkt20), sizeof(pkt20));
 	}
-	else if (IsValidSkill(47) == 1)
-	{
-		totalSpecial = 255;
-	}
-	else if (totalSpecial > 200)
-	{
-		totalSpecial = 200;
-	}
-
-	if (pMobData->CurrentScore.Special[3] < totalSpecial)
-	{
-		MSG_ApplyBonus stApplyBonus{};
-		stApplyBonus.Header.ID = m_pMyHuman->m_dwID;
-		stApplyBonus.Header.Type = MSG_ApplyBonus_Opcode;
-		stApplyBonus.BonusType = 1;
-		stApplyBonus.Detail = 3;
-		SendOneMessage((char*)&stApplyBonus, sizeof(stApplyBonus));
-	}
-	else
+	else if (res == 2)
 	{
 		m_pMessagePanel->SetMessage(g_pMessageStringTable[39], 2000);
 		m_pMessagePanel->SetVisible(1, 1);
@@ -1922,7 +1831,12 @@ int TMFieldScene::OnControl_PartyListClick(unsigned int idwControlID, unsigned i
 	}
 	else if (pPartyItem && pPartyList->m_bRButton == 1)
 	{
-		int skillId = g_pObjectManager->m_cShortSkill[g_pObjectManager->m_cSelectShortSkill];
+		const int selSlot = static_cast<int>(g_pObjectManager->m_cSelectShortSkill);
+		if (selSlot < 0 || selSlot >= 20)
+			return 1;
+		const int skillId = static_cast<int>(g_pObjectManager->m_cShortSkill[selSlot]);
+		if (skillId < 0 || skillId >= 248)
+			return 1;
 		int delay = g_pSpell[skillId].Delay;
 		if (m_nMySanc >= 9 && delay >= 2)
 			--delay;
@@ -1936,7 +1850,10 @@ int TMFieldScene::OnControl_PartyListClick(unsigned int idwControlID, unsigned i
 		int Special = m_pMyHuman->m_stScore.Level;
 		int classId = skillId - 24 * g_pObjectManager->m_stMobData.Class;
 		if (skillId < 96)
-			Special = g_pObjectManager->m_stMobData.CurrentScore.Special[classId / 8 + 1];
+		{
+			const int spIdx = (classId >= 0) ? (classId / 8 + 1) : -1;
+			Special = (spIdx >= 0 && spIdx < 4) ? g_pObjectManager->m_stMobData.CurrentScore.Special[spIdx] : 0;
+		}
 
 		if (BASE_GetManaSpent(skillId, g_pObjectManager->m_stMobData.SaveMana, Special) > g_pObjectManager->m_stMobData.CurrentScore.Mp)
 		{
@@ -2201,311 +2118,192 @@ int TMFieldScene::OnControl_CCModeSystem(unsigned int idwControlID, unsigned int
 	return 0;
 }
 
-/// Diálogo do modo CC: montaria (`B_CCMODE_DLG_MOUNT`).
-/// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_CCModeMount(unsigned int idwControlID, unsigned int idwEvent)
 {
-	g_GameAuto_mountValue += 10;
-
-	if (g_GameAuto_mountValue > 90)
-		g_GameAuto_mountValue = 30;
-
-	char szText[128]{};
-
-	if (g_GameAuto_mountValue)
-		sprintf_s(szText, g_pMessageStringTable[478], g_GameAuto_mountValue);
-	else
-		sprintf_s(szText, g_pMessageStringTable[477]);
-
-	auto pChatItem = new SListBoxItem(szText, 0xFFFFAAAA, 0.0f, 0.0f, 300.0f, 16.0f, 0, 0x77777777u, 1u, 0);
-
-	if (pChatItem)
-		m_pChatList->AddItem(pChatItem);
-
-	sprintf_s(szText, "%d%%", g_GameAuto_mountValue);
-
-	m_pCCModeMountSte->SetText(szText, 0);
-
+	(void)idwControlID;
+	(void)idwEvent;
+	ApplyCCMutation(7, 0, false, true);
 	return 0;
 }
 
-/// Diálogo do modo CC: HP (`B_CCMODE_DLG_HP`).
-/// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_CCModeHP(unsigned int idwControlID, unsigned int idwEvent)
 {
-	g_GameAuto_hpValue += 10;
-
-	if (g_GameAuto_hpValue > 90)
-		g_GameAuto_hpValue = 0;
-
-	char szText[128]{};
-
-	if (g_GameAuto_hpValue)
-		sprintf_s(szText, g_pMessageStringTable[480], g_GameAuto_hpValue);
-	else
-		sprintf_s(szText, g_pMessageStringTable[479]);
-
-	auto pChatItem = new SListBoxItem(szText, 0xFFFFAAAA, 0.0f, 0.0f, 300.0f, 16.0f, 0, 0x77777777u, 1u, 0);
-
-	if (pChatItem)
-		m_pChatList->AddItem(pChatItem);
-
-	sprintf_s(szText, "%d%%", g_GameAuto_hpValue);
-
-	m_pCCModeHpSte->SetText(szText, 0);
+	(void)idwControlID;
+	(void)idwEvent;
+	ApplyCCMutation(5, 0, false, true);
 	return 0;
 }
 
-/// Diálogo do modo CC: modo (`B_CCMODE_DLG_MODE`).
-/// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_CCModeMode(unsigned int idwControlID, unsigned int idwEvent)
 {
-	if (++g_GameAuto > 3)
-		g_GameAuto = 0;
-
-	switch (g_GameAuto)
-	{
-	case 0:
-		m_pMGameAutoBtn->SetTextureSetIndex(458);
-		m_pMGameAutoBtn->m_pAltText->SetText(g_UIString[229], 0);
-		break;
-	case 1:
-		m_pMGameAutoBtn->SetTextureSetIndex(455);
-		m_pMGameAutoBtn->m_pAltText->SetText(g_UIString[226], 0);
-		break;
-	case 2:
-		m_pMGameAutoBtn->SetTextureSetIndex(456);
-		m_pMGameAutoBtn->m_pAltText->SetText(g_UIString[227], 0);
-		break;
-	case 3:
-		m_pMGameAutoBtn->SetTextureSetIndex(459);
-		m_pMGameAutoBtn->m_pAltText->SetText(g_UIString[230], 0);
-		break;
-	}
-
+	(void)idwControlID;
+	(void)idwEvent;
+	ApplyCCMutation(1, 0, true, false);
 	return 0;
 }
 
-/// Realce da lista de chat (`B_CHATLIST_LIGHT`).
-/// @return Valor devolvido por OnControlEvent para este controle.
+int TMFieldScene::GetChatBackdropStep() const
+{
+	if (!m_pChatBack)
+		return 0;
+	return tmclient_ui_chat_backdrop_step_from_color(m_pChatBack->m_GCPanel.dwColor);
+}
+
+void TMFieldScene::SetChatBackdropStep(int step)
+{
+	if (m_pChatBack)
+		m_pChatBack->m_GCPanel.dwColor = tmclient_ui_chat_backdrop_color(step);
+}
+
 int TMFieldScene::OnControl_ChatListLight(unsigned int idwControlID, unsigned int idwEvent)
 {
-	static short Color = 0;
-	switch (Color)
-	{
-	case 0:
-		m_pChatBack->m_GCPanel.dwColor = 0x66000000;
-		Color = 1;
-		break;
-	case 1:
-		m_pChatBack->m_GCPanel.dwColor = 0x88000000;
-		Color = 2;
-		break;
-	case 2:
-		m_pChatBack->m_GCPanel.dwColor = 0xAA000000;
-		Color = 3;
-		break;
-	case 3:
-		m_pChatBack->m_GCPanel.dwColor = 0xFF000000;
-		Color = 4;
-		break;
-	case 4:
-		m_pChatBack->m_GCPanel.dwColor = 0;
-		Color = 0;
-		break;
-	}
+	(void)idwControlID;
+	(void)idwEvent;
+	static int s_nextStep = 0;
+	if (m_pChatBack)
+		m_pChatBack->m_GCPanel.dwColor = tmclient_ui_chat_backdrop_color(s_nextStep);
+	s_nextStep = (s_nextStep + 1) % 5;
 	return 0;
 }
 
-/// Página 1 do inventário (`B_INV_PAGE1`).
-/// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_InvPage1(unsigned int idwControlID, unsigned int idwEvent)
 {
-	m_bJPNBag[0] = 1;
-	m_bJPNBag[3] = 0;
-	m_bJPNBag[2] = 0;
-	m_bJPNBag[1] = 0;
-	m_pGridInvList[0]->SetVisible(0);
-	m_pGridInvList[1]->SetVisible(0);
-	m_pGridInvList[2]->SetVisible(0);
-	m_pGridInvList[3]->SetVisible(0);
+	(void)idwControlID;
+	(void)idwEvent;
+	int32_t tex4[4]{};
+	tmclient_ui_eval_page_buttons(0, 0, g_pObjectManager->m_stMobData.Carry[60].sIndex, g_pObjectManager->m_stMobData.Carry[61].sIndex, tex4);
+	for (int i = 0; i < 4; ++i)
+	{
+		m_bJPNBag[i] = (i == 0);
+		m_pGridInvList[i]->SetVisible(i == 0 ? 1 : 0);
+	}
 	m_pGridInv = m_pGridInvList[0];
-	m_pGridInv->SetVisible(1);
-	m_pInvPageBtn1->SetTextureSetIndex(527);
-	m_pInvPageBtn2->SetTextureSetIndex(528);
-
-	if (g_pObjectManager->m_stMobData.Carry[60].sIndex == 3467)
-		m_pInvPageBtn3->SetTextureSetIndex(528);
-	else
-		m_pInvPageBtn3->SetTextureSetIndex(549);
-
-	if (g_pObjectManager->m_stMobData.Carry[61].sIndex == 3467)
-		m_pInvPageBtn4->SetTextureSetIndex(528);
-	else
-		m_pInvPageBtn4->SetTextureSetIndex(549);
-
+	m_pInvPageBtn1->SetTextureSetIndex(tex4[0]);
+	m_pInvPageBtn2->SetTextureSetIndex(tex4[1]);
+	m_pInvPageBtn3->SetTextureSetIndex(tex4[2]);
+	m_pInvPageBtn4->SetTextureSetIndex(tex4[3]);
 	return 0;
 }
 
-/// Página 2 do inventário (`B_INV_PAGE2`).
-/// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_InvPage2(unsigned int idwControlID, unsigned int idwEvent)
 {
-	m_bJPNBag[1] = 1;
-	m_bJPNBag[3] = 0;
-	m_bJPNBag[2] = 0;
-	m_bJPNBag[0] = 0;
-	m_pGridInvList[0]->SetVisible(0);
-	m_pGridInvList[1]->SetVisible(0);
-	m_pGridInvList[2]->SetVisible(0);
-	m_pGridInvList[3]->SetVisible(0);
+	(void)idwControlID;
+	(void)idwEvent;
+	int32_t tex4[4]{};
+	tmclient_ui_eval_page_buttons(0, 1, g_pObjectManager->m_stMobData.Carry[60].sIndex, g_pObjectManager->m_stMobData.Carry[61].sIndex, tex4);
+	for (int i = 0; i < 4; ++i)
+	{
+		m_bJPNBag[i] = (i == 1);
+		m_pGridInvList[i]->SetVisible(i == 1 ? 1 : 0);
+	}
 	m_pGridInv = m_pGridInvList[1];
-	m_pGridInv->SetVisible(1);
-	m_pInvPageBtn1->SetTextureSetIndex(528);
-	m_pInvPageBtn2->SetTextureSetIndex(527);
-
-	if (g_pObjectManager->m_stMobData.Carry[60].sIndex == 3467)
-		m_pInvPageBtn3->SetTextureSetIndex(528);
-	else
-		m_pInvPageBtn3->SetTextureSetIndex(549);
-
-	if (g_pObjectManager->m_stMobData.Carry[61].sIndex == 3467)
-		m_pInvPageBtn4->SetTextureSetIndex(528);
-	else
-		m_pInvPageBtn4->SetTextureSetIndex(549);
-
+	m_pInvPageBtn1->SetTextureSetIndex(tex4[0]);
+	m_pInvPageBtn2->SetTextureSetIndex(tex4[1]);
+	m_pInvPageBtn3->SetTextureSetIndex(tex4[2]);
+	m_pInvPageBtn4->SetTextureSetIndex(tex4[3]);
 	return 0;
 }
 
-/// Página 3 do inventário (`B_INV_PAGE3`).
-/// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_InvPage3(unsigned int idwControlID, unsigned int idwEvent)
 {
-	m_bJPNBag[2] = 1;
-	m_bJPNBag[3] = 0;
-	m_bJPNBag[1] = 0;
-	m_bJPNBag[0] = 0;
-	m_pGridInvList[0]->SetVisible(0);
-	m_pGridInvList[1]->SetVisible(0);
-	m_pGridInvList[2]->SetVisible(0);
-	m_pGridInvList[3]->SetVisible(0);
+	(void)idwControlID;
+	(void)idwEvent;
+	int32_t tex4[4]{};
+	tmclient_ui_eval_page_buttons(0, 2, g_pObjectManager->m_stMobData.Carry[60].sIndex, g_pObjectManager->m_stMobData.Carry[61].sIndex, tex4);
+	for (int i = 0; i < 4; ++i)
+	{
+		m_bJPNBag[i] = (i == 2);
+		m_pGridInvList[i]->SetVisible(i == 2 ? 1 : 0);
+	}
 	m_pGridInv = m_pGridInvList[2];
-	m_pGridInv->SetVisible(1);
-	m_pInvPageBtn1->SetTextureSetIndex(528);
-	m_pInvPageBtn2->SetTextureSetIndex(528);
-
-	if (g_pObjectManager->m_stMobData.Carry[60].sIndex == 3467)
-		m_pInvPageBtn3->SetTextureSetIndex(527);
-	else
-		m_pInvPageBtn3->SetTextureSetIndex(548);
-
-	if (g_pObjectManager->m_stMobData.Carry[61].sIndex == 3467)
-		m_pInvPageBtn4->SetTextureSetIndex(528);
-	else
-		m_pInvPageBtn4->SetTextureSetIndex(549);
-
+	m_pInvPageBtn1->SetTextureSetIndex(tex4[0]);
+	m_pInvPageBtn2->SetTextureSetIndex(tex4[1]);
+	m_pInvPageBtn3->SetTextureSetIndex(tex4[2]);
+	m_pInvPageBtn4->SetTextureSetIndex(tex4[3]);
 	return 0;
 }
 
-/// Página 4 do inventário (`B_INV_PAGE4`).
-/// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_InvPage4(unsigned int idwControlID, unsigned int idwEvent)
 {
-	m_bJPNBag[3] = 1;
-	m_bJPNBag[2] = 0;
-	m_bJPNBag[1] = 0;
-	m_bJPNBag[0] = 0;
-	m_pGridInvList[0]->SetVisible(0);
-	m_pGridInvList[1]->SetVisible(0);
-	m_pGridInvList[2]->SetVisible(0);
-	m_pGridInvList[3]->SetVisible(0);
+	(void)idwControlID;
+	(void)idwEvent;
+	int32_t tex4[4]{};
+	tmclient_ui_eval_page_buttons(0, 3, g_pObjectManager->m_stMobData.Carry[60].sIndex, g_pObjectManager->m_stMobData.Carry[61].sIndex, tex4);
+	for (int i = 0; i < 4; ++i)
+	{
+		m_bJPNBag[i] = (i == 3);
+		m_pGridInvList[i]->SetVisible(i == 3 ? 1 : 0);
+	}
 	m_pGridInv = m_pGridInvList[3];
-	m_pGridInv->SetVisible(1);
-	m_pInvPageBtn1->SetTextureSetIndex(528);
-	m_pInvPageBtn2->SetTextureSetIndex(528);
-
-	if (g_pObjectManager->m_stMobData.Carry[60].sIndex == 3467)
-		m_pInvPageBtn3->SetTextureSetIndex(528);
-	else
-		m_pInvPageBtn3->SetTextureSetIndex(549);
-
-	if (g_pObjectManager->m_stMobData.Carry[61].sIndex == 3467)
-		m_pInvPageBtn4->SetTextureSetIndex(527);
-	else
-		m_pInvPageBtn4->SetTextureSetIndex(548);
-
+	m_pInvPageBtn1->SetTextureSetIndex(tex4[0]);
+	m_pInvPageBtn2->SetTextureSetIndex(tex4[1]);
+	m_pInvPageBtn3->SetTextureSetIndex(tex4[2]);
+	m_pInvPageBtn4->SetTextureSetIndex(tex4[3]);
 	return 0;
 }
 
-/// Página 1 do baú (`B_CARGO_PAGE1`).
-/// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_CargoPage1(unsigned int idwControlID, unsigned int idwEvent)
 {
-	m_pCargoGridList[0]->SetVisible(0);
-	m_pCargoGridList[1]->SetVisible(0);
-	m_pCargoGridList[2]->SetVisible(0);
+	(void)idwControlID;
+	(void)idwEvent;
+	int32_t tex4[4]{};
+	tmclient_ui_eval_page_buttons(1, 0, 0, 0, tex4);
+	for (int i = 0; i < 3; ++i)
+		m_pCargoGridList[i]->SetVisible(i == 0 ? 1 : 0);
 	m_pCargoGrid = m_pCargoGridList[0];
-	m_pCargoGrid->SetVisible(1);
-	m_pStorePageBtn1->SetTextureSetIndex(532);
-	m_pStorePageBtn2->SetTextureSetIndex(533);
-	m_pStorePageBtn3->SetTextureSetIndex(535);
+	m_pStorePageBtn1->SetTextureSetIndex(tex4[0]);
+	m_pStorePageBtn2->SetTextureSetIndex(tex4[1]);
+	m_pStorePageBtn3->SetTextureSetIndex(tex4[2]);
 	return 0;
 }
 
-/// Página 2 do baú (`B_CARGO_PAGE2`).
-/// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_CargoPage2(unsigned int idwControlID, unsigned int idwEvent)
 {
-	m_pCargoGridList[0]->SetVisible(0);
-	m_pCargoGridList[1]->SetVisible(0);
-	m_pCargoGridList[2]->SetVisible(0);
+	(void)idwControlID;
+	(void)idwEvent;
+	int32_t tex4[4]{};
+	tmclient_ui_eval_page_buttons(1, 1, 0, 0, tex4);
+	for (int i = 0; i < 3; ++i)
+		m_pCargoGridList[i]->SetVisible(i == 1 ? 1 : 0);
 	m_pCargoGrid = m_pCargoGridList[1];
-	m_pCargoGrid->SetVisible(1);
-	m_pStorePageBtn1->SetTextureSetIndex(531);
-	m_pStorePageBtn2->SetTextureSetIndex(534);
-	m_pStorePageBtn3->SetTextureSetIndex(535);
+	m_pStorePageBtn1->SetTextureSetIndex(tex4[0]);
+	m_pStorePageBtn2->SetTextureSetIndex(tex4[1]);
+	m_pStorePageBtn3->SetTextureSetIndex(tex4[2]);
 	return 0;
 }
 
-/// Página 3 do baú (`B_CARGO_PAGE3`).
-/// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_CargoPage3(unsigned int idwControlID, unsigned int idwEvent)
 {
-	m_pCargoGridList[0]->SetVisible(0);
-	m_pCargoGridList[1]->SetVisible(0);
-	m_pCargoGridList[2]->SetVisible(0);
+	(void)idwControlID;
+	(void)idwEvent;
+	int32_t tex4[4]{};
+	tmclient_ui_eval_page_buttons(1, 2, 0, 0, tex4);
+	for (int i = 0; i < 3; ++i)
+		m_pCargoGridList[i]->SetVisible(i == 2 ? 1 : 0);
 	m_pCargoGrid = m_pCargoGridList[2];
-	m_pCargoGrid->SetVisible(1);
-	m_pStorePageBtn1->SetTextureSetIndex(531);
-	m_pStorePageBtn2->SetTextureSetIndex(533);
-	m_pStorePageBtn3->SetTextureSetIndex(536);
+	m_pStorePageBtn1->SetTextureSetIndex(tex4[0]);
+	m_pStorePageBtn2->SetTextureSetIndex(tex4[1]);
+	m_pStorePageBtn3->SetTextureSetIndex(tex4[2]);
 	return 0;
 }
 
-/// Liga/desliga exibição de guilda (`TMB_GUILDONOFF`).
-/// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_GuildOnOff(unsigned int idwControlID, unsigned int idwEvent)
 {
-	MSG_MessageChat stMsgChat{};
-	stMsgChat.Header.ID = g_pObjectManager->m_dwCharID;
-	stMsgChat.Header.Type = MSG_MessageChat_Opcode;
-
-	if (m_pBtnGuildOnOff)
+	(void)idwControlID;
+	(void)idwEvent;
+	uint8_t pkt140[140]{};
+	int8_t flag = static_cast<int8_t>(m_cGuildOnOff);
+	if (tmclient_ui_encode_rps_or_guild(
+		3,
+		static_cast<uint16_t>(g_pObjectManager->m_dwCharID),
+		m_pBtnGuildOnOff ? 1 : 0,
+		(m_pBtnGuildOnOff && m_pBtnGuildOnOff->m_bSelected == 1) ? 1 : 0,
+		&flag,
+		pkt140) == 140)
 	{
-		if(m_pBtnGuildOnOff->m_bSelected == 1)
-			sprintf(stMsgChat.String, "guildon");
-		else
-			sprintf(stMsgChat.String, "guildoff");
+		m_cGuildOnOff = static_cast<char>(flag);
+		SendOneMessage(reinterpret_cast<char*>(pkt140), sizeof(pkt140));
 	}
-	else
-	{
-		m_cGuildOnOff = m_cGuildOnOff == 0;
-		if (m_cGuildOnOff == 1)
-			sprintf(stMsgChat.String, "guildon");
-		else
-			sprintf(stMsgChat.String, "guildoff");
-	}
-	SendOneMessage((char*)&stMsgChat, sizeof(stMsgChat));
 	return 1;
 }
 
@@ -2590,31 +2388,11 @@ int TMFieldScene::OnControl_HelpButton4(unsigned int idwControlID, unsigned int 
 	return 1;
 }
 
-/// Poção do modo CC (`B_CCPOTION`).
-/// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_CCPotion(unsigned int idwControlID, unsigned int idwEvent)
 {
-	if (++m_AutoHpMp >= 4)
-		m_AutoHpMp = 0;
-	if (m_AutoHpMp)
-	{
-		switch (m_AutoHpMp)
-		{
-		case 1:
-			m_pSGameAutoBtn->SetTextureSetIndex(461);
-			break;
-		case 2:
-			m_pSGameAutoBtn->SetTextureSetIndex(460);
-			break;
-		case 3:
-			m_pSGameAutoBtn->SetTextureSetIndex(466);
-			break;
-		}
-	}
-	else
-	{
-		m_pSGameAutoBtn->SetTextureSetIndex(462);
-	}
+	(void)idwControlID;
+	(void)idwEvent;
+	ApplyCCMutation(9, 0, false, false);
 	return 1;
 }
 
@@ -2701,54 +2479,65 @@ int TMFieldScene::OnControl_ServerListSelect(unsigned int idwControlID, unsigned
 	return 1;
 }
 
-/// Menu de contexto do jogador alvo, controle 642 (esconde os botões do menu).
-/// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_PlayerMenu642(unsigned int idwControlID, unsigned int idwEvent)
 {
-	m_pBtnPGTGuild->SetVisible(0);
-	m_pBtnPGTParty->SetVisible(0);
-	m_pBtnPGTTrade->SetVisible(0);
-	m_pBtnPGTChallenge->SetVisible(0);
-	m_pBtnPGT1_V_1->SetVisible(0);
-	m_pBtnPGT5_V_5->SetVisible(0);
-	m_pBtnPGT10_V_10->SetVisible(0);
-	m_pBtnPGTAll_V_All->SetVisible(0);
-	m_pBtnPGTGuildDrop->SetVisible(1);
-	m_pBtnPGTGuildWar->SetVisible(1);
-	m_pBtnPGTGuildWar->SetVisible(0);
-	m_pBtnPGTGuildAlly->SetVisible(1);
+	(void)idwControlID;
+	(void)idwEvent;
+	uint8_t vis16[16]{};
+	tmclient_ui_eval_player_submenu(
+		0,
+		m_pMyHuman != nullptr ? 1 : 0,
+		m_pMyHuman ? m_pMyHuman->m_usGuild : 0,
+		m_pMyHuman ? m_pMyHuman->m_sGuildLevel : 0,
+		m_pPGTOver != nullptr ? 1 : 0,
+		m_pPGTOver ? m_pPGTOver->m_usGuild : 0,
+		m_pPGTOver ? m_pPGTOver->m_sGuildLevel : 0,
+		vis16);
 
-	if (m_pMyHuman && (m_pMyHuman->m_sGuildLevel >= 3 && m_pMyHuman->m_sGuildLevel <= 8 || m_pMyHuman->m_sGuildLevel == 9) && 
-		(!m_pPGTOver->m_usGuild	|| m_pPGTOver->m_usGuild == m_pMyHuman->m_usGuild && (!m_pPGTOver->m_sGuildLevel || m_pPGTOver->m_sGuildLevel == 1)) && 
-		m_pPGTOver->m_sGuildLevel != 9)
-	{
+	m_pBtnPGTGuild->SetVisible(vis16[0]);
+	m_pBtnPGTParty->SetVisible(vis16[1]);
+	m_pBtnPGTTrade->SetVisible(vis16[2]);
+	m_pBtnPGTChallenge->SetVisible(vis16[3]);
+	m_pBtnPGT1_V_1->SetVisible(vis16[4]);
+	m_pBtnPGT5_V_5->SetVisible(vis16[5]);
+	m_pBtnPGT10_V_10->SetVisible(vis16[6]);
+	m_pBtnPGTAll_V_All->SetVisible(vis16[7]);
+	m_pBtnPGTGuildDrop->SetVisible(vis16[8]);
+	m_pBtnPGTGuildWar->SetVisible(vis16[9]);
+	m_pBtnPGTGuildAlly->SetVisible(vis16[10]);
+	if (vis16[11])
 		m_pBtnPGTGuildInvite->SetVisible(1);
-	}
-	m_pBtnPGTGICommon->SetVisible(0);
-	m_pBtnPGTGIChief1->SetVisible(0);
-	m_pBtnPGTGIChief2->SetVisible(0);
-	m_pBtnPGTGIChief3->SetVisible(0);
+	m_pBtnPGTGICommon->SetVisible(vis16[12]);
+	m_pBtnPGTGIChief1->SetVisible(vis16[13]);
+	m_pBtnPGTGIChief2->SetVisible(vis16[14]);
+	m_pBtnPGTGIChief3->SetVisible(vis16[15]);
 	return 0;
 }
 
-/// Menu de contexto do jogador alvo, controle 863 (submenu de guilda).
-/// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_PlayerMenu863(unsigned int idwControlID, unsigned int idwEvent)
 {
+	(void)idwControlID;
+	(void)idwEvent;
 	m_pBtnPGTGuildDrop->SetVisible(0);
 	m_pBtnPGTGuildWar->SetVisible(0);
 	m_pBtnPGTGuildAlly->SetVisible(0);
 	m_pBtnPGTGuildInvite->SetVisible(0);
-	if (!m_pMyHuman)
-		return 0;
-	if (!m_pPGTOver)
-		return 0;
-	if (!m_pPGTOver->m_usGuild)
-		m_pBtnPGTGICommon->SetVisible(0);
 
-	m_pBtnPGTGICommon->SetVisible(1);
-	if (m_pMyHuman->m_sGuildLevel == 9 && (m_pPGTOver->m_sGuildLevel < 3 || m_pPGTOver->m_sGuildLevel > 8) && 
-		m_pMyHuman->m_usGuild == m_pPGTOver->m_usGuild)
+	uint8_t vis16[16]{};
+	if (!tmclient_ui_eval_player_submenu(
+		1,
+		m_pMyHuman != nullptr ? 1 : 0,
+		m_pMyHuman ? m_pMyHuman->m_usGuild : 0,
+		m_pMyHuman ? m_pMyHuman->m_sGuildLevel : 0,
+		m_pPGTOver != nullptr ? 1 : 0,
+		m_pPGTOver ? m_pPGTOver->m_usGuild : 0,
+		m_pPGTOver ? m_pPGTOver->m_sGuildLevel : 0,
+		vis16))
+	{
+		return 0;
+	}
+	m_pBtnPGTGICommon->SetVisible(vis16[12]);
+	if (vis16[13])
 	{
 		m_pBtnPGTGIChief1->SetVisible(1);
 		m_pBtnPGTGIChief2->SetVisible(1);
@@ -2853,120 +2642,88 @@ int TMFieldScene::OnControl_PlayerMenu620(unsigned int idwControlID, unsigned in
 	return 0;
 }
 
-/// Pedra/papel/tesoura: pedra (controle 1617, sussurro `_RPS_`).
-/// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_RpsRock(unsigned int idwControlID, unsigned int idwEvent)
 {
-	MSG_MessageWhisper stMsgWhisper{};
-	stMsgWhisper.Header.ID = g_pObjectManager->m_dwCharID;
-	stMsgWhisper.Header.Type = MSG_MessageWhisper_Opcode;
-
-	sprintf(stMsgWhisper.MobName, "_RPS_");
-	sprintf(stMsgWhisper.String, "rock");
-	SendOneMessage((char*)&stMsgWhisper, sizeof(stMsgWhisper));
+	(void)idwControlID;
+	(void)idwEvent;
+	uint8_t pkt160[160]{};
+	if (tmclient_ui_encode_rps_or_guild(0, static_cast<uint16_t>(g_pObjectManager->m_dwCharID), 0, 0, nullptr, pkt160) == 160)
+		SendOneMessage(reinterpret_cast<char*>(pkt160), sizeof(pkt160));
 	m_pRPSGamePanel->SetVisible(0);
 	return 0;
 }
 
-/// Pedra/papel/tesoura: controle 1618 (sussurro `_RPS_`).
-/// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_RpsPaper(unsigned int idwControlID, unsigned int idwEvent)
 {
-	MSG_MessageWhisper stMsgWhisper{};
-	stMsgWhisper.Header.ID = g_pObjectManager->m_dwCharID;
-	stMsgWhisper.Header.Type = MSG_MessageWhisper_Opcode;
-
-	sprintf(stMsgWhisper.MobName, "_RPS_");
-	sprintf(stMsgWhisper.String, "paper");
-	SendOneMessage((char*)&stMsgWhisper, sizeof(stMsgWhisper));
+	(void)idwControlID;
+	(void)idwEvent;
+	uint8_t pkt160[160]{};
+	if (tmclient_ui_encode_rps_or_guild(1, static_cast<uint16_t>(g_pObjectManager->m_dwCharID), 0, 0, nullptr, pkt160) == 160)
+		SendOneMessage(reinterpret_cast<char*>(pkt160), sizeof(pkt160));
 	m_pRPSGamePanel->SetVisible(0);
 	return 0;
 }
 
-/// Pedra/papel/tesoura: controle 1619 (sussurro `_RPS_`).
-/// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_RpsScissors(unsigned int idwControlID, unsigned int idwEvent)
 {
-	MSG_MessageWhisper stMsgWhisper{};
-	stMsgWhisper.Header.ID = g_pObjectManager->m_dwCharID;
-	stMsgWhisper.Header.Type = MSG_MessageWhisper_Opcode;
-
-	sprintf(stMsgWhisper.MobName, "_RPS_");
-	sprintf(stMsgWhisper.String, "scissor");
-	SendOneMessage((char*)&stMsgWhisper, sizeof(stMsgWhisper));
+	(void)idwControlID;
+	(void)idwEvent;
+	uint8_t pkt160[160]{};
+	if (tmclient_ui_encode_rps_or_guild(2, static_cast<uint16_t>(g_pObjectManager->m_dwCharID), 0, 0, nullptr, pkt160) == 160)
+		SendOneMessage(reinterpret_cast<char*>(pkt160), sizeof(pkt160));
 	m_pRPSGamePanel->SetVisible(0);
 	return 0;
 }
 
-/// Distribuição de ponto de atributo 1 (controle 65716, `ScoreBonus`).
-/// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_AddScore1(unsigned int idwControlID, unsigned int idwEvent, STRUCT_MOB* pMobData)
 {
+	(void)idwControlID;
+	(void)idwEvent;
 	if (m_pMyHuman->m_cDie == 1)
 		return 1;
-	if (pMobData->ScoreBonus <= 0)
+	uint8_t pkt20[20]{};
+	if (!tmclient_ui_eval_add_score(0, 0, pMobData->ScoreBonus, g_pEventTranslator->m_bCtrl, static_cast<uint16_t>(m_pMyHuman->m_dwID), pkt20))
 		return 0;
-
-	MSG_ApplyBonus stApplyBonus{};
-	stApplyBonus.Header.ID = m_pMyHuman->m_dwID;
-	stApplyBonus.Header.Type = MSG_ApplyBonus_Opcode;
-	stApplyBonus.BonusType = 0;
-	stApplyBonus.Detail = 0;
-	SendOneMessage((char*)&stApplyBonus, sizeof(stApplyBonus));
+	SendOneMessage(reinterpret_cast<char*>(pkt20), sizeof(pkt20));
 	return 1;
 }
 
-/// Distribuição de ponto de atributo 2 (controle 65719, `ScoreBonus`).
-/// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_AddScore2(unsigned int idwControlID, unsigned int idwEvent, STRUCT_MOB* pMobData)
 {
+	(void)idwControlID;
+	(void)idwEvent;
 	if (m_pMyHuman->m_cDie == 1)
 		return 1;
-	if (pMobData->ScoreBonus <= 0)
+	uint8_t pkt20[20]{};
+	if (!tmclient_ui_eval_add_score(1, 0, pMobData->ScoreBonus, g_pEventTranslator->m_bCtrl, static_cast<uint16_t>(m_pMyHuman->m_dwID), pkt20))
 		return 0;
-
-	MSG_ApplyBonus stApplyBonus{};
-	stApplyBonus.Header.ID = m_pMyHuman->m_dwID;
-	stApplyBonus.Header.Type = MSG_ApplyBonus_Opcode;
-	stApplyBonus.BonusType = 0;
-	stApplyBonus.Detail = 1;
-	SendOneMessage((char*)&stApplyBonus, sizeof(stApplyBonus));
+	SendOneMessage(reinterpret_cast<char*>(pkt20), sizeof(pkt20));
 	return 1;
 }
 
-/// Distribuição de ponto de atributo 3 (controle 65722, `ScoreBonus`).
-/// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_AddScore3(unsigned int idwControlID, unsigned int idwEvent, STRUCT_MOB* pMobData)
 {
+	(void)idwControlID;
+	(void)idwEvent;
 	if (m_pMyHuman->m_cDie == 1)
 		return 1;
-	if (pMobData->ScoreBonus <= 0)
+	uint8_t pkt20[20]{};
+	if (!tmclient_ui_eval_add_score(2, 0, pMobData->ScoreBonus, g_pEventTranslator->m_bCtrl, static_cast<uint16_t>(m_pMyHuman->m_dwID), pkt20))
 		return 0;
-
-	MSG_ApplyBonus stApplyBonus{};
-	stApplyBonus.Header.ID = m_pMyHuman->m_dwID;
-	stApplyBonus.Header.Type = MSG_ApplyBonus_Opcode;
-	stApplyBonus.BonusType = 0;
-	stApplyBonus.Detail = 2;
-	SendOneMessage((char*)&stApplyBonus, sizeof(stApplyBonus));
+	SendOneMessage(reinterpret_cast<char*>(pkt20), sizeof(pkt20));
 	return 1;
 }
 
-/// Distribuição de ponto de atributo 4 (controle 65725, `ScoreBonus`).
-/// @return Valor devolvido por OnControlEvent para este controle.
 int TMFieldScene::OnControl_AddScore4(unsigned int idwControlID, unsigned int idwEvent, STRUCT_MOB* pMobData)
 {
+	(void)idwControlID;
+	(void)idwEvent;
 	if (m_pMyHuman->m_cDie == 1)
 		return 1;
-	if (pMobData->ScoreBonus <= 0)
+	uint8_t pkt20[20]{};
+	if (!tmclient_ui_eval_add_score(3, 0, pMobData->ScoreBonus, g_pEventTranslator->m_bCtrl, static_cast<uint16_t>(m_pMyHuman->m_dwID), pkt20))
 		return 0;
-
-	MSG_ApplyBonus stApplyBonus{};
-	stApplyBonus.Header.ID = m_pMyHuman->m_dwID;
-	stApplyBonus.Header.Type = MSG_ApplyBonus_Opcode;
-	stApplyBonus.BonusType = 0;
-	stApplyBonus.Detail = 3;
-	SendOneMessage((char*)&stApplyBonus, sizeof(stApplyBonus));
+	SendOneMessage(reinterpret_cast<char*>(pkt20), sizeof(pkt20));
 	return 1;
 }
 

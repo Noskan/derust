@@ -89,9 +89,12 @@ const INDEX_FILE: &str = "Launcher.idx";
 const MAX_MANIFEST: u64 = 32 << 20;
 const ATTEMPTS: usize = 3;
 
-/// Cache do hash de cada arquivo: (tamanho, data em ns) -> sha256.
+/// Cache do hash de cada arquivo (`(tamanho, data em ns) -> sha256`) e da última versão concluída.
 #[derive(Default)]
-struct Index(HashMap<String, (u64, u128, Digest)>);
+struct Index {
+    version: Option<String>,
+    files: HashMap<String, (u64, u128, Digest)>,
+}
 
 impl Index {
     fn load(dir: &Path) -> Index {
@@ -102,31 +105,47 @@ impl Index {
         if lines.next() != Some(INDEX_MAGIC) {
             return Index::default();
         }
-        let mut map = HashMap::new();
+        let mut version = None;
+        let mut files = HashMap::new();
         for l in lines {
+            if let Some(v) = l.strip_prefix("version ") {
+                let v = v.trim();
+                if !v.is_empty() {
+                    version = Some(v.to_string());
+                }
+                continue;
+            }
             let mut it = l.splitn(4, ' ');
             let (Some(sha), Some(size), Some(mtime), Some(path)) = (it.next(), it.next(), it.next(), it.next()) else {
                 continue;
             };
             if let (Some(sha), Ok(size), Ok(mtime)) = (Digest::parse(sha), size.parse(), mtime.parse()) {
-                map.insert(path.to_string(), (size, mtime, sha));
+                files.insert(path.to_string(), (size, mtime, sha));
             }
         }
-        Index(map)
+        Index { version, files }
     }
 
     fn save(&self, dir: &Path) -> io::Result<()> {
-        let mut keys: Vec<_> = self.0.keys().collect();
+        let mut keys: Vec<_> = self.files.keys().collect();
         keys.sort();
         let mut s = format!("{INDEX_MAGIC}\n");
+        if let Some(v) = &self.version {
+            s += &format!("version {v}\n");
+        }
         for k in keys {
-            let (size, mtime, sha) = self.0[k];
+            let (size, mtime, sha) = self.files[k];
             s += &format!("{sha} {size} {mtime} {k}\n");
         }
         let tmp = dir.join(format!("{INDEX_FILE}{TMP_SUFFIX}"));
         fs::write(&tmp, s)?;
         fs::rename(tmp, dir.join(INDEX_FILE))
     }
+}
+
+/// Última versão gravada em `Launcher.idx` (disponível mesmo sem conexão).
+pub fn installed_version(dir: &Path) -> Option<String> {
+    Index::load(dir).version
 }
 
 fn mtime_ns(meta: &fs::Metadata) -> u128 {
@@ -287,7 +306,10 @@ pub fn run(
     let mut index = Index::load(dir);
     let result = sync(dir, fetch, &m, &mut index, &mut p, report);
     // O índice vale também depois de uma falha: o que já foi conferido não é relido.
-    index.0.retain(|k, _| m.entries.iter().any(|e| &e.path == k));
+    index.files.retain(|k, _| m.entries.iter().any(|e| &e.path == k));
+    if result.is_ok() {
+        index.version = Some(m.version.clone());
+    }
     let saved = index.save(dir);
     let (downloaded, deleted) = result?;
     saved.map_err(io_err(&dir.join(INDEX_FILE)))?;
@@ -340,11 +362,11 @@ fn sync(
             continue;
         }
         let mtime = mtime_ns(&meta);
-        let sha = match index.0.get(&e.path) {
+        let sha = match index.files.get(&e.path) {
             Some(&(size, t, sha)) if size == meta.len() && t == mtime => sha,
             _ => {
                 let sha = hash_file(&target).map_err(io_err(&target))?;
-                index.0.insert(e.path.clone(), (meta.len(), mtime, sha));
+                index.files.insert(e.path.clone(), (meta.len(), mtime, sha));
                 sha
             }
         };
@@ -375,7 +397,9 @@ fn sync(
         })?;
         replace(&tmp, &target, &e.path)?;
         let meta = fs::metadata(&target).map_err(io_err(&target))?;
-        index.0.insert(e.path.clone(), (meta.len(), mtime_ns(&meta), e.sha256));
+        index
+            .files
+            .insert(e.path.clone(), (meta.len(), mtime_ns(&meta), e.sha256));
     }
     p.files_done = need.len();
 

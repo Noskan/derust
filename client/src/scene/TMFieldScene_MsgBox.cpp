@@ -6,6 +6,7 @@
 #include "audio/DirShow.h"
 #include "ui/SControlContainer.h"
 #include "ui/SGrid.h"
+#include "ui/tmclient_ui_ffi.h"
 #include "gameplay/Mission.h"
 #include "gameplay/MrItemMix.h"
 #include "world/TMGround.h"
@@ -380,31 +381,34 @@ int TMFieldScene::OnMsgBoxEvent(unsigned int idwControlID, unsigned int idwEvent
 	case 740:
 	{
 		SGridControlItem* pSellItem = SGridControl::m_pSellItem;
+		if (!pSellItem || !pSellItem->m_pGridControl || !pSellItem->m_pItem || !m_pGridInv)
+			return 1;
 
-		short sDestType = m_pGridInv->CheckType(
+		const short sDestType = m_pGridInv->CheckType(
 			pSellItem->m_pGridControl->m_eItemType,
 			pSellItem->m_pGridControl->m_eGridType);
-
 		if (sDestType != 1)
 			return 1;
 
-		short sDestPos = pSellItem->m_nCellIndexX + 5 * pSellItem->m_nCellIndexY;
-
-		// TODO:
-		// Check if this is correct
-		pSellItem->m_pGridControl->PickupAtItem(pSellItem->m_nCellIndexX, pSellItem->m_nCellIndexY);
-
-		int DestPage = 15 * (pSellItem->m_pGridControl->m_dwControlID - 67072);
+		const short sDestPos = static_cast<short>(pSellItem->m_nCellIndexX + 5 * pSellItem->m_nCellIndexY);
+		int DestPage = 15 * (static_cast<int>(pSellItem->m_pGridControl->m_dwControlID) - 67072);
 		if (DestPage < 0 || DestPage > 45)
 			DestPage = 0;
+		const int itemIdx = pSellItem->m_pItem->sIndex;
+
+		SGridControlItem* pDetached = pSellItem->m_pGridControl->PickupAtItem(
+			pSellItem->m_nCellIndexX,
+			pSellItem->m_nCellIndexY);
+		if (g_pCursor && g_pCursor->m_pAttachedItem == pDetached)
+			g_pCursor->m_pAttachedItem = nullptr;
+		SAFE_DELETE(pDetached);
 
 		MSG_STANDARDPARM2 stDeleteItem{};
-
 		stDeleteItem.Header.ID = m_pMyHuman->m_dwID;
 		stDeleteItem.Header.Type = MSG_DeleteItem_Opcode;
 		stDeleteItem.Parm1 = DestPage + sDestPos;
-		stDeleteItem.Parm2 = pSellItem->m_pItem->sIndex;
-		SendOneMessage((char*)&stDeleteItem, sizeof(stDeleteItem));
+		stDeleteItem.Parm2 = itemIdx;
+		SendOneMessage(reinterpret_cast<char*>(&stDeleteItem), sizeof(stDeleteItem));
 		SGridControl::m_pSellItem = nullptr;
 	}
 	break;
@@ -457,63 +461,52 @@ int TMFieldScene::OnMsgBoxEvent(unsigned int idwControlID, unsigned int idwEvent
 	break;
 	case 84:
 	{
-		unsigned int dwNowTime = g_pTimerManager->GetServerTime();
-
+		const unsigned int dwNowTime = g_pTimerManager->GetServerTime();
 		if ((dwNowTime - m_dwOldAttackTime) < 1000)
 			return 1;
 
-		int nSkill = 83 - 24 * g_pObjectManager->m_stMobData.Class;
-
-		if (BASE_GetManaSpent(
-			83,
-			(unsigned char)g_pObjectManager->m_stMobData.SaveMana,
-			g_pObjectManager->m_stMobData.CurrentScore.Special[nSkill / 8 + 1]) <= g_pObjectManager->m_stMobData.CurrentScore.Mp)
+		uint8_t atk72[72]{};
+		uint8_t sell20[20]{};
+		if (tmclient_ui_eval_msgbox_case84(
+			reinterpret_cast<const uint8_t*>(g_pSpell),
+			static_cast<uint8_t>(g_pObjectManager->m_stMobData.Class),
+			static_cast<uint8_t>(g_pObjectManager->m_stMobData.SaveMana),
+			g_pObjectManager->m_stMobData.CurrentScore.Mp,
+			g_pObjectManager->m_stMobData.CurrentScore.Special,
+			static_cast<uint16_t>(m_pMyHuman->m_dwID),
+			static_cast<int16_t>(m_stMoveStop.NextX),
+			static_cast<int16_t>(m_stMoveStop.NextY),
+			m_sDestType,
+			m_sDestPos,
+			atk72,
+			sell20))
 		{
-			MSG_AttackOne stAttack{};
-			
-			stAttack.Header.Type = MSG_Attack_One_Opcode;
-			stAttack.Header.ID = m_pMyHuman->m_dwID;
-			stAttack.AttackerID = m_pMyHuman->m_dwID;
-			stAttack.PosX = m_stMoveStop.NextX;
-			stAttack.TargetX = stAttack.PosX;
-			stAttack.PosY = m_stMoveStop.NextY;
-			stAttack.TargetY = stAttack.PosY;
-			stAttack.CurrentMp = -1;
-			stAttack.SkillIndex = 83;
-			stAttack.SkillParm = 0;
-			stAttack.Motion = -1;
-			SendOneMessage((char*)&stAttack, sizeof(stAttack));
+			SendOneMessage(reinterpret_cast<char*>(atk72), sizeof(atk72));
 			m_dwOldAttackTime = dwNowTime;
 			m_dwSkillLastTime[83] = dwNowTime;
 
-			MSG_Sell stSell{};
-
-			stSell.Header.ID = m_pMyHuman->m_dwID;
-			stSell.Header.Type = MSG_CombineItemExtracao_Opcode;
-			stSell.MyType = m_sDestType;
-			stSell.MyPos = m_sDestPos;
-
-			SendOneMessage((char*)&stSell, sizeof(stSell));
-
+			SendOneMessage(reinterpret_cast<char*>(sell20), sizeof(sell20));
 			m_sDestType = -1;
 			m_sDestPos = -1;
 
-			if (m_pMyHuman->m_pSkinMesh->m_pSwingEffect[0])
-				m_pMyHuman->m_pSkinMesh->m_pSwingEffect[0]->m_cGoldPiece = 1;
-			if (m_pMyHuman->m_pSkinMesh->m_pSwingEffect[1])
-				m_pMyHuman->m_pSkinMesh->m_pSwingEffect[1]->m_cGoldPiece = 1;
+			if (m_pMyHuman->m_pSkinMesh)
+			{
+				if (m_pMyHuman->m_pSkinMesh->m_pSwingEffect[0])
+					m_pMyHuman->m_pSkinMesh->m_pSwingEffect[0]->m_cGoldPiece = 1;
+				if (m_pMyHuman->m_pSkinMesh->m_pSwingEffect[1])
+					m_pMyHuman->m_pSkinMesh->m_pSwingEffect[1]->m_cGoldPiece = 1;
+			}
 			break;
 		}
 
-		auto pItem = new SListBoxItem(g_pMessageStringTable[30], 0xFFFFAAAA, 0.0f, 0.0f, 300.0f, 16.0f, 0, 0x77777777u, 1u, 0);
-
-		if (pItem)
-			m_pChatList->AddItem(pItem);
-
+		if (m_pChatList)
+		{
+			if (auto* pItem = new SListBoxItem(g_pMessageStringTable[30], 0xFFFFAAAA, 0.0f, 0.0f, 300.0f, 16.0f, 0, 0x77777777u, 1u, 0))
+				m_pChatList->AddItem(pItem);
+		}
 		if (g_pSoundManager)
 		{
-			auto pSoundData = g_pSoundManager->GetSoundData(33);
-			if (pSoundData)
+			if (auto* pSoundData = g_pSoundManager->GetSoundData(33))
 				pSoundData->Play(0, 0);
 		}
 	}

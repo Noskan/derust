@@ -76,14 +76,19 @@ COMMON_FLAGS = [
     "-DSTRSAFE_NO_DEPRECATE",
     # Ponto flutuante em SSE2, como o MSVC Win32 (/arch:SSE2 é o padrão). O x87 do GCC i686 usa
     # precisão intermediária de 80 bits e muda resultados de BASE_GetCurrentScore conforme a otimização.
-    "-msse2", "-mfpmath=sse",
+    # -mstackrealign garante alinhamento de 16 bytes do %esp na entrada de callbacks Win32/DirectX antes de SSE2/FFI Rust.
+    "-msse2", "-mfpmath=sse", "-mstackrealign",
+    # O MSVC Win32 não aplica TBAA (strict aliasing); o código legado do cliente converte ponteiros
+    # entre tipos de layout compatível (TMVector3/D3DXVECTOR3, MSG_STANDARD/pacotes, HUMAN_LOOKINFO/LOOK_INFO).
+    "-fno-strict-aliasing",
     # time_t de 64 bits, como no MSVC Win32 (mantém as travas de ABI de ProtocolLayoutCheck.cpp).
     "-D__MINGW_USE_VC2005_COMPAT",
 ]
 
 # Módulo -> (diretórios de include, flags extras, objetos entram no link?)
 MODULES = {
-    "client/src": (["shared", "client/src"], ["-D_MBCS"], True),
+    "client/src": (["shared", "client/src", "client/third_party/imgui", "client/third_party/imgui/backends"], ["-D_MBCS"], True),
+    "client/third_party/imgui": (["client/third_party/imgui", "client/third_party/imgui/backends"], ["-w"], True),
     "tests/tmproject_characterization_tests.cpp": (["shared", "client/src"], ["-D_MBCS"], True),
     "tools/login_client": (["shared", "client/src"], ["-D_MBCS"], True),
 }
@@ -269,10 +274,17 @@ def main():
 
     status |= check_warnings(all_warns, args.update_warning_baseline)
 
+    # Biblioteca estática Safe Rust de rede e regras comuns do cliente (services/tmclient-ffi -> tmclient-net + tmclient-common).
+    ffi_lib = ROOT / "services" / "target" / "i686-pc-windows-gnu" / "release" / "libtmclient_ffi.a"
+    if run(["cargo", "build", "--manifest-path", str(ROOT / "services" / "Cargo.toml"),
+            "--release", "--target", "i686-pc-windows-gnu", "-p", "tmclient-ffi", "--locked"]).returncode:
+        print("::error::falha ao compilar tmclient-ffi para i686-pc-windows-gnu")
+        status = 1
+
     # Link: o cliente completo (TMProject.exe), os testes do cliente e o LoginClient.exe.
     objs = lambda mod: [str(o) for r, (ok, _, o) in sorted(results.items()) if ok and o and r.startswith(mod + "/")]
-    if all(results[r][0] for r in results if r.startswith("client/src/")):
-        client_objs = objs("client/src")
+    if ffi_lib.exists() and all(results[r][0] for r in results if r.startswith(("client/src/", "client/third_party/imgui/"))):
+        client_objs = objs("client/src") + objs("client/third_party/imgui")
         rc_path = ROOT / "client" / "src" / "resources" / "TMProject.rc"
         if rc_path.exists() and shutil.which(WINDRES):
             res_obj = work / "TMProject.res.o"
@@ -283,10 +295,11 @@ def main():
             else:
                 client_objs.append(str(res_obj))
         if run([CXX, "-mwindows", "-municode", "-static", "-Wl,--dynamicbase,--nxcompat",
-                *client_objs, "-o", work / "TMProject.exe",
+                *client_objs, str(ffi_lib), "-o", work / "TMProject.exe",
                 "-ld3d9", "-ld3dx9", "-ldinput8", "-ldsound", "-ldxguid", "-lwininet",
                 "-lws2_32", "-limm32", "-lwinmm", "-liphlpapi", "-lstrmiids",
-                "-lole32", "-luuid", "-lgdi32", "-luser32", "-lcomctl32"]).returncode:
+                "-lole32", "-luuid", "-lgdi32", "-luser32", "-lcomctl32", "-ldwmapi",
+                "-lntdll", "-luserenv", "-ldbghelp", "-lsynchronization"]).returncode:
             print("::error::falha ao linkar TMProject.exe")
             status = 1
     else:
@@ -294,10 +307,11 @@ def main():
         status = 1
 
     linked = ("tests/", "tools/login_client/")
-    if all(results[r][0] for r in results if r.startswith(linked) or r in LOGIN_CLIENT_SOURCES):
+    if ffi_lib.exists() and all(results[r][0] for r in results if r.startswith(linked) or r in LOGIN_CLIENT_SOURCES):
         login = objs("tools/login_client") + [str(results[r][2]) for r in LOGIN_CLIENT_SOURCES]
-        if run([CXX, "-static", *login, "-o", work / "LoginClient.exe",
-                "-lws2_32", "-lwininet", "-ld3dx9", "-liphlpapi", "-lwinmm"]).returncode:
+        if run([CXX, "-static", *login, str(ffi_lib), "-o", work / "LoginClient.exe",
+                "-lws2_32", "-lwininet", "-ld3dx9", "-liphlpapi", "-lwinmm",
+                "-lntdll", "-luserenv", "-ldbghelp", "-lsynchronization"]).returncode:
             print("::error::falha ao linkar LoginClient")
             status = 1
         # Um executável por fonte de teste (cada um tem seu main), como em tests/CMakeLists.txt.
@@ -305,7 +319,9 @@ def main():
             name = Path(obj).name.replace("tests_", "", 1).rsplit(".cpp.o", 1)[0]
             exe = work / f"{name}.exe"
             deps = [str(results[r][2]) for r in CLIENT_TEST_SOURCES]
-            if run([CXX, "-static", obj, *deps, "-o", exe, "-lwininet", "-ld3dx9"]).returncode:
+            if run([CXX, "-static", obj, *deps, str(ffi_lib), "-o", exe,
+                    "-lwininet", "-ld3dx9", "-lws2_32", "-lntdll", "-luserenv", "-ldbghelp",
+                    "-lsynchronization"]).returncode:
                 print(f"::error::falha ao linkar {name}")
                 status = 1
             elif not args.no_wine and shutil.which("wine"):
