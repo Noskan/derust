@@ -1,0 +1,315 @@
+//! Floating `TMFont3` combat damage/crit/miss/heal projector (`FloatingDamageArena`) and
+//! top-level `VfxSceneManager` uniting `EffectsArena19`, `SkillsVfxDirector24`, and inbound
+//! `0x0367`/`0x039D`/`0x039E` (`MSG_Attack*`) & `0x0338`/`0x03B2` wire packet decoders.
+
+#![forbid(unsafe_code)]
+
+use core::f32::consts::PI;
+use tmclient_assets::tex_set_atlas::UiTextureAtlas;
+use tmclient_net::header::PacketHeader;
+use tmclient_scene::pkt_wire::decode_attack_wire;
+use tmclient_vfx::billboard_trajectory::clamp_u8_from_f32;
+
+use super::{
+    VfxDrawBatch, VfxVertexGpu,
+    effects_19::{ArrowSpawnSpec, EffectFamily19, EffectSpawnSpec, EffectsArena19, SwSwingSpawnSpec},
+    skills_24::{SkillCastRequest, SkillsVfxDirector24, VisualSkill24},
+};
+use crate::{
+    bootstrap::cp1252_to_string,
+    camera::Camera3D,
+    widgets::{ScreenRect, TextAlign, UiDrawPrimitive, trim_nul_bytes},
+};
+
+/// Multi-target combat packet opcode (`MSG_Attack`, `168` bytes).
+pub const OPCODE_ATTACK_MULTI: u16 = 0x0367;
+/// Single-target combat packet opcode (`MSG_AttackOne`, `72` bytes).
+pub const OPCODE_ATTACK_ONE: u16 = 0x039D;
+/// Dual-target piercing combat packet opcode (`MSG_AttackTwo`, `80` bytes).
+pub const OPCODE_ATTACK_TWO: u16 = 0x039E;
+/// Server mob-kill confirmation opcode (`MSG_CNFMobKill`, `32` bytes).
+pub const OPCODE_CNF_MOB_KILL: u16 = 0x0338;
+/// Server party/evoker summon prompt opcode (`MSG_ReqSummon`, `32` bytes).
+pub const OPCODE_REQ_SUMMON: u16 = 0x03B2;
+
+/// Visual classification of a floating `TMFont3` combat indicator (`UITextureSet` `137..=141` + `TMFont2` fallback).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[rustfmt::skip]
+pub enum FloatingDamageKind {
+    #[default] TextFallback = 0, NormalHit = 1, EnemyHit = 2, MagicHit = 3,
+    Heal = 4, Critical = 5, DoubleCritical = 6, Miss = 7,
+}
+
+impl FloatingDamageKind {
+    /// Returns `(ui_texture_set_index, base_scale, default_argb)` matching `TMFont3.cpp:29-52`.
+    #[must_use]
+    #[rustfmt::skip]
+    pub const fn style_params(self) -> (Option<usize>, f32, u32) {
+        match self {
+            Self::TextFallback => (None, 1.0, 0xFFFF_FFFF),
+            Self::NormalHit => (Some(137), 0.60, 0xFFFF_EE66),
+            Self::EnemyHit => (Some(138), 0.70, 0xFFFF_5544),
+            Self::MagicHit => (Some(139), 0.70, 0xFF77_CCFF),
+            Self::Heal => (Some(140), 0.70, 0xFF55_FF88),
+            Self::Critical => (Some(141), 1.10, 0xFFFF_AA22),
+            Self::DoubleCritical => (Some(141), 0.85, 0xFFFF_6622),
+            Self::Miss => (Some(137), 0.65, 0xFFCC_CCDD),
+        }
+    }
+}
+
+/// Active floating combat damage/heal/miss number tracked in 3D world space.
+#[derive(Debug, Clone, PartialEq)]
+#[rustfmt::skip]
+pub struct FloatingDamageEntry {
+    pub world_origin: [f32; 3], pub text: String, pub kind: FloatingDamageKind,
+    pub color_argb: u32, pub create_ms: u32, pub life_ms: u32, pub dir: i16,
+}
+
+/// Bounds-checked decoded `MSG_CNFMobKill` (`0x0338`, `32` bytes) payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[rustfmt::skip]
+pub struct DecodedMobKillPacket { pub header_id: u16, pub fake_exp: i32, pub killed_mob: u16, pub killer: u16, pub exp: i64 }
+
+/// Bounds-checked decoded `MSG_ReqSummon` (`0x03B2`, `32` bytes) payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[rustfmt::skip]
+pub struct DecodedReqSummonPacket { pub header_id: u16, pub result: i32, pub summoner_name: String }
+
+/// Decodes a `32`-byte `MSG_CNFMobKill` (`0x0338`) wire slice (`TMFieldScene_Packets.cpp:1247`).
+#[must_use]
+pub fn decode_cnf_mob_kill_wire(pkt: &[u8]) -> Option<DecodedMobKillPacket> {
+    let hdr = PacketHeader::decode(pkt).ok()?;
+    (hdr.msg_type == OPCODE_CNF_MOB_KILL && pkt.len() >= 32).then_some(())?;
+    Some(DecodedMobKillPacket {
+        header_id: hdr.id,
+        fake_exp: i32::from_le_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]),
+        killed_mob: u16::from_le_bytes([pkt[16], pkt[17]]),
+        killer: u16::from_le_bytes([pkt[18], pkt[19]]),
+        exp: i64::from_le_bytes(pkt[24..32].try_into().ok()?),
+    })
+}
+
+/// Decodes a `32`-byte `MSG_ReqSummon` (`0x03B2`) wire slice (`TMFieldScene_Packets.cpp:460`).
+#[must_use]
+pub fn decode_req_summon_wire(pkt: &[u8]) -> Option<DecodedReqSummonPacket> {
+    let hdr = PacketHeader::decode(pkt).ok()?;
+    (hdr.msg_type == OPCODE_REQ_SUMMON && pkt.len() >= 32).then_some(())?;
+    let mut raw_name = [0_u8; 16];
+    raw_name.copy_from_slice(&pkt[16..32]);
+    raw_name[15] = 0;
+    Some(DecodedReqSummonPacket {
+        header_id: hdr.id,
+        result: i32::from_le_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]),
+        summoner_name: cp1252_to_string(trim_nul_bytes(&raw_name)),
+    })
+}
+
+/// Arena stepping and projecting 3D `TMFont3` floating combat numbers into 2D [`UiDrawPrimitive`]s.
+#[derive(Debug, Clone, Default)]
+pub struct FloatingDamageArena {
+    entries: Vec<FloatingDamageEntry>,
+}
+
+impl FloatingDamageArena {
+    /// Creates an empty [`FloatingDamageArena`] pre-allocated for `cap` numbers.
+    #[must_use]
+    pub fn with_capacity(cap: usize) -> Self {
+        Self {
+            entries: Vec::with_capacity(cap),
+        }
+    }
+
+    /// Number of active floating combat numbers.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Returns `true` when no floating combat numbers are active.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Spawns a formatted combat damage, heal, critical, or miss number anchored at `world_pos`.
+    #[rustfmt::skip]
+    pub fn spawn_damage(&mut self, world_pos: [f32; 3], amount: i32, kind: FloatingDamageKind, delay_ms: u32, now_ms: u32) {
+        let (_, _, color_argb) = kind.style_params();
+        let text = match kind {
+            FloatingDamageKind::Miss => "m".to_owned(),
+            FloatingDamageKind::Heal => format!("+{}", amount.abs()),
+            FloatingDamageKind::Critical | FloatingDamageKind::DoubleCritical => format!("C{}", amount.abs()),
+            _ => amount.abs().to_string(),
+        };
+        let dir = ((self.entries.len() % 3) as i16) + 1;
+        self.entries.push(FloatingDamageEntry { world_origin: world_pos, text, kind, color_argb, create_ms: now_ms.saturating_add(delay_ms), life_ms: 1400, dir });
+    }
+
+    /// Appends a custom [`FloatingDamageEntry`].
+    pub fn push(&mut self, entry: FloatingDamageEntry) {
+        self.entries.push(entry);
+    }
+
+    /// Advances parabolic rise, crit pop scale, and alpha fade at `now_ms`, projecting visible
+    /// numbers via [`Camera3D::project_world_to_screen`] into [`UiDrawPrimitive`]s.
+    #[rustfmt::skip]
+    pub fn step_and_project(&mut self, now_ms: u32, cam: &Camera3D, [vp_w, vp_h]: [f32; 2], atlas: Option<&UiTextureAtlas>) -> Vec<UiDrawPrimitive> {
+        let mut out = Vec::new();
+        self.entries.retain(|e| now_ms < e.create_ms || now_ms.wrapping_sub(e.create_ms) < e.life_ms.max(1));
+        for e in &self.entries {
+            if now_ms < e.create_ms { continue; }
+            let p = (now_ms.wrapping_sub(e.create_ms) as f32) / (e.life_ms.max(1) as f32);
+            let is_crit = matches!(e.kind, FloatingDamageKind::Critical | FloatingDamageKind::DoubleCritical);
+            let vis_p = ((p - 0.15).max(0.0) / 0.85).clamp(0.0, 1.0);
+            let alpha = clamp_u8_from_f32(if vis_p >= 0.8 { 1.0 - ((vis_p - 0.8) / 0.2) } else { 1.0 } * 255.0);
+            if alpha == 0 { continue; }
+            let (set_opt, mut base_scale, _) = e.kind.style_params();
+            if is_crit && vis_p < 0.25 { base_scale += (0.25 - vis_p) * 2.0; }
+            let curr_scale = if is_crit { (p * PI).sin().max(0.35) * base_scale } else { (p + 0.2) * base_scale };
+            let (rise_y, drift_x) = ((1.6 * p) - (0.55 * p * p), match e.dir { 2 => -0.35 * p, 3 => 0.35 * p, _ => 0.0 });
+            let Some([sx, sy, nz]) = cam.project_world_to_screen([e.world_origin[0] + drift_x, e.world_origin[1] + rise_y, e.world_origin[2]], vp_w, vp_h) else { continue };
+            if !(0.0..=1.0).contains(&nz) { continue; }
+            let screen_y = sy - (p * if is_crit { 32.0 } else { 24.0 });
+            let (fw, fc) = ((u32::from(alpha) << 24) | 0x00FF_FFFF, (u32::from(alpha) << 24) | (e.color_argb & 0x00FF_FFFF));
+            if let (Some(at), Some(set_idx)) = (atlas, set_opt) && emit_tmfont3_sprites(at, (set_idx, is_crit), &e.text, ([sx, screen_y], curr_scale, fw), &mut out) {
+                continue;
+            }
+            let disp = if e.kind == FloatingDamageKind::Miss { "MISS" } else { e.text.trim_start_matches('C') };
+            let w = (disp.len().max(2) as f32) * 10.0 * curr_scale.max(0.8);
+            out.push(UiDrawPrimitive::TextLabel { dst_rect: ScreenRect::new(sx - w * 0.5, screen_y - 10.0, w, 20.0), text_cp1252: disp.as_bytes().to_vec(), color_argb: fc, shadow: true, align: TextAlign::Center, check_zero: false });
+        }
+        out
+    }
+}
+
+#[rustfmt::skip]
+fn emit_tmfont3_sprites(atlas: &UiTextureAtlas, (set_idx, is_crit): (usize, bool), text: &str, ([cx, cy], scale, color_argb): ([f32; 2], f32, u32), out: &mut Vec<UiDrawPrimitive>) -> bool {
+    let Some(coords) = atlas.get_set(set_idx).filter(|c| !c.is_empty()) else { return false };
+    let glyphs: Vec<(usize, u8)> = text.bytes().take(11).filter_map(|b| {
+        let sub = match b {
+            b'0'..=b'9' => Some((b - b'0') as usize), b'+' => Some(10), b'm' | b'E' => Some(11),
+            b'-' => Some(12), b':' => Some(13), b'?' => Some(if set_idx == 137 { 14 } else if set_idx == 140 { 12 } else { 11 }),
+            b'C' => Some(15), _ => None,
+        }?;
+        (sub < coords.len()).then_some((sub, b))
+    }).collect();
+    if glyphs.is_empty() { return false; }
+    let total_w: f32 = glyphs.iter().map(|&(i, _)| (coords[i].width.max(1) as f32) * scale).sum();
+    let mut cur_x = cx - total_w * 0.5;
+    for (sub_idx, ch) in glyphs {
+        let c = coords[sub_idx];
+        let (gw, gh, kern) = ((c.width.max(1) as f32) * scale, (c.height.max(1) as f32) * scale, if ch == b'1' && !is_crit { -3.0 } else { 0.0 });
+        out.push(UiDrawPrimitive::SpriteQuad {
+            texture_index: c.texture_index, src_rect: [c.start_x, c.start_y, c.width, c.height],
+            dst_rect: ScreenRect::new(cur_x + (c.dest_x as f32) + kern, cy + (c.dest_y as f32) - gh * 0.5, gw, gh), color_argb,
+        });
+        cur_x += gw;
+    }
+    true
+}
+
+/// Outcome report returned by [`VfxSceneManager::on_packet`].
+#[derive(Debug, Clone, Default, PartialEq)]
+#[rustfmt::skip]
+pub struct VfxPacketOutcome { pub handled: bool, pub spawned_damage_count: usize, pub triggered_skill: Option<VisualSkill24>, pub sfx_ids: Vec<i32> }
+
+/// Per-frame GPU + 2D UI + audio bundle produced by [`VfxSceneManager::step_frame`].
+#[derive(Debug, Clone, Default)]
+#[rustfmt::skip]
+pub struct VfxFrameOutput { pub vertices: Vec<VfxVertexGpu>, pub batches: Vec<VfxDrawBatch>, pub ui_primitives: Vec<UiDrawPrimitive>, pub sfx_ids: Vec<i32> }
+
+/// Top-level Wave 19 VFX coordinator uniting [`EffectsArena19`], [`SkillsVfxDirector24`], and [`FloatingDamageArena`].
+#[derive(Debug, Clone, Default)]
+pub struct VfxSceneManager {
+    /// Unified 19-family `TMEffect*` + sword-swing + `TMArrow` runtime.
+    pub effects: EffectsArena19,
+    /// 24-family visual skill director.
+    pub skills: SkillsVfxDirector24,
+    /// Floating 3D-projected `TMFont3` combat damage arena.
+    pub damage_numbers: FloatingDamageArena,
+    /// Latest summoner character name received via `0x03B2` (`MSG_ReqSummon`).
+    pub last_summoner_name: Option<String>,
+}
+
+impl VfxSceneManager {
+    /// Creates a pre-allocated [`VfxSceneManager`].
+    #[must_use]
+    pub fn with_capacity(cap: usize) -> Self {
+        Self {
+            effects: EffectsArena19::with_capacity(cap),
+            skills: SkillsVfxDirector24::with_capacity(cap),
+            damage_numbers: FloatingDamageArena::with_capacity(cap),
+            last_summoner_name: None,
+        }
+    }
+
+    /// Decodes inbound `0x0367`/`0x039D`/`0x039E` (`MSG_Attack*`), `0x0338` (`MSG_CNFMobKill`),
+    /// and `0x03B2` (`MSG_ReqSummon`) packets into spells, weapon swings, SFX, and floating numbers.
+    #[rustfmt::skip]
+    pub fn on_packet(&mut self, pkt: &[u8], now_ms: u32, actor_pos: impl Fn(u16) -> Option<[f32; 3]>) -> VfxPacketOutcome {
+        if let Some(atk) = decode_attack_wire(pkt) {
+            let mut out = VfxPacketOutcome { handled: true, ..Default::default() };
+            let start = actor_pos(atk.attacker_id).unwrap_or([f32::from(atk.pos_x) + 0.5, 1.0, f32::from(atk.pos_y) + 0.5]);
+            let first_tid = atk.dam.first().map(|d| d.target_id).filter(|&id| id != 0);
+            let target = first_tid.and_then(&actor_pos).unwrap_or([f32::from(atk.target_x) + 0.5, 1.0, f32::from(atk.target_y) + 0.5]);
+            if atk.skill_index >= 0 {
+                let skill = VisualSkill24::from_skill_index(atk.skill_index);
+                let rep = self.skills.cast_skill(SkillCastRequest { skill, level: i32::from(atk.skill_parm).max(0), start_pos: start, target_pos: target, caster_id: Some(atk.attacker_id), target_id: first_tid, owner_xy: [start[0], start[2]], owner_height: start[1], start_ms: now_ms, fps: 60.0 }, &mut self.effects);
+                out.triggered_skill = Some(skill);
+                out.sfx_ids.extend(rep.sfx_ids);
+            } else if (target[0] - start[0]).powi(2) + (target[2] - start[2]).powi(2) > 12.25 {
+                self.effects.spawn_arrow(ArrowSpawnSpec { start_pos: [start[0], start[1] + 1.1, start[2]], target_pos: [target[0], target[1] + 1.0, target[2]], arc_height: 0.9, proj_type: 151, level: 1, start_ms: now_ms });
+                out.sfx_ids.push(152);
+            } else {
+                let sw = self.effects.spawn_sw_swing(SwSwingSpawnSpec { owner_id: Some(atk.attacker_id), start_ms: now_ms, ..Default::default() });
+                for step in [0.0_f32, 0.35, 0.7, 1.05] {
+                    let (s, c) = step.sin_cos();
+                    self.effects.push_swing_sample(sw, [start[0] + c * 0.4, start[1] + 1.0, start[2] + s * 0.4], [start[0] + c * 1.7, start[1] + 1.3, start[2] + s * 1.7]);
+                }
+                out.sfx_ids.push(151);
+            }
+            for (idx, d) in atk.dam.iter().take(atk.target_count).filter(|d| d.target_id != 0).enumerate() {
+                let tpos = actor_pos(d.target_id).unwrap_or(target);
+                let kind = if d.damage < -1 { FloatingDamageKind::Heal }
+                    else if d.damage <= 0 { FloatingDamageKind::Miss }
+                    else if (atk.double_critical & 2) != 0 { FloatingDamageKind::DoubleCritical }
+                    else if (atk.double_critical & 1) != 0 { FloatingDamageKind::Critical }
+                    else if atk.skill_index >= 0 { FloatingDamageKind::MagicHit }
+                    else { FloatingDamageKind::NormalHit };
+                self.damage_numbers.spawn_damage([tpos[0], tpos[1] + 2.0, tpos[2]], d.damage, kind, (idx as u32) * 80, now_ms);
+                out.spawned_damage_count += 1;
+            }
+            return out;
+        }
+        if let Some(mk) = decode_cnf_mob_kill_wire(pkt) {
+            let kpos = actor_pos(mk.killer).unwrap_or([0.0, 1.0, 0.0]);
+            let dpos = actor_pos(mk.killed_mob).unwrap_or(kpos);
+            self.effects.spawn_effect(EffectSpawnSpec::new(EffectFamily19::EffectCharge, kpos, 0xFFFF_FFFF, [now_ms, 1000]).with_owner(Some(mk.killer)));
+            self.effects.spawn_effect(EffectSpawnSpec::new(EffectFamily19::EffectGold, dpos, 0xFFFF_DD44, [now_ms, 900]).with_end([dpos[0] + 0.8, dpos[1], dpos[2] + 0.6]));
+            return VfxPacketOutcome { handled: true, sfx_ids: vec![154], ..Default::default() };
+        }
+        if let Some(rs) = decode_req_summon_wire(pkt) {
+            let pos = actor_pos(rs.header_id).unwrap_or([0.0, 1.0, 0.0]);
+            self.last_summoner_name = Some(rs.summoner_name);
+            let rep = self.skills.cast_skill(SkillCastRequest { skill: VisualSkill24::Summon, start_pos: pos, target_pos: pos, caster_id: Some(rs.header_id), owner_xy: [pos[0], pos[2]], owner_height: pos[1], start_ms: now_ms, ..Default::default() }, &mut self.effects);
+            return VfxPacketOutcome { handled: true, triggered_skill: Some(VisualSkill24::Summon), sfx_ids: rep.sfx_ids, ..Default::default() };
+        }
+        VfxPacketOutcome::default()
+    }
+
+    /// Steps skills, all 19 effect families, and 3D->2D floating `TMFont3` damage projection for one frame.
+    #[rustfmt::skip]
+    pub fn step_frame(&mut self, now_ms: u32, dt_sec: f32, cam: &Camera3D, viewport: [f32; 2], atlas: Option<&UiTextureAtlas>, actor_pos: impl Fn(u16) -> Option<[f32; 3]>) -> VfxFrameOutput {
+        let fps = if dt_sec > 1e-4 { (1.0 / dt_sec).clamp(10.0, 240.0) } else { 60.0 };
+        let sfx_ids = self.skills.step_skills(now_ms, fps, |id| actor_pos(id).map(|p| ([p[0], p[2]], p[1])), &mut self.effects);
+        self.effects.step_all(now_ms, dt_sec, |id| actor_pos(id).map(|p| (p, 0.0, false)));
+        let (vertices, batches) = self.effects.build_batches(cam);
+        let mut ui_primitives = self.damage_numbers.step_and_project(now_ms, cam, viewport, atlas);
+        for &([l, r, t, b], col, _) in &self.effects.screen_quads_2d {
+            ui_primitives.push(UiDrawPrimitive::SolidRect { dst_rect: ScreenRect::new(l, t, (r - l).max(1.0), (b - t).max(1.0)), color_argb: col });
+        }
+        VfxFrameOutput { vertices, batches, ui_primitives, sfx_ids }
+    }
+}
