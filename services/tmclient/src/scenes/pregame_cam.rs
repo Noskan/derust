@@ -14,7 +14,7 @@ use crate::{
     build_channel_ip_grid,
     camera::{Camera3D, mat4_mul_vec4},
     clock_input::UiInputSnapshot,
-    entities_render::{CharSelectPreview3D, SlotPreview3DDescriptor, preview_3d::DEFAULT_REST_YAW_RAD},
+    entities_render::{CharSelectPreview3D, SlotPreview3DDescriptor},
     pump_widget_arena,
     scenes::{
         StrDefTable,
@@ -27,8 +27,8 @@ use crate::{
     widgets::{ScreenRect, UiDrawPrimitive, WidgetArena},
 };
 
-/// Default character resting yaw (`-135°`) facing directly from `(2050.6, 2050.6)` toward `(2044, 2044)`.
-pub const WORLD_PEDESTAL_REST_YAW_RAD: f32 = -3.0 * FRAC_PI_4;
+/// Default character resting yaw (`-45°`, `TMSelectCharScene.cpp:343`, facing `(-1, 0, -1)` via `yaw - FRAC_PI_2`).
+pub const WORLD_PEDESTAL_REST_YAW_RAD: f32 = -FRAC_PI_4;
 
 /// Active pre-game 3D camera mode shared between [`crate::bridge_2d::SceneBridge2D`] and [`super::PregameStage3D`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,7 +188,7 @@ pub fn project_world_stage_slots(
         let pos = selchar_pedestal_world_pos(idx, in_create_mode);
         let top = [pos[0], pos[1] + 1.85 * s.char_scale.max(0.8), pos[2]];
         (s.use_world_stage, s.world_pos) = (true, pos);
-        s.world_yaw_rad = WORLD_PEDESTAL_REST_YAW_RAD + (s.turntable_yaw_rad - DEFAULT_REST_YAW_RAD);
+        s.world_yaw_rad = s.turntable_yaw_rad;
         s.hovered = hovered_slot == Some(idx) && s.occupied;
         if let (Some((f_xy, _)), Some((h_xy, _))) = (
             project_world_to_screen(vp_mat, vp_wh, pos),

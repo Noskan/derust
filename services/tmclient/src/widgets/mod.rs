@@ -1,8 +1,4 @@
 //! Pure-Rust arena-indexed `*.rc.bin` 2D UI widget hierarchy and renderer-agnostic draw primitives.
-//!
-//! Populated directly from [`tmclient_assets::rc_bin_parser::parse_rc_bin`] and resolved against
-//! [`tmclient_assets::tex_set_atlas::UiTextureAtlas`] with zero raw pointers, zero `unsafe`, and
-//! zero coupling to GPU/windowing backends.
 
 #![forbid(unsafe_code)]
 
@@ -55,9 +51,10 @@ impl ScreenRect {
     /// Returns `true` when `(px, py)` falls inside `[x, x + width) x [y, y + height)`.
     #[must_use]
     pub fn contains(self, px: f32, py: f32) -> bool {
-        let in_x = px >= self.x && px < self.x + self.width;
-        let in_y = py >= self.y && py < self.y + self.height;
-        self.width > 0.0 && self.height > 0.0 && in_x && in_y
+        self.width > 0.0
+            && self.height > 0.0
+            && (self.x..self.x + self.width).contains(&px)
+            && (self.y..self.y + self.height).contains(&py)
     }
 
     /// Translates the rectangle origin by `(dx, dy)`.
@@ -121,18 +118,13 @@ pub fn trim_nul_bytes(src: &[u8]) -> &[u8] {
 /// Convenience builder for [`RcControlRecord`] entries (`meta = [control_type, id, parent_id, tex]`).
 #[must_use]
 pub fn make_rc_record([ct, id, pid, tex]: [i32; 4], [sx, sy, w, h]: [i32; 4]) -> RcControlRecord {
-    RcControlRecord {
-        control_type: ct,
-        id,
-        parent_id: pid,
-        texture_set_or_obj_index: tex,
-        start_x: sx,
-        start_y: sy,
-        width: w,
-        height: h,
+    let mut r = RcControlRecord {
         color: -1,
         ..RcControlRecord::default()
-    }
+    };
+    (r.control_type, r.id, r.parent_id, r.texture_set_or_obj_index) = (ct, id, pid, tex);
+    (r.start_x, r.start_y, r.width, r.height) = (sx, sy, w, h);
+    r
 }
 
 /// Convenience builder for single-line `EditableText` (`CTRL_TYPE_EDITABLETEXT = 13`) records.
@@ -182,7 +174,7 @@ pub fn resolve_atlas_quad(
         .or_else(|| (raw_set < -2).then_some(raw_set.unsigned_abs() as usize))?;
     let coords = atlas.get_set(slot)?;
     let c = *coords.get(sub_idx.min(coords.len().checked_sub(1)?))?;
-    if c.width <= 0 || c.height <= 0 {
+    if c.texture_index < 0 || c.width <= 0 || c.height <= 0 {
         return None;
     }
     let w = if dst.width > 0.0 { dst.width } else { c.width as f32 };
@@ -199,7 +191,7 @@ pub fn resolve_atlas_quad(
 fn emit_bg(tex: i32, sub: usize, rect: ScreenRect, col: u32, atlas: &UiTextureAtlas, out: &mut Vec<UiDrawPrimitive>) {
     if let Some(quad) = resolve_atlas_quad(atlas, tex, sub, rect, col) {
         out.push(quad);
-    } else if (col & 0xFF00_0000) != 0 {
+    } else if (tex == -2 || tex == -1 || atlas.get_set(0).is_none()) && (col & 0xFF00_0000) != 0 {
         out.push(UiDrawPrimitive::SolidRect {
             dst_rect: rect,
             color_argb: col,
@@ -244,7 +236,23 @@ pub(crate) fn emit_node_draw(
         ControlPayload::Button {
             state, caption_cp1252, ..
         } => {
-            emit_bg(ts, state.atlas_sub_index(), rect, col, atlas, out);
+            if ts == -2 {
+                let fill = (col != 0xFFFF_FFFF && (col >> 24) > 0x02)
+                    .then_some(col)
+                    .or(match state {
+                        ButtonState::Hover => Some(0x24FF_E4A0),
+                        ButtonState::Pressed => Some(0x3800_0000),
+                        _ => None,
+                    });
+                if let Some(fc) = fill {
+                    out.push(UiDrawPrimitive::SolidRect {
+                        dst_rect: rect,
+                        color_argb: fc,
+                    });
+                }
+            } else {
+                emit_bg(ts, state.atlas_sub_index(), rect, col, atlas, out);
+            }
             let st = (0xFFFF_FFFF, true, TextAlign::Center, false);
             emit_text_box(None, caption_cp1252.clone(), st, rect, out);
         }
