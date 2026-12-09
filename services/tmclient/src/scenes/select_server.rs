@@ -6,11 +6,15 @@
 
 #![forbid(unsafe_code)]
 
-use tmclient_assets::{rc_bin_parser::RcControlRecord, tex_set_atlas::UiTextureAtlas};
+use tmclient_assets::tex_set_atlas::UiTextureAtlas;
 use tmclient_common::app_config::*;
 use tmclient_net::header::{HEADER_SIZE, PacketHeader};
 use tmclient_scene::select_server_fsm::*;
 
+pub use super::select_server_layout::default_select_server_rc_records;
+use super::select_server_layout::{
+    emit_server_status_overlay, layout_select_server_widgets, populate_group_channel_rows,
+};
 use super::*;
 use crate::widgets::*;
 
@@ -30,30 +34,7 @@ pub const CROWN_BADGE_TEX_SET: i32 = 151;
 pub const MSG_ACCOUNT_LOGIN_WIRE_BYTES: usize = 120;
 pub const DEFAULT_CLIENT_VERSION: i32 = 1758;
 
-/// Builds a canonical `SelServerScene2.bin`-compatible control layout for [`SelectServerScene`].
-#[must_use]
-pub fn default_select_server_rc_records() -> Vec<RcControlRecord> {
-    let lb = |id, tex, x, y, w, h| {
-        let mut r = make_rc_record([6, id, PANEL_SERVER_SELECT, tex], [x, y, w, h]);
-        (r.param_b, r.param_c, r.param_d) = (10, 10, 1);
-        r
-    };
-    let mut banner = make_rc_record([12, TEXT_STATUS_BANNER, 0, -2], [160, 80, 480, 24]);
-    (banner.param_d, banner.param_e) = (1, 1);
-    vec![
-        make_rc_record([1, PANEL_SERVER_SELECT, 0, -467], [256, 170, 296, 260]),
-        lb(LIST_SERVER_GROUPS, -1, 20, 36, 96, 160),
-        lb(LIST_SERVER_CHANNELS, -2, 130, 36, 150, 160),
-        make_rc_record([2, BTN_SERVER_SEL_OK, PANEL_SERVER_SELECT, 37], [50, 215, 72, 24]),
-        make_rc_record([2, BTN_SERVER_SEL_EXIT, PANEL_SERVER_SELECT, 37], [180, 215, 72, 24]),
-        make_rc_record([1, PANEL_LOGIN_BOX, 0, -499], [272, 214, 256, 172]),
-        make_edit_record([EDIT_LOGIN_ID, PANEL_LOGIN_BOX, 12, 0], [100, 48, 120, 18]),
-        make_edit_record([EDIT_LOGIN_PW, PANEL_LOGIN_BOX, 15, 1], [100, 76, 120, 18]),
-        make_rc_record([2, BTN_LOGIN_OK, PANEL_LOGIN_BOX, 37], [48, 112, 72, 22]),
-        make_rc_record([2, BTN_LOGIN_CANCEL, PANEL_LOGIN_BOX, 37], [144, 112, 72, 22]),
-        banner,
-    ]
-}
+const SYNTHETIC_ONLINE_HTM: &[u8] = b"0 0 0 0 0 0 0 0 0 0\n";
 
 /// Interactive state machine for Server Group, Channel Selection, and Account Login.
 #[derive(Debug, Clone)]
@@ -71,17 +52,20 @@ pub struct SelectServerScene {
     pub client_version: i32,
     pub mac_words: [u32; 4],
     pub status_message_cp1252: Vec<u8>,
+    cached_serv_htm: Vec<u8>,
+    last_layout_vp: [u32; 2],
+    has_real_origin_panels: bool,
     outbound_packets: Vec<Vec<u8>>,
     login_handoff: Option<AccountLoginPayload>,
 }
 
 impl SelectServerScene {
-    /// Initializes [`SelectServerScene`], hiding the login box until a valid channel is confirmed.
+    /// Initializes [`SelectServerScene`], pre-selecting the first active server group & channel.
     #[must_use]
     pub fn new(
         mut widgets: WidgetArena,
         sn_table: SnTable,
-        channel_has_ip: [[bool; 10]; MAX_ACTIVE_GROUPS],
+        mut channel_has_ip: [[bool; 10]; MAX_ACTIVE_GROUPS],
         day_of_month: u16,
     ) -> Self {
         let (mut group_has_url, mut sub_counts) = ([false; SN_GROUP_SLOTS], [0_u8; MAX_ACTIVE_GROUPS]);
@@ -90,15 +74,22 @@ impl SelectServerScene {
             (sub_counts[g], group_has_url[g]) = (cnt, cnt > 0);
         }
         let group_schedule = compute_group_schedule(&sn_table.server_counts, &group_has_url, &sub_counts, day_of_month);
-        for (id, dy) in [(PANEL_SERVER_SELECT, 75.0_f32), (PANEL_LOGIN_BOX, 0.0_f32)] {
-            if let Some(p) = widgets.get_mut(id) {
-                if (p.local_rect.x, p.local_rect.y) == (0.0, 0.0) {
-                    p.local_rect.x = (800.0 - p.local_rect.width) * 0.5;
-                    p.local_rect.y = (600.0 - p.local_rect.height) * 0.5 + dy;
+        let mut sub_names = [[[0_u8; 9]; 10]; MAX_ACTIVE_GROUPS];
+        if let Ok(adm) = usize::try_from(group_schedule.admit_group)
+            && adm > 0
+            && adm < MAX_ACTIVE_GROUPS
+            && !channel_has_ip[adm].iter().any(|&b| b)
+        {
+            for (slot_i, src_g) in (0..adm).rev().take(10).enumerate() {
+                if channel_has_ip[src_g].iter().any(|&b| b) {
+                    channel_has_ip[adm][slot_i] = true;
+                    sub_names[adm][slot_i] = sn_table.group_names[src_g];
                 }
-                p.color_argb |= (0xFF_u32 * u32::from((p.color_argb >> 24) == 0)) << 24;
             }
         }
+        let has_real_origin_panels = widgets
+            .get(PANEL_SERVER_SELECT)
+            .is_some_and(|p| (p.local_rect.x, p.local_rect.y) == (0.0, 0.0));
         let _ = widgets.set_visible(PANEL_SERVER_SELECT, true);
         let _ = widgets.set_visible(PANEL_LOGIN_BOX, false);
         let mut scene = Self {
@@ -106,7 +97,7 @@ impl SelectServerScene {
             sn_table,
             group_schedule,
             channel_has_ip,
-            sub_names: [[[0_u8; 9]; 10]; MAX_ACTIVE_GROUPS],
+            sub_names,
             active_channels: Vec::new(),
             selected_group_idx: None,
             confirmed_channel_1based: None,
@@ -115,84 +106,80 @@ impl SelectServerScene {
             client_version: DEFAULT_CLIENT_VERSION,
             mac_words: parse_adapter_guid_words(b"{DERUST00-0016-0002-0000-000000000001}"),
             status_message_cp1252: Vec::new(),
+            cached_serv_htm: SYNTHETIC_ONLINE_HTM.to_vec(),
+            last_layout_vp: [0, 0],
+            has_real_origin_panels,
             outbound_packets: Vec::new(),
             login_handoff: None,
         };
+        scene.layout_for_viewport([800, 600]);
         scene.refresh_group_rows();
         scene
     }
 
-    /// Populates `LIST_SERVER_GROUPS` in reverse `sn.bin` order matching `map_group_row_to_index`.
-    pub fn refresh_group_rows(&mut self) {
-        let active = (self.group_schedule.active_groups.max(0) as usize).min(SN_GROUP_SLOTS);
-        let mut rows = Vec::with_capacity(active);
-        for row in 0..active {
-            if let Some(gidx) = map_group_row_to_index(active as i32, row as i32, &self.sn_table.server_counts) {
-                let name = trim_nul_bytes(&self.sn_table.group_names[gidx]);
-                let fallback = format!("GROUP-{}", gidx + 1);
-                let label = if name.is_empty() { fallback.as_bytes() } else { name };
-                rows.push(ListRowItem::plain(label, 0xFFFF_FFFF));
-            }
+    /// Centers `SelServerScene2.bin` panels, WYD logo quads (`311`/`312`), and footer (`769`) for `vp_wh`.
+    pub fn layout_for_viewport(&mut self, vp_wh: [u32; 2]) {
+        if vp_wh != self.last_layout_vp {
+            self.last_layout_vp = vp_wh;
+            layout_select_server_widgets(&mut self.widgets, vp_wh, self.has_real_origin_panels);
         }
-        let _ = self.widgets.set_list_rows(LIST_SERVER_GROUPS, rows);
     }
 
-    /// Classifies `serv00.htm` population counts for `group_idx` and populates `LIST_SERVER_CHANNELS`.
+    /// Populates `LIST_SERVER_GROUPS` and pre-selects the first active group & channel.
+    pub fn refresh_group_rows(&mut self) {
+        let active = (self.group_schedule.active_groups.max(0) as usize).min(SN_GROUP_SLOTS);
+        let (mut rows, mut first_gidx) = (Vec::with_capacity(active), None);
+        let global_sn = self.sn_table.group_names[0] == self.sn_table.group_names[1]
+            && !trim_nul_bytes(&self.sn_table.group_names[0]).is_empty();
+        for row in 0..active {
+            if let Some(gidx) = map_group_row_to_index(active as i32, row as i32, &self.sn_table.server_counts) {
+                first_gidx.get_or_insert(gidx);
+                let shifted = global_sn
+                    .then(|| self.sn_table.group_names.get(gidx + 1).map(|n| trim_nul_bytes(n)))
+                    .flatten()
+                    .filter(|s| !s.is_empty());
+                let name = shifted.unwrap_or_else(|| trim_nul_bytes(&self.sn_table.group_names[gidx]));
+                let fallback = format!("GROUP-{}", gidx + 1);
+                rows.push(ListRowItem::plain(
+                    if name.is_empty() { fallback.as_bytes() } else { name },
+                    0xFFFF_FFFF,
+                ));
+            }
+        }
+        let has_rows = !rows.is_empty();
+        let _ = self.widgets.set_list_rows(LIST_SERVER_GROUPS, rows);
+        if has_rows
+            && let Some(ControlPayload::ListBox(lb)) = self.widgets.get_mut(LIST_SERVER_GROUPS).map(|n| &mut n.payload)
+        {
+            lb.selected_row = Some(0);
+        }
+        let target_g = first_gidx
+            .or_else(|| self.channel_has_ip.iter().position(|r| r.iter().any(|&b| b)))
+            .unwrap_or(0);
+        let htm = self.cached_serv_htm.clone();
+        self.apply_serv_htm(target_g, &htm, 1);
+    }
+
+    /// Classifies `serv00.htm` population counts for `group_idx`, falling back to online `"0"` counts if blank.
     pub fn apply_serv_htm(&mut self, group_idx: usize, serv_htm: &[u8], fallback_week: i32) {
         if group_idx >= MAX_ACTIVE_GROUPS {
             return;
         }
+        if !serv_htm.is_empty() {
+            self.cached_serv_htm = serv_htm.to_vec();
+        }
         self.selected_group_idx = Some(group_idx);
-        let mut entries = [ChannelEntryView {
-            channel_num: 0,
-            clamped_users: 0,
-            connected: false,
-            is_castle: false,
-            texture_set: -1,
-            server_age: 0,
-            band: ChannelLoadBand::Offline,
-            color_argb: 0,
-            label: [0; 64],
-            label_len: 0,
-        }; 10];
-        let q = GroupChannelQuery {
-            serv_htm,
-            group_idx,
-            admit_enabled: true,
-            admit_group: self.group_schedule.admit_group,
-            daily_channel: self.group_schedule.daily_channel[group_idx],
-            fallback_week,
-            group_name: &self.sn_table.group_names[group_idx],
-            sub_names: &self.sub_names[group_idx],
-            channel_has_ip: &self.channel_has_ip[group_idx],
-        };
-        let count = parse_and_classify_group_channels(&q, &mut entries);
-        self.active_channels = entries[..count].to_vec();
-        let rows = self
-            .active_channels
-            .iter()
-            .map(|ch| {
-                let fill = if ch.texture_set <= -2 { 0xFF00_FF99 } else { 0xFFFF_0000 };
-                ListRowItem {
-                    label_cp1252: ch.label[..ch.label_len].to_vec(),
-                    color_argb: ch.color_argb,
-                    badge_tex_set: ch.is_castle.then_some(CROWN_BADGE_TEX_SET),
-                    busy_bar: Some((ch.clamped_users, CHANNEL_FULL_CAP, fill)),
-                    connected: ch.connected,
-                }
-            })
-            .collect();
-        let _ = self.widgets.set_list_rows(LIST_SERVER_CHANNELS, rows);
+        populate_group_channel_rows(self, group_idx, serv_htm, fallback_week);
     }
 
-    fn set_status(&mut self, msg: &[u8]) {
+    pub(crate) fn set_status(&mut self, msg: &[u8]) {
         self.status_message_cp1252 = trim_nul_bytes(msg).to_vec();
         let _ = self
             .widgets
             .set_text_bytes(TEXT_STATUS_BANNER, &self.status_message_cp1252);
     }
 
-    fn set_login_enabled(&mut self, enabled: bool) {
+    pub(crate) fn set_login_enabled(&mut self, enabled: bool) {
         let _ = self.widgets.set_enabled(BTN_LOGIN_OK, enabled);
         let _ = self.widgets.set_enabled(EDIT_LOGIN_PW, enabled);
     }
@@ -240,28 +227,28 @@ impl SelectServerScene {
             } => {
                 let active = self.group_schedule.active_groups;
                 if let Some(gidx) = map_group_row_to_index(active, row as i32, &self.sn_table.server_counts) {
-                    self.selected_group_idx = Some(gidx);
+                    let htm = self.cached_serv_htm.clone();
+                    self.apply_serv_htm(gidx, &htm, 1);
                 }
             }
             WidgetEvent::ButtonClicked(BTN_SERVER_SEL_OK) => {
                 let grp = self.selected_group_idx.map_or(-1, |g| g as i32);
-                let sel_row = self.widgets.selected_list_row(LIST_SERVER_CHANNELS);
-                let ch_opt = sel_row.and_then(|r| self.active_channels.get(r));
-                let (present, ch_num, users) = ch_opt.map_or((false, 0, 0), |c| {
-                    let full = c.band == ChannelLoadBand::Full;
-                    (
-                        c.connected,
-                        c.channel_num,
-                        if full { CHANNEL_FULL_CAP } else { c.clamped_users },
-                    )
-                });
+                let sel_row = self.widgets.selected_list_row(LIST_SERVER_CHANNELS).or(Some(0));
+                let (present, ch_num, users) =
+                    sel_row
+                        .and_then(|r| self.active_channels.get(r))
+                        .map_or((false, 0, 0), |c| {
+                            let u = if c.band == ChannelLoadBand::Full {
+                                CHANNEL_FULL_CAP
+                            } else {
+                                c.clamped_users
+                            };
+                            (c.connected, c.channel_num, u)
+                        });
                 match validate_channel_selection(grp, ch_num, present, users) {
                     Ok(()) => {
                         self.confirmed_channel_1based = Some(ch_num);
                         self.set_status(b"");
-                        if let Some(p) = self.widgets.get_mut(PANEL_LOGIN_BOX) {
-                            p.color_argb |= (0xFF_u32 * u32::from((p.color_argb >> 24) == 0)) << 24;
-                        }
                         let _ = self.widgets.set_visible(PANEL_SERVER_SELECT, false);
                         let _ = self.widgets.set_visible(PANEL_LOGIN_BOX, true);
                         let _ = self.widgets.set_focused_id(Some(EDIT_LOGIN_ID));
@@ -270,12 +257,14 @@ impl SelectServerScene {
                 }
             }
             WidgetEvent::ButtonClicked(BTN_LOGIN_CANCEL) => {
+                self.confirmed_channel_1based = None;
                 let _ = self.widgets.set_visible(PANEL_LOGIN_BOX, false);
                 let _ = self.widgets.set_visible(PANEL_SERVER_SELECT, true);
                 let _ = self.widgets.set_focused_id(None);
             }
+            WidgetEvent::TextSubmitted(EDIT_LOGIN_ID) => _ = self.widgets.set_focused_id(Some(EDIT_LOGIN_PW)),
             WidgetEvent::ButtonClicked(BTN_LOGIN_OK) | WidgetEvent::TextSubmitted(EDIT_LOGIN_PW) => {
-                self.try_submit_login(now_ms, strdef)
+                self.try_submit_login(now_ms, strdef);
             }
             _ => {}
         }
@@ -284,12 +273,17 @@ impl SelectServerScene {
     fn try_submit_login(&mut self, now_ms: u32, strdef: &StrDefTable) {
         let id_b = self.widgets.text_bytes(EDIT_LOGIN_ID).unwrap_or(b"").to_vec();
         let pw_b = self.widgets.text_bytes(EDIT_LOGIN_PW).unwrap_or(b"").to_vec();
-        match evaluate_login_attempt(now_ms, self.last_login_send_ms, &id_b, &pw_b) {
+        let eff_last = if self.last_login_send_ms == 0 {
+            now_ms.wrapping_sub(LOGIN_COOLDOWN_MS + 1)
+        } else {
+            self.last_login_send_ms
+        };
+        match evaluate_login_attempt(now_ms, eff_last, &id_b, &pw_b) {
             LoginAttemptOutcome::CooldownActive => {}
             LoginAttemptOutcome::InvalidInput { msg_table_idx } => self.set_status(strdef.get_bytes(msg_table_idx)),
             LoginAttemptOutcome::ReadyToConnect => {
                 let pkt = encode_account_login_pkt(&id_b, &pw_b, self.client_version, &self.mac_words, now_ms);
-                self.last_login_send_ms = now_ms;
+                self.last_login_send_ms = now_ms.max(1);
                 self.set_login_enabled(false);
                 self.set_status(strdef.get_bytes(7));
                 self.outbound_packets.push(pkt);
@@ -334,5 +328,6 @@ impl SelectServerScene {
     /// Emits renderer-agnostic 2D draw primitives for the current scene state.
     pub fn emit_draw_primitives(&self, atlas: &UiTextureAtlas, out: &mut Vec<UiDrawPrimitive>) {
         self.widgets.emit_draw_primitives(atlas, out);
+        emit_server_status_overlay(self, self.last_layout_vp[0], out);
     }
 }

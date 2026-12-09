@@ -164,9 +164,7 @@ impl TerrainPipeline {
 
 #[rustfmt::skip]
 fn upload_buf(dev: &wgpu::Device, q: &wgpu::Queue, usage: wgpu::BufferUsages, data: &[u8]) -> wgpu::Buffer {
-    let b = dev.create_buffer(&wgpu::BufferDescriptor { label: None, size: (data.len() as u64).max(16), usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-    if !data.is_empty() { q.write_buffer(&b, 0, data); }
-    b
+    super::alloc_vbuf(dev, q, usage, data)
 }
 
 /// Errors raised while loading `cdata.bin` or `Env/FieldXXYY.trn` via [`AssetVfs`].

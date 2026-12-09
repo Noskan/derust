@@ -65,18 +65,30 @@ pub(crate) fn ensure_tex(
     )
 }
 
+/// Writes `bytes` into `buf` at offset `0`, zero-padding trailing bytes to `wgpu::COPY_BUFFER_ALIGNMENT` (`4`).
+pub(crate) fn write_buf_aligned(q: &wgpu::Queue, buf: &wgpu::Buffer, bytes: &[u8]) {
+    if bytes.is_empty() {
+        return;
+    }
+    if bytes.len().is_multiple_of(4) {
+        q.write_buffer(buf, 0, bytes);
+    } else {
+        let mut padded = bytes.to_vec();
+        padded.resize((bytes.len() + 3) & !3, 0);
+        q.write_buffer(buf, 0, &padded);
+    }
+}
+
 /// Allocates and populates a 4-byte-aligned GPU vertex or index buffer.
 pub(crate) fn alloc_vbuf(dev: &wgpu::Device, q: &wgpu::Queue, usage: wgpu::BufferUsages, bytes: &[u8]) -> wgpu::Buffer {
-    let size = ((bytes.len().max(4) + 3) & !3) as u64;
+    let size = ((bytes.len().max(16) + 3) & !3) as u64;
     let b = dev.create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size,
         usage: usage | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    if !bytes.is_empty() {
-        q.write_buffer(&b, 0, bytes);
-    }
+    write_buf_aligned(q, &b, bytes);
     b
 }
 

@@ -7,6 +7,7 @@
 use std::io;
 use tmclient_common::item_soa::ItemTableSoA;
 use tmclient_entities::anisound_table::AniSoundTable;
+use tmclient_net::header::PacketHeader;
 use tmclient_scene::item_look_soa::{LookTableView, SceneItemLookSoA};
 
 pub use crate::ui_render::prim_bridge::{BatchRenderCtx, translate_primitives_to_batcher};
@@ -23,12 +24,13 @@ use crate::{
     scenes::{
         field_3d::{FieldScene3D, load_ani_sound_table},
         select_char::default_select_char_rc_records,
-        select_server::default_select_server_rc_records,
+        select_server::{BTN_SERVER_SEL_OK, default_select_server_rc_records},
+        select_server_layout::{append_char_preview_primitives, ensure_server_tcp, pump_scene_network},
         *,
     },
     ui_render::DrawBatcher2D,
     vfs::AssetVfs,
-    widgets::{ScreenRect, UiDrawPrimitive, WidgetArena, encode_rc_bin_records},
+    widgets::{UiDrawPrimitive, WidgetArena, WidgetEvent, encode_rc_bin_records},
     wire_audio_and_ui_tables,
 };
 
@@ -48,7 +50,8 @@ pub struct SceneStepEnv<'a> {
     pub vfs: &'a AssetVfs,
     pub boot: &'a ClientBootstrapData,
     pub clock: &'a mut ClientClock,
-    pub net: Option<&'a mut NetPump>,
+    pub net: &'a mut Option<NetPump>,
+    pub connect_addr: Option<&'a str>,
     pub audio: &'a mut AudioEngine,
     pub tex_cache: &'a mut GpuTextureCache,
     pub gpu_2d: textures::GpuUploadCtx<'a>,
@@ -96,7 +99,8 @@ impl SceneBridge2D {
 
         let mut srv = SelectServerScene::new(srv_arena, boot.sn_table, build_channel_ip_grid(boot), 8);
         if let Ok(htm) = vfs.read("serv00.htm") {
-            srv.apply_serv_htm(0, &htm, 1);
+            let g = srv.selected_group_idx.unwrap_or(0);
+            srv.apply_serv_htm(g, &htm, 1);
         }
         let _ = audio.play_music(0);
         Self {
@@ -166,30 +170,55 @@ impl SceneBridge2D {
         &self.frame_primitives
     }
 
-    /// Steps input routing, scene timers, outbound packet transmission, and inbound packet decoding.
+    /// Steps input routing, scene timers, automatic TCP connect/reconnect, and packet I/O.
     pub fn step_frame(&mut self, snap: &UiInputSnapshot, now_ms: u32, env: &mut SceneStepEnv<'_>) -> io::Result<()> {
         let strdef = &self.strdef;
+        let mut connect_trigger = false;
         match &mut self.active {
             ActiveSceneState::SelectServer(srv) => {
+                srv.layout_for_viewport(env.viewport_wh);
                 for ev in pump_widget_arena(&mut srv.widgets, snap, now_ms, env.audio) {
+                    connect_trigger |= ev == WidgetEvent::ButtonClicked(BTN_SERVER_SEL_OK);
                     srv.handle_widget_event(ev, now_ms, strdef);
                 }
                 srv.tick(now_ms);
-                self.unsent_outbound.extend(srv.take_outbound_packets());
+                let out = srv.take_outbound_packets();
+                connect_trigger |= !out.is_empty();
+                self.unsent_outbound.extend(out);
             }
             ActiveSceneState::SelectChar(chr) => {
+                chr.layout_for_viewport(env.viewport_wh);
+                let locked_before = !chr.is_unlocked();
                 let evs = pump_widget_arena(&mut chr.widgets, snap, now_ms, env.audio);
                 let hit_ui = !evs.is_empty();
                 for ev in evs {
                     chr.handle_widget_event(ev, now_ms, strdef);
                 }
+                if locked_before && !chr.is_unlocked() {
+                    for &b in snap
+                        .typed_cp1252
+                        .iter()
+                        .chain(snap.keys_pressed.iter().filter(|&&k| matches!(k, 8 | 13)))
+                    {
+                        chr.on_char_cp1252(b, now_ms, strdef);
+                    }
+                }
                 let (cx, cy) = (snap.cursor_x as f32, snap.cursor_y as f32);
-                if snap.left_just_pressed && !hit_ui && chr.is_unlocked() {
-                    for p in &self.last_char_previews {
-                        if p.occupied && p.viewport.contains(cx, cy) {
-                            let _ = chr.select_slot(p.slot_index, strdef);
-                            break;
-                        }
+                if snap.left_just_pressed
+                    && !hit_ui
+                    && chr.is_unlocked()
+                    && let Some(p) = self
+                        .last_char_previews
+                        .iter()
+                        .find(|p| p.occupied && p.viewport.contains(cx, cy))
+                {
+                    let ok = if chr.in_create_mode {
+                        chr.select_creation_class(p.slot_index, strdef)
+                    } else {
+                        chr.select_slot(p.slot_index, strdef)
+                    };
+                    if ok {
+                        let _ = env.audio.play_sfx(134, 0.0, 0, u64::from(now_ms));
                     }
                 }
                 if snap.right_down && snap.mouse_dx != 0 {
@@ -204,29 +233,28 @@ impl SceneBridge2D {
                 self.unsent_outbound.extend(chr.take_outbound_packets());
             }
             ActiveSceneState::EnterField(field) => {
-                field.step_frame(
-                    snap,
-                    env.viewport_wh,
-                    env.vfs,
-                    env.boot,
-                    env.tex_cache,
-                    env.gpu_2d,
-                    now_ms,
-                    env.audio,
-                );
+                let (vp, vfs, b, g2) = (env.viewport_wh, env.vfs, env.boot, env.gpu_2d);
+                field.step_frame(snap, vp, vfs, b, env.tex_cache, g2, now_ms, env.audio);
                 self.unsent_outbound.extend(field.take_outbound_packets());
             }
         }
-        let mut inbound = Vec::new();
-        if let Some(pump) = env.net.as_deref_mut() {
-            for mut pkt in core::mem::take(&mut self.unsent_outbound) {
-                let _ = pump.queue_packet(&mut pkt, now_ms)?;
-            }
-            let _ = pump.poll()?;
-            while let Some((_op, _cid, pkt)) = pump.read_next_packet() {
-                inbound.push(pkt);
-            }
+
+        if connect_trigger && let ActiveSceneState::SelectServer(srv) = &mut self.active {
+            ensure_server_tcp(srv, env.boot, env.connect_addr, env.net, strdef);
         }
+        let srv_mut = match &mut self.active {
+            ActiveSceneState::SelectServer(s) => Some(s.as_mut()),
+            _ => None,
+        };
+        let inbound = pump_scene_network(
+            srv_mut,
+            env.boot,
+            env.connect_addr,
+            env.net,
+            &mut self.unsent_outbound,
+            now_ms,
+            strdef,
+        )?;
         for pkt in inbound {
             self.inject_inbound_packet(&pkt, now_ms, env);
         }
@@ -243,7 +271,7 @@ impl SceneBridge2D {
                     if h.server_tick != 0 {
                         env.clock.sync_server_time(h.server_tick);
                     }
-                    if let Some(pump) = env.net.as_deref_mut() {
+                    if let Some(pump) = env.net.as_mut() {
                         pump.set_send_keyword_queue(&h.secret_code);
                     }
                     let ui_ref = self.ui_strings.as_deref();
@@ -251,21 +279,23 @@ impl SceneBridge2D {
                         .unwrap_or_else(|_| WidgetArena::from_records(&default_select_char_rc_records(), ui_ref));
                     let _ = env.audio.play_music(0);
                     self.char_preview_3d = CharSelectPreview3D::new();
-                    self.active = ActiveSceneState::SelectChar(Box::new(SelectCharScene::new(arena, h)));
+                    let mut chr = SelectCharScene::new(arena, h);
+                    chr.attach_vfs_class_assets(env.vfs);
+                    chr.layout_for_viewport(env.viewport_wh);
+                    self.active = ActiveSceneState::SelectChar(Box::new(chr));
                 }
             }
             ActiveSceneState::SelectChar(chr) => {
                 if let ScenePhase::EnterField(ef) = chr.on_packet(pkt, &self.strdef) {
-                    let field = FieldScene3D::enter(
-                        *ef,
-                        env.vfs,
-                        env.boot,
-                        env.audio,
-                        env.tex_cache,
-                        env.gpu_2d,
-                        env.viewport_wh,
-                        now_ms,
-                    );
+                    let mut enter_ms = now_ms;
+                    if let Ok(hdr) = PacketHeader::decode(pkt)
+                        && hdr.tick != 0
+                    {
+                        env.clock.sync_server_time(hdr.tick);
+                        enter_ms = hdr.tick;
+                    }
+                    let (vp, vfs, b, g2) = (env.viewport_wh, env.vfs, env.boot, env.gpu_2d);
+                    let field = FieldScene3D::enter(*ef, vfs, b, env.audio, env.tex_cache, g2, vp, enter_ms);
                     self.active = ActiveSceneState::EnterField(Box::new(field));
                 }
             }
@@ -289,32 +319,19 @@ impl SceneBridge2D {
         batcher.clear();
         match &mut self.active {
             ActiveSceneState::SelectServer(s) => {
+                s.layout_for_viewport(vp_wh);
                 s.emit_draw_primitives(&atlas, &mut self.frame_primitives);
                 translate_primitives_to_batcher(&self.frame_primitives, batcher, rc);
             }
             ActiveSceneState::SelectChar(c) => {
+                c.layout_for_viewport(vp_wh);
                 c.emit_draw_primitives(&atlas, &mut self.frame_primitives);
-                for (idx, _) in c.account.slots.iter().enumerate().filter(|(_, s)| s.occupied) {
-                    let has = self
-                        .frame_primitives
-                        .iter()
-                        .any(|p| matches!(p, UiDrawPrimitive::Preview3D { obj_index, .. } if *obj_index == idx as i32));
-                    if !has {
-                        self.frame_primitives.push(UiDrawPrimitive::Preview3D {
-                            dst_rect: ScreenRect::new(40.0 + (idx as f32) * 180.0, 110.0, 156.0, 300.0),
-                            obj_index: idx as i32,
-                        });
-                    }
-                }
+                append_char_preview_primitives(c, vp_wh, &mut self.frame_primitives);
                 let look = LookTableView::Soa(&self.look_soa, &self.item_soa);
-                self.last_char_previews = self.char_preview_3d.sync_and_step(
-                    c,
-                    &self.frame_primitives,
-                    look,
-                    &self.ani_sound,
-                    rc.now_ms,
-                    if dt_s > 0.0 { dt_s } else { 0.016 },
-                );
+                let dt = if dt_s > 0.0 { dt_s } else { 0.016 };
+                self.last_char_previews =
+                    self.char_preview_3d
+                        .sync_and_step(c, &self.frame_primitives, look, &self.ani_sound, rc.now_ms, dt);
                 translate_primitives_to_batcher(&self.frame_primitives, batcher, rc);
             }
             ActiveSceneState::EnterField(f) => {

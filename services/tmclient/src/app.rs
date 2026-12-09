@@ -2,12 +2,12 @@
 
 #![forbid(unsafe_code)]
 
-use std::{io, net::ToSocketAddrs, sync::Arc};
+use std::{io, net::ToSocketAddrs, sync::Arc, time::Instant};
 use winit::window::Window;
 
 pub use crate::{ClientAppError, ClientLaunchOptions, HeadlessRunReport, app_winit::WinitClientApp};
 use crate::{
-    audio::{AudioConfig, AudioEngine},
+    audio::{AudioConfig, AudioEngine, DesktopAudioOutput},
     bootstrap::ClientBootstrapData,
     bridge_2d::{ActiveSceneState, BatchRenderCtx, SceneBridge2D, SceneStepEnv},
     clock_input::{ClientClock, InputBridge},
@@ -33,8 +33,12 @@ pub struct TmClientEngine {
     pub batcher: DrawBatcher2D,
     pub scene_bridge: SceneBridge2D,
     pub net_pump: Option<NetPump>,
+    connect_addr: Option<String>,
     gpu: Option<(GpuContext, Pipeline2D, WorldRenderer3D)>,
+    desktop_audio: Option<DesktopAudioOutput>,
     audio_scratch: Vec<f32>,
+    last_audio_instant: Option<Instant>,
+    audio_rem_numer: u64,
     last_step_ms: u32,
     tick_count: u64,
 }
@@ -50,6 +54,13 @@ impl TmClientEngine {
         let ((sfx_cb, bgm_cb), c) = (bootstrap.audio_volumes_centibels(), &bootstrap.config);
         let cfg = AudioConfig::from_centibels(c.sound_level >= 0, c.music_level >= 0, sfx_cb, bgm_cb);
         let (mut audio, font_atlas) = (AudioEngine::new(cfg), Cp1252FontAtlas::new_bitmap_fallback());
+        let desktop_audio = (!opts.headless)
+            .then(DesktopAudioOutput::try_new)
+            .flatten()
+            .map(|(out, sink)| {
+                audio.bgm_mut().set_sink(Box::new(sink));
+                out
+            });
         let gpu = opts
             .headless
             .then(GpuContext::new_headless_if_available)
@@ -74,8 +85,12 @@ impl TmClientEngine {
             batcher: DrawBatcher2D::new(),
             scene_bridge,
             net_pump,
+            connect_addr: opts.connect_addr.clone(),
             gpu,
+            desktop_audio,
             audio_scratch: vec![0.0_f32; AUDIO_SAMPLES_PER_TICK],
+            last_audio_instant: None,
+            audio_rem_numer: 0,
             last_step_ms: 0,
             tick_count: 0,
         })
@@ -127,7 +142,7 @@ impl TmClientEngine {
         self.gpu.as_ref().map(|(_, _, w3d)| w3d.last_stats)
     }
 
-    /// Latest mixed stereo `f32` audio frame slice (`AUDIO_SAMPLES_PER_TICK` samples).
+    /// Latest mixed stereo `f32` audio frame slice.
     #[must_use]
     pub fn last_audio_samples(&self) -> &[f32] {
         &self.audio_scratch
@@ -147,7 +162,8 @@ impl TmClientEngine {
             vfs: &self.vfs,
             boot: &self.bootstrap,
             clock: &mut self.clock,
-            net: self.net_pump.as_mut(),
+            net: &mut self.net_pump,
+            connect_addr: self.connect_addr.as_deref(),
             audio: &mut self.audio,
             tex_cache: &mut self.tex_cache,
             gpu_2d,
@@ -158,6 +174,7 @@ impl TmClientEngine {
 
     /// Advances one deterministic client tick (`input -> scene/net -> batcher -> audio -> headless 3D/2D GPU`).
     pub fn step_tick(&mut self, explicit_now_ms: Option<u32>) -> io::Result<usize> {
+        let prev_ms = self.last_step_ms;
         let now_ms = explicit_now_ms.unwrap_or_else(|| self.clock.now_ms());
         self.last_step_ms = now_ms;
         let (snap, vp_wh) = (self.input.take_frame_snapshot(), self.viewport_dimensions());
@@ -166,7 +183,8 @@ impl TmClientEngine {
             vfs: &self.vfs,
             boot: &self.bootstrap,
             clock: &mut self.clock,
-            net: self.net_pump.as_mut(),
+            net: &mut self.net_pump,
+            connect_addr: self.connect_addr.as_deref(),
             audio: &mut self.audio,
             tex_cache: &mut self.tex_cache,
             gpu_2d,
@@ -181,7 +199,7 @@ impl TmClientEngine {
             now_ms,
         };
         let prims = self.scene_bridge.emit_and_batch(&mut self.batcher, &mut rc, vp_wh);
-        self.audio.mix_stereo_interleaved(&mut self.audio_scratch);
+        self.step_audio_mix(explicit_now_ms, prev_ms, now_ms);
         let _ = self.tex_cache.evict_expired_soa(now_ms);
         if let Some((ctx, pipe, w3d)) = &mut self.gpu
             && ctx.is_headless()
@@ -199,6 +217,46 @@ impl TmClientEngine {
         }
         self.tick_count += 1;
         Ok(prims)
+    }
+
+    fn step_audio_mix(&mut self, explicit_now_ms: Option<u32>, prev_ms: u32, now_ms: u32) {
+        let rate = u64::from(self.audio.config().output_sample_rate.max(1_000));
+        let stereo_frames = if explicit_now_ms.is_some() {
+            if self.tick_count == 0 {
+                AUDIO_SAMPLES_PER_TICK / 2
+            } else {
+                let dt_ms = u64::from(now_ms.wrapping_sub(prev_ms).clamp(1, 100));
+                self.audio_rem_numer = self.audio_rem_numer.saturating_add(dt_ms.saturating_mul(rate));
+                let frames = (self.audio_rem_numer / 1_000) as usize;
+                self.audio_rem_numer %= 1_000;
+                frames.max(1)
+            }
+        } else {
+            let now_inst = Instant::now();
+            let Some(prev_inst) = self.last_audio_instant.replace(now_inst) else {
+                self.audio_scratch.resize(AUDIO_SAMPLES_PER_TICK, 0.0);
+                self.audio.mix_stereo_interleaved(&mut self.audio_scratch);
+                if let Some(out) = &self.desktop_audio {
+                    let c = *self.audio.config();
+                    out.mix_bgm_and_submit(&mut self.audio_scratch, c.bgm_enabled, c.bgm_gain);
+                }
+                return;
+            };
+            let dt_ns = (now_inst.saturating_duration_since(prev_inst).as_nanos() as u64).min(100_000_000);
+            self.audio_rem_numer = self.audio_rem_numer.saturating_add(dt_ns.saturating_mul(rate));
+            let frames = (self.audio_rem_numer / 1_000_000_000) as usize;
+            if frames < 256 {
+                return;
+            }
+            self.audio_rem_numer %= 1_000_000_000;
+            frames
+        };
+        self.audio_scratch.resize(stereo_frames.saturating_mul(2), 0.0);
+        self.audio.mix_stereo_interleaved(&mut self.audio_scratch);
+        if let Some(out) = &self.desktop_audio {
+            let c = *self.audio.config();
+            out.mix_bgm_and_submit(&mut self.audio_scratch, c.bgm_enabled, c.bgm_gain);
+        }
     }
 
     /// Renders the active 3D world or 2D/3D character-preview scene onto the `winit` swapchain surface.

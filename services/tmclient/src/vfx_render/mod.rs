@@ -330,6 +330,6 @@ fn make_single_tex_bg(dev: &wgpu::Device, layout: &wgpu::BindGroupLayout, samp: 
 fn create_vfx_buf(dev: &wgpu::Device, q: &wgpu::Queue, usage: wgpu::BufferUsages, data: &[u8]) -> wgpu::Buffer {
     let size = ((data.len().max(32) + 15) & !15) as u64;
     let buf = dev.create_buffer(&wgpu::BufferDescriptor { label: Some("vfx_buf"), size, usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-    if !data.is_empty() { q.write_buffer(&buf, 0, data); }
+    crate::world_render::write_buf_aligned(q, &buf, data);
     buf
 }

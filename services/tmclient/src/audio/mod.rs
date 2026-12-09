@@ -11,9 +11,11 @@ use tmclient_assets::audio_wav::{DSBVOLUME_MAX, DSBVOLUME_MIN};
 use tmclient_assets::error::AssetError;
 
 pub mod bgm_player;
+pub mod desktop_sink;
 pub mod sfx_bank;
 
 pub use bgm_player::{BgmController, BgmStreamSink, bgm_track_rel_path};
+pub use desktop_sink::{DesktopAudioOutput, DesktopBgmSink};
 pub use sfx_bank::{
     DecodedPcmClip, SfxBank, SfxVoiceChannel, attenuate_3d_sfx_volume_cb, decode_wav_pcm_to_stereo_f32,
 };

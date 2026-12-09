@@ -254,10 +254,9 @@ pub(crate) fn pump_widget_arena(
         out.push(ev);
     }
     for &b in snap
-        .keys_pressed
+        .typed_cp1252
         .iter()
-        .filter(|&&k| matches!(k, 8 | 9 | 13))
-        .chain(&snap.typed_cp1252)
+        .chain(snap.keys_pressed.iter().filter(|&&k| matches!(k, 8 | 9 | 13)))
     {
         if let Some(ev) = arena.on_char_cp1252(b) {
             out.push(ev);

@@ -11,7 +11,9 @@ pub(crate) mod field_3d_skin_prep;
 pub(crate) mod field_3d_step;
 pub(crate) mod field_3d_vfx_gpu;
 pub mod select_char;
+pub(crate) mod select_char_layout;
 pub mod select_server;
+pub(crate) mod select_server_layout;
 
 use tmclient_common::basedef_loaders::{MESSAGE_TABLE_BYTES, decode_message_bin_raw};
 use tmclient_common::types::{Item, MAX_CARGO, MAX_EQUIP, MAX_STRING, Mob, Score};

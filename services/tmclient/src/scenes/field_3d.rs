@@ -257,10 +257,22 @@ impl FieldScene3D {
         }
     }
 
-    /// Drains all outbound field packets (`HUD` + `Grids` + `QoL` + `Combat` + `Move`).
+    /// Drains all outbound field packets (`HUD` + `Grids` + `QoL` + `Combat` + `Move`), ensuring `Header.Size` and `Header.ID` (`client_id`).
     pub fn take_outbound_packets(&mut self) -> Vec<Vec<u8>> {
         let mut out = core::mem::take(&mut self.out_pkts);
         out.extend(self.ui.take_outbound_packets());
+        let cid = self.entered.client_id;
+        for pkt in &mut out {
+            if pkt.len() >= 12 {
+                if pkt[0..2] == [0, 0] {
+                    let sz = (pkt.len() as u16).to_le_bytes();
+                    pkt[0..2].copy_from_slice(&sz);
+                }
+                if cid != 0 && pkt[6..8] == [0, 0] {
+                    pkt[6..8].copy_from_slice(&cid.to_le_bytes());
+                }
+            }
+        }
         out
     }
 

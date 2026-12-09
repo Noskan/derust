@@ -1,0 +1,329 @@
+//! Layout helpers, real `UI/SelCharScene2.bin` viewport positioning, `UI/selchar.txt` 3D class
+//! showcase loaders, and `UI/chardesc*.txt` description helpers for [`super::select_char::SelectCharScene`].
+
+#![forbid(unsafe_code)]
+
+use tmclient_assets::rc_bin_parser::RcControlRecord;
+use tmclient_common::types::{BonusEffect, Item, Score};
+use tmclient_scene::select_char_fsm::{CREATE_CLASS_STATS, MAX_CHAR_SLOTS};
+
+use super::select_char::*;
+use super::{CharSlotPreview, StrDefTable};
+use crate::vfs::AssetVfs;
+use crate::widgets::{
+    ListRowItem, ScreenRect, TextAlign, UiDrawPrimitive, WidgetArena, make_edit_record, make_rc_record, trim_nul_bytes,
+};
+
+/// Canonical `UI/selchar.txt` 4-class showcase equipment (`[face, helm, body, mantua, right, left, sanc]`).
+pub const DEFAULT_SAMPLE_CLASS_GEAR: [[i16; 7]; MAX_CHAR_SLOTS] = [
+    [6, 1417, 1230, 0, 0, 3605, 9],
+    [16, 44, 1365, 0, 0, 3733, 9],
+    [26, 44, 1515, 0, 0, 3785, 9],
+    [36, 44, 1665, 0, 0, 3625, 9],
+];
+
+const CLASS_DESC_PATHS: [&str; MAX_CHAR_SLOTS] = [
+    "UI/chardesctrans.txt",
+    "UI/chardescfoema.txt",
+    "UI/chardescbeast.txt",
+    "UI/chardeschunter.txt",
+];
+
+const PASSIVE_BG_IDS: [i32; 7] = [1283, 1543, 1544, 631, 65_890, 66_133, 66_436];
+const EXTRA_HIDDEN_DIALOG_IDS: [i32; 7] = [1568, 66_128, 1537, 1538, 1539, 1540, 1541];
+
+/// Builds a canonical `SelCharScene2.bin`-compatible control layout for [`SelectCharScene`].
+#[must_use]
+pub fn default_select_char_rc_records() -> Vec<RcControlRecord> {
+    let ci = PANEL_CHAR_INFO;
+    let (cc, dp, kp) = (PANEL_CREATE_CHAR, PANEL_DELETE_PW, PANEL_NUMERIC_KEYPAD);
+    let rec = |ct, id, p, t, x, y, w, h| make_rc_record([ct, id, p, t], [x, y, w, h]);
+    let mut recs = vec![
+        rec(2, BTN_OPEN_CREATE, 0, 37, 24, 520, 88, 26),
+        rec(2, BTN_OPEN_DELETE, 0, 37, 124, 520, 88, 26),
+        rec(1, ci, 0, -2, 540, 300, 236, 250),
+        rec(1, PANEL_KINGDOM_FLAG, ci, 65, 180, 16, 40, 64),
+        rec(2, BTN_ENTER_WORLD, ci, 37, 20, 206, 88, 26),
+        rec(2, 4616, ci, 37, 128, 206, 88, 26),
+        rec(1, cc, 0, -2, 220, 140, 360, 260),
+        rec(12, 5666, cc, -1, 20, 16, 200, 18),
+        make_edit_record([EDIT_CREATE_NAME, cc, 12, 0], [80, 140, 200, 20]),
+        rec(2, BTN_CONFIRM_CREATE, cc, 37, 70, 200, 96, 26),
+        rec(2, 1552, cc, 37, 194, 200, 96, 26),
+        rec(1, dp, 0, -2, 280, 210, 240, 140),
+        make_edit_record([EDIT_DELETE_PW, dp, 15, 1], [40, 52, 160, 20]),
+        rec(2, BTN_CONFIRM_DELETE, dp, 37, 30, 96, 80, 24),
+        rec(2, 65887, dp, 37, 130, 96, 80, 24),
+        rec(1, kp, 0, -2, 260, 160, 280, 240),
+        rec(12, TEXT_KEYPAD_MASK, kp, -1, 40, 18, 200, 20),
+        rec(12, 5638, 0, -2, 160, 80, 480, 24),
+    ];
+    for (i, id) in [1286, 1288, 1289, 1313, 1314, 1312].into_iter().enumerate() {
+        recs.push(rec(12, id, ci, -1, 12, 16 + (i as i32) * 24, 200, 18));
+    }
+    for (i, id) in [66433, 66435, 66434].into_iter().enumerate() {
+        recs.push(rec(2, id, kp, 37, 20 + (i as i32) * 82, 196, 76, 26));
+    }
+    for c in 0..4_i32 {
+        recs.push(rec(2, BTN_CREATE_CLASS_BASE + c, cc, 37, 20 + c * 82, 48, 76, 24));
+        recs.push(rec(2, BTN_CHAR_SLOT_BASE + c, 0, 37, 40 + c * 120, 420, 108, 40));
+    }
+    for d in 0..10_i32 {
+        let (x, y) = (20 + (d % 5) * 48, 60 + (d / 5) * 48);
+        recs.push(rec(2, BTN_KEYPAD_DIGIT_BASE + d, kp, 37, x, y, 42, 36));
+    }
+    recs
+}
+
+pub(crate) fn sanitize_real_selchar_arena(widgets: &mut WidgetArena) {
+    for id in PASSIVE_BG_IDS {
+        if let Some(n) = widgets.get_mut(id) {
+            n.selectable = false;
+        }
+    }
+    for id in EXTRA_HIDDEN_DIALOG_IDS {
+        let _ = widgets.set_visible(id, false);
+    }
+}
+
+/// Positions real `SelCharScene2.bin` dialogs, bottom-left action dock, and right-hand info/create cards.
+pub(crate) fn layout_select_char_for_viewport(widgets: &mut WidgetArena, vp_wh: [u32; 2]) {
+    if widgets.get(1_054_274).is_none() {
+        return;
+    }
+    let (vw, vh) = (vp_wh[0].max(640) as f32, vp_wh[1].max(480) as f32);
+    for (id, dx) in [(PANEL_NUMERIC_KEYPAD, 0.0_f32), (PANEL_DELETE_PW, -10.0), (66_128, 0.0)] {
+        if let Some(p) = widgets.get_mut(id) {
+            p.local_rect.x = (vw - p.local_rect.width) * 0.5 + dx;
+            p.local_rect.y = (vh - p.local_rect.height) * 0.5;
+        }
+    }
+    let mut dock_xy = [30.0_f32, vh - 129.0];
+    if let Some(bg) = widgets.get_mut(1_054_274) {
+        dock_xy = [30.0, (vh - bg.local_rect.height - 30.0).max(260.0)];
+        (bg.local_rect.x, bg.local_rect.y) = (dock_xy[0], dock_xy[1]);
+    }
+    for (id, dy) in [(5654, 13.0_f32), (5655, 39.0), (5672, 64.0)] {
+        if let Some(p) = widgets.get_mut(id) {
+            (p.local_rect.x, p.local_rect.y) = (dock_xy[0] + 27.0, dock_xy[1] + dy);
+        }
+    }
+    for (id, pad_r) in [(PANEL_CHAR_INFO, 16.0_f32), (PANEL_CREATE_CHAR, 26.0)] {
+        if let Some(p) = widgets.get_mut(id) {
+            p.local_rect.x = (vw - p.local_rect.width - pad_r).max(320.0);
+            p.local_rect.y = 35.0;
+        }
+    }
+}
+
+/// Computes the 4 `Preview3D` slot rectangles without overlapping right-hand info/create panels.
+#[must_use]
+pub fn compute_char_slot_viewports(vp_wh: [u32; 2], has_real_rc: bool) -> [ScreenRect; MAX_CHAR_SLOTS] {
+    if !has_real_rc {
+        return core::array::from_fn(|i| ScreenRect::new(40.0 + (i as f32) * 180.0, 110.0, 156.0, 300.0));
+    }
+    let (vw, vh) = (vp_wh[0].max(640) as f32, vp_wh[1].max(480) as f32);
+    let usable_w = (vw - 304.0).max(460.0);
+    let step = usable_w * 0.25;
+    let slot_w = (step - 10.0).clamp(104.0, 168.0);
+    let slot_h = (vh * 0.48).clamp(240.0, 360.0);
+    let top_y = ((vh - slot_h) * 0.40).clamp(72.0, 190.0);
+    core::array::from_fn(|i| ScreenRect::new(20.0 + (i as f32) * step, top_y, slot_w, slot_h))
+}
+
+/// Loads `UI/selchar.txt` showcase equipment & `UI/chardesc*.txt` lines for the 4 character classes.
+#[must_use]
+pub fn load_create_class_assets(vfs: &AssetVfs) -> ([CharSlotPreview; MAX_CHAR_SLOTS], [Vec<Vec<u8>>; MAX_CHAR_SLOTS]) {
+    let mut gear = DEFAULT_SAMPLE_CLASS_GEAR;
+    if let Ok(raw) = vfs.read("UI/selchar.txt") {
+        let text = String::from_utf8_lossy(&raw);
+        for (dst, line) in gear.iter_mut().zip(text.lines().filter(|l| !l.trim().is_empty())) {
+            let nums: Vec<i16> = line
+                .split([',', ' ', '\t'])
+                .filter(|t| !t.is_empty())
+                .filter_map(|t| t.parse::<i16>().ok())
+                .collect();
+            if nums.len() >= 7 {
+                dst.copy_from_slice(&nums[..7]);
+            }
+        }
+    }
+    let samples = core::array::from_fn(|cls| build_sample_slot_preview(cls, gear[cls]));
+    let descs = core::array::from_fn(|cls| {
+        vfs.read(CLASS_DESC_PATHS[cls]).map_or_else(
+            |_| Vec::new(),
+            |b| {
+                b.split(|&c| c == b'\n')
+                    .map(|l| l.strip_suffix(b"\r").unwrap_or(l).to_vec())
+                    .filter(|l| !l.is_empty())
+                    .collect()
+            },
+        )
+    });
+    (samples, descs)
+}
+
+fn build_sample_slot_preview(
+    class_idx: usize,
+    [face, helm, body, mantua, right, left, sanc]: [i16; 7],
+) -> CharSlotPreview {
+    const CLASS_NAMES: [&[u8]; 4] = [b"TransKnight", b"Foema", b"BeastMaster", b"Huntress"];
+    let mk_it = |idx: i16| {
+        if idx <= 0 {
+            Item::empty()
+        } else {
+            let mut it = Item::empty();
+            it.index = idx;
+            it.effects[0] = BonusEffect {
+                effect: 43,
+                value: sanc.clamp(0, 15) as u8,
+            };
+            it
+        }
+    };
+    let mut p = CharSlotPreview {
+        occupied: true,
+        class_index: class_idx,
+        score: Score {
+            level: 0,
+            hp: 100,
+            max_hp: 100,
+            con_stat: i16::from(CREATE_CLASS_STATS[class_idx].0[3]),
+            ..Score::default()
+        },
+        ..CharSlotPreview::default()
+    };
+    let nm = CLASS_NAMES[class_idx % 4];
+    p.name[..nm.len()].copy_from_slice(nm);
+    p.equip[0] = mk_it(face);
+    p.equip[1] = mk_it(helm);
+    for slot in &mut p.equip[2..6] {
+        *slot = mk_it(body);
+    }
+    p.equip[6] = mk_it(left);
+    p.equip[7] = mk_it(right);
+    p.equip[15] = mk_it(mantua);
+    p
+}
+
+pub(crate) fn populate_selected_char_widgets(widgets: &mut WidgetArena, info: &CharSlotPreview, strdef: &StrDefTable) {
+    let cls_msg = if info.is_celestial_or_above {
+        294
+    } else {
+        121 + (info.class_index as u16)
+    };
+    let _ = widgets.set_text_bytes(TEXT_CHAR_NAME, info.name_bytes());
+    let _ = widgets.set_text_bytes(TEXT_CHAR_CLASS, strdef.get_bytes(cls_msg));
+    let sc = &info.score;
+    for (id, v) in [
+        (1289, i64::from(info.display_level())),
+        (1313, i64::from(info.coin)),
+        (1314, info.exp),
+        (1312, i64::from(info.guild)),
+        (1316, i64::from(sc.str_stat)),
+        (1317, i64::from(sc.int_stat)),
+        (1318, i64::from(sc.dex_stat)),
+        (1319, i64::from(sc.con_stat)),
+        (1321, i64::from(sc.special[0])),
+        (1322, i64::from(sc.special[1])),
+        (1323, i64::from(sc.special[2])),
+        (1324, i64::from(sc.special[3])),
+    ] {
+        let _ = widgets.set_text_bytes(id, v.to_string().as_bytes());
+    }
+    let m = info.equip[15].index;
+    let flag =
+        tmclient_scene::select_char_fsm::resolve_kingdom_flag_texture(m > 0, m.max(0) as u16, info.equip[1].index)
+            .is_some();
+    let _ = widgets.set_visible(PANEL_KINGDOM_FLAG, flag);
+    let _ = widgets.set_visible(PANEL_CHAR_INFO, true);
+    let _ = widgets.set_visible(BTN_OPEN_DELETE, true);
+}
+
+pub(crate) fn apply_class_stats_to_widgets(
+    widgets: &mut WidgetArena,
+    class_idx: usize,
+    strdef: &StrDefTable,
+    desc_lines: &[Vec<u8>],
+) {
+    let ([s, i, d, c], _) = CREATE_CLASS_STATS[class_idx];
+    let lbl = strdef.get_bytes(121 + (class_idx as u16));
+    let fb = format!("CLASS-{class_idx} {s}/{i}/{d}/{c}");
+    let _ = widgets.set_text_bytes(5666, if lbl.is_empty() { fb.as_bytes() } else { lbl });
+    for (tid, bar_id, val) in [(1562, 5667, s), (1563, 5668, i), (1564, 5669, d), (1565, 5670, c)] {
+        let _ = widgets.set_text_bytes(tid, val.to_string().as_bytes());
+        if let Some(bar) = widgets.get_mut(bar_id) {
+            bar.local_rect.width = f32::from(val) * 10.0;
+        }
+    }
+    if !desc_lines.is_empty() {
+        let rows = desc_lines
+            .iter()
+            .map(|line| ListRowItem::plain(line, 0xFFE6_E6E6))
+            .collect();
+        let _ = widgets.set_list_rows(5671, rows);
+    }
+}
+
+pub(crate) fn emit_selchar_overlays(scene: &SelectCharScene, vp_wh: [u32; 2], out: &mut Vec<UiDrawPrimitive>) {
+    let vw = vp_wh[0].max(640) as f32;
+    if !scene.status_message_cp1252.is_empty() && scene.widgets.get(5638).is_none() {
+        let r = ScreenRect::new((vw - 440.0) * 0.5, 16.0, 440.0, 24.0);
+        out.push(UiDrawPrimitive::SolidRect {
+            dst_rect: r,
+            color_argb: 0xCC12_1824,
+        });
+        out.push(UiDrawPrimitive::TextLabel {
+            dst_rect: ScreenRect::new(r.x, r.y + 4.0, r.width, 16.0),
+            text_cp1252: scene.status_message_cp1252.clone(),
+            color_argb: 0xFFFF_DD77,
+            shadow: true,
+            align: TextAlign::Center,
+            check_zero: false,
+        });
+    }
+    if scene.widgets.get(BTN_CHAR_SLOT_BASE).is_some() || !scene.is_unlocked() {
+        return;
+    }
+    let viewports = compute_char_slot_viewports(vp_wh, scene.widgets.get(1_054_274).is_some());
+    let slots = if scene.in_create_mode {
+        &scene.sample_slots
+    } else {
+        &scene.account.slots
+    };
+    for (idx, (vp, slot)) in viewports.iter().zip(slots.iter()).enumerate() {
+        let sel = if scene.in_create_mode {
+            scene.creation_class == Some(idx)
+        } else {
+            scene.selected_slot == Some(idx) && slot.occupied
+        };
+        let plate = ScreenRect::new(vp.x + 4.0, vp.y + vp.height - 26.0, vp.width - 8.0, 22.0);
+        out.push(UiDrawPrimitive::SolidRect {
+            dst_rect: plate,
+            color_argb: if sel { 0xCC2C_4A78 } else { 0x9910_141E },
+        });
+        let text_cp1252 = if scene.in_create_mode {
+            trim_nul_bytes(&slot.name).to_vec()
+        } else if slot.occupied {
+            let mut s = trim_nul_bytes(&slot.name).to_vec();
+            s.extend_from_slice(format!(" Lv.{}", slot.display_level()).as_bytes());
+            s
+        } else {
+            b"[ Vazio ]".to_vec()
+        };
+        out.push(UiDrawPrimitive::TextLabel {
+            dst_rect: ScreenRect::new(plate.x, plate.y + 4.0, plate.width, 15.0),
+            text_cp1252,
+            color_argb: if sel {
+                0xFFFF_EE88
+            } else if slot.occupied {
+                0xFFE8_EEF8
+            } else {
+                0xFF7A_8494
+            },
+            shadow: true,
+            align: TextAlign::Center,
+            check_zero: false,
+        });
+    }
+}

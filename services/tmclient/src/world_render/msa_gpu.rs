@@ -266,10 +266,7 @@ fn make_tex_bg(dev: &wgpu::Device, layout: &wgpu::BindGroupLayout, samp: &wgpu::
 
 #[rustfmt::skip]
 fn create_gpu_buf(dev: &wgpu::Device, q: &wgpu::Queue, usage: wgpu::BufferUsages, data: &[u8]) -> wgpu::Buffer {
-    let size = ((data.len().max(4) + 3) & !3) as u64;
-    let buf = dev.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-    if !data.is_empty() { q.write_buffer(&buf, 0, data); }
-    buf
+    super::alloc_vbuf(dev, q, usage, data)
 }
 
 /// Decoded `.msa` mesh entry resident in [`MsaMeshCache`].

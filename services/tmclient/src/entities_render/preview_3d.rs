@@ -107,8 +107,13 @@ impl CharSelectPreview3D {
         let ok = dt_sec.is_finite() && dt_sec > 0.0;
         let dt = if ok { dt_sec } else { 0.0 };
         core::array::from_fn(|idx| {
-            let (slot_data, st) = (&scene.account.slots[idx], &mut self.slots[idx]);
-            let sel = scene.selected_slot == Some(idx) && slot_data.occupied;
+            let (slot_data, sel) = if scene.in_create_mode {
+                (&scene.sample_slots[idx], scene.creation_class == Some(idx))
+            } else {
+                let s = &scene.account.slots[idx];
+                (s, scene.selected_slot == Some(idx) && s.occupied)
+            };
+            let st = &mut self.slots[idx];
             if sel && !st.2 {
                 st.1 = now_ms.saturating_add(SELECTION_FLOURISH_MS);
             }

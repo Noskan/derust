@@ -33,8 +33,12 @@ tmclient-ui = { path = "../tmclient-ui" }
 tmclient-vfx = { path = "../tmclient-vfx" }
 tmclient-world = { path = "../tmclient-world" }
 wgpu = { version = "30.0.2", default-features = false, features = [
+    "dx12",
+    "gles",
+    "metal",
     "naga-ir",
     "std",
+    "vulkan",
     "wgsl",
 ] }
 winit = { version = "0.30.13", default-features = false, features = [

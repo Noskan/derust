@@ -103,13 +103,13 @@ pub(crate) fn encode_qol_egui_overlay(
     stats: &mut FrameRenderStats3D,
 ) -> Vec<wgpu::CommandBuffer> {
     let (w, h) = ctx.dimensions();
-    let tex_delta = core::mem::take(&mut field.ui.pending_egui_textures);
+    let mut tex_delta = core::mem::take(&mut field.ui.pending_egui_textures);
     if field.ui.last_egui_primitives.is_empty() && tex_delta.set.is_empty() && tex_delta.free.is_empty() {
         return Vec::new();
     }
     let screen = EguiWgpuPass::screen_descriptor(w, h, field.ui.last_egui_ppp);
     stats.egui_primitives = field.ui.last_egui_primitives.len();
-    egui_pass.encode_overlay_pass(
+    let cmds = egui_pass.encode_overlay_pass(
         ctx.device(),
         ctx.queue(),
         enc,
@@ -118,5 +118,7 @@ pub(crate) fn encode_qol_egui_overlay(
         &field.ui.last_egui_primitives,
         &tex_delta,
         &screen,
-    )
+    );
+    tex_delta.clear();
+    cmds
 }
