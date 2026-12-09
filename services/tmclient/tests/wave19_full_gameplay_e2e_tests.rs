@@ -1,10 +1,8 @@
 //! End-to-end Wave 19 Full Gameplay & `wgpu` Render Integration Test against real
 //! `build/derust-cliente/Derust/` + `data/global/` at Armia `(2100, 2100)` with Huntress `"Tester"`:
-//! verifies `.rc.bin` HUD bars, 64-bit EXP & blinking affects, chat `/whisper` (`0x0334`),
-//! real `UI/ItemIcon01.wyt` grids + drag-drop (`0x0376`) + colored `TooltipPanel`, `Mixlist.bin`
-//! `MixSession` combine (`84B`), `[F5]` (`0x74`) `QolEguiHub` bloom search + `16B` teleport +
-//! 1:1 `C.C` `AutoSkill` -> `FieldCombatController` (`0x0367`/`0x039D`) -> `VfxSceneManager` +
-//! `TMFont3` floating damage -> headless `wgpu` `render_field_frame` across all 6 passes!
+//! verifies `.rc.bin` HUD bars/64-bit EXP/blinking affects, `/whisper` (`0x0334`), `ItemIcon01.wyt`
+//! grids + drag-drop (`0x0376`) + Page-2 split (`0x02E5`) + colored `TooltipPanel`, `MixSession`
+//! combine (`84B`), `[F5]` `QolEguiHub` search/teleport + 1:1 `C.C` `AutoSkill` -> combat/VFX/wgpu!
 
 #![forbid(unsafe_code)]
 
@@ -16,7 +14,7 @@ use tmclient::{
     hud::{
         FieldHudController, GridContainerId, HoverHighlight, QolTab, VK_F5,
         bars_affects::{ID_EXP_BAR_BASE, ID_HP_BAR, ID_MOUNT_FEED_BAR, ID_MOUNT_HP_BAR, ID_MP_BAR},
-        drag_trade::OPCODE_SWAP_ITEM, grids_view::ensure_item_icon_sheet,
+        drag_trade::{OPCODE_SPLIT_ITEM, OPCODE_SWAP_ITEM}, grids_view::{GOLD_BAG_ITEM_ID, ensure_item_icon_sheet},
         hud_state::{OPCODE_UPDATE_AFFECT, OPCODE_WHISPER},
     },
     map_winit_key_to_vk,
@@ -114,13 +112,17 @@ fn tap_vk(eng: &mut TmClientEngine, vk: u32, now_ms: &mut u32) {
 }
 
 #[rustfmt::skip]
+fn mouse_left(eng: &mut TmClientEngine, xy: Option<(i32, i32)>, down: bool, tick: bool, now_ms: &mut u32) {
+    if let Some((x, y)) = xy { eng.input.on_cursor_moved(x, y); }
+    eng.input.on_mouse_button(MouseButtonId::Left, down);
+    if tick { *now_ms += 16; let _ = eng.step_tick(Some(*now_ms)).unwrap(); }
+}
+
+#[rustfmt::skip]
 fn encode_monster_pkt(id: u16, [x, y]: [i16; 2], name: &[u8], head: u16, hp: i32, tick: u32) -> Vec<u8> {
     let mut pkt = new_wire_pkt(232, OPCODE_CREATE_MOB, id, tick);
     for (off, val) in [(12, x), (14, y), (16, id as i16), (34, head as i16), (136, 120)] { put_i16(&mut pkt, off, val); }
-    pkt[18..34].copy_from_slice(&copy_cstr_fixed::<16>(name));
-    pkt[149] = 4;
-    put_i32(&mut pkt, 152, hp);
-    put_i32(&mut pkt, 160, hp);
+    pkt[18..34].copy_from_slice(&copy_cstr_fixed::<16>(name)); pkt[149] = 4; put_i32(&mut pkt, 152, hp); put_i32(&mut pkt, 160, hp);
     pkt
 }
 
@@ -142,40 +144,31 @@ fn wave19_full_armia_huntress_hud_grids_tooltips_mix_qol_cc_combat_vfx_and_wgpu_
     // 1. Login & enter Armia (2100, 2100) as Huntress "Tester" (+15 Anct Bow & gear, carry items, skill belt).
     let mut now_ms = 60_000_u32;
     let mut cnf_acc = new_wire_pkt(CNF_ACCOUNT_LOGIN_WIRE_BYTES, MSG_CNF_ACCOUNT_LOGIN_OPCODE, 1, now_ms);
-    cnf_acc[12..28].copy_from_slice(b"WAVE19_SECRET_OK");
-    cnf_acc[1900..1916].copy_from_slice(&copy_cstr_fixed::<16>(b"noskan"));
-    put_i32(&mut cnf_acc, 1896, 123_456_789);
+    cnf_acc[12..28].copy_from_slice(b"WAVE19_SECRET_OK"); cnf_acc[1900..1916].copy_from_slice(&copy_cstr_fixed::<16>(b"noskan")); put_i32(&mut cnf_acc, 1896, 123_456_789);
     eng.inject_server_packet(&cnf_acc, now_ms);
 
     let mut cnf_chr = new_wire_pkt(CNF_CHARACTER_LOGIN_WIRE_BYTES, MSG_CNF_CHARACTER_LOGIN_OPCODE, 101, now_ms);
     for (off, val) in [(12, 2100), (14, 2100), (108, 355), (148, 200), (150, 200), (152, 200), (154, 200), (1042, 101), (1044, 0)] { put_i16(&mut cnf_chr, off, val); }
-    cnf_chr[16..32].copy_from_slice(&copy_cstr_fixed::<16>(b"Tester"));
-    (cnf_chr[36], cnf_chr[121]) = (3, 0x36); // Class 3 = Huntress
-    put_i32(&mut cnf_chr, 40, 987_654_321);
-    put_i64(&mut cnf_chr, 48, 4_250_000_000);
+    cnf_chr[16..32].copy_from_slice(&copy_cstr_fixed::<16>(b"Tester")); (cnf_chr[36], cnf_chr[121]) = (3, 0x36);
+    put_i32(&mut cnf_chr, 40, 987_654_321); put_i64(&mut cnf_chr, 48, 4_250_000_000);
     for (off, val) in [(124, 20_000), (128, 12_000), (132, 18_500), (136, 11_000), (796, 0x00FF_FFFF), (800, 0x00FF_FFFF)] { put_i32(&mut cnf_chr, off, val); }
     let mut eq = [Item::empty(); MAX_EQUIP];
     (eq[0].index, eq[2], eq[6], eq[14], eq[15]) = (31, coat_15, bow_15, mount, cape_15);
     for (i, it) in eq.iter().enumerate() { cnf_chr[156 + i * 8..156 + (i + 1) * 8].copy_from_slice(&it.to_le_bytes()); }
     cnf_chr[284..292].copy_from_slice(&mk_item(413, (EF_AMOUNT as u8, 10), (0, 0)).to_le_bytes());
     cnf_chr[292..300].copy_from_slice(&mk_item(400, (0, 0), (0, 0)).to_le_bytes());
-    cnf_chr[812..816].fill(local_sk);
-    cnf_chr[1046..1052].fill(local_sk);
-    cnf_chr[1052..1062].fill(255);
+    cnf_chr[812..816].fill(local_sk); cnf_chr[1046..1052].fill(local_sk); cnf_chr[1052..1062].fill(255);
     eng.inject_server_packet(&cnf_chr, now_ms);
     now_ms += 16;
     assert!(eng.step_tick(Some(now_ms)).unwrap() > 0 && matches!(eng.scene_bridge.phase(), ScenePhase::EnterField(_)));
 
     // 2. Verify HUD bars, 64-bit EXP sub-segments, comma-formatted gold, and blinking HudAffectSoA.
     let mut aff_pkt = new_wire_pkt(268, OPCODE_UPDATE_AFFECT, 101, now_ms);
-    for (slot, tp, val, lv, tm) in [(0, 4_u8, 2_u8, 10_u16, 120_u32), (1, 8, 1, 5, 1)] {
+    for (slot, tp, lv, val, tm) in [(0, 4_u8, 10_u8, 200_u16, 120_u32), (1, 8, 5, 1, 1)] {
         let o = 12 + slot * 8;
-        (aff_pkt[o], aff_pkt[o + 1]) = (tp, val);
-        put_i16(&mut aff_pkt, o + 2, lv as i16);
-        put_i32(&mut aff_pkt, o + 4, tm as i32);
+        (aff_pkt[o], aff_pkt[o + 1]) = (tp, lv); put_i16(&mut aff_pkt, o + 2, val as i16); put_i32(&mut aff_pkt, o + 4, tm as i32);
     }
-    eng.inject_server_packet(&aff_pkt, now_ms);
-    let t_aff = now_ms;
+    let ((), t_aff) = (eng.inject_server_packet(&aff_pkt, now_ms), now_ms);
     let _ = eng.step_tick(Some(t_aff + 50)).unwrap();
     {
         let f = eng.scene_bridge.field_scene().unwrap();
@@ -213,8 +206,7 @@ fn wave19_full_armia_huntress_hud_grids_tooltips_mix_qol_cc_combat_vfx_and_wgpu_
         let (eq_r, cr) = (f.ui.grids.container_rect(GridContainerId::EquipSlot(6)), f.ui.grids.container_rect(GridContainerId::CarryPage(0)));
         (center_of(eq_r), ((cr.x + 12.0) as i32, (cr.y + 12.0) as i32), ((cr.x + 156.0) as i32, (cr.y + 84.0) as i32))
     };
-    eng.input.on_cursor_moved(bow_pt.0, bow_pt.1);
-    now_ms += 16;
+    eng.input.on_cursor_moved(bow_pt.0, bow_pt.1); now_ms += 16;
     let _ = eng.step_tick(Some(now_ms)).unwrap();
     {
         let f = eng.scene_bridge.field_scene().unwrap();
@@ -222,24 +214,38 @@ fn wave19_full_armia_huntress_hud_grids_tooltips_mix_qol_cc_combat_vfx_and_wgpu_
         assert!(f.ui.tooltips.active && (hdr.contains("+15") || hdr.contains("+ 15")) && f.ui.tooltips.populated_body_lines().len() >= 3);
         assert!(eng.batcher.finalize_batches().1.iter().any(|c| c.primary_tex.item_icon_sheet_num().is_some()));
     }
-    eng.input.on_cursor_moved(carry_src_pt.0, carry_src_pt.1);
-    eng.input.on_mouse_button(MouseButtonId::Left, true);
-    now_ms += 16;
-    let _ = eng.step_tick(Some(now_ms)).unwrap();
-    eng.input.on_mouse_button(MouseButtonId::Left, false);
-    eng.input.on_cursor_moved(carry_dst_pt.0, carry_dst_pt.1);
-    now_ms += 16;
+    mouse_left(&mut eng, Some(carry_src_pt), true, true, &mut now_ms);
+    mouse_left(&mut eng, None, false, false, &mut now_ms);
+    eng.input.on_cursor_moved(carry_dst_pt.0, carry_dst_pt.1); now_ms += 16;
     let _ = eng.step_tick(Some(now_ms)).unwrap();
     assert_eq!(eng.scene_bridge.field_scene().unwrap().ui.drag_trade.hover.map(|h| h.3), Some(HoverHighlight::ValidGreen));
-    eng.input.on_mouse_button(MouseButtonId::Left, true);
+    mouse_left(&mut eng, None, true, false, &mut now_ms);
     now_ms += 16;
     {
         let (snap, vp) = (eng.input.take_frame_snapshot(), eng.viewport_dimensions());
         let f = eng.scene_bridge.field_scene_mut().unwrap();
         f.step_frame(&snap, vp, &eng.vfs, &eng.bootstrap, &mut eng.tex_cache, None, now_ms, &mut eng.audio);
         assert!(f.take_outbound_packets().iter().any(|p| pkt_op(p) == OPCODE_SWAP_ITEM));
+        (f.ui.grids.gold_bags[0].index, f.ui.hud.panels.inv_page) = (GOLD_BAG_ITEM_ID, 2);
+        f.ui.sync_panels_and_belt(&eng.bootstrap, false);
+        let mh = f.ui.tooltips.help.mix_help();
+        assert!(f.ui.grids.place_resolved_item(GridContainerId::CarryPage(2), mk_item(413, (EF_AMOUNT as u8, 10), (0, 0)), (1, 0), &eng.bootstrap.items, mh));
     }
-    eng.input.on_mouse_button(MouseButtonId::Left, false);
+    mouse_left(&mut eng, None, false, false, &mut now_ms);
+    eng.input.set_modifiers(false, false, true);
+    mouse_left(&mut eng, Some((carry_src_pt.0 + 36, carry_src_pt.1)), true, true, &mut now_ms);
+    mouse_left(&mut eng, None, false, false, &mut now_ms);
+    eng.input.set_modifiers(false, false, false);
+    assert!(eng.scene_bridge.field_scene().unwrap().ui.hud.chat.input_coin.visible && eng.input.push_char('3'));
+    let (_, ()) = (eng.input.on_key_down(0x0D), now_ms += 16);
+    {
+        let (snap, vp) = (eng.input.take_frame_snapshot(), eng.viewport_dimensions());
+        let f = eng.scene_bridge.field_scene_mut().unwrap();
+        f.step_frame(&snap, vp, &eng.vfs, &eng.bootstrap, &mut eng.tex_cache, None, now_ms, &mut eng.audio);
+        assert!(f.take_outbound_packets().iter().any(|p| p.len() == 24 && pkt_op(p) == OPCODE_SPLIT_ITEM && i32::from_le_bytes([p[12], p[13], p[14], p[15]]) == 31));
+        assert_eq!(f.ui.grids.carry_pages[2].get_item(1, 0).unwrap().dw_color, 0xFFFF_FFFF);
+    }
+    let _ = eng.input.on_key_up(0x0D);
 
     // 5. Verify real `Mixlist.bin` `MixSession` crafting combine (`84B` `MSG_CombineItem`).
     {
@@ -298,9 +304,7 @@ fn wave19_full_armia_huntress_hud_grids_tooltips_mix_qol_cc_combat_vfx_and_wgpu_
     eng.inject_server_packet(&mv_out, now_ms);
     eng.inject_server_packet(&encode_monster_pkt(1501, [hx + 1, hy], b"OrcScout", 250, 6_000, now_ms), now_ms);
 
-    tap_vk(&mut eng, u32::from(b'I'), &mut now_ms);
-    tap_vk(&mut eng, u32::from(VK_F5), &mut now_ms);
-    now_ms += 2_000;
+    tap_vk(&mut eng, u32::from(b'I'), &mut now_ms); tap_vk(&mut eng, u32::from(VK_F5), &mut now_ms); now_ms += 2_000;
     {
         let (vp, f) = (eng.viewport_dimensions(), eng.scene_bridge.field_scene_mut().unwrap());
         f.ui.qol.active_tab = QolTab::CombatControl;
@@ -326,12 +330,9 @@ fn wave19_full_armia_huntress_hud_grids_tooltips_mix_qol_cc_combat_vfx_and_wgpu_
         let (v2d, c2d) = eng.batcher.finalize_batches();
         assert!(!f.last_terrain_mesh.batches.is_empty() && !f.last_vfx_frame.batches.is_empty() && !c2d.is_empty() && !f.ui.last_egui_primitives.is_empty());
         if has_derust { assert!(!f.last_world_step.draws.is_empty() && f.actors.len() >= 2); }
-        println!(
-            "wave19_e2e_telemetry: terrain_batches={} world_msa={} actors={} vfx_batches={} vfx_verts={} ui_2d_cmds={} ui_2d_verts={} egui_prims={}",
-            f.last_terrain_mesh.batches.len(), f.last_world_step.draws.len(), f.actors.len(),
-            f.last_vfx_frame.batches.len(), f.last_vfx_frame.vertices.len(),
-            c2d.len(), v2d.len(), f.ui.last_egui_primitives.len()
-        );
+        println!("wave19_e2e_telemetry: terrain_batches={} world_msa={} actors={} vfx_batches={} vfx_verts={} ui_2d_cmds={} ui_2d_verts={} egui_prims={}",
+            f.last_terrain_mesh.batches.len(), f.last_world_step.draws.len(), f.actors.len(), f.last_vfx_frame.batches.len(),
+            f.last_vfx_frame.vertices.len(), c2d.len(), v2d.len(), f.ui.last_egui_primitives.len());
     }
 
     if eng.has_gpu() {

@@ -86,10 +86,10 @@ fn wave19_rc_bin_field_hud_bars_64bit_exp_belt_cc_and_blinking_affects() {
     }
 
     hud.bars.mob_state.mob.equip[0].index = 22;
-    let mut sc_pkt = new_wire_pkt(148, OPCODE_UPDATE_SCORE, 101, 2_000);
-    sc_pkt[12..14].copy_from_slice(&199_i16.to_le_bytes());
-    for (o, v) in [(28, 25_000_i32), (32, 15_000), (134, 24_000), (138, 14_500)] { sc_pkt[o..o + 4].copy_from_slice(&v.to_le_bytes()); }
-    assert!(hud.on_packet(&sc_pkt, &boot, 2_000));
+    let mut sc_pkt = new_wire_pkt(152, OPCODE_UPDATE_SCORE, 101, 2_000);
+    sc_pkt[12..14].copy_from_slice(&199_i16.to_le_bytes()); sc_pkt[130..134].copy_from_slice(&[15, 20, 25, 30]); sc_pkt[144] = 42;
+    for (o, v) in [(28, 25_000_i32), (32, 15_000), (36, 24_000), (40, 14_500), (136, 24_000), (140, 14_500)] { sc_pkt[o..o + 4].copy_from_slice(&v.to_le_bytes()); }
+    assert!(hud.on_packet(&sc_pkt, &boot, 2_000) && hud.bars.mob_state.mob.current_score.hp == 24_000 && hud.bars.mob_state.mob.magic == 42 && hud.bars.mob_state.resist == [15, 20, 25, 30]);
 
     let mut etc_pkt = new_wire_pkt(44, OPCODE_UPDATE_ETC, 101, 2_010);
     etc_pkt[16..24].copy_from_slice(&4_250_000_000_i64.to_le_bytes());
@@ -114,13 +114,13 @@ fn wave19_rc_bin_field_hud_bars_64bit_exp_belt_cc_and_blinking_affects() {
     assert!(hud.on_packet(&cal_pkt, &boot, 2_100));
 
     let mut aff_pkt = new_wire_pkt(268, OPCODE_UPDATE_AFFECT, 101, 3_000);
-    for (slot, tp, val, lv, tm) in [(0, 4_u8, 2_u8, 10_u16, 120_u32), (1, 8, 1, 5, 1), (2, 34, 1, 0, 6_240_095)] {
+    for (slot, tp, lv, val, tm) in [(0, 4_u8, 10_u8, 200_u16, 120_u32), (1, 8, 5, 1, 1), (2, 34, 0, 1, 6_240_095)] {
         let o = 12 + slot * 8;
-        (aff_pkt[o], aff_pkt[o + 1]) = (tp, val);
-        aff_pkt[o + 2..o + 4].copy_from_slice(&lv.to_le_bytes());
+        (aff_pkt[o], aff_pkt[o + 1]) = (tp, lv);
+        aff_pkt[o + 2..o + 4].copy_from_slice(&val.to_le_bytes());
         aff_pkt[o + 4..o + 8].copy_from_slice(&tm.to_le_bytes());
     }
-    assert!(hud.on_packet(&aff_pkt, &boot, 3_000));
+    assert!(hud.on_packet(&aff_pkt, &boot, 3_000) && (hud.bars.st_affect[0].level, hud.bars.st_affect[0].value) == (10, 200));
     assert_eq!((hud.bars.affect_soa.active_mask.count_ones(), hud.bars.affect_soa.rental_free_days[2]), (3, 25));
     assert!(hud.bars.affect_soa.slot0_food_color.is_some());
 
@@ -172,7 +172,8 @@ fn wave19_multitab_chat_slash_whisper_flood_guard_input_coin_playermenu_and_msgb
         hud.chat.open_input_coin(mode, b"Coin", split);
         hud.chat.input_coin.edit_cp1252 = txt.to_vec();
         let _ = hud.chat.confirm_input_coin(101, &my_name, coins, None, 60_000, &mut hud.panels.trade, &mut hud.panels.autotrade, &mut hud.outbound_packets);
-        assert_eq!(pkt_hdr(&hud.take_outbound_packets()[0]).msg_type, want_op);
+        let out = hud.take_outbound_packets();
+        assert!(pkt_hdr(&out[0]).msg_type == want_op && (mode != COIN_MODE_GOLD_DROP || out[0].len() == 32));
     }
     hud.chat.open_input_coin(COIN_MODE_GOLD_DROP, b"Overflow", None);
     hud.chat.input_coin.edit_cp1252 = b"9999999999".to_vec();

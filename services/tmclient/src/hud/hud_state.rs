@@ -120,11 +120,19 @@ impl FieldHudController {
                 let my_name = self.bars.mob_state.mob_name;
                 self.chat.on_inbound_chat_packet(hdr.msg_type, pkt, &my_name, now_ms)
             }
-            OPCODE_UPDATE_SCORE if pkt.len() >= 144 && (hdr.id == 0 || hdr.id == self.client_id) => {
+            OPCODE_UPDATE_SCORE if pkt.len() >= 148 && (hdr.id == 0 || hdr.id == self.client_id) => {
                 let mut sc = decode_score_48(&pkt[12..60]);
-                (sc.hp, sc.mp) = (rd_i32(pkt, 134), rd_i32(pkt, 138));
+                let (rhp, rmp) = (rd_i32(pkt, 136), rd_i32(pkt, 140));
+                if rhp != 0 || sc.hp == 0 {
+                    sc.hp = rhp;
+                }
+                if rmp != 0 || sc.mp == 0 {
+                    sc.mp = rmp;
+                }
+                self.bars.mob_state.resist = core::array::from_fn(|i| i16::from(pkt[130 + i]));
+                let magic = u16::from_le_bytes([pkt[144], pkt[145]]).min(255) as u8;
                 let mob = &mut self.bars.mob_state.mob;
-                (mob.current_score, mob.critical, mob.save_mana, mob.magic) = (sc, pkt[60], pkt[61], pkt[142]);
+                (mob.current_score, mob.critical, mob.save_mana, mob.magic) = (sc, pkt[60], pkt[61], magic);
                 (self.guild, self.guild_level) = (u16::from_le_bytes([pkt[126], pkt[127]]), rd_i16(pkt, 128));
                 let _ = self.bars.refresh_score(boot);
                 true
@@ -153,12 +161,12 @@ impl FieldHudController {
             OPCODE_UPDATE_AFFECT if pkt.len() >= 268 => {
                 let (mut us, mut st) = ([0_u16; 32], [AffectEntry::default(); 32]);
                 for ((dst_us, dst_st), rec) in us.iter_mut().zip(&mut st).zip(pkt[12..268].as_chunks::<8>().0) {
-                    let lv = u16::from_le_bytes([rec[2], rec[3]]);
+                    let val = u16::from_le_bytes([rec[2], rec[3]]);
                     let tm = u32::from_le_bytes([rec[4], rec[5], rec[6], rec[7]]);
                     *dst_st = AffectEntry {
                         affect_type: rec[0],
-                        level: lv as u8,
-                        value: u16::from(rec[1]),
+                        level: rec[1],
+                        value: val,
                         time: tm,
                     };
                     *dst_us = (u16::from(rec[0]) << 8) | (tm.min(255) as u16);

@@ -13,7 +13,7 @@ use tmclient_ui::listbox_model::ListBoxModel;
 use tmclient_ui::msgbox_dispatch::{MsgBoxContext, MsgBoxOutcome, SellItemSlot, dispatch_msgbox_event};
 use tmclient_ui::player_menu::{PeerSnapshot, PlayerMenuContext, PlayerMenuOutcome, eval_player_menu};
 use tmclient_ui::text_format::{copy_cstr, cstr_slice};
-use tmclient_ui::wire_packets::{AutoTradePacketState, B_CHAT_SELECT_WHISPER, TradePacketState, encode_std_parm3};
+use tmclient_ui::wire_packets::{AutoTradePacketState, B_CHAT_SELECT_WHISPER, TradePacketState};
 
 use crate::bootstrap::StrDefTable;
 use crate::widgets::{ScreenRect, TextAlign, UiDrawPrimitive};
@@ -208,7 +208,7 @@ impl FieldChatAndModals {
         let raw = self.input_coin.edit_cp1252.clone();
         if self.input_coin.coin_msg_type == COIN_MODE_GOLD_DROP {
             let Some(gold) = parse_drop_gold(&raw, coins.0) else { return mk_coin_outcome(false, Some((34, 1_000))) };
-            push_arr_pkt(out, Some(encode_std_parm3(OPCODE_DROP_GOLD_PARM, my_id, 0, 0, gold)));
+            push_arr_pkt(out, Some(super::drag_trade::encode_msg_drop_item(my_id, (0, 0), gold, [0, 0], 0, now_ms)));
             self.input_coin.visible = false;
             return mk_coin_outcome(true, None);
         }

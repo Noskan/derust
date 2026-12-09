@@ -220,6 +220,12 @@ impl FieldGameplayUi {
 
         let was_typing = self.hud.is_chat_typing();
         self.hud.step_frame(&s2, boot, now_ms);
+        if !self.hud.chat.input_coin.visible
+            && let Some(req) = self.drag_trade.pending_split.take()
+            && let Some(p) = self.grids.grid_mut(req.container).and_then(|g| g.items.iter_mut().find(|p| [p.cell_x, p.cell_y] == req.cell_xy))
+        {
+            p.dw_color = 0xFFFF_FFFF;
+        }
         self.sync_panels_and_belt(boot, false);
         let hud_keyboard = was_typing || self.hud.is_chat_typing();
         let grid_ate = !qol_pointer && self.step_grids_and_tooltips(&s2, pos_xy, boot, now_ms);
@@ -274,8 +280,8 @@ impl FieldGameplayUi {
             }
             if sync_belt { self.hud.bars.short_skills = self.drag_trade.short_skills; self.sync_panels_and_belt(boot, false); }
             if let Some(req) = split_open {
-                let it = self.grids.grid(cid).and_then(|g| g.get_item(cx, cy)).map_or_else(Item::empty, |p| p.item);
-                let sp = SplitItemContext { item: it, cell_x: req.cell_xy[0], cell_y: req.cell_xy[1], grid_control_id: 67_072, check_type_result: 1 };
+                let (it, gcid) = self.grids.grid(cid).map_or((Item::empty(), 67_072), |g| (g.get_item(cx, cy).map_or_else(Item::empty, |p| p.item), g.control_id));
+                let sp = SplitItemContext { item: it, cell_x: req.cell_xy[0], cell_y: req.cell_xy[1], grid_control_id: gcid, check_type_result: 1 };
                 self.hud.chat.open_input_coin(12, boot.strdef.get_bytes(235), Some(sp));
             }
         }
@@ -324,6 +330,12 @@ impl FieldGameplayUi {
         out.extend(self.hud.take_outbound_packets());
         out.extend(self.drag_trade.take_outbound_packets());
         out.extend(self.combat.drain_outbound_packets());
+        for pkt in &mut out {
+            let sz = (pkt.len() as u16).to_le_bytes();
+            if pkt.len() >= 12 && pkt[0..2] == [0, 0] {
+                pkt[0..2].copy_from_slice(&sz);
+            }
+        }
         out
     }
 }
