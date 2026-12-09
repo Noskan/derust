@@ -137,6 +137,7 @@ impl SkinMeshGpuCache {
 pub struct SkinnedMshPipeline {
     main_pipeline: wgpu::RenderPipeline,
     highlight_pipeline: wgpu::RenderPipeline,
+    scene_bgl: wgpu::BindGroupLayout,
     draw_bgl: wgpu::BindGroupLayout,
     texture_bgl: wgpu::BindGroupLayout,
     scene_uniform_buf: wgpu::Buffer,
@@ -180,7 +181,7 @@ impl SkinnedMshPipeline {
         );
         #[rustfmt::skip]
         let out = Self {
-            main_pipeline, highlight_pipeline, draw_bgl, texture_bgl, scene_uniform_buf, scene_bind_group,
+            main_pipeline, highlight_pipeline, scene_bgl, draw_bgl, texture_bgl, scene_uniform_buf, scene_bind_group,
             clamp_sampler, repeat_sampler, white_tex_view, white_bind_group,
         };
         out
@@ -189,6 +190,11 @@ impl SkinnedMshPipeline {
     /// Uploads per-frame camera/light/fog uniform values.
     pub fn update_scene(&self, queue: &wgpu::Queue, scene: &SkinSceneUniform) {
         queue.write_buffer(&self.scene_uniform_buf, 0, bytemuck::bytes_of(scene));
+    }
+
+    /// Allocates an independent `@group(0)` scene uniform buffer and bind group (e.g. per UI 3D preview viewport).
+    pub fn create_scene_binding(&self, dev: &wgpu::Device, s: &SkinSceneUniform) -> (wgpu::Buffer, wgpu::BindGroup) {
+        create_uniform_pair(dev, &self.scene_bgl, bytemuck::bytes_of(s))
     }
 
     /// Allocates a `@group(1)` per-part draw uniform buffer and bind group initialized with `draw`.

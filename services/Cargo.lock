@@ -4905,9 +4905,11 @@ dependencies = [
  "thiserror 2.0.21",
  "tmclient-assets",
  "tmclient-common",
+ "tmclient-entities",
  "tmclient-net",
  "tmclient-scene",
  "tmclient-ui",
+ "tmclient-world",
  "wgpu",
  "winit",
 ]

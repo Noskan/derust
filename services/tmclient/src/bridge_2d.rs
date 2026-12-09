@@ -1,53 +1,78 @@
-//! 2D scene-to-renderer bridge (`SceneBridge2D`) translating `widgets::UiDrawPrimitive`
-//! into `ui_render::DrawBatcher2D` + `Cp1252FontAtlas` + `GpuTextureCache`, wiring
-//! `SelectServerScene` / `SelectCharScene` packets through `NetPump`, and triggering
-//! `AudioEngine` BGM (`play_music(0)`) and UI button click SFX.
+//! Scene-to-renderer bridge (`SceneBridge2D`) uniting `SelectServerScene`, `SelectCharScene`
+//! (`CharSelectPreview3D` 3D character turntables), and `FieldScene3D` (3D world + zone BGM),
+//! routing packets via `NetPump` and translating `UiDrawPrimitive`s into `DrawBatcher2D`.
 
 #![forbid(unsafe_code)]
 
 use std::io;
-use tmclient_assets::tex_policy::TextureCategory;
+use tmclient_common::item_soa::ItemTableSoA;
+use tmclient_entities::anisound_table::AniSoundTable;
+use tmclient_scene::item_look_soa::{LookTableView, SceneItemLookSoA};
 
-use crate::scenes::{select_char::default_select_char_rc_records, select_server::default_select_server_rc_records, *};
-use crate::ui_render::{Cp1252FontAtlas, DrawBatcher2D, TextRunStyle2D, TexturedQuad2D};
+pub use crate::ui_render::prim_bridge::{BatchRenderCtx, translate_primitives_to_batcher};
 use crate::{
-    audio::AudioEngine, bootstrap::ClientBootstrapData, build_channel_ip_grid, clock_input::*, gpu::*,
-    load_scene_strdef, load_ui_strings, net_pump::NetPump, try_upload_vfs_ui_tex, vfs::AssetVfs, widgets::*,
+    audio::AudioEngine,
+    bootstrap::ClientBootstrapData,
+    build_channel_ip_grid,
+    clock_input::{ClientClock, UiInputSnapshot},
+    entities_render::{CharSelectPreview3D, SlotPreview3DDescriptor},
+    gpu::{GpuTextureCache, textures},
+    load_scene_strdef, load_ui_strings,
+    net_pump::NetPump,
+    pump_widget_arena,
+    scenes::{
+        field_3d::{FieldScene3D, load_ani_sound_table},
+        select_char::default_select_char_rc_records,
+        select_server::default_select_server_rc_records,
+        *,
+    },
+    ui_render::DrawBatcher2D,
+    vfs::AssetVfs,
+    widgets::{ScreenRect, UiDrawPrimitive, WidgetArena, encode_rc_bin_records},
     wire_audio_and_ui_tables,
 };
 
 /// Default UI button click sound effect slot (`53` = `sound\click.wav`) when a button specifies `0`.
 pub const DEFAULT_UI_CLICK_SFX_ID: usize = 53;
 
-/// Active pre-game or world-entry lifecycle state managed by [`SceneBridge2D`].
+/// Active pre-game or 3D world lifecycle state managed by [`SceneBridge2D`].
 #[derive(Debug)]
 pub enum ActiveSceneState {
     SelectServer(Box<SelectServerScene>),
     SelectChar(Box<SelectCharScene>),
-    EnterField(Box<EnteredFieldState>),
+    EnterField(Box<FieldScene3D>),
 }
 
-/// Borrowed font, texture cache, VFS, and optional GPU upload resources for 2D primitive batching.
-pub struct BatchRenderCtx<'a> {
-    pub font: &'a Cp1252FontAtlas,
-    pub cache: &'a mut GpuTextureCache,
-    pub vfs: Option<&'a AssetVfs>,
-    pub gpu: textures::GpuUploadCtx<'a>,
-    pub now_ms: u32,
+/// Borrowed engine resources passed into [`SceneBridge2D::step_frame`] and [`SceneBridge2D::inject_inbound_packet`].
+pub struct SceneStepEnv<'a> {
+    pub vfs: &'a AssetVfs,
+    pub boot: &'a ClientBootstrapData,
+    pub clock: &'a mut ClientClock,
+    pub net: Option<&'a mut NetPump>,
+    pub audio: &'a mut AudioEngine,
+    pub tex_cache: &'a mut GpuTextureCache,
+    pub gpu_2d: textures::GpuUploadCtx<'a>,
+    pub viewport_wh: [u32; 2],
 }
 
-/// Bridges active 2D pre-game scenes with [`InputBridge`], [`NetPump`], [`AudioEngine`], and [`DrawBatcher2D`].
+/// Bridges 2D pre-game scenes, `CharSelectPreview3D`, and `FieldScene3D` with input, network, audio, and batching.
 pub struct SceneBridge2D {
     active: ActiveSceneState,
     strdef: StrDefTable,
     ui_strings: Option<Vec<[u8; 64]>>,
     sel_char_rc_bytes: Vec<u8>,
+    look_soa: SceneItemLookSoA,
+    item_soa: ItemTableSoA,
+    ani_sound: AniSoundTable,
+    char_preview_3d: CharSelectPreview3D,
+    last_char_previews: [SlotPreview3DDescriptor; 4],
+    last_emit_ms: u32,
     frame_primitives: Vec<UiDrawPrimitive>,
     unsent_outbound: Vec<Vec<u8>>,
 }
 
 impl SceneBridge2D {
-    /// Boots the 2D scene bridge from `vfs` and `boot`, wiring `audio` (`play_music(0)`) and `cache`.
+    /// Boots the scene bridge from `vfs` and `boot`, wiring `audio` (`play_music(0)`) and `cache`.
     #[must_use]
     pub fn boot(
         vfs: &AssetVfs,
@@ -79,6 +104,12 @@ impl SceneBridge2D {
             strdef,
             ui_strings,
             sel_char_rc_bytes,
+            look_soa: SceneItemLookSoA::from_aos(&boot.items),
+            item_soa: boot.item_soa.clone(),
+            ani_sound: load_ani_sound_table(vfs),
+            char_preview_3d: CharSelectPreview3D::new(),
+            last_char_previews: Default::default(),
+            last_emit_ms: 0,
             frame_primitives: Vec::with_capacity(64),
             unsent_outbound: Vec::new(),
         }
@@ -90,7 +121,7 @@ impl SceneBridge2D {
         match &self.active {
             ActiveSceneState::SelectServer(_) => ScenePhase::SelectServer,
             ActiveSceneState::SelectChar(_) => ScenePhase::SelectChar,
-            ActiveSceneState::EnterField(ef) => ScenePhase::EnterField(ef.clone()),
+            ActiveSceneState::EnterField(f) => ScenePhase::EnterField(Box::new(f.entered.clone())),
         }
     }
 
@@ -100,6 +131,35 @@ impl SceneBridge2D {
         &self.active
     }
 
+    /// Mutable access to [`FieldScene3D`] when in `ScenePhase::EnterField`.
+    pub fn field_scene_mut(&mut self) -> Option<&mut FieldScene3D> {
+        match &mut self.active {
+            ActiveSceneState::EnterField(f) => Some(f),
+            _ => None,
+        }
+    }
+
+    /// Immutable access to [`FieldScene3D`] when in `ScenePhase::EnterField`.
+    #[must_use]
+    pub fn field_scene(&self) -> Option<&FieldScene3D> {
+        match &self.active {
+            ActiveSceneState::EnterField(f) => Some(f),
+            _ => None,
+        }
+    }
+
+    /// Latest 4-slot 3D character turntable descriptors evaluated during `ScenePhase::SelectChar`.
+    #[must_use]
+    pub const fn char_previews_3d(&self) -> &[SlotPreview3DDescriptor; 4] {
+        &self.last_char_previews
+    }
+
+    /// Loaded `AniSound4.txt` animation/sound lookup table.
+    #[must_use]
+    pub const fn ani_sound(&self) -> &AniSoundTable {
+        &self.ani_sound
+    }
+
     /// Last frame's emitted [`UiDrawPrimitive`] slice.
     #[must_use]
     pub fn last_primitives(&self) -> &[UiDrawPrimitive] {
@@ -107,241 +167,155 @@ impl SceneBridge2D {
     }
 
     /// Steps input routing, scene timers, outbound packet transmission, and inbound packet decoding.
-    pub fn step_frame(
-        &mut self,
-        snap: &UiInputSnapshot,
-        now_ms: u32,
-        clock: &mut ClientClock,
-        net: Option<&mut NetPump>,
-        audio: &mut AudioEngine,
-    ) -> io::Result<()> {
+    pub fn step_frame(&mut self, snap: &UiInputSnapshot, now_ms: u32, env: &mut SceneStepEnv<'_>) -> io::Result<()> {
         let strdef = &self.strdef;
         match &mut self.active {
             ActiveSceneState::SelectServer(srv) => {
-                for ev in pump_arena(&mut srv.widgets, snap, now_ms, audio) {
+                for ev in pump_widget_arena(&mut srv.widgets, snap, now_ms, env.audio) {
                     srv.handle_widget_event(ev, now_ms, strdef);
                 }
                 srv.tick(now_ms);
                 self.unsent_outbound.extend(srv.take_outbound_packets());
             }
             ActiveSceneState::SelectChar(chr) => {
-                for ev in pump_arena(&mut chr.widgets, snap, now_ms, audio) {
+                let evs = pump_widget_arena(&mut chr.widgets, snap, now_ms, env.audio);
+                let hit_ui = !evs.is_empty();
+                for ev in evs {
                     chr.handle_widget_event(ev, now_ms, strdef);
+                }
+                let (cx, cy) = (snap.cursor_x as f32, snap.cursor_y as f32);
+                if snap.left_just_pressed && !hit_ui && chr.is_unlocked() {
+                    for p in &self.last_char_previews {
+                        if p.occupied && p.viewport.contains(cx, cy) {
+                            let _ = chr.select_slot(p.slot_index, strdef);
+                            break;
+                        }
+                    }
+                }
+                if snap.right_down && snap.mouse_dx != 0 {
+                    for p in &self.last_char_previews {
+                        if p.occupied && p.viewport.contains(cx, cy) {
+                            self.char_preview_3d
+                                .rotate_slot_by(p.slot_index, snap.mouse_dx as f32 * 0.01);
+                        }
+                    }
                 }
                 chr.tick(now_ms);
                 self.unsent_outbound.extend(chr.take_outbound_packets());
             }
-            ActiveSceneState::EnterField(_) => {}
-        }
-        let Some(pump) = net else { return Ok(()) };
-        for mut pkt in core::mem::take(&mut self.unsent_outbound) {
-            let _ = pump.queue_packet(&mut pkt, now_ms)?;
-        }
-        let _ = pump.poll()?;
-        while let Some((_op, _cid, pkt)) = pump.read_next_packet() {
-            match &mut self.active {
-                ActiveSceneState::SelectServer(srv) => {
-                    if srv.on_packet(&pkt, &self.strdef) == ScenePhase::SelectChar
-                        && let Some(h) = srv.take_login_handoff()
-                    {
-                        if h.server_tick != 0 {
-                            clock.sync_server_time(h.server_tick);
-                        }
-                        pump.set_send_keyword_queue(&h.secret_code);
-                        let ui_ref = self.ui_strings.as_deref();
-                        let arena = WidgetArena::from_rc_bin(&self.sel_char_rc_bytes, ui_ref)
-                            .unwrap_or_else(|_| WidgetArena::from_records(&default_select_char_rc_records(), ui_ref));
-                        let _ = audio.play_music(0);
-                        self.active = ActiveSceneState::SelectChar(Box::new(SelectCharScene::new(arena, h)));
-                    }
-                }
-                ActiveSceneState::SelectChar(chr) => {
-                    if let ScenePhase::EnterField(ef) = chr.on_packet(&pkt, &self.strdef) {
-                        self.active = ActiveSceneState::EnterField(ef);
-                    }
-                }
-                ActiveSceneState::EnterField(_) => {}
+            ActiveSceneState::EnterField(field) => {
+                field.step_frame(
+                    snap,
+                    env.viewport_wh,
+                    env.vfs,
+                    env.tex_cache,
+                    env.gpu_2d,
+                    now_ms,
+                    env.audio,
+                );
+                self.unsent_outbound.extend(field.take_outbound_packets());
             }
+        }
+        let mut inbound = Vec::new();
+        if let Some(pump) = env.net.as_deref_mut() {
+            for mut pkt in core::mem::take(&mut self.unsent_outbound) {
+                let _ = pump.queue_packet(&mut pkt, now_ms)?;
+            }
+            let _ = pump.poll()?;
+            while let Some((_op, _cid, pkt)) = pump.read_next_packet() {
+                inbound.push(pkt);
+            }
+        }
+        for pkt in inbound {
+            self.inject_inbound_packet(&pkt, now_ms, env);
         }
         Ok(())
     }
 
-    /// Emits [`UiDrawPrimitive`]s from the active scene and translates them into `batcher`.
-    pub fn emit_and_batch(&mut self, batcher: &mut DrawBatcher2D, rc: &mut BatchRenderCtx<'_>) -> usize {
+    /// Processes an inbound server packet directly across `SelectServer -> SelectChar -> EnterField`.
+    pub fn inject_inbound_packet(&mut self, pkt: &[u8], now_ms: u32, env: &mut SceneStepEnv<'_>) {
+        match &mut self.active {
+            ActiveSceneState::SelectServer(srv) => {
+                if srv.on_packet(pkt, &self.strdef) == ScenePhase::SelectChar
+                    && let Some(h) = srv.take_login_handoff()
+                {
+                    if h.server_tick != 0 {
+                        env.clock.sync_server_time(h.server_tick);
+                    }
+                    if let Some(pump) = env.net.as_deref_mut() {
+                        pump.set_send_keyword_queue(&h.secret_code);
+                    }
+                    let ui_ref = self.ui_strings.as_deref();
+                    let arena = WidgetArena::from_rc_bin(&self.sel_char_rc_bytes, ui_ref)
+                        .unwrap_or_else(|_| WidgetArena::from_records(&default_select_char_rc_records(), ui_ref));
+                    let _ = env.audio.play_music(0);
+                    self.char_preview_3d = CharSelectPreview3D::new();
+                    self.active = ActiveSceneState::SelectChar(Box::new(SelectCharScene::new(arena, h)));
+                }
+            }
+            ActiveSceneState::SelectChar(chr) => {
+                if let ScenePhase::EnterField(ef) = chr.on_packet(pkt, &self.strdef) {
+                    let field = FieldScene3D::enter(
+                        *ef,
+                        env.vfs,
+                        env.boot,
+                        env.audio,
+                        env.tex_cache,
+                        env.gpu_2d,
+                        env.viewport_wh,
+                        now_ms,
+                    );
+                    self.active = ActiveSceneState::EnterField(Box::new(field));
+                }
+            }
+            ActiveSceneState::EnterField(field) => {
+                let _ = field.on_packet(pkt, env.vfs, env.boot, now_ms, env.audio);
+            }
+        }
+    }
+
+    /// Emits [`UiDrawPrimitive`]s (plus `SelectChar` `Preview3D` slots) and translates 2D widgets into `batcher`.
+    pub fn emit_and_batch(
+        &mut self,
+        batcher: &mut DrawBatcher2D,
+        rc: &mut BatchRenderCtx<'_>,
+        vp_wh: [u32; 2],
+    ) -> usize {
         self.frame_primitives.clear();
+        let dt_s = (rc.now_ms.wrapping_sub(self.last_emit_ms).min(250) as f32) * 0.001;
+        self.last_emit_ms = rc.now_ms;
         let atlas = rc.cache.ui_atlas();
         match &self.active {
             ActiveSceneState::SelectServer(s) => s.emit_draw_primitives(atlas, &mut self.frame_primitives),
-            ActiveSceneState::SelectChar(c) => c.emit_draw_primitives(atlas, &mut self.frame_primitives),
-            ActiveSceneState::EnterField(_) => {}
+            ActiveSceneState::SelectChar(c) => {
+                c.emit_draw_primitives(atlas, &mut self.frame_primitives);
+                for (idx, _) in c.account.slots.iter().enumerate().filter(|(_, s)| s.occupied) {
+                    let has = self
+                        .frame_primitives
+                        .iter()
+                        .any(|p| matches!(p, UiDrawPrimitive::Preview3D { obj_index, .. } if *obj_index == idx as i32));
+                    if !has {
+                        self.frame_primitives.push(UiDrawPrimitive::Preview3D {
+                            dst_rect: ScreenRect::new(40.0 + (idx as f32) * 180.0, 110.0, 156.0, 300.0),
+                            obj_index: idx as i32,
+                        });
+                    }
+                }
+                let look = LookTableView::Soa(&self.look_soa, &self.item_soa);
+                self.last_char_previews = self.char_preview_3d.sync_and_step(
+                    c,
+                    &self.frame_primitives,
+                    look,
+                    &self.ani_sound,
+                    rc.now_ms,
+                    if dt_s > 0.0 { dt_s } else { 0.016 },
+                );
+            }
+            ActiveSceneState::EnterField(f) => f.emit_draw_primitives(vp_wh, &mut self.frame_primitives),
         }
         batcher.clear();
         translate_primitives_to_batcher(&self.frame_primitives, batcher, rc);
         let _ = batcher.finalize_batches();
         self.frame_primitives.len()
-    }
-}
-
-fn pump_arena(
-    arena: &mut WidgetArena,
-    snap: &UiInputSnapshot,
-    now_ms: u32,
-    audio: &mut AudioEngine,
-) -> Vec<WidgetEvent> {
-    let (cx, cy, mut out) = (snap.cursor_x as f32, snap.cursor_y as f32, Vec::new());
-    arena.on_mouse_move(cx, cy);
-    if snap.left_just_pressed
-        && let Some(ev) = arena.on_mouse_down(cx, cy)
-    {
-        play_click_sfx(arena, ev, now_ms, audio);
-        out.push(ev);
-    }
-    if snap.left_just_released
-        && let Some(ev) = arena.on_mouse_up(cx, cy)
-    {
-        play_click_sfx(arena, ev, now_ms, audio);
-        out.push(ev);
-    }
-    for &b in snap
-        .keys_pressed
-        .iter()
-        .filter(|&&k| matches!(k, 8 | 9 | 13))
-        .chain(&snap.typed_cp1252)
-    {
-        if let Some(ev) = arena.on_char_cp1252(b) {
-            out.push(ev);
-        }
-    }
-    out
-}
-
-/// Translates renderer-agnostic [`UiDrawPrimitive`] commands into [`DrawBatcher2D`].
-pub fn translate_primitives_to_batcher(
-    primitives: &[UiDrawPrimitive],
-    batcher: &mut DrawBatcher2D,
-    rc: &mut BatchRenderCtx<'_>,
-) {
-    for prim in primitives {
-        rc.emit(batcher, prim);
-    }
-}
-
-impl BatchRenderCtx<'_> {
-    fn emit(&mut self, b: &mut DrawBatcher2D, prim: &UiDrawPrimitive) {
-        match prim {
-            UiDrawPrimitive::SolidRect {
-                dst_rect: r,
-                color_argb: c,
-            } => {
-                b.push_solid_rect(r.x, r.y, r.width, r.height, *c, BlendMode2D::Alpha);
-            }
-            UiDrawPrimitive::SpriteQuad {
-                texture_index,
-                src_rect,
-                dst_rect,
-                color_argb,
-            } => {
-                self.emit_sprite(b, *texture_index, *src_rect, *dst_rect, *color_argb);
-            }
-            UiDrawPrimitive::ProgressBar {
-                dst_rect: r,
-                ratio,
-                fill_color_argb: fc,
-                bg_color_argb: bg,
-                style,
-                texture_set,
-            } => {
-                if (*bg & 0xFF00_0000) != 0 {
-                    b.push_solid_rect(r.x, r.y, r.width, r.height, *bg, BlendMode2D::Alpha);
-                }
-                let p = ratio.clamp(0.0, 1.0);
-                if p <= 0.0 {
-                    return;
-                }
-                if *style == 2 {
-                    b.push_progress_fan(r.x, r.y, r.width, r.height, p, *fc);
-                    return;
-                }
-                let fill = if *style == 3 {
-                    ScreenRect::new(r.x, r.y + r.height * (1.0 - p), r.width, r.height * p)
-                } else {
-                    ScreenRect::new(r.x, r.y, r.width * p, r.height)
-                };
-                if let Some(sq) = resolve_atlas_quad(self.cache.ui_atlas(), *texture_set, 0, fill, *fc) {
-                    self.emit(b, &sq);
-                } else {
-                    b.push_solid_rect(fill.x, fill.y, fill.width, fill.height, *fc, BlendMode2D::Alpha);
-                }
-            }
-            UiDrawPrimitive::TextLabel {
-                dst_rect: r,
-                text_cp1252,
-                color_argb,
-                shadow,
-                align,
-                check_zero,
-            } => {
-                let tw = self.font.measure_cp1252_width(text_cp1252, 1.0);
-                let tx = match align {
-                    TextAlign::Left => r.x + 2.0,
-                    TextAlign::NoMargin => r.x,
-                    TextAlign::Center | TextAlign::Battle => r.x + ((r.width - tw) * 0.5).max(0.0),
-                    TextAlign::Right => r.x + (r.width - tw - 2.0).max(0.0),
-                };
-                let ty = r.y + ((r.height - self.font.line_height_px()) * 0.5).max(0.0);
-                let st = TextRunStyle2D {
-                    color_argb: *color_argb,
-                    shade_argb: shadow.then_some(0xFF00_0000),
-                    check_zero: *check_zero,
-                    ..Default::default()
-                };
-                b.push_cp1252_text(self.font, tx, ty, text_cp1252, &st);
-            }
-            UiDrawPrimitive::Preview3D { .. } => {}
-        }
-    }
-
-    fn emit_sprite(&mut self, b: &mut DrawBatcher2D, ti: i32, [sx, sy, sw, sh]: [i32; 4], r: ScreenRect, col: u32) {
-        if ti < 0 {
-            if (col & 0xFF00_0000) != 0 {
-                b.push_solid_rect(r.x, r.y, r.width, r.height, col, BlendMode2D::Alpha);
-            }
-            return;
-        }
-        let handle = TextureHandle::from_category(TextureCategory::Ui, ti as u32);
-        if self.cache.get(handle).is_none() {
-            try_upload_vfs_ui_tex(self.cache, self.vfs, self.gpu, ti as usize, self.now_ms);
-        }
-        self.cache.touch(handle, self.now_ms);
-        let dw = (sx.max(0) + sw.max(1)).max(256) as u32;
-        let dh = (sy.max(0) + sh.max(1)).max(256) as u32;
-        let (tw, th) = self.cache.dimensions(handle).unwrap_or((dw, dh));
-        let (fw, fh) = (tw.max(1) as f32, th.max(1) as f32);
-        let (u0, v0) = (sx as f32 / fw, sy as f32 / fh);
-        let uv_rect = [u0, v0, (sx + sw) as f32 / fw, (sy + sh) as f32 / fh];
-        let (dst_rect, blend_mode) = ([r.x, r.y, r.width, r.height], BlendMode2D::Alpha);
-        b.push_textured_quad(&TexturedQuad2D {
-            texture: handle,
-            dst_rect,
-            uv_rect,
-            argb_color: col,
-            rotation_rad: 0.0,
-            blend_mode,
-        });
-    }
-}
-
-fn play_click_sfx(arena: &WidgetArena, ev: WidgetEvent, now_ms: u32, audio: &mut AudioEngine) {
-    let WidgetEvent::ButtonClicked(id) = ev else { return };
-    let sid = match arena.get(id).map(|n| &n.payload) {
-        Some(ControlPayload::Button { sound_id, .. }) => *sound_id,
-        _ => 0,
-    };
-    let c0 = DEFAULT_UI_CLICK_SFX_ID;
-    if sid >= 0 {
-        let (p, fb) = if sid <= 1 { (c0, 0) } else { (sid as usize, c0) };
-        if audio.play_sfx(p, 0.0, 0, u64::from(now_ms)).is_none() && sid != 1 {
-            let _ = audio.play_sfx(fb, 0.0, 0, u64::from(now_ms));
-        }
     }
 }

@@ -9,6 +9,7 @@ use crate::gpu::{BlendMode2D, TextureHandle};
 
 pub mod batch_2d;
 pub mod font_atlas;
+pub mod prim_bridge;
 
 pub use batch_2d::{DrawBatcher2D, TextRunStyle2D};
 pub use font_atlas::{Cp1252FontAtlas, FONT_ATLAS_DIM, GLYPH_CELL_DIM, GlyphMetrics};

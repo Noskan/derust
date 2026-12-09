@@ -1,0 +1,141 @@
+//! `winit 0.30` desktop window [`ApplicationHandler`] and keyboard/mouse event router for [`TmClientEngine`].
+
+#![forbid(unsafe_code)]
+
+use std::sync::Arc;
+use winit::{
+    application::ApplicationHandler,
+    dpi::LogicalSize,
+    event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
+    event_loop::ActiveEventLoop,
+    window::{Fullscreen, Window, WindowAttributes, WindowId},
+};
+
+use crate::{
+    ClientAppError,
+    app::TmClientEngine,
+    clock_input::{InputBridge, MouseButtonId},
+    gpu::GpuError,
+    map_winit_key_to_vk,
+};
+
+/// `winit 0.30` [`ApplicationHandler`] driving [`TmClientEngine`] inside an interactive desktop window.
+pub struct WinitClientApp {
+    engine: TmClientEngine,
+    window: Option<Arc<Window>>,
+    init_error: Option<ClientAppError>,
+}
+
+impl WinitClientApp {
+    /// Wraps an initialized [`TmClientEngine`] for execution on a `winit` [`EventLoop`](winit::event_loop::EventLoop).
+    #[must_use]
+    pub const fn new(engine: TmClientEngine) -> Self {
+        Self {
+            engine,
+            window: None,
+            init_error: None,
+        }
+    }
+
+    /// Consumes the handler and surfaces any fatal surface/window initialization error.
+    pub fn into_result(mut self) -> Result<TmClientEngine, ClientAppError> {
+        self.init_error.take().map_or(Ok(self.engine), Err)
+    }
+}
+
+impl ApplicationHandler for WinitClientApp {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        let cfg = &self.engine.bootstrap.config;
+        let sz = LogicalSize::new(f64::from(cfg.screen_width), f64::from(cfg.screen_height));
+        let mut attrs = WindowAttributes::default()
+            .with_title("WYD DeRust Client")
+            .with_inner_size(sz);
+        if !self.engine.bootstrap.is_windowed() {
+            attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(None)));
+        }
+        match event_loop.create_window(attrs) {
+            Ok(win) => {
+                let (psz, arc) = (win.inner_size(), Arc::new(win));
+                match self.engine.attach_window_gpu(Arc::clone(&arc), psz.width, psz.height) {
+                    Ok(()) => self.window = Some(arc),
+                    Err(e) => (self.init_error = Some(ClientAppError::Gpu(e)), event_loop.exit()).1,
+                }
+            }
+            Err(e) => {
+                (
+                    self.init_error = Some(ClientAppError::Window(e.to_string())),
+                    event_loop.exit(),
+                )
+                    .1
+            }
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
+        if self.window.as_ref().is_none_or(|w| w.id() != window_id) {
+            return;
+        }
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(sz) => self.engine.resize_viewport(sz.width, sz.height),
+            WindowEvent::RedrawRequested => {
+                let _ = self.engine.step_tick(None);
+                if matches!(self.engine.render_window_frame(), Err(GpuError::SurfaceLost(_))) {
+                    event_loop.exit();
+                }
+            }
+            other => route_window_input(&mut self.engine.input, other),
+        }
+    }
+
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(win) = &self.window {
+            win.request_redraw();
+        }
+    }
+}
+
+fn route_window_input(input: &mut InputBridge, event: WindowEvent) {
+    match event {
+        WindowEvent::Focused(false) => input.reset_all(),
+        WindowEvent::ModifiersChanged(m) => {
+            input.set_modifiers(m.state().alt_key(), m.state().control_key(), m.state().shift_key());
+        }
+        WindowEvent::CursorMoved { position, .. } => input.on_cursor_moved(position.x as i32, position.y as i32),
+        WindowEvent::MouseInput { state, button, .. } => {
+            let b = match button {
+                MouseButton::Left => Some(MouseButtonId::Left),
+                MouseButton::Right => Some(MouseButtonId::Right),
+                MouseButton::Middle => Some(MouseButtonId::Middle),
+                _ => None,
+            };
+            if let Some(btn) = b {
+                input.on_mouse_button(btn, state == ElementState::Pressed);
+            }
+        }
+        WindowEvent::MouseWheel { delta, .. } => {
+            let dy = match delta {
+                MouseScrollDelta::LineDelta(_, y) => (y * 120.0) as i32,
+                MouseScrollDelta::PixelDelta(p) => p.y as i32,
+            };
+            input.on_mouse_wheel(dy);
+        }
+        WindowEvent::KeyboardInput { event: kev, .. } => {
+            let down = kev.state == ElementState::Pressed;
+            if let Some(vk) = map_winit_key_to_vk(&kev.logical_key) {
+                let _ = if down {
+                    input.on_key_down(vk)
+                } else {
+                    input.on_key_up(vk)
+                };
+            }
+            if down && let Some(txt) = &kev.text {
+                txt.chars().for_each(|ch| _ = input.push_char(ch));
+            }
+        }
+        _ => {}
+    }
+}

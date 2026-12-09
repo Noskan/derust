@@ -3,6 +3,11 @@
 
 #![forbid(unsafe_code)]
 
+pub mod field_3d;
+pub mod field_3d_gpu;
+pub(crate) mod field_3d_prep;
+pub(crate) mod field_3d_skin_prep;
+pub(crate) mod field_3d_step;
 pub mod select_char;
 pub mod select_server;
 

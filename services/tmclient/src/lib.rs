@@ -1,10 +1,11 @@
-//! 100% Safe Rust standalone WYD 7662 / Global client engine (**Phase 3 — Waves 15 & 16**).
+//! 100% Safe Rust standalone WYD 7662 / Global client engine (**Phase 3 — Waves 15–18**).
 //!
 //! Unifies `AssetVfs`, `ClientBootstrapData`, non-blocking TCP `NetPump`, `ClientClock` &
-//! `InputBridge`, zero-C-dependency WAV/BGM `AudioEngine`, `wgpu 30` 2D rendering (`GpuContext`,
-//! `Pipeline2D`, `GpuTextureCache`, `Cp1252FontAtlas`, `DrawBatcher2D`), `.rc.bin` `WidgetArena`,
-//! `SelectServerScene` -> `SelectCharScene` -> `ScenePhase::EnterField`, `SceneBridge2D`, and
-//! `winit 0.30` / `--headless` runtime execution.
+//! `InputBridge`, zero-C-dependency WAV/BGM `AudioEngine`, `wgpu 30` 2D & 3D rendering
+//! (`GpuContext`, `Pipeline2D`, `TerrainPipeline`, `StaticMsaPipeline`, `SkinnedMshPipeline`,
+//! `GpuTextureCache`, `Cp1252FontAtlas`, `DrawBatcher2D`), `.rc.bin` `WidgetArena`,
+//! `SelectServerScene` -> `SelectCharScene` (`CharSelectPreview3D`) -> `ScenePhase::EnterField`
+//! (`FieldScene3D`), and `winit 0.30` / `--headless` runtime execution.
 
 #![forbid(unsafe_code)]
 
@@ -15,20 +16,26 @@ use tmclient_common::app_config::MAX_ACTIVE_GROUPS;
 use winit::keyboard::{Key, NamedKey};
 
 pub mod app;
+pub mod app_winit;
 pub mod audio;
 pub mod bootstrap;
 pub mod bridge_2d;
+pub mod camera;
 pub mod clock_input;
+pub mod entities_render;
 pub mod gpu;
 pub mod net_pump;
 pub mod scenes;
+pub mod skin_render;
 pub mod ui_render;
 pub mod vfs;
 pub mod widgets;
+pub mod world_render;
 
 pub use app::{AUDIO_SAMPLES_PER_TICK, TmClientEngine, WinitClientApp};
 pub use bridge_2d::{
-    ActiveSceneState, BatchRenderCtx, DEFAULT_UI_CLICK_SFX_ID, SceneBridge2D, translate_primitives_to_batcher,
+    ActiveSceneState, BatchRenderCtx, DEFAULT_UI_CLICK_SFX_ID, SceneBridge2D, SceneStepEnv,
+    translate_primitives_to_batcher,
 };
 
 const FALLBACK_UI_ATLAS_TXT: &str = "[Btn]\nSetIndex: 37\nItemCount: 5\n1,0,0,72,24,0,0\n1,0,24,72,24,0,0\n\
@@ -109,11 +116,32 @@ pub(crate) fn wire_audio_and_ui_tables(
     cache.set_ui_atlas(UiTextureAtlas::parse_text(
         txt.as_deref().unwrap_or(FALLBACK_UI_ATLAS_TXT),
     ));
-    for p in ["UI/UITextureListN.bin", "UI/UITextureList.bin"] {
-        if let Ok(raw) = vfs.read(p) {
-            let n = (raw.len() / TEXTURE_LIST_RECORD_SIZE).max(1);
-            cache.set_table(TextureCategory::Ui, TextureTableSoA::from_global_bytes(&raw, n));
-            break;
+    let tables: [(TextureCategory, &[&str]); 4] = [
+        (TextureCategory::Ui, &["UI/UITextureListN.bin", "UI/UITextureList.bin"]),
+        (
+            TextureCategory::Effect,
+            &["Effect/EffectTextureList.bin", "EffectTextureList.bin"],
+        ),
+        (
+            TextureCategory::Model,
+            &[
+                "mesh/MeshTextureList.bin",
+                "Mesh/MeshTextureList.bin",
+                "Effect/MeshTextureList.bin",
+            ],
+        ),
+        (
+            TextureCategory::Env,
+            &["Env/EnvTextureList3.bin", "Env/EnvTextureList.bin"],
+        ),
+    ];
+    for (cat, paths) in tables {
+        for p in paths {
+            if let Ok(raw) = vfs.read(p) {
+                let n = (raw.len() / TEXTURE_LIST_RECORD_SIZE).max(1);
+                cache.set_table(cat, TextureTableSoA::from_global_bytes(&raw, n));
+                break;
+            }
         }
     }
 }
@@ -160,6 +188,38 @@ pub(crate) fn build_channel_ip_grid(boot: &bootstrap::ClientBootstrapData) -> [[
     has_ip
 }
 
+/// Lazily uploads a categorized texture slot (`Ui`, `Effect`, `Model`, or `Env`) from `vfs` into `cache`.
+pub(crate) fn try_upload_vfs_categorized_tex(
+    cache: &mut gpu::GpuTextureCache,
+    vfs: Option<&vfs::AssetVfs>,
+    gpu: gpu::textures::GpuUploadCtx<'_>,
+    cat: TextureCategory,
+    idx: usize,
+    now_ms: u32,
+) -> Option<gpu::TextureHandle> {
+    let h = gpu::TextureHandle::from_category(cat, idx as u32);
+    if cache.get(h).is_some() {
+        cache.touch(h, now_ms);
+        return Some(h);
+    }
+    let v = vfs?;
+    let name = core::str::from_utf8(cache.table(cat).name_bytes(idx)).ok()?;
+    let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
+    if stem.is_empty() {
+        return None;
+    }
+    for (cand, wys) in [(format!("{stem}.wys"), true), (format!("{stem}.wyt"), false)] {
+        if let Ok(b) = v.read(&cand)
+            && cache
+                .upload_categorized_bytes(gpu, cat, idx, &b, wys, now_ms, 60_000)
+                .is_ok()
+        {
+            return Some(h);
+        }
+    }
+    None
+}
+
 pub(crate) fn try_upload_vfs_ui_tex(
     cache: &mut gpu::GpuTextureCache,
     vfs: Option<&vfs::AssetVfs>,
@@ -167,17 +227,60 @@ pub(crate) fn try_upload_vfs_ui_tex(
     idx: usize,
     now_ms: u32,
 ) {
-    let Some(v) = vfs else { return };
-    let Ok(name) = core::str::from_utf8(cache.table(TextureCategory::Ui).name_bytes(idx)) else {
+    let _ = try_upload_vfs_categorized_tex(cache, vfs, gpu, TextureCategory::Ui, idx, now_ms);
+}
+
+pub(crate) fn pump_widget_arena(
+    arena: &mut widgets::WidgetArena,
+    snap: &clock_input::UiInputSnapshot,
+    now_ms: u32,
+    audio: &mut audio::AudioEngine,
+) -> Vec<widgets::WidgetEvent> {
+    let (cx, cy, mut out) = (snap.cursor_x as f32, snap.cursor_y as f32, Vec::new());
+    arena.on_mouse_move(cx, cy);
+    if snap.left_just_pressed
+        && let Some(ev) = arena.on_mouse_down(cx, cy)
+    {
+        play_ui_click_sfx(arena, ev, now_ms, audio);
+        out.push(ev);
+    }
+    if snap.left_just_released
+        && let Some(ev) = arena.on_mouse_up(cx, cy)
+    {
+        play_ui_click_sfx(arena, ev, now_ms, audio);
+        out.push(ev);
+    }
+    for &b in snap
+        .keys_pressed
+        .iter()
+        .filter(|&&k| matches!(k, 8 | 9 | 13))
+        .chain(&snap.typed_cp1252)
+    {
+        if let Some(ev) = arena.on_char_cp1252(b) {
+            out.push(ev);
+        }
+    }
+    out
+}
+
+fn play_ui_click_sfx(
+    arena: &widgets::WidgetArena,
+    ev: widgets::WidgetEvent,
+    now_ms: u32,
+    audio: &mut audio::AudioEngine,
+) {
+    let widgets::WidgetEvent::ButtonClicked(id) = ev else {
         return;
     };
-    let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
-    for (cand, wys) in [(format!("{stem}.wys"), true), (format!("{stem}.wyt"), false)] {
-        if !stem.is_empty()
-            && let Ok(b) = v.read(&cand)
-        {
-            let _ = cache.upload_categorized_bytes(gpu, TextureCategory::Ui, idx, &b, wys, now_ms, 60_000);
-            return;
+    let sid = match arena.get(id).map(|n| &n.payload) {
+        Some(widgets::ControlPayload::Button { sound_id, .. }) => *sound_id,
+        _ => 0,
+    };
+    let c0 = DEFAULT_UI_CLICK_SFX_ID;
+    if sid >= 0 {
+        let (p, fb) = if sid <= 1 { (c0, 0) } else { (sid as usize, c0) };
+        if audio.play_sfx(p, 0.0, 0, u64::from(now_ms)).is_none() && sid != 1 {
+            let _ = audio.play_sfx(fb, 0.0, 0, u64::from(now_ms));
         }
     }
 }

@@ -21,9 +21,11 @@ skrifa = "0.44.0"
 thiserror = "2.0.21"
 tmclient-assets = { path = "../tmclient-assets" }
 tmclient-common = { path = "../tmclient-common" }
+tmclient-entities = { path = "../tmclient-entities" }
 tmclient-net = { path = "../tmclient-net" }
 tmclient-scene = { path = "../tmclient-scene" }
 tmclient-ui = { path = "../tmclient-ui" }
+tmclient-world = { path = "../tmclient-world" }
 wgpu = { version = "30.0.2", default-features = false, features = [
     "naga-ir",
     "std",

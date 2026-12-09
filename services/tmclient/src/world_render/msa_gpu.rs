@@ -166,7 +166,7 @@ pub fn build_msa_model_matrix(pos: [f32; 3], ypr: [f32; 3], [sh, sv]: [f32; 2]) 
 /// Compiled `static_msa.wgsl` pipelines (`OpaqueAlphaTest`, `AlphaBlend`, `AdditiveBright`) with `Depth24Plus`.
 #[rustfmt::skip]
 pub struct StaticMsaPipeline {
-    pipelines: [wgpu::RenderPipeline; 3], texture_bgl: wgpu::BindGroupLayout,
+    pipelines: [wgpu::RenderPipeline; 3], u_bgl: wgpu::BindGroupLayout, texture_bgl: wgpu::BindGroupLayout,
     uniform_buf: wgpu::Buffer, uniform_bg: wgpu::BindGroup, repeat_sampler: wgpu::Sampler,
     white_view: wgpu::TextureView, white_bg: wgpu::BindGroup,
 }
@@ -200,7 +200,7 @@ impl StaticMsaPipeline {
         let (w_tex, white_view) = create_2d_target(dev, "msa_w", 1, 1, wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
         write_texture_mip(q, &w_tex, 0, (1, 1), (4, 1), &[255, 255, 255, 255]);
         let white_bg = make_tex_bg(dev, &texture_bgl, &repeat_sampler, &white_view, &white_view);
-        Self { pipelines, texture_bgl, uniform_buf, uniform_bg, repeat_sampler, white_view, white_bg }
+        Self { pipelines, u_bgl, texture_bgl, uniform_buf, uniform_bg, repeat_sampler, white_view, white_bg }
     }
 
     /// Selects the [`wgpu::RenderPipeline`] matching `variant`.
@@ -219,6 +219,12 @@ impl StaticMsaPipeline {
     #[rustfmt::skip]
     pub fn create_texture_bind_group(&self, dev: &wgpu::Device, s0: &wgpu::TextureView, s1: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
         make_tex_bg(dev, &self.texture_bgl, &self.repeat_sampler, s0, s1.unwrap_or(&self.white_view))
+    }
+    /// Allocates an independent `@group(0)` uniform buffer and bind group for multi-draw passes.
+    #[rustfmt::skip]
+    pub fn create_draw_binding(&self, dev: &wgpu::Device, q: &wgpu::Queue, u: &MsaDrawUniforms) -> (wgpu::Buffer, wgpu::BindGroup) {
+        let b = create_gpu_buf(dev, q, wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(u));
+        (b.clone(), dev.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.u_bgl, entries: &[wgpu::BindGroupEntry { binding: 0, resource: b.as_entire_binding() }] }))
     }
 }
 

@@ -1,23 +1,19 @@
-//! Unified `TmClientEngine` runtime and `winit 0.30` `ApplicationHandler` / `--headless` driver.
+//! Unified `TmClientEngine` runtime and `--headless` / windowed frame driver.
 
 #![forbid(unsafe_code)]
 
 use std::{io, net::ToSocketAddrs, sync::Arc};
-use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::ActiveEventLoop;
-use winit::window::{Fullscreen, Window, WindowAttributes, WindowId};
+use winit::window::Window;
 
-pub use crate::{ClientAppError, ClientLaunchOptions, HeadlessRunReport};
+pub use crate::{ClientAppError, ClientLaunchOptions, HeadlessRunReport, app_winit::WinitClientApp};
 use crate::{
     audio::{AudioConfig, AudioEngine},
     bootstrap::ClientBootstrapData,
-    bridge_2d::{BatchRenderCtx, SceneBridge2D},
-    clock_input::{ClientClock, InputBridge, MouseButtonId},
-    gpu::{GpuContext, GpuError, GpuTextureCache, Pipeline2D},
-    map_winit_key_to_vk,
+    bridge_2d::{ActiveSceneState, BatchRenderCtx, SceneBridge2D, SceneStepEnv},
+    clock_input::{ClientClock, InputBridge},
+    gpu::{DEFAULT_HEADLESS_SIZE, GpuContext, GpuError, GpuTextureCache, Pipeline2D},
     net_pump::NetPump,
+    scenes::field_3d_gpu::{FrameRenderStats3D, WorldRenderer3D},
     ui_render::{Cp1252FontAtlas, DrawBatcher2D},
     vfs::AssetVfs,
 };
@@ -25,7 +21,7 @@ use crate::{
 /// Stereo `f32` audio samples mixed per 60 Hz frame tick (`735` stereo frames = `1,470` `f32` samples).
 pub const AUDIO_SAMPLES_PER_TICK: usize = (44_100 / 60) * 2;
 
-/// Unified pure-Rust WYD client engine integrating VFS, tables, network, audio, scenes, and 2D GPU batching.
+/// Unified pure-Rust WYD client engine integrating VFS, tables, network, audio, 2D/3D scenes, and `wgpu`.
 pub struct TmClientEngine {
     pub vfs: AssetVfs,
     pub bootstrap: ClientBootstrapData,
@@ -37,8 +33,9 @@ pub struct TmClientEngine {
     pub batcher: DrawBatcher2D,
     pub scene_bridge: SceneBridge2D,
     pub net_pump: Option<NetPump>,
-    gpu: Option<(GpuContext, Pipeline2D)>,
+    gpu: Option<(GpuContext, Pipeline2D, WorldRenderer3D)>,
     audio_scratch: Vec<f32>,
+    last_step_ms: u32,
     tick_count: u64,
 }
 
@@ -58,11 +55,11 @@ impl TmClientEngine {
             .then(GpuContext::new_headless_if_available)
             .flatten()
             .map(|ctx| {
-                let pipe = Pipeline2D::for_context(&ctx);
-                (ctx, pipe)
+                let (pipe, w3d) = (Pipeline2D::for_context(&ctx), WorldRenderer3D::for_context(&ctx));
+                (ctx, pipe, w3d)
             });
-        let mut tex_cache = GpuTextureCache::new(gpu.as_ref().is_some_and(|(g, _)| g.supports_bc_compression), 20);
-        let _ = font_atlas.upload_to_cache(&mut tex_cache, gpu.as_ref().map(|(g, p)| (g.device(), g.queue(), p)));
+        let mut tex_cache = GpuTextureCache::new(gpu.as_ref().is_some_and(|(g, ..)| g.supports_bc_compression), 20);
+        let _ = font_atlas.upload_to_cache(&mut tex_cache, gpu.as_ref().map(|(g, p, _)| (g.device(), g.queue(), p)));
         let scene_bridge = SceneBridge2D::boot(&vfs, &bootstrap, &mut audio, &mut tex_cache);
         let net_pump = opts.connect_addr.as_deref().map(NetPump::connect).transpose()?;
 
@@ -79,6 +76,7 @@ impl TmClientEngine {
             net_pump,
             gpu,
             audio_scratch: vec![0.0_f32; AUDIO_SAMPLES_PER_TICK],
+            last_step_ms: 0,
             tick_count: 0,
         })
     }
@@ -92,25 +90,41 @@ impl TmClientEngine {
     /// Attaches a windowed `wgpu` swapchain surface for [`winit::window::Window`].
     pub fn attach_window_gpu(&mut self, window: Arc<Window>, width: u32, height: u32) -> Result<(), GpuError> {
         let ctx = GpuContext::new_with_window(window, width, height)?;
-        let pipe = Pipeline2D::for_context(&ctx);
+        let (pipe, w3d) = (Pipeline2D::for_context(&ctx), WorldRenderer3D::for_context(&ctx));
         let _ = self
             .font_atlas
             .upload_to_cache(&mut self.tex_cache, Some((ctx.device(), ctx.queue(), &pipe)));
-        self.gpu = Some((ctx, pipe));
+        self.gpu = Some((ctx, pipe, w3d));
         Ok(())
     }
 
     /// Resizes the active GPU swapchain or offscreen target.
     pub fn resize_viewport(&mut self, width: u32, height: u32) {
-        if let Some((ctx, _)) = &mut self.gpu {
+        if let Some((ctx, ..)) = &mut self.gpu {
             ctx.resize(width, height);
         }
+    }
+
+    /// Active viewport `[width, height]` in physical pixels (`800x600` fallback without GPU).
+    #[must_use]
+    pub fn viewport_dimensions(&self) -> [u32; 2] {
+        let (w, h) = self
+            .gpu
+            .as_ref()
+            .map_or(DEFAULT_HEADLESS_SIZE, |(c, ..)| c.dimensions());
+        [w, h]
     }
 
     /// Returns `true` when backed by an initialized `wgpu` device.
     #[must_use]
     pub const fn has_gpu(&self) -> bool {
         self.gpu.is_some()
+    }
+
+    /// Telemetry from the most recent 3D/2D `wgpu` render pass, when GPU rendering is active.
+    #[must_use]
+    pub fn last_render_stats_3d(&self) -> Option<FrameRenderStats3D> {
+        self.gpu.as_ref().map(|(_, _, w3d)| w3d.last_stats)
     }
 
     /// Latest mixed stereo `f32` audio frame slice (`AUDIO_SAMPLES_PER_TICK` samples).
@@ -125,43 +139,86 @@ impl TmClientEngine {
         self.tick_count
     }
 
-    /// Advances one deterministic client tick (`input -> scene/net -> 2D batcher -> audio -> offscreen GPU`).
+    /// Injects an inbound server packet directly into the active 2D/3D scene (for offline tests & replay).
+    pub fn inject_server_packet(&mut self, pkt: &[u8], now_ms: u32) {
+        let vp_wh = self.viewport_dimensions();
+        let gpu_2d = self.gpu.as_ref().map(|(c, p, _)| (c.device(), c.queue(), p));
+        let mut env = SceneStepEnv {
+            vfs: &self.vfs,
+            boot: &self.bootstrap,
+            clock: &mut self.clock,
+            net: self.net_pump.as_mut(),
+            audio: &mut self.audio,
+            tex_cache: &mut self.tex_cache,
+            gpu_2d,
+            viewport_wh: vp_wh,
+        };
+        self.scene_bridge.inject_inbound_packet(pkt, now_ms, &mut env);
+    }
+
+    /// Advances one deterministic client tick (`input -> scene/net -> batcher -> audio -> headless 3D/2D GPU`).
     pub fn step_tick(&mut self, explicit_now_ms: Option<u32>) -> io::Result<usize> {
         let now_ms = explicit_now_ms.unwrap_or_else(|| self.clock.now_ms());
-        let snap = self.input.take_frame_snapshot();
-        self.scene_bridge
-            .step_frame(&snap, now_ms, &mut self.clock, self.net_pump.as_mut(), &mut self.audio)?;
-        let gpu = self.gpu.as_ref().map(|(c, p)| (c.device(), c.queue(), p));
+        self.last_step_ms = now_ms;
+        let (snap, vp_wh) = (self.input.take_frame_snapshot(), self.viewport_dimensions());
+        let gpu_2d = self.gpu.as_ref().map(|(c, p, _)| (c.device(), c.queue(), p));
+        let mut env = SceneStepEnv {
+            vfs: &self.vfs,
+            boot: &self.bootstrap,
+            clock: &mut self.clock,
+            net: self.net_pump.as_mut(),
+            audio: &mut self.audio,
+            tex_cache: &mut self.tex_cache,
+            gpu_2d,
+            viewport_wh: vp_wh,
+        };
+        self.scene_bridge.step_frame(&snap, now_ms, &mut env)?;
         let mut rc = BatchRenderCtx {
             font: &self.font_atlas,
             cache: &mut self.tex_cache,
             vfs: Some(&self.vfs),
-            gpu,
+            gpu: gpu_2d,
             now_ms,
         };
-        let prims = self.scene_bridge.emit_and_batch(&mut self.batcher, &mut rc);
+        let prims = self.scene_bridge.emit_and_batch(&mut self.batcher, &mut rc, vp_wh);
         self.audio.mix_stereo_interleaved(&mut self.audio_scratch);
         let _ = self.tex_cache.evict_expired_soa(now_ms);
-        if let Some((ctx, pipe)) = &mut self.gpu
+        if let Some((ctx, pipe, w3d)) = &mut self.gpu
             && ctx.is_headless()
             && let Some(view) = ctx.offscreen_color_view()
         {
-            submit_2d_pass(ctx, pipe, &mut self.tex_cache, &mut self.batcher, view);
+            render_scene_gpu(
+                (ctx, pipe, w3d),
+                &mut self.scene_bridge,
+                &mut self.tex_cache,
+                &mut self.batcher,
+                &self.vfs,
+                now_ms,
+                view,
+            );
         }
         self.tick_count += 1;
         Ok(prims)
     }
 
-    /// Renders the latest finalized 2D batches onto the active `winit` swapchain surface.
+    /// Renders the active 3D world or 2D/3D character-preview scene onto the `winit` swapchain surface.
     pub fn render_window_frame(&mut self) -> Result<bool, GpuError> {
-        let Some((ctx, pipe)) = &mut self.gpu else {
+        let Some((ctx, pipe, w3d)) = &mut self.gpu else {
             return Ok(false);
         };
         let Some(frame) = ctx.acquire_surface_frame()? else {
             return Ok(false);
         };
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
-        submit_2d_pass(ctx, pipe, &mut self.tex_cache, &mut self.batcher, &view);
+        render_scene_gpu(
+            (ctx, pipe, w3d),
+            &mut self.scene_bridge,
+            &mut self.tex_cache,
+            &mut self.batcher,
+            &self.vfs,
+            self.last_step_ms,
+            &view,
+        );
         ctx.queue().present(frame);
         Ok(true)
     }
@@ -180,170 +237,26 @@ impl TmClientEngine {
             last_draw_primitives: last_prims,
             last_batched_vertices: verts.len(),
             last_draw_commands: cmds.len(),
-            offscreen_gpu_rendered: self.gpu.as_ref().is_some_and(|(c, _)| c.is_headless()),
+            offscreen_gpu_rendered: self.gpu.as_ref().is_some_and(|(c, ..)| c.is_headless()),
             bgm_playing: self.audio.bgm().is_playing(),
         })
     }
 }
 
-/// `winit 0.30` [`ApplicationHandler`] driving [`TmClientEngine`] inside an interactive desktop window.
-pub struct WinitClientApp {
-    engine: TmClientEngine,
-    window: Option<Arc<Window>>,
-    init_error: Option<ClientAppError>,
-}
-
-impl WinitClientApp {
-    /// Wraps an initialized [`TmClientEngine`] for execution on a `winit` [`EventLoop`](winit::event_loop::EventLoop).
-    #[must_use]
-    pub const fn new(engine: TmClientEngine) -> Self {
-        Self {
-            engine,
-            window: None,
-            init_error: None,
-        }
-    }
-
-    /// Consumes the handler and surfaces any fatal surface/window initialization error.
-    pub fn into_result(mut self) -> Result<TmClientEngine, ClientAppError> {
-        self.init_error.take().map_or(Ok(self.engine), Err)
-    }
-}
-
-impl ApplicationHandler for WinitClientApp {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-        let cfg = &self.engine.bootstrap.config;
-        let sz = LogicalSize::new(f64::from(cfg.screen_width), f64::from(cfg.screen_height));
-        let mut attrs = WindowAttributes::default()
-            .with_title("WYD DeRust Client")
-            .with_inner_size(sz);
-        if !self.engine.bootstrap.is_windowed() {
-            attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(None)));
-        }
-        match event_loop.create_window(attrs) {
-            Ok(win) => {
-                let (psz, arc) = (win.inner_size(), Arc::new(win));
-                match self.engine.attach_window_gpu(Arc::clone(&arc), psz.width, psz.height) {
-                    Ok(()) => self.window = Some(arc),
-                    Err(e) => (self.init_error = Some(ClientAppError::Gpu(e)), event_loop.exit()).1,
-                }
-            }
-            Err(e) => {
-                (
-                    self.init_error = Some(ClientAppError::Window(e.to_string())),
-                    event_loop.exit(),
-                )
-                    .1
-            }
-        }
-    }
-
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
-        if self.window.as_ref().is_none_or(|w| w.id() != window_id) {
-            return;
-        }
-        match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Resized(sz) => self.engine.resize_viewport(sz.width, sz.height),
-            WindowEvent::RedrawRequested => {
-                let _ = self.engine.step_tick(None);
-                if matches!(self.engine.render_window_frame(), Err(GpuError::SurfaceLost(_))) {
-                    event_loop.exit();
-                }
-            }
-            other => route_window_input(&mut self.engine.input, other),
-        }
-    }
-
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(win) = &self.window {
-            win.request_redraw();
-        }
-    }
-}
-
-fn route_window_input(input: &mut InputBridge, event: WindowEvent) {
-    match event {
-        WindowEvent::Focused(false) => input.reset_all(),
-        WindowEvent::ModifiersChanged(m) => {
-            input.set_modifiers(m.state().alt_key(), m.state().control_key(), m.state().shift_key());
-        }
-        WindowEvent::CursorMoved { position, .. } => input.on_cursor_moved(position.x as i32, position.y as i32),
-        WindowEvent::MouseInput { state, button, .. } => {
-            let b = match button {
-                MouseButton::Left => Some(MouseButtonId::Left),
-                MouseButton::Right => Some(MouseButtonId::Right),
-                MouseButton::Middle => Some(MouseButtonId::Middle),
-                _ => None,
-            };
-            if let Some(btn) = b {
-                input.on_mouse_button(btn, state == ElementState::Pressed);
-            }
-        }
-        WindowEvent::MouseWheel { delta, .. } => {
-            let dy = match delta {
-                MouseScrollDelta::LineDelta(_, y) => (y * 120.0) as i32,
-                MouseScrollDelta::PixelDelta(p) => p.y as i32,
-            };
-            input.on_mouse_wheel(dy);
-        }
-        WindowEvent::KeyboardInput { event: kev, .. } => {
-            let down = kev.state == ElementState::Pressed;
-            if let Some(vk) = map_winit_key_to_vk(&kev.logical_key) {
-                let _ = if down {
-                    input.on_key_down(vk)
-                } else {
-                    input.on_key_up(vk)
-                };
-            }
-            if down && let Some(txt) = &kev.text {
-                txt.chars().for_each(|ch| _ = input.push_char(ch));
-            }
-        }
-        _ => {}
-    }
-}
-
-fn submit_2d_pass(
-    ctx: &GpuContext,
-    pipe: &mut Pipeline2D,
-    cache: &mut GpuTextureCache,
+fn render_scene_gpu(
+    (ctx, pipe, w3d): (&GpuContext, &mut Pipeline2D, &mut WorldRenderer3D),
+    bridge: &mut SceneBridge2D,
+    tc: &mut GpuTextureCache,
     batcher: &mut DrawBatcher2D,
+    vfs: &AssetVfs,
+    now_ms: u32,
     view: &wgpu::TextureView,
 ) {
-    let (w, h) = ctx.dimensions();
-    let mut enc = ctx
-        .device()
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    let c_att = wgpu::RenderPassColorAttachment {
-        view,
-        depth_slice: None,
-        resolve_target: None,
-        ops: wgpu::Operations {
-            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-            store: wgpu::StoreOp::Store,
-        },
-    };
-    let d_att = wgpu::RenderPassDepthStencilAttachment {
-        view: ctx.depth_view(),
-        depth_ops: Some(wgpu::Operations {
-            load: wgpu::LoadOp::Clear(1.0),
-            store: wgpu::StoreOp::Discard,
-        }),
-        stencil_ops: None,
-    };
-    {
-        let desc = wgpu::RenderPassDescriptor {
-            label: None,
-            color_attachments: &[Some(c_att)],
-            depth_stencil_attachment: Some(d_att),
-            ..Default::default()
-        };
-        let mut rpass = enc.begin_render_pass(&desc);
-        batcher.render_in_pass(ctx.device(), ctx.queue(), pipe, cache, [w as f32, h as f32], &mut rpass);
+    let is_char = matches!(bridge.active_state(), ActiveSceneState::SelectChar(_));
+    if let Some(field) = bridge.field_scene_mut() {
+        let _ = w3d.render_field_frame(ctx, pipe, tc, batcher, field, vfs, now_ms, view);
+    } else {
+        let previews = is_char.then(|| bridge.char_previews_3d());
+        let _ = w3d.render_2d_and_previews(ctx, pipe, tc, batcher, vfs, bridge.ani_sound(), previews, now_ms, view);
     }
-    ctx.queue().submit(core::iter::once(enc.finish()));
 }
