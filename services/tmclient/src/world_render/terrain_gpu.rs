@@ -266,7 +266,7 @@ impl TerrainChunkManager {
     #[rustfmt::skip]
     pub fn build_visible_mesh(&self, cam: &Camera3D, scene_type: i32, now_ms: u32) -> TerrainFrameMesh {
         let mut grouped: BTreeMap<StageKey, Vec<[TerrainVertex; 4]>> = BTreeMap::new();
-        if cam.vertical_angle <= 0.4 {
+        if cam.vertical_angle <= 0.65 {
             for ch in core::iter::once(&self.center).chain(&self.neighbors).flatten() {
                 self.collect_quads(ch, cam, scene_type, now_ms, &mut grouped);
             }

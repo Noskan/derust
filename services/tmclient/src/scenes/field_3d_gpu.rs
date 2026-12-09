@@ -1,25 +1,25 @@
 //! Unified `wgpu 30` 3D + VFX + 2D + `egui` world and character-preview renderer (`WorldRenderer3D`)
 //! uniting `TerrainPipeline`, `StaticMsaPipeline`, `SkinnedMshPipeline`, `VfxBillboardPipeline`,
-//! `DrawBatcher2D`, and `EguiWgpuPass` (`[F5]` `QolEguiHub`).
+//! `PregameStage3D`, `DrawBatcher2D`, and `EguiWgpuPass` (`[F5]` `QolEguiHub`).
 
 #![forbid(unsafe_code)]
 
 use tmclient_assets::tex_policy::TextureCategory;
-use tmclient_entities::anisound_table::AniSoundTable;
 
 use super::field_3d::FieldScene3D;
 use super::field_3d_prep::{prep_shadows_and_weather, prep_world_and_drop_msas, record_msa_draws};
-use super::field_3d_skin_prep::{PreviewSlotBatch, prep_field_actor, prep_preview_slot, record_skin_draws};
+use super::field_3d_skin_prep::{prep_field_actor, record_skin_draws};
 use super::field_3d_step::push_minimap_hud_quad;
 use super::field_3d_vfx_gpu::{encode_qol_egui_overlay, prepare_vfx_pass, record_vfx_draws};
+use super::pregame_stage_3d::PregameStage3D;
 use crate::world_render::{begin_main_pass, ensure_tex};
 pub use crate::world_render::{
     build_skin_root_matrix, ensure_skeleton_slot, resolve_clip_index, resolve_weapon_anim_index,
 };
 use crate::{
     bridge_2d::BatchRenderCtx,
-    camera::mat4_identity,
-    entities_render::{FieldActor, SlotPreview3DDescriptor},
+    camera::{Camera3D, mat4_identity},
+    entities_render::FieldActor,
     gpu::{GpuContext, GpuTextureCache, Pipeline2D, TextureHandle},
     hud::EguiWgpuPass,
     skin_render::{HumanVisualAssembler, SkeletonAnimCache, SkinMeshGpuCache, SkinSceneUniform, SkinnedMshPipeline},
@@ -27,12 +27,12 @@ use crate::{
     vfs::AssetVfs,
     vfx_render::VfxBillboardPipeline,
     world_render::{
-        MsaDrawUniforms, MsaMeshCache, StaticMsaPipeline, TerrainCullMode, TerrainPipeline, TerrainUniforms,
-        pack_msa_draw_flags,
+        MsaDrawUniforms, MsaMeshCache, StaticMsaPipeline, TerrainCullMode, TerrainFrameMesh, TerrainPipeline,
+        TerrainUniforms, pack_msa_draw_flags,
     },
 };
 
-type PreparedTerrainBatch = (core::ops::Range<u32>, wgpu::BindGroup, wgpu::BindGroup);
+pub(crate) type PreparedTerrainBatch = (core::ops::Range<u32>, wgpu::BindGroup, wgpu::BindGroup);
 
 /// Per-frame GPU draw-call telemetry recorded by [`WorldRenderer3D`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -51,7 +51,7 @@ pub struct FrameRenderStats3D {
     pub egui_primitives: usize,
 }
 
-/// Compiled 3D + VFX + 2D + `egui` `wgpu` renderer owning all 5 WGSL pipelines and `EguiWgpuPass`.
+/// Compiled 3D + VFX + 2D + `egui` `wgpu` renderer owning all 5 WGSL pipelines, `PregameStage3D`, and `EguiWgpuPass`.
 pub struct WorldRenderer3D {
     pub terrain_pipe: TerrainPipeline,
     pub msa_pipe: StaticMsaPipeline,
@@ -62,6 +62,7 @@ pub struct WorldRenderer3D {
     pub msa_preview_cache: MsaMeshCache,
     pub preview_skels: SkeletonAnimCache,
     pub preview_assembler: HumanVisualAssembler,
+    pub pregame_stage: PregameStage3D,
     fallback_font: Cp1252FontAtlas,
     preview_ready: bool,
     pub last_stats: FrameRenderStats3D,
@@ -80,13 +81,14 @@ impl WorldRenderer3D {
             msa_preview_cache: MsaMeshCache::default(),
             preview_skels: SkeletonAnimCache::default(),
             preview_assembler: HumanVisualAssembler::new(),
+            pregame_stage: PregameStage3D::new(),
             fallback_font: Cp1252FontAtlas::new_bitmap_fallback(),
             preview_ready: false,
             last_stats: FrameRenderStats3D::default(),
         }
     }
 
-    fn ensure_preview_assets(&mut self, vfs: &AssetVfs) {
+    pub(crate) fn ensure_preview_assets(&mut self, vfs: &AssetVfs) {
         if !self.preview_ready {
             self.preview_ready = true;
             self.preview_assembler = HumanVisualAssembler::from_vfs(vfs);
@@ -95,55 +97,6 @@ impl WorldRenderer3D {
                 self.preview_skels = sk;
             }
         }
-    }
-
-    /// Renders 2D UI batches plus any occupied `SelectCharScene` 3D character turntables (`Preview3D`).
-    #[allow(clippy::too_many_arguments)]
-    pub fn render_2d_and_previews(
-        &mut self,
-        ctx: &GpuContext,
-        pipe_2d: &mut Pipeline2D,
-        tc: &mut GpuTextureCache,
-        batcher: &mut DrawBatcher2D,
-        vfs: &AssetVfs,
-        ani: &AniSoundTable,
-        previews: Option<&[SlotPreview3DDescriptor; 4]>,
-        now_ms: u32,
-        color_view: &wgpu::TextureView,
-    ) -> FrameRenderStats3D {
-        let ((w, h), dev, q) = (ctx.dimensions(), ctx.device(), ctx.queue());
-        let mut stats = FrameRenderStats3D {
-            ui_2d_commands: batcher.finalize_batches().1.len(),
-            ..Default::default()
-        };
-        let mut slot_draws: Vec<PreviewSlotBatch> = Vec::new();
-        if let Some(slots) = previews {
-            self.ensure_preview_assets(vfs);
-            for slot in slots.iter().filter(|s| s.occupied) {
-                let sk = (&mut self.skin_meshes, &self.skin_pipe, &mut self.preview_skels);
-                let ms = (&mut self.msa_preview_cache, &self.msa_pipe, &self.preview_assembler);
-                if let Some(b) = prep_preview_slot(sk, ms, (ctx, pipe_2d, tc, vfs, now_ms), ani, slot) {
-                    stats.preview_3d_draws += b.2.len() + b.3.len();
-                    slot_draws.push(b);
-                }
-            }
-        }
-        let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        {
-            let mut rp = begin_main_pass(&mut enc, color_view, ctx.depth_view(), [0.0, 0.0, 0.0, 1.0]);
-            batcher.render_in_pass(dev, q, pipe_2d, tc, [w as f32, h as f32], &mut rp);
-            for (rect, s_bg, skins, msas) in &slot_draws {
-                if rect[0] + rect[2] <= w as f32 && rect[1] + rect[3] <= h as f32 {
-                    rp.set_viewport(rect[0], rect[1], rect[2], rect[3], 0.0, 1.0);
-                }
-                record_skin_draws(&self.skin_pipe, &self.skin_meshes, s_bg, skins, &mut rp);
-                record_msa_draws(&self.msa_pipe, msas, &mut rp);
-            }
-            rp.set_viewport(0.0, 0.0, w as f32, h as f32, 0.0, 1.0);
-        }
-        q.submit(core::iter::once(enc.finish()));
-        self.last_stats = stats;
-        stats
     }
 
     /// Executes the full `EnterField` 3D (`Depth24Plus` -> Terrain -> `.msa` -> `.msh` -> Shadows/Weather) + 2D HUD pass.
@@ -199,9 +152,10 @@ impl WorldRenderer3D {
                 )
             },
         );
-        let (trn_vb, trn_ib, trn_bgs) = self.prepare_terrain(
+        let (trn_vb, trn_ib, trn_bgs) = self.prepare_terrain_mesh(
             (ctx, pipe_2d, tc, vfs, now_ms),
-            field,
+            &field.camera,
+            &field.last_terrain_mesh,
             (clear, fog_s, fog_e, fog_on, sun_dir),
             &mut stats,
         );
@@ -232,7 +186,7 @@ impl WorldRenderer3D {
             proj: field.camera.proj_matrix(),
             light_dir: [sun_dir[0], sun_dir[1], sun_dir[2], ((now_ms % 4000) as f32) / 4000.0],
             fog_color: [clear[0], clear[1], clear[2], 1.0],
-            fog_params: [fog_s, fog_e, fog_on as f32, 0.05],
+            fog_params: [fog_s, fog_e, fog_on as f32, 0.5],
         };
         self.skin_pipe.update_scene(q, &skin_scene);
         let (mut skin_draws, mut weapon_draws) = (Vec::new(), Vec::new());
@@ -305,22 +259,23 @@ impl WorldRenderer3D {
         stats
     }
 
-    fn prepare_terrain(
+    pub(crate) fn prepare_terrain_mesh(
         &self,
         (ctx, pipe_2d, tc, vfs, now_ms): (&GpuContext, &Pipeline2D, &mut GpuTextureCache, &AssetVfs, u32),
-        field: &FieldScene3D,
+        cam: &Camera3D,
+        mesh: &TerrainFrameMesh,
         (clear, fog_s, fog_e, fog_on, sun_dir): ([f32; 4], f32, f32, u32, [f32; 3]),
         stats: &mut FrameRenderStats3D,
     ) -> (wgpu::Buffer, wgpu::Buffer, Vec<PreparedTerrainBatch>) {
         let (dev, q) = (ctx.device(), ctx.queue());
-        let mut trn_u = TerrainUniforms::from_camera(&field.camera);
+        let mut trn_u = TerrainUniforms::from_camera(cam);
         (trn_u.fog_color_start, trn_u.fog_end, trn_u.fog_enabled) =
             ([clear[0], clear[1], clear[2], fog_s], fog_e, fog_on);
         trn_u.light_dir_weight = [sun_dir[0], sun_dir[1], sun_dir[2], 0.65];
         self.terrain_pipe.update_uniforms(q, &trn_u);
-        let (vb, ib) = self.terrain_pipe.create_mesh_buffers(dev, q, &field.last_terrain_mesh);
-        let mut bgs = Vec::with_capacity(field.last_terrain_mesh.batches.len());
-        for b in &field.last_terrain_mesh.batches {
+        let (vb, ib) = self.terrain_pipe.create_mesh_buffers(dev, q, mesh);
+        let mut bgs = Vec::with_capacity(mesh.batches.len());
+        for b in &mesh.batches {
             let h0 = ensure_tex(
                 (ctx, pipe_2d, tc, vfs, now_ms),
                 TextureCategory::Env,

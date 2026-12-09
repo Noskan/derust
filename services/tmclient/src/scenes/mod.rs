@@ -10,6 +10,7 @@ pub(crate) mod field_3d_prep;
 pub(crate) mod field_3d_skin_prep;
 pub(crate) mod field_3d_step;
 pub(crate) mod field_3d_vfx_gpu;
+pub mod pregame_stage_3d;
 pub mod select_char;
 pub(crate) mod select_char_layout;
 pub mod select_server;

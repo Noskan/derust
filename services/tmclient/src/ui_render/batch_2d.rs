@@ -195,7 +195,7 @@ impl DrawBatcher2D {
         self.sorted_vertices.clear();
         self.commands.clear();
         let mut order: Vec<usize> = (0..self.pending.len()).collect();
-        order.sort_by_key(|&idx| self.pending[idx].key);
+        order.sort_by_key(|&idx| self.pending[idx].key.0);
 
         for idx in order {
             let span = &self.pending[idx];

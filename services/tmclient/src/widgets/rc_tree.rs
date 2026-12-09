@@ -235,7 +235,7 @@ impl WidgetArena {
         let (mut out, mut stack) = (Vec::with_capacity(self.nodes.len()), Vec::new());
         let top = |r: &usize, t: bool| self.nodes[*r].visible && self.nodes[*r].always_on_top == t;
         for pass_top in [false, true] {
-            stack.extend(self.roots.iter().rev().copied().filter(|r| top(r, pass_top)));
+            stack.extend(self.roots.iter().copied().filter(|r| top(r, pass_top)));
             while let Some(idx) = stack.pop() {
                 if self.nodes[idx].visible {
                     out.push(idx);

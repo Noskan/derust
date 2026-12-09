@@ -289,8 +289,8 @@ fn cp1252_font_atlas_ptbr_accents_bcheckzero_wrap_tmfont3_and_batcher() {
     );
     let (verts, cmds) = batcher.finalize_batches();
     assert_eq!(
-        (cmds.len(), cmds[0].blend_mode, cmds[0].primary_tex, cmds[3].blend_mode),
-        (4, BlendMode2D::Alpha, TextureHandle::NONE, BlendMode2D::Additive)
+        (cmds.len(), cmds[0].blend_mode, cmds[0].primary_tex, cmds[1].primary_tex),
+        (4, BlendMode2D::Additive, t_ui, TextureHandle::NONE)
     );
     assert!(
         verts.iter().any(|v| v.mode == MODE_SOLID)

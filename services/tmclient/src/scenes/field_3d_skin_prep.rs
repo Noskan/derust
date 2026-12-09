@@ -3,12 +3,13 @@
 
 #![forbid(unsafe_code)]
 
-use tmclient_assets::tex_policy::TextureCategory;
+use tmclient_assets::{legend_stage::evaluate_legend_multitex_stage, tex_policy::TextureCategory};
 use tmclient_entities::anisound_table::AniSoundTable;
 
 use super::field_3d::FieldScene3D;
 use super::field_3d_prep::{PreparedMsaDraw, UploadEnv, prep_weapons};
 use crate::{
+    camera::Camera3D,
     entities_render::{FieldActor, SlotPreview3DDescriptor},
     gpu::{TextureHandle, argb_to_rgba_f32},
     skin_render::{
@@ -39,6 +40,7 @@ pub(crate) fn prep_preview_slot(
     (ctx, p2d, tc, vfs, now_ms): UploadEnv<'_>,
     ani: &AniSoundTable,
     slot: &SlotPreview3DDescriptor,
+    stage_cam: Option<(&Camera3D, &MsaDrawUniforms, &SkinSceneUniform)>,
 ) -> Option<PreviewSlotBatch> {
     let ((w, h), b_idx) = (ctx.dimensions(), slot.bone_ani_index.max(0) as usize);
     ensure_skeleton_slot(skels, vfs, b_idx);
@@ -59,8 +61,13 @@ pub(crate) fn prep_preview_slot(
         slot.weapon_types,
         (has_sh, eq.look.face_mesh),
     );
-    let sc = [slot.char_scale; 3];
-    let root = build_skin_root_matrix([0.0; 3], slot.turntable_yaw_rad, sc, b_idx, slot.skin_ani_slot);
+    let use_stage = slot.use_world_stage && stage_cam.is_some();
+    let (pos, yaw) = if use_stage {
+        (slot.world_pos, slot.world_yaw_rad)
+    } else {
+        ([0.0; 3], slot.turntable_yaw_rad)
+    };
+    let root = build_skin_root_matrix(pos, yaw, [slot.char_scale; 3], b_idx, slot.skin_ani_slot);
     let pose = skels.evaluate_pose(&AnimEvalRequest {
         bone_ani_index: b_idx,
         clip_index: resolve_clip_index(skels, ani, b_idx, slot.skin_ani_slot, w_idx, (eq.head_index, mounted)),
@@ -70,12 +77,14 @@ pub(crate) fn prep_preview_slot(
         left_weapon_mesh: eq.look.left_mesh,
         ..Default::default()
     })?;
-    let scene_u = SkinSceneUniform {
-        view: IDENTITY_MAT4_4X4,
-        proj: slot.view_proj,
-        light_dir: [-0.4, 0.6, -0.7, ((now_ms % 4000) as f32) / 4000.0],
-        fog_params: [100.0, 300.0, 0.0, 0.05],
-        ..Default::default()
+    #[rustfmt::skip]
+    let (scene_u, mut w_u, rect) = if let Some((_, base_msa, base_skin)) = stage_cam.filter(|_| slot.use_world_stage) {
+        (*base_skin, *base_msa, [0.0, 0.0, w as f32, h as f32])
+    } else {
+        let su = SkinSceneUniform { view: IDENTITY_MAT4_4X4, proj: slot.view_proj, light_dir: [-0.4, 0.6, -0.7, ((now_ms % 4000) as f32) / 4000.0], fog_params: [100.0, 300.0, 0.0, 0.5], ..Default::default() };
+        let mu = MsaDrawUniforms { view_proj: slot.view_proj, flags: pack_msa_draw_flags(true, false, 0), ..Default::default() };
+        let vp = slot.viewport;
+        (su, mu, [vp.x.clamp(0.0, (w - 1) as f32), vp.y.clamp(0.0, (h - 1) as f32), vp.width.max(1.0).min(w as f32), vp.height.max(1.0).min(h as f32)])
     };
     let (_, s_bg) = skin_pipe.create_scene_binding(ctx.device(), &scene_u);
     let (mut p_skins, mut p_msas) = (Vec::new(), Vec::new());
@@ -84,14 +93,9 @@ pub(crate) fn prep_preview_slot(
         (ctx, p2d, tc, vfs, now_ms),
         &parts,
         &pose,
-        None,
+        slot.hovered.then_some(0x8899_DDFF),
         &mut p_skins,
     );
-    let mut w_u = MsaDrawUniforms {
-        view_proj: slot.view_proj,
-        flags: pack_msa_draw_flags(true, false, 0),
-        ..Default::default()
-    };
     prep_weapons(
         msa_cache,
         msa_pipe,
@@ -101,13 +105,6 @@ pub(crate) fn prep_preview_slot(
         &mut w_u,
         &mut p_msas,
     );
-    let vp = slot.viewport;
-    let rect = [
-        vp.x.clamp(0.0, (w - 1) as f32),
-        vp.y.clamp(0.0, (h - 1) as f32),
-        vp.width.max(1.0).min(w as f32),
-        vp.height.max(1.0).min(h as f32),
-    ];
     Some((rect, s_bg, p_skins, p_msas))
 }
 
@@ -275,20 +272,29 @@ fn push_one_skin_part(
         return;
     };
     let stem = entry.stem.clone();
+    let p_idx = tc.find_index_by_stem(TextureCategory::Model, &part.tex_path);
+    if let Some(i) = p_idx {
+        let _ = try_upload_vfs_categorized_tex(tc, Some(vfs), gpu2, TextureCategory::Model, i, now_ms);
+    }
+    let a_tag = p_idx
+        .and_then(|i| tc.table(TextureCategory::Model).alpha_at(i))
+        .unwrap_or(b'A');
+    let is_mnt = part.bone_ani_index >= 20 && part.bone_ani_index != 85;
+    let mut sheen = if part.is_dye {
+        part.sheen
+    } else {
+        evaluate_legend_multitex_stage(i16::from(part.sanc), part.legend, a_tag, is_mnt, false, false)
+    };
+    sheen.disable_alpha_test |= matches!(a_tag, b'C' | b'N');
     let pal = pose.build_gpu_palette(&entry.palette_bone_names, &entry.inv_bind_matrices);
-    let draw_u = SkinDrawUniform::from_palette_and_sheen(pal, part.bone_ani_index as u32, part.sheen, part.is_dye);
+    let draw_u = SkinDrawUniform::from_palette_and_sheen(pal, part.bone_ani_index as u32, sheen, part.is_dye);
     let (_, draw_bg) = skin_pipe.create_draw_binding(dev, &draw_u);
     let highlight_bg = hover_argb.map(|c| {
         skin_pipe
             .create_draw_binding(dev, &draw_u.as_highlight_pass(argb_to_rgba_f32(c), 0.025, [0.0; 3]))
             .1
     });
-    let p_idx = tc.find_index_by_stem(TextureCategory::Model, &part.tex_path);
-    if let Some(i) = p_idx {
-        let _ = try_upload_vfs_categorized_tex(tc, Some(vfs), gpu2, TextureCategory::Model, i, now_ms);
-    }
-    let s_idx = (part.sheen.enabled && part.sheen.effect_texture_index >= 0)
-        .then_some(part.sheen.effect_texture_index as usize);
+    let s_idx = (sheen.enabled && sheen.effect_texture_index >= 0).then_some(sheen.effect_texture_index as usize);
     if let Some(si) = s_idx {
         let _ = try_upload_vfs_categorized_tex(tc, Some(vfs), gpu2, TextureCategory::Effect, si, now_ms);
     }

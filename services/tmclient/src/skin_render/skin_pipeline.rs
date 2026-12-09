@@ -308,12 +308,12 @@ fn build_skin_pipeline(
     let comp = wgpu::PipelineCompilationOptions::default();
     #[rustfmt::skip]
     let mk_b = |src_factor| wgpu::BlendComponent { src_factor, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
-    let blend = wgpu::BlendState {
+    let blend = (!depth_write).then(|| wgpu::BlendState {
         color: mk_b(wgpu::BlendFactor::SrcAlpha),
         alpha: mk_b(wgpu::BlendFactor::One),
-    };
+    });
     #[rustfmt::skip]
-    let targets = [Some(wgpu::ColorTargetState { format: c_fmt, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL })];
+    let targets = [Some(wgpu::ColorTargetState { format: c_fmt, blend, write_mask: wgpu::ColorWrites::ALL })];
     let vbufs = [Some(SkinnedVertexGpu::buffer_layout())];
     #[rustfmt::skip]
     let depth_stencil = Some(wgpu::DepthStencilState {
@@ -325,7 +325,7 @@ fn build_skin_pipeline(
         label: None, layout: Some(layout),
         vertex: wgpu::VertexState { module, entry_point: Some("vs_main"), compilation_options: comp.clone(), buffers: &vbufs },
         fragment: Some(wgpu::FragmentState { module, entry_point: Some("fs_main"), compilation_options: comp, targets: &targets }),
-        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, ..Default::default() },
+        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
         depth_stencil, multisample: wgpu::MultisampleState::default(), multiview_mask: None, cache: None,
     };
     dev.create_render_pipeline(&desc)

@@ -5,9 +5,11 @@
 #![forbid(unsafe_code)]
 
 use core::ops::Range;
+use tmclient_assets::tex_policy::TextureCategory;
 
 use super::field_3d::FieldScene3D;
 use super::field_3d_gpu::FrameRenderStats3D;
+use super::field_3d_prep::{PreparedMsaDraw, UploadEnv};
 use crate::{
     gpu::{GpuContext, GpuTextureCache, Pipeline2D},
     hud::EguiWgpuPass,
@@ -16,7 +18,52 @@ use crate::{
         VFX_FLAG_ALPHA_DISCARD, VFX_FLAG_FOG, VfxBillboardPipeline, VfxBlendMode, VfxUniforms,
         ensure_effect_tex_resident,
     },
+    world_render::{
+        MsaBlendVariant, MsaVertexGpu, RAIN_EFFECT_TEXTURE_INDEX, SNOW_EFFECT_TEXTURE_INDEX, StaticMsaPipeline,
+        WeatherBatches3D, alloc_vbuf, ensure_tex,
+    },
 };
+
+pub(crate) fn prep_weather_draws(
+    wb: &WeatherBatches3D,
+    msa_pipe: &StaticMsaPipeline,
+    (ctx, p2d, tc, vfs, now_ms): UploadEnv<'_>,
+    fx_bg: &wgpu::BindGroup,
+    out: &mut Vec<PreparedMsaDraw>,
+) -> usize {
+    let (dev, q) = (ctx.device(), ctx.queue());
+    let (r_i, s_i) = (
+        Some(RAIN_EFFECT_TEXTURE_INDEX as usize),
+        Some(SNOW_EFFECT_TEXTURE_INDEX as usize),
+    );
+    let mut w_verts = 0_usize;
+    for (verts, eff_idx, variant) in [
+        (&wb.sea_vertices, None, MsaBlendVariant::AlphaBlend),
+        (&wb.star_vertices, None, MsaBlendVariant::AdditiveBright),
+        (&wb.rain_vertices, r_i, MsaBlendVariant::AlphaBlend),
+        (&wb.snow_vertices, s_i, MsaBlendVariant::AlphaBlend),
+    ] {
+        if verts.is_empty() {
+            continue;
+        }
+        w_verts += verts.len();
+        let mv: Vec<MsaVertexGpu> = verts.iter().copied().map(|v| v.to_msa_vertex_gpu()).collect();
+        let vb = alloc_vbuf(dev, q, wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(&mv));
+        let h = ensure_tex((ctx, p2d, tc, vfs, now_ms), TextureCategory::Effect, eff_idx);
+        let tex_bg = h
+            .and_then(|th| tc.get(th)?.view())
+            .map(|v| msa_pipe.create_texture_bind_group(dev, v, None));
+        out.push(PreparedMsaDraw {
+            variant,
+            draw_bg: fx_bg.clone(),
+            tex_bg,
+            vb,
+            ib: None,
+            vtx_count: mv.len() as u32,
+        });
+    }
+    w_verts
+}
 
 pub(crate) struct PreparedVfxPass {
     pub vb: wgpu::Buffer,

@@ -3,18 +3,21 @@
 
 #![forbid(unsafe_code)]
 
-use tmclient_assets::tex_policy::TextureCategory;
+use tmclient_assets::{
+    legend_stage::evaluate_legend_multitex_stage, msa_parser::MsaAttributeRange, tex_policy::TextureCategory,
+};
 
 use super::field_3d::FieldScene3D;
+use super::field_3d_vfx_gpu::prep_weather_draws;
 use crate::{
     camera::mat4_identity,
     gpu::{GpuContext, GpuTextureCache, Pipeline2D, argb_to_rgba_f32},
     skin_render::{AssembledActorParts, AssembledWeaponMsa, EvaluatedSkeletonPose, mat16_to_4x4},
     vfs::AssetVfs,
     world_render::{
-        MsaBlendVariant, MsaCombinerMode, MsaDrawUniforms, MsaMeshCache, MsaVertexGpu, RAIN_EFFECT_TEXTURE_INDEX,
-        SNOW_EFFECT_TEXTURE_INDEX, StaticMsaPipeline, alloc_vbuf, build_msa_model_matrix,
-        compute_msa_uv_scroll_uniform, ensure_tex, pack_msa_draw_flags,
+        MSA_FLAG_FOG, MsaBlendVariant, MsaCombinerMode, MsaDrawUniforms, MsaInstanceDraw, MsaMeshCache, MsaVertexGpu,
+        StaticMsaPipeline, alloc_vbuf, build_msa_model_matrix, compute_msa_uv_scroll_uniform, ensure_tex,
+        pack_msa_draw_flags,
     },
 };
 
@@ -35,16 +38,38 @@ pub(crate) struct PreparedMsaDraw {
     pub vtx_count: u32,
 }
 
-pub(crate) fn prep_world_and_drop_msas(
-    field: &mut FieldScene3D,
+fn attr_ranges(
+    attrs: &[MsaAttributeRange],
+    tex_idxs: &[Option<usize>],
+    idx_len: u32,
+) -> Vec<(u32, u32, Option<usize>)> {
+    if attrs.is_empty() {
+        return vec![(0, idx_len, tex_idxs.first().copied().flatten())];
+    }
+    attrs
+        .iter()
+        .enumerate()
+        .map(|(ai, a)| {
+            (
+                a.face_start.saturating_mul(3),
+                a.face_count.saturating_mul(3),
+                tex_idxs.get(ai).copied().flatten(),
+            )
+        })
+        .collect()
+}
+
+pub(crate) fn prep_msa_instance_draws(
+    msa_cache: &mut MsaMeshCache,
+    instances: &[MsaInstanceDraw],
     msa_pipe: &StaticMsaPipeline,
     (ctx, p2d, tc, vfs, now_ms): UploadEnv<'_>,
     base_u: &MsaDrawUniforms,
     out: &mut Vec<PreparedMsaDraw>,
 ) {
     let (dev, q) = (ctx.device(), ctx.queue());
-    for inst in &field.last_world_step.draws {
-        let Ok(m) = field.msa_cache.ensure_loaded(inst.mesh_id, vfs, tc, Some((dev, q))) else {
+    for inst in instances {
+        let Ok(m) = msa_cache.ensure_loaded(inst.mesh_id, vfs, tc, Some((dev, q))) else {
             continue;
         };
         let Some((vb, ib)) = m.gpu_buffers.clone() else {
@@ -88,6 +113,24 @@ pub(crate) fn prep_world_and_drop_msas(
             });
         }
     }
+}
+
+pub(crate) fn prep_world_and_drop_msas(
+    field: &mut FieldScene3D,
+    msa_pipe: &StaticMsaPipeline,
+    (ctx, p2d, tc, vfs, now_ms): UploadEnv<'_>,
+    base_u: &MsaDrawUniforms,
+    out: &mut Vec<PreparedMsaDraw>,
+) {
+    prep_msa_instance_draws(
+        &mut field.msa_cache,
+        &field.last_world_step.draws,
+        msa_pipe,
+        (ctx, p2d, tc, vfs, now_ms),
+        base_u,
+        out,
+    );
+    let (dev, q) = (ctx.device(), ctx.queue());
     for d in &field.env_entities.ground_drops {
         let (_, mode, s0_sc, sh_h) = field.msa_cache.resolve_sheen(
             tc,
@@ -103,17 +146,12 @@ pub(crate) fn prep_world_and_drop_msas(
         let Some((vb, ib)) = m.gpu_buffers.clone() else {
             continue;
         };
-        let (is_eff, attrs, tex_idxs, idx_len) = (
-            m.is_effect_namespace,
-            m.attributes.clone(),
-            m.texture_indices.clone(),
-            m.indices_u16.len() as u32,
-        );
-        let cat = if is_eff {
+        let cat = if m.is_effect_namespace {
             TextureCategory::Effect
         } else {
             TextureCategory::Model
         };
+        let ranges = attr_ranges(&m.attributes, &m.texture_indices, m.indices_u16.len() as u32);
         let mut u = *base_u;
         u.model = build_msa_model_matrix(d.world_pos, [d.spin_yaw_rad, d.render.axis_angle_rad, 0.0], [1.0; 2]);
         (u.light_dir_scale0[3], u.combiner_mode, u.ambient_rgb_alpha_ref[3]) = (s0_sc, mode as u32, 0.2);
@@ -121,21 +159,6 @@ pub(crate) fn prep_world_and_drop_msas(
         if let Some((c, i)) = sh_h.category_and_index() {
             let _ = ensure_tex((ctx, p2d, tc, vfs, now_ms), c, Some(i));
         }
-        let ranges: Vec<(u32, u32, Option<usize>)> = if attrs.is_empty() {
-            vec![(0, idx_len, tex_idxs.first().copied().flatten())]
-        } else {
-            attrs
-                .iter()
-                .enumerate()
-                .map(|(ai, a)| {
-                    (
-                        a.face_start.saturating_mul(3),
-                        a.face_count.saturating_mul(3),
-                        tex_idxs.get(ai).copied().flatten(),
-                    )
-                })
-                .collect()
-        };
         for (start, count, ti) in ranges {
             let h0 = ensure_tex((ctx, p2d, tc, vfs, now_ms), cat, ti);
             let s1 = (!sh_h.is_none()).then(|| tc.get(sh_h)?.view()).flatten();
@@ -176,38 +199,39 @@ pub(crate) fn prep_weapons(
         let Some((vb, ib)) = m.gpu_buffers.clone() else {
             continue;
         };
-        let (is_eff, attrs, tex_idxs, idx_len) = (
-            m.is_effect_namespace,
-            m.attributes.clone(),
-            m.texture_indices.clone(),
-            m.indices_u16.len() as u32,
-        );
+        let (is_eff, dst_fvf) = (m.is_effect_namespace, m.dst_fvf);
         let cat = if is_eff {
             TextureCategory::Effect
         } else {
             TextureCategory::Model
         };
-        let (mode, s0) = MsaCombinerMode::from_legend_decision(&wpn.sheen);
+        let t0_tag = m
+            .texture_indices
+            .first()
+            .copied()
+            .flatten()
+            .and_then(|i| tc.table(cat).alpha_at(i))
+            .unwrap_or(b'A');
+        let ranges = attr_ranges(&m.attributes, &m.texture_indices, m.indices_u16.len() as u32);
+        let w_sh = evaluate_legend_multitex_stage(i16::from(wpn.sanc), wpn.legend, t0_tag, false, wpn.is_shield, false);
+        let (mode, s0) = MsaCombinerMode::from_legend_decision(&w_sh);
+        let (uv_sc, uv_t) = compute_msa_uv_scroll_uniform(u8::from(w_sh.enabled), dst_fvf, now_ms);
+        let fog_on = (base_u.flags & MSA_FLAG_FOG) != 0;
         let mut u = *base_u;
         (u.model, u.light_dir_scale0[3], u.combiner_mode) = (mat16_to_4x4(h_mat), s0, mode as u32);
-        let (_, draw_bg) = msa_pipe.create_draw_binding(dev, q, &u);
-        let s1_i = (wpn.sheen.enabled && wpn.sheen.effect_texture_index >= 0)
-            .then_some(wpn.sheen.effect_texture_index as usize);
-        let h1 = ensure_tex((ctx, p2d, tc, vfs, now_ms), TextureCategory::Effect, s1_i);
-        let ranges: Vec<(u32, u32, Option<usize>)> = if attrs.is_empty() {
-            vec![(0, idx_len, tex_idxs.first().copied().flatten())]
+        (u.uv_scroll, u.flags) = (uv_sc, pack_msa_draw_flags(dst_fvf != 322, fog_on, uv_t));
+        u.ambient_rgb_alpha_ref[3] = if is_eff || matches!(t0_tag, b'C' | b'N') {
+            0.0
         } else {
-            attrs
-                .iter()
-                .enumerate()
-                .map(|(ai, a)| {
-                    (
-                        a.face_start.saturating_mul(3),
-                        a.face_count.saturating_mul(3),
-                        tex_idxs.get(ai).copied().flatten(),
-                    )
-                })
-                .collect()
+            0.5
+        };
+        let (_, draw_bg) = msa_pipe.create_draw_binding(dev, q, &u);
+        let s1_i = (w_sh.enabled && w_sh.effect_texture_index >= 0).then_some(w_sh.effect_texture_index as usize);
+        let h1 = ensure_tex((ctx, p2d, tc, vfs, now_ms), TextureCategory::Effect, s1_i);
+        let variant = if is_eff {
+            MsaBlendVariant::AdditiveBright
+        } else {
+            MsaBlendVariant::OpaqueAlphaTest
         };
         for (start, count, ti) in ranges {
             let h0 = ensure_tex((ctx, p2d, tc, vfs, now_ms), cat, ti);
@@ -216,7 +240,7 @@ pub(crate) fn prep_weapons(
                 .and_then(|th| tc.get(th)?.view())
                 .map(|p| msa_pipe.create_texture_bind_group(dev, p, v1));
             out.push(PreparedMsaDraw {
-                variant: MsaBlendVariant::OpaqueAlphaTest,
+                variant,
                 draw_bg: draw_bg.clone(),
                 tex_bg,
                 vb: vb.clone(),
@@ -260,11 +284,8 @@ pub(crate) fn prep_shadows_and_weather(
             bytemuck::cast_slice(&field.env_entities.shade_indices),
         );
         for quad in &field.env_entities.shadow_quads {
-            let h = ensure_tex(
-                (ctx, p2d, tc, vfs, now_ms),
-                TextureCategory::Effect,
-                (quad.texture_index >= 0).then_some(quad.texture_index as usize),
-            );
+            let ti = (quad.texture_index >= 0).then_some(quad.texture_index as usize);
+            let h = ensure_tex((ctx, p2d, tc, vfs, now_ms), TextureCategory::Effect, ti);
             let tex_bg = h
                 .and_then(|th| tc.get(th)?.view())
                 .map(|v| msa_pipe.create_texture_bind_group(dev, v, None));
@@ -285,38 +306,9 @@ pub(crate) fn prep_shadows_and_weather(
             sh_draws += 1;
         }
     }
-    let mut w_verts = 0_usize;
-    if let Some(wb) = &field.last_weather {
-        let (r_i, s_i) = (
-            Some(RAIN_EFFECT_TEXTURE_INDEX as usize),
-            Some(SNOW_EFFECT_TEXTURE_INDEX as usize),
-        );
-        for (verts, eff_idx, variant) in [
-            (&wb.sea_vertices, None, MsaBlendVariant::AlphaBlend),
-            (&wb.star_vertices, None, MsaBlendVariant::AdditiveBright),
-            (&wb.rain_vertices, r_i, MsaBlendVariant::AlphaBlend),
-            (&wb.snow_vertices, s_i, MsaBlendVariant::AlphaBlend),
-        ] {
-            if verts.is_empty() {
-                continue;
-            }
-            w_verts += verts.len();
-            let mv: Vec<MsaVertexGpu> = verts.iter().copied().map(|v| v.to_msa_vertex_gpu()).collect();
-            let vb = alloc_vbuf(dev, q, wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(&mv));
-            let h = ensure_tex((ctx, p2d, tc, vfs, now_ms), TextureCategory::Effect, eff_idx);
-            let tex_bg = h
-                .and_then(|th| tc.get(th)?.view())
-                .map(|v| msa_pipe.create_texture_bind_group(dev, v, None));
-            out.push(PreparedMsaDraw {
-                variant,
-                draw_bg: fx_bg.clone(),
-                tex_bg,
-                vb,
-                ib: None,
-                vtx_count: mv.len() as u32,
-            });
-        }
-    }
+    let w_verts = field.last_weather.as_ref().map_or(0, |wb| {
+        prep_weather_draws(wb, msa_pipe, (ctx, p2d, tc, vfs, now_ms), &fx_bg, out)
+    });
     (sh_draws, w_verts)
 }
 

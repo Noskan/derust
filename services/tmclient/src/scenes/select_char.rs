@@ -53,39 +53,24 @@ pub const BTN_CHAR_SLOT_BASE: i32 = 67010;
 
 /// Interactive state machine for 4-slot character management, numeric token keypad, and world entry.
 #[derive(Debug, Clone, Default)]
+#[rustfmt::skip]
 pub struct SelectCharScene {
-    pub widgets: WidgetArena,
-    pub account: AccountLoginPayload,
-    pub keypad: VirtualKeypadState,
-    pub selected_slot: Option<usize>,
-    pub creation_class: Option<usize>,
-    pub in_create_mode: bool,
-    pub sample_slots: [CharSlotPreview; MAX_CHAR_SLOTS],
-    pub class_descs: [Vec<Vec<u8>>; MAX_CHAR_SLOTS],
-    pub last_login_click_ms: u32,
-    pub last_create_click_ms: u32,
-    pub status_message_cp1252: Vec<u8>,
-    last_layout_vp: [u32; 2],
-    out_pkts: Vec<Vec<u8>>,
+    pub widgets: WidgetArena, pub account: AccountLoginPayload, pub keypad: VirtualKeypadState,
+    pub selected_slot: Option<usize>, pub creation_class: Option<usize>, pub in_create_mode: bool,
+    pub sample_slots: [CharSlotPreview; MAX_CHAR_SLOTS], pub class_descs: [Vec<Vec<u8>>; MAX_CHAR_SLOTS],
+    pub last_login_click_ms: u32, pub last_create_click_ms: u32, pub status_message_cp1252: Vec<u8>,
+    pub return_to_server_select: bool, initial_keypad_title: Vec<u8>, last_layout_vp: [u32; 2], out_pkts: Vec<Vec<u8>>,
 }
 
 impl SelectCharScene {
     /// Initializes [`SelectCharScene`] from a confirmed [`AccountLoginPayload`], presenting the numeric keypad.
     #[must_use]
     pub fn new(mut widgets: WidgetArena, account: AccountLoginPayload) -> Self {
-        sanitize_real_selchar_arena(&mut widgets);
-        for m in [PANEL_NUMERIC_KEYPAD, PANEL_DELETE_PW] {
-            if let Some(n) = widgets.get_mut(m) {
-                n.always_on_top = true;
-            }
-        }
-        for id in [PANEL_CHAR_INFO, PANEL_CREATE_CHAR, PANEL_DELETE_PW, BTN_OPEN_DELETE] {
-            let _ = widgets.set_visible(id, false);
-        }
-        let _ = widgets.set_visible(PANEL_NUMERIC_KEYPAD, true);
+        let initial_keypad_title = sanitize_real_selchar_arena(&mut widgets);
         let mut s = Self {
             widgets,
             account,
+            initial_keypad_title,
             ..Self::default()
         };
         s.layout_for_viewport([800, 600]);
@@ -118,12 +103,18 @@ impl SelectCharScene {
                 .widgets
                 .set_text_bytes(BTN_KEYPAD_DIGIT_BASE + (i as i32), &[b'0' + (d % 10)]);
         }
-        let _ = self
-            .widgets
-            .set_text_bytes(TEXT_KEYPAD_MASK, &vec![b'*'; self.keypad.keypass_len]);
+        let mask_buf = vec![b'*'; self.keypad.keypass_len];
+        let hdr = if mask_buf.is_empty() {
+            self.initial_keypad_title.as_slice()
+        } else {
+            mask_buf.as_slice()
+        };
+        let _ = self.widgets.set_text_bytes(TEXT_KEYPAD_MASK, hdr);
         for (i, s) in self.account.slots.iter().enumerate() {
-            let lbl = if s.occupied { s.name_bytes() } else { b"EMPTY" };
-            let _ = self.widgets.set_text_bytes(BTN_CHAR_SLOT_BASE + (i as i32), lbl);
+            let _ = self.widgets.set_text_bytes(
+                BTN_CHAR_SLOT_BASE + (i as i32),
+                if s.occupied { s.name_bytes() } else { b"EMPTY" },
+            );
         }
     }
 
@@ -185,8 +176,12 @@ impl SelectCharScene {
 
     /// Performs a left-button press and release at `(x, y)`, dispatching any resulting widget events.
     pub fn on_mouse_click(&mut self, x: f32, y: f32, now_ms: u32, strdef: &StrDefTable) {
-        let (down, up) = (self.widgets.on_mouse_down(x, y), self.widgets.on_mouse_up(x, y));
-        for ev in down.into_iter().chain(up) {
+        for ev in self
+            .widgets
+            .on_mouse_down(x, y)
+            .into_iter()
+            .chain(self.widgets.on_mouse_up(x, y))
+        {
             self.handle_widget_event(ev, now_ms, strdef);
         }
     }
@@ -239,28 +234,29 @@ impl SelectCharScene {
                 }
                 self.clear_selection();
                 self.in_create_mode = true;
-                if self.widgets.get(1_054_274).is_some() {
-                    let _ = self.widgets.set_visible(5654, false);
-                    let _ = self.widgets.set_visible(5655, false);
-                    let _ = self.select_creation_class(0, strdef);
-                } else {
-                    self.show_modal(PANEL_CREATE_CHAR, true, Some(EDIT_CREATE_NAME));
+                let real_rc = self.widgets.get(1_054_274).is_some();
+                if real_rc {
+                    self.creation_class = None;
+                    let _ = (
+                        self.widgets.set_visible(5654, false),
+                        self.widgets.set_visible(5655, false),
+                    );
                 }
+                self.show_modal(PANEL_CREATE_CHAR, !real_rc, (!real_rc).then_some(EDIT_CREATE_NAME));
             }
             Btn(1552) => self.exit_create_mode(),
-            Btn(5673) if self.in_create_mode => self.exit_create_mode(),
+            #[rustfmt::skip]
+            Btn(5673) => if self.in_create_mode { self.exit_create_mode(); } else { self.return_to_server_select = true; },
             Btn(id) if (67000..67004).contains(&id) => _ = self.select_creation_class((id - 67000) as usize, strdef),
             Btn(BTN_CONFIRM_CREATE) | Sub(EDIT_CREATE_NAME) => {
                 let name = self.widgets.text_bytes(EDIT_CREATE_NAME).unwrap_or(b"").to_vec();
                 let occ = self.account.slots.map(|s| s.occupied);
-                let cls_i = self.creation_class.map_or(-1, |c| c as i32);
                 let res = validate_character_name(&name, &name)
                     .map_err(Some)
-                    .and_then(|()| resolve_char_creation_slot(&occ, cls_i));
+                    .and_then(|()| resolve_char_creation_slot(&occ, self.creation_class.map_or(-1, |c| c as i32)));
                 match res {
                     Ok((slot, cls)) => {
-                        self.last_create_click_ms = now_ms;
-                        let _ = self.widgets.set_enabled(BTN_CONFIRM_CREATE, false);
+                        (self.last_create_click_ms, _) = (now_ms, self.widgets.set_enabled(BTN_CONFIRM_CREATE, false));
                         self.out_pkts.push(encode_create_char_pkt(slot, &name, cls, now_ms));
                     }
                     Err(Some(idx)) => self.set_status(strdef.get_bytes(idx)),
@@ -280,12 +276,13 @@ impl SelectCharScene {
                 }
             }
             Btn(BTN_ENTER_WORLD) => {
-                let occ = self.account.slots.map(|s| s.occupied);
-                let raw = self.selected_slot.map_or(-1, |s| s as i32);
+                let (occ, raw) = (
+                    self.account.slots.map(|s| s.occupied),
+                    self.selected_slot.map_or(-1, |s| s as i32),
+                );
                 match validate_char_login(raw, now_ms, self.last_login_click_ms, &occ) {
                     Ok(slot) => {
-                        self.last_login_click_ms = now_ms;
-                        let _ = self.widgets.set_enabled(BTN_ENTER_WORLD, false);
+                        (self.last_login_click_ms, _) = (now_ms, self.widgets.set_enabled(BTN_ENTER_WORLD, false));
                         self.out_pkts
                             .push(encode_char_login_pkt(slot, &self.account.secret_code, now_ms));
                     }

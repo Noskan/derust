@@ -314,7 +314,19 @@ fn render_scene_gpu(
     if let Some(field) = bridge.field_scene_mut() {
         let _ = w3d.render_field_frame(ctx, pipe, tc, batcher, field, vfs, now_ms, view);
     } else {
+        let cam_mode = bridge.pregame_cam_mode(now_ms);
         let previews = is_char.then(|| bridge.char_previews_3d());
-        let _ = w3d.render_2d_and_previews(ctx, pipe, tc, batcher, vfs, bridge.ani_sound(), previews, now_ms, view);
+        let _ = w3d.render_pregame_frame(
+            ctx,
+            pipe,
+            tc,
+            batcher,
+            vfs,
+            bridge.ani_sound(),
+            cam_mode,
+            previews,
+            now_ms,
+            view,
+        );
     }
 }
