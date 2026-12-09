@@ -58,7 +58,7 @@ impl TmClientEngine {
                 let (pipe, w3d) = (Pipeline2D::for_context(&ctx), WorldRenderer3D::for_context(&ctx));
                 (ctx, pipe, w3d)
             });
-        let mut tex_cache = GpuTextureCache::new(gpu.as_ref().is_some_and(|(g, ..)| g.supports_bc_compression), 20);
+        let mut tex_cache = GpuTextureCache::new(gpu.as_ref().is_some_and(|(g, ..)| g.supports_bc_compression), 64);
         let _ = font_atlas.upload_to_cache(&mut tex_cache, gpu.as_ref().map(|(g, p, _)| (g.device(), g.queue(), p)));
         let scene_bridge = SceneBridge2D::boot(&vfs, &bootstrap, &mut audio, &mut tex_cache);
         let net_pump = opts.connect_addr.as_deref().map(NetPump::connect).transpose()?;

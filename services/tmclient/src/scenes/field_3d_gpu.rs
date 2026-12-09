@@ -13,7 +13,9 @@ use super::field_3d_prep::{prep_shadows_and_weather, prep_world_and_drop_msas, r
 use super::field_3d_skin_prep::{PreviewSlotBatch, prep_field_actor, prep_preview_slot, record_skin_draws};
 use super::field_3d_step::push_minimap_hud_quad;
 use crate::world_render::{begin_main_pass, ensure_tex};
-pub use crate::world_render::{build_skin_root_matrix, ensure_skeleton_slot, resolve_clip_index};
+pub use crate::world_render::{
+    build_skin_root_matrix, ensure_skeleton_slot, resolve_clip_index, resolve_weapon_anim_index,
+};
 use crate::{
     camera::mat4_identity,
     entities_render::{FieldActor, SlotPreview3DDescriptor},
@@ -26,6 +28,8 @@ use crate::{
         pack_msa_draw_flags,
     },
 };
+
+type PreparedTerrainBatch = (core::ops::Range<u32>, wgpu::BindGroup, wgpu::BindGroup);
 
 /// Per-frame GPU draw-call telemetry recorded by [`WorldRenderer3D`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -241,11 +245,11 @@ impl WorldRenderer3D {
             let mut rp = begin_main_pass(&mut enc, color_view, ctx.depth_view(), clear);
             if !trn_bgs.is_empty() {
                 rp.set_pipeline(self.terrain_pipe.pipeline_for(TerrainCullMode::Back));
-                rp.set_bind_group(0, self.terrain_pipe.uniform_bind_group(), &[]);
                 rp.set_vertex_buffer(0, trn_vb.slice(..));
                 rp.set_index_buffer(trn_ib.slice(..), wgpu::IndexFormat::Uint32);
-                for (range, bg) in &trn_bgs {
-                    rp.set_bind_group(1, bg, &[]);
+                for (range, u_bg, tex_bg) in &trn_bgs {
+                    rp.set_bind_group(0, u_bg, &[]);
+                    rp.set_bind_group(1, tex_bg, &[]);
                     rp.draw_indexed(range.clone(), 0, 0..1);
                 }
             }
@@ -272,19 +276,12 @@ impl WorldRenderer3D {
         field: &FieldScene3D,
         (clear, fog_s, fog_e, fog_on, sun_dir): ([f32; 4], f32, f32, u32, [f32; 3]),
         stats: &mut FrameRenderStats3D,
-    ) -> (
-        wgpu::Buffer,
-        wgpu::Buffer,
-        Vec<(core::ops::Range<u32>, wgpu::BindGroup)>,
-    ) {
+    ) -> (wgpu::Buffer, wgpu::Buffer, Vec<PreparedTerrainBatch>) {
         let (dev, q) = (ctx.device(), ctx.queue());
         let mut trn_u = TerrainUniforms::from_camera(&field.camera);
         (trn_u.fog_color_start, trn_u.fog_end, trn_u.fog_enabled) =
             ([clear[0], clear[1], clear[2], fog_s], fog_e, fog_on);
         trn_u.light_dir_weight = [sun_dir[0], sun_dir[1], sun_dir[2], 0.65];
-        if let Some(b0) = field.last_terrain_mesh.batches.first() {
-            (trn_u.stage1_mode, trn_u.scroll_uv01) = (b0.stage1_mode, b0.scroll_uv01);
-        }
         self.terrain_pipe.update_uniforms(q, &trn_u);
         let (vb, ib) = self.terrain_pipe.create_mesh_buffers(dev, q, &field.last_terrain_mesh);
         let mut bgs = Vec::with_capacity(field.last_terrain_mesh.batches.len());
@@ -303,8 +300,11 @@ impl WorldRenderer3D {
             let v0 = h0.and_then(|h| tc.get(h)?.view()).or(fb);
             let v1 = h1.and_then(|h| tc.get(h)?.view()).or(v0);
             if let (Some(s0), Some(s1)) = (v0, v1) {
+                let mut bu = trn_u;
+                (bu.stage1_mode, bu.scroll_uv01) = (b.stage1_mode, b.scroll_uv01);
+                let (_, u_bg) = self.terrain_pipe.create_draw_binding(dev, q, &bu);
                 let r = b.index_start..b.index_start + b.index_count;
-                bgs.push((r, self.terrain_pipe.create_stage_bind_group(dev, s0, s1)));
+                bgs.push((r, u_bg, self.terrain_pipe.create_stage_bind_group(dev, s0, s1)));
                 (stats.terrain_batches, stats.terrain_indices) =
                     (stats.terrain_batches + 1, stats.terrain_indices + b.index_count);
             }

@@ -212,6 +212,7 @@ impl FieldScene3D {
         s.camera.set_focus_pos([wx, gh, wz]);
         s.sync_zone_and_bgm(i32::from(s.entered.world_x), i32::from(s.entered.world_y), audio);
         s.refresh_world_and_entities(viewport_wh, now_ms, 16, audio);
+        s.warm_visible_3d_assets(vfs, tex_cache, gpu_2d, now_ms);
         s
     }
 

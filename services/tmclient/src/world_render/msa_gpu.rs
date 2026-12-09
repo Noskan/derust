@@ -152,14 +152,14 @@ impl Default for MsaDrawUniforms {
     }
 }
 
-/// Builds a column-major `4x4` model matrix replicating `TMMesh::Render` (`-90 deg` pitch bias).
+/// Builds a column-major `4x4` model matrix replicating `TMMesh::Render` (`Rot(yaw, pitch - 90°, roll) * Scale(sh, sv, sh) * Pos`).
 #[rustfmt::skip]
 pub fn build_msa_model_matrix(pos: [f32; 3], ypr: [f32; 3], [sh, sv]: [f32; 2]) -> [[f32; 4]; 4] {
     let ((sy, cy), (sp, cp), (sr, cr)) = (ypr[0].sin_cos(), (ypr[1] - core::f32::consts::FRAC_PI_2).sin_cos(), ypr[2].sin_cos());
     [
-        [(cy * cr + sy * sp * sr) * sh, (cp * sr) * sh, (-sy * cr + cy * sp * sr) * sh, 0.0],
-        [(-cy * sr + sy * sp * cr) * sv, (cp * cr) * sv, (sy * sr + cy * sp * cr) * sv, 0.0],
-        [(sy * cp) * sh, (-sp) * sh, (cy * cp) * sh, 0.0], [pos[0], pos[1], pos[2], 1.0],
+        [(cy * cr + sy * sp * sr) * sh, (cp * sr) * sv, (-sy * cr + cy * sp * sr) * sh, 0.0],
+        [(-cy * sr + sy * sp * cr) * sh, (cp * cr) * sv, (sy * sr + cy * sp * cr) * sh, 0.0],
+        [(sy * cp) * sh, (-sp) * sv, (cy * cp) * sh, 0.0], [pos[0], pos[1], pos[2], 1.0],
     ]
 }
 
@@ -325,13 +325,14 @@ impl MsaMeshCache {
     pub fn ensure_loaded(&mut self, id: u32, vfs: &AssetVfs, tex: &GpuTextureCache, gpu: Option<(&wgpu::Device, &wgpu::Queue)>) -> Result<&CachedMsaMesh, MsaCacheError> {
         if !self.meshes.contains_key(&id) {
             let rel = self.mesh_path(id).ok_or(MsaCacheError::UnassignedMeshId(id))?.to_owned();
-            let p = parse_msa(&rel, &vfs.read(&rel)?)?;
-            let cat = if p.is_effect_namespace { TextureCategory::Effect } else { TextureCategory::Model };
-            let texture_indices = p.texture_stems.iter().map(|s| tex.find_index_by_stem(cat, s).or_else(|| tex.find_index_by_stem(cat, &p.file_stem))).collect();
+            let (p, lu) = (parse_msa(&rel, &vfs.read(&rel)?)?, |ef, s: &str| {
+                let (cat, dir) = if ef { (TextureCategory::Effect, "Effect") } else { (TextureCategory::Model, "mesh") };
+                tex.find_index_by_stem(cat, &format!("{dir}\\{s}.wyt")).or_else(|| tex.find_index_by_stem(cat, s))
+            });
+            let texture_indices = p.texture_stems.iter().map(|s| lu(p.is_effect_namespace, s).or_else(|| lu(p.is_effect_namespace, &p.file_stem))).collect();
             let vertices = convert_parsed_msa_vertices(&p);
             let gpu_buffers = gpu.map(|(d, q)| (create_gpu_buf(d, q, wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(&vertices)), create_gpu_buf(d, q, wgpu::BufferUsages::INDEX, bytemuck::cast_slice(&p.indices_u16))));
-            let entry = CachedMsaMesh { dst_fvf: p.dst_fvf, is_effect_namespace: p.is_effect_namespace, bounds: p.bounds, attributes: p.attributes, texture_indices, vertices, indices_u16: p.indices_u16, gpu_buffers };
-            self.meshes.insert(id, entry);
+            self.meshes.insert(id, CachedMsaMesh { dst_fvf: p.dst_fvf, is_effect_namespace: p.is_effect_namespace, bounds: p.bounds, attributes: p.attributes, texture_indices, vertices, indices_u16: p.indices_u16, gpu_buffers });
         }
         Ok(self.meshes.get(&id).expect("just inserted"))
     }

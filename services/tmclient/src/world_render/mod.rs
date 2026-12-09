@@ -40,7 +40,7 @@ pub use terrain_gpu::{
 
 use core::f32::consts::FRAC_PI_2;
 use tmclient_assets::tex_policy::TextureCategory;
-use tmclient_entities::anisound_table::AniSoundTable;
+use tmclient_entities::{anisound_table::AniSoundTable, motion_fsm::resolve_head_ext_class};
 
 use crate::{
     gpu::{GpuContext, GpuTextureCache, Pipeline2D, TextureHandle},
@@ -132,13 +132,125 @@ pub fn ensure_skeleton_slot(cache: &mut SkeletonAnimCache, vfs: &AssetVfs, slot:
     }
 }
 
-/// Resolves `skin_ani_slot` against `AniSoundTable` and loaded `.ani` clips in `cache`.
+/// Maps `(bone_ani, class_id, mounted, weapon_types, has_shield, face_mesh)` to `m_nWeaponTypeIndex` (`0..=15`)
+/// matching `TMHuman::CheckWeapon` (`TMHuman_Animation.cpp:1232-1834`).
+#[must_use]
+pub const fn resolve_weapon_anim_index(
+    bone_ani: usize,
+    class_id: i32,
+    mounted: bool,
+    [w_r, w_l]: [i32; 2],
+    (has_shield, face_mesh): (bool, i16),
+) -> usize {
+    let wl = if w_l != 0 { w_l } else { w_r };
+    let dual = w_l > 0 && w_r > 0;
+    match class_id {
+        26 | 33 | 40 => return 0,
+        36 => {
+            return match wl {
+                1 | 31 | 61 => 11,
+                11 => 15,
+                13 => 12,
+                21..=23 => 13,
+                3 | 63 => 14,
+                _ => 0,
+            };
+        }
+        37 => return 11,
+        60 => return if wl == 11 { 1 } else { 0 },
+        61 => return 1,
+        62 => {
+            return if matches!(wl, 1 | 2 | 11 | 12 | 31 | 61 | 62) {
+                1
+            } else {
+                0
+            };
+        }
+        _ => {}
+    }
+    match (bone_ani, mounted) {
+        (0, false) => match wl {
+            0 if has_shield => 2,
+            1 | 11 | 31 | 61 => {
+                if dual {
+                    4
+                } else {
+                    1
+                }
+            }
+            2 | 12 | 62 if dual => 4,
+            2 | 12 | 62 if has_shield => 3,
+            2 | 12 | 62 | 32 | 33 => 5,
+            3 | 63 => 6,
+            13 => 7,
+            21..=23 => 8,
+            104 => 9,
+            102 | 103 => 10,
+            101 => 3,
+            _ => 0,
+        },
+        (0 | 1, true) => match wl {
+            0 if has_shield => 3,
+            1 | 2 | 11 | 12 | 31 | 61 | 62 | 102 | 103 => {
+                if dual {
+                    2
+                } else {
+                    1
+                }
+            }
+            3 | 13 | 21..=23 | 32 | 33 | 63 => 4,
+            101 => 5,
+            _ => 0,
+        },
+        (1, false) => match wl {
+            0 if has_shield => 2,
+            3 | 63 => 10,
+            1 | 2 | 11 | 12 | 31 | 61 | 62 if dual => 4,
+            1 | 2 | 11 | 12 | 31 | 61 | 62 if has_shield => 3,
+            1 | 2 | 11 | 12 | 31 | 61 | 62 => 1,
+            21..=23 => 5,
+            102 | 103 => 3,
+            13 => 7,
+            32 | 33 => 9,
+            101 => 6,
+            _ => 0,
+        },
+        (2, false) => match wl {
+            101 => 1,
+            12 => 2,
+            0 if has_shield => 5,
+            1 | 11 => 5,
+            13 | 21 => 3,
+            31..=33 => 4,
+            _ => 0,
+        },
+        (2, true) => match wl {
+            101 => 1,
+            1 | 11..=13 | 31..=33 => 5,
+            _ => 0,
+        },
+        (3, false) if face_mesh == 1 => 1,
+        (4, _) => match wl {
+            1 | 11 | 61 => 1,
+            13 | 21..=23 => 2,
+            102 | 103 => 3,
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
+/// Resolves `(bone_ani, skin_ani_slot, weapon_idx, head_index, mounted)` against `AniSoundTable`
+/// (`g_MobAniTable` / `g_MobAniTableEx`) and `SkeletonAnimCache::lookup()` (`MeshManager::m_sAnimationArray`),
+/// replicating `TMHuman::SetAnimation` (`TMHuman_Animation.cpp:167-178`).
 #[must_use]
 pub fn resolve_clip_index(
     cache: &SkeletonAnimCache,
     ani: &AniSoundTable,
     bone_ani: usize,
     skin_ani_slot: i32,
+    weapon_idx: usize,
+    (head_index, mounted): (i16, bool),
 ) -> usize {
     let Some(skel) = cache.skeleton(bone_ani) else {
         return 0;
@@ -146,12 +258,35 @@ pub fn resolve_clip_index(
     if skel.clips.is_empty() {
         return 0;
     }
-    let mapped = ani.ani(bone_ani as i32, skin_ani_slot) as i32;
-    let target = if mapped > 0 { mapped } else { skin_ani_slot.max(0) };
+    let safe_slot = skin_ani_slot.max(0);
+    let ext = (bone_ani < 2)
+        .then(|| resolve_head_ext_class(head_index, bone_ani as i32))
+        .flatten();
+    let tbl_ani = if let Some(ec) = ext {
+        ani.ext_ani(ec, bone_ani as i32, safe_slot)
+    } else {
+        ani.ani(bone_ani as i32, safe_slot)
+    };
+    let empty_tbl =
+        tbl_ani == 0 && safe_slot > 0 && ani.ani(bone_ani as i32, 1) == 0 && ani.speed(bone_ani as i32, 0) == 0;
+    let raw_ani = if empty_tbl {
+        safe_slot as usize
+    } else {
+        tbl_ani as usize
+    };
+    let has_valid_index = skel.clips.first().is_some_and(|c| c.valid_id >= 99);
+    let use_anim_array = bone_ani <= 5 && !(mounted && ext.is_none() && bone_ani == 3);
+    if has_valid_index && use_anim_array && raw_ani < 56 {
+        let idx = cache.lookup().get(bone_ani, weapon_idx, raw_ani).max(0) as usize;
+        return idx.min(skel.clips.len() - 1);
+    }
+    if has_valid_index {
+        return raw_ani.min(skel.clips.len() - 1);
+    }
     skel.clips
         .iter()
-        .position(|c| c.valid_id == target)
-        .unwrap_or_else(|| (skin_ani_slot.max(0) as usize).min(skel.clips.len() - 1))
+        .position(|c| c.valid_id == raw_ani as i32)
+        .unwrap_or_else(|| raw_ani.min(skel.clips.len() - 1))
 }
 
 /// Builds the Direct3D9 root transform matching `TMSkinMesh::Render` (`TMSkinMesh.cpp:658-706`).

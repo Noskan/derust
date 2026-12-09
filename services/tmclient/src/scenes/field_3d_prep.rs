@@ -89,22 +89,6 @@ pub(crate) fn prep_world_and_drop_msas(
         }
     }
     for d in &field.env_entities.ground_drops {
-        let loaded = field
-            .msa_cache
-            .ensure_loaded(d.obj_type, vfs, tc, Some((dev, q)))
-            .ok()
-            .and_then(|m| {
-                let (vb, ib) = m.gpu_buffers.clone()?;
-                Some((
-                    vb,
-                    ib,
-                    m.texture_indices.first().copied().flatten(),
-                    m.indices_u16.len() as u32,
-                ))
-            });
-        let Some((vb, ib, ti, idx_len)) = loaded else {
-            continue;
-        };
         let (_, mode, s0_sc, sh_h) = field.msa_cache.resolve_sheen(
             tc,
             d.obj_type,
@@ -113,6 +97,23 @@ pub(crate) fn prep_world_and_drop_msas(
             false,
             false,
         );
+        let Ok(m) = field.msa_cache.ensure_loaded(d.obj_type, vfs, tc, Some((dev, q))) else {
+            continue;
+        };
+        let Some((vb, ib)) = m.gpu_buffers.clone() else {
+            continue;
+        };
+        let (is_eff, attrs, tex_idxs, idx_len) = (
+            m.is_effect_namespace,
+            m.attributes.clone(),
+            m.texture_indices.clone(),
+            m.indices_u16.len() as u32,
+        );
+        let cat = if is_eff {
+            TextureCategory::Effect
+        } else {
+            TextureCategory::Model
+        };
         let mut u = *base_u;
         u.model = build_msa_model_matrix(d.world_pos, [d.spin_yaw_rad, d.render.axis_angle_rad, 0.0], [1.0; 2]);
         (u.light_dir_scale0[3], u.combiner_mode, u.ambient_rgb_alpha_ref[3]) = (s0_sc, mode as u32, 0.2);
@@ -120,19 +121,36 @@ pub(crate) fn prep_world_and_drop_msas(
         if let Some((c, i)) = sh_h.category_and_index() {
             let _ = ensure_tex((ctx, p2d, tc, vfs, now_ms), c, Some(i));
         }
-        let h0 = ensure_tex((ctx, p2d, tc, vfs, now_ms), TextureCategory::Model, ti);
-        let s1 = (!sh_h.is_none()).then(|| tc.get(sh_h)?.view()).flatten();
-        let tex_bg = h0
-            .and_then(|th| tc.get(th)?.view())
-            .map(|p| msa_pipe.create_texture_bind_group(dev, p, s1));
-        out.push(PreparedMsaDraw {
-            variant: MsaBlendVariant::OpaqueAlphaTest,
-            draw_bg,
-            tex_bg,
-            vb,
-            ib: Some((ib, 0, idx_len)),
-            vtx_count: 0,
-        });
+        let ranges: Vec<(u32, u32, Option<usize>)> = if attrs.is_empty() {
+            vec![(0, idx_len, tex_idxs.first().copied().flatten())]
+        } else {
+            attrs
+                .iter()
+                .enumerate()
+                .map(|(ai, a)| {
+                    (
+                        a.face_start.saturating_mul(3),
+                        a.face_count.saturating_mul(3),
+                        tex_idxs.get(ai).copied().flatten(),
+                    )
+                })
+                .collect()
+        };
+        for (start, count, ti) in ranges {
+            let h0 = ensure_tex((ctx, p2d, tc, vfs, now_ms), cat, ti);
+            let s1 = (!sh_h.is_none()).then(|| tc.get(sh_h)?.view()).flatten();
+            let tex_bg = h0
+                .and_then(|th| tc.get(th)?.view())
+                .map(|p| msa_pipe.create_texture_bind_group(dev, p, s1));
+            out.push(PreparedMsaDraw {
+                variant: MsaBlendVariant::OpaqueAlphaTest,
+                draw_bg: draw_bg.clone(),
+                tex_bg,
+                vb: vb.clone(),
+                ib: Some((ib.clone(), start, count)),
+                vtx_count: 0,
+            });
+        }
     }
 }
 
@@ -158,30 +176,54 @@ pub(crate) fn prep_weapons(
         let Some((vb, ib)) = m.gpu_buffers.clone() else {
             continue;
         };
+        let (is_eff, attrs, tex_idxs, idx_len) = (
+            m.is_effect_namespace,
+            m.attributes.clone(),
+            m.texture_indices.clone(),
+            m.indices_u16.len() as u32,
+        );
+        let cat = if is_eff {
+            TextureCategory::Effect
+        } else {
+            TextureCategory::Model
+        };
         let (mode, s0) = MsaCombinerMode::from_legend_decision(&wpn.sheen);
         let mut u = *base_u;
         (u.model, u.light_dir_scale0[3], u.combiner_mode) = (mat16_to_4x4(h_mat), s0, mode as u32);
         let (_, draw_bg) = msa_pipe.create_draw_binding(dev, q, &u);
-        let h0 = ensure_tex(
-            (ctx, p2d, tc, vfs, now_ms),
-            TextureCategory::Model,
-            m.texture_indices.first().copied().flatten(),
-        );
         let s1_i = (wpn.sheen.enabled && wpn.sheen.effect_texture_index >= 0)
             .then_some(wpn.sheen.effect_texture_index as usize);
         let h1 = ensure_tex((ctx, p2d, tc, vfs, now_ms), TextureCategory::Effect, s1_i);
-        let v1 = h1.and_then(|th| tc.get(th)?.view());
-        let tex_bg = h0
-            .and_then(|th| tc.get(th)?.view())
-            .map(|p| msa_pipe.create_texture_bind_group(dev, p, v1));
-        out.push(PreparedMsaDraw {
-            variant: MsaBlendVariant::OpaqueAlphaTest,
-            draw_bg,
-            tex_bg,
-            vb,
-            ib: Some((ib, 0, m.indices_u16.len() as u32)),
-            vtx_count: 0,
-        });
+        let ranges: Vec<(u32, u32, Option<usize>)> = if attrs.is_empty() {
+            vec![(0, idx_len, tex_idxs.first().copied().flatten())]
+        } else {
+            attrs
+                .iter()
+                .enumerate()
+                .map(|(ai, a)| {
+                    (
+                        a.face_start.saturating_mul(3),
+                        a.face_count.saturating_mul(3),
+                        tex_idxs.get(ai).copied().flatten(),
+                    )
+                })
+                .collect()
+        };
+        for (start, count, ti) in ranges {
+            let h0 = ensure_tex((ctx, p2d, tc, vfs, now_ms), cat, ti);
+            let v1 = h1.and_then(|th| tc.get(th)?.view());
+            let tex_bg = h0
+                .and_then(|th| tc.get(th)?.view())
+                .map(|p| msa_pipe.create_texture_bind_group(dev, p, v1));
+            out.push(PreparedMsaDraw {
+                variant: MsaBlendVariant::OpaqueAlphaTest,
+                draw_bg: draw_bg.clone(),
+                tex_bg,
+                vb: vb.clone(),
+                ib: Some((ib.clone(), start, count)),
+                vtx_count: 0,
+            });
+        }
     }
 }
 

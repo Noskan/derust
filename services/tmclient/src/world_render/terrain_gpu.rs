@@ -88,8 +88,8 @@ impl TerrainUniforms {
 /// Compiled `terrain.wgsl` `wgpu` pipelines (`Depth24Plus` write + `LessEqual` + cull modes).
 #[rustfmt::skip]
 pub struct TerrainPipeline {
-    pipelines: [wgpu::RenderPipeline; 2], texture_bgl: wgpu::BindGroupLayout, repeat_sampler: wgpu::Sampler,
-    uniform_buf: wgpu::Buffer, uniform_bg: wgpu::BindGroup,
+    pipelines: [wgpu::RenderPipeline; 2], u_bgl: wgpu::BindGroupLayout, texture_bgl: wgpu::BindGroupLayout,
+    repeat_sampler: wgpu::Sampler, uniform_buf: wgpu::Buffer, uniform_bg: wgpu::BindGroup,
 }
 
 impl TerrainPipeline {
@@ -124,7 +124,7 @@ impl TerrainPipeline {
         let uniform_bg = dev.create_bind_group(&BindGroupDescriptor { label: None, layout: &u_bgl, entries: &[BindGroupEntry { binding: 0, resource: uniform_buf.as_entire_binding() }] });
         let (rep, lin) = (AddressMode::Repeat, FilterMode::Linear);
         let repeat_sampler = dev.create_sampler(&SamplerDescriptor { address_mode_u: rep, address_mode_v: rep, mag_filter: lin, min_filter: lin, ..Default::default() });
-        Self { pipelines, texture_bgl, repeat_sampler, uniform_buf, uniform_bg }
+        Self { pipelines, u_bgl, texture_bgl, repeat_sampler, uniform_buf, uniform_bg }
     }
 
     /// Returns the compiled [`wgpu::RenderPipeline`] for `cull_mode` (`Depth24Plus` `LessEqual` + write).
@@ -138,6 +138,12 @@ impl TerrainPipeline {
     /// Writes `uniforms` into `@group(0)` on `queue`.
     pub fn update_uniforms(&self, queue: &wgpu::Queue, u: &TerrainUniforms) {
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(u));
+    }
+    /// Allocates an independent `@group(0)` uniform buffer and bind group for per-batch `stage1_mode` / UV scroll.
+    #[rustfmt::skip]
+    pub fn create_draw_binding(&self, dev: &wgpu::Device, q: &wgpu::Queue, u: &TerrainUniforms) -> (wgpu::Buffer, wgpu::BindGroup) {
+        let b = upload_buf(dev, q, wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(u));
+        (b.clone(), dev.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.u_bgl, entries: &[wgpu::BindGroupEntry { binding: 0, resource: b.as_entire_binding() }] }))
     }
 
     /// Allocates and uploads `(vertex_buffer, index_buffer)` for `mesh`.

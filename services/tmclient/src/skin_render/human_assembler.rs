@@ -38,7 +38,8 @@ const TEX_ALIASES: &[(&str, &str)] = &[
     ("mesh\\tr14", "mesh\\tr130101.wyt"), ("mesh\\tr15", "mesh\\tr130101.wyt"), ("mesh\\tr16", "mesh\\tr130101.wyt"),
     ("mesh\\tr17", "mesh\\tr130101.wyt"), ("mesh\\tr190101", "mesh\\tr180101.wyt"), ("mesh\\tr200101", "mesh\\tr180101.wyt"),
     ("mesh\\tr190102", "mesh\\tr180102.wyt"), ("mesh\\tr200102", "mesh\\tr180102.wyt"), ("mesh\\ch010237", "mesh\\ch010137.wyt"),
-    ("mesh\\ch010238", "mesh\\ch010138.wyt"), ("mesh\\ch020217", "mesh\\ch020117.wyt"),
+    ("mesh\\ch010238", "mesh\\ch010138.wyt"), ("mesh\\ch020217", "mesh\\ch020117.wyt"), ("mesh\\LB010201.wyt", "mesh\\LB010101.wyt"),
+    ("mesh\\LB010301.wyt", "mesh\\LB010201.wyt"), ("mesh\\LK010201.wyt", "mesh\\LK010101.wyt"), ("mesh\\LK010301.wyt", "mesh\\LK010201.wyt"),
 ];
 
 /// Logical equipment / cape visual part slot (`0..7`).
@@ -289,7 +290,8 @@ fn resolve_part_paths(pref: &str, slot: usize, part_idx: u32, (mv, sv): (i16, i1
         }
         t
     };
-    let hit = |k: &str| tex == k || (!k.ends_with(".wyt") && tex.starts_with(k));
+    #[rustfmt::skip]
+    let hit = |k: &str| tex.eq_ignore_ascii_case(k) || (!k.ends_with(".wyt") && tex.get(..k.len()).is_some_and(|p| p.eq_ignore_ascii_case(k)));
     if let Some(&(_, a)) = TEX_ALIASES.iter().find(|&&(k, _)| hit(k)) {
         tex = a.to_owned();
     }

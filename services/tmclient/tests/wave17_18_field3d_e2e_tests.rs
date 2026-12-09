@@ -19,13 +19,15 @@ use tmclient::{
     gpu::TextureHandle,
     scenes::{
         CNF_ACCOUNT_LOGIN_WIRE_BYTES, CNF_CHARACTER_LOGIN_WIRE_BYTES, MSG_CNF_ACCOUNT_LOGIN_OPCODE,
-        MSG_CNF_CHARACTER_LOGIN_OPCODE, MSG_NUMERIC_TOKEN_OPCODE, SELCHAR_WIRE_BYTES, ScenePhase, copy_cstr_fixed,
+        MSG_CNF_CHARACTER_LOGIN_OPCODE, MSG_NUMERIC_TOKEN_OPCODE, ScenePhase, copy_cstr_fixed,
         field_3d::{OPCODE_WEATHER, resolve_field_bgm_track},
         new_wire_pkt,
         select_char::{BTN_CHAR_SLOT_BASE, BTN_KEYPAD_CONFIRM, BTN_KEYPAD_DIGIT_BASE},
     },
     widgets::{UiDrawPrimitive, trim_nul_bytes},
+    world_render::{build_msa_model_matrix, resolve_clip_index, resolve_weapon_anim_index},
 };
+use tmclient_assets::tex_policy::TextureCategory;
 use tmclient_common::{
     effects::{EF_DAMAGE, EF_SANC, EF_WTYPE},
     item_sanc::get_item_sanc,
@@ -34,50 +36,23 @@ use tmclient_common::{
 use tmclient_scene::pkt_wire::{OPCODE_CREATE_MOB, OPCODE_CREATE_MOB_TRADE};
 use tmclient_world::GATE_STATE_LOCKED;
 
-fn put_i16(buf: &mut [u8], off: usize, v: i16) {
-    buf[off..off + 2].copy_from_slice(&v.to_le_bytes());
-}
+#[rustfmt::skip]
+fn put_i16(buf: &mut [u8], off: usize, v: i16) { buf[off..off + 2].copy_from_slice(&v.to_le_bytes()); }
+#[rustfmt::skip]
+fn put_i32(buf: &mut [u8], off: usize, v: i32) { buf[off..off + 4].copy_from_slice(&v.to_le_bytes()); }
 
-fn put_i32(buf: &mut [u8], off: usize, v: i32) {
-    buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
-}
-
+#[rustfmt::skip]
 fn mk_plus15_anct(index: i16) -> Item {
     let mut it = Item::empty();
-    it.index = index;
-    it.effects[0] = BonusEffect {
-        effect: EF_SANC as u8,
-        value: 250,
-    };
-    it.effects[1] = BonusEffect {
-        effect: EF_DAMAGE as u8,
-        value: 45,
-    };
+    (it.index, it.effects[0], it.effects[1]) = (index, BonusEffect { effect: EF_SANC as u8, value: 250 }, BonusEffect { effect: EF_DAMAGE as u8, value: 45 });
     it
 }
 
+#[rustfmt::skip]
 fn pick_huntress_gear(items: &[ItemListEntry]) -> (i16, i16, i16, i16) {
-    let find_id = |skip, f: &dyn Fn(&ItemListEntry) -> bool, fb| {
-        items
-            .iter()
-            .enumerate()
-            .skip(skip)
-            .find(|(_, e)| f(e))
-            .map_or(fb, |(i, _)| i as i16)
-    };
-    let bow = find_id(
-        100,
-        &|e| {
-            e.index_mesh >= 13
-                && e.effects
-                    .iter()
-                    .any(|ef| ef.effect == i16::from(EF_WTYPE) && ef.value == 101)
-        },
-        13,
-    );
-    let coat = find_id(100, &|e| e.pos == 4 && e.index_mesh > 0, 151);
-    let drop_id = find_id(400, &|e| e.index_mesh > 0 && e.name[0] != 0, 412);
-    (31, coat, bow, drop_id)
+    let find_id = |skip, f: &dyn Fn(&ItemListEntry) -> bool, fb| items.iter().enumerate().skip(skip).find(|(_, e)| f(e)).map_or(fb, |(i, _)| i as i16);
+    let bow = find_id(100, &|e| e.index_mesh >= 13 && e.effects.iter().any(|ef| ef.effect == i16::from(EF_WTYPE) && ef.value == 101), 13);
+    (31, find_id(100, &|e| e.pos == 4 && e.index_mesh > 0, 151), bow, find_id(400, &|e| e.index_mesh > 0 && e.name[0] != 0, 412))
 }
 
 fn click_engine(eng: &mut TmClientEngine, (x, y): (f32, f32), now_ms: &mut u32) {
@@ -131,6 +106,11 @@ fn wave17_18_real_assets_e2e_login_preview3d_to_armia_field3d_and_headless_wgpu(
     let (face_id, coat_id, bow_id, drop_item_id) = pick_huntress_gear(&eng.bootstrap.items);
     let (bow_15, coat_15, cape_15) = (mk_plus15_anct(bow_id), mk_plus15_anct(coat_id), mk_plus15_anct(543));
     assert_eq!(get_item_sanc(&bow_15), 15);
+    let m_sv = mat4_mul_vec4(
+        build_msa_model_matrix([0.0; 3], [0.0; 3], [2.0, 5.0]),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    assert!((m_sv[0] - 2.0).abs() < 1e-4 && (m_sv[1] - 5.0).abs() < 1e-4 && (m_sv[2] + 2.0).abs() < 1e-4);
 
     let mut now_ms = 1_000_u32;
     assert!(eng.step_tick(Some(now_ms)).unwrap() > 0);
@@ -139,15 +119,14 @@ fn wave17_18_real_assets_e2e_login_preview3d_to_armia_field3d_and_headless_wgpu(
     let mut cnf_acc = new_wire_pkt(CNF_ACCOUNT_LOGIN_WIRE_BYTES, MSG_CNF_ACCOUNT_LOGIN_OPCODE, 1, 2_000);
     cnf_acc[12..28].copy_from_slice(b"WAVE18_SECRET_OK");
     cnf_acc[1900..1916].copy_from_slice(&copy_cstr_fixed::<16>(b"noskan"));
-    let sel = &mut cnf_acc[32..32 + SELCHAR_WIRE_BYTES];
-    sel[0..2].copy_from_slice(&2100_i16.to_le_bytes());
-    sel[8..10].copy_from_slice(&2100_i16.to_le_bytes());
-    sel[16..32].copy_from_slice(&copy_cstr_fixed::<16>(b"Tester"));
-    sel[80..82].copy_from_slice(&399_i16.to_le_bytes());
+    for (off, val) in [(32, 2100), (40, 2100), (112, 399)] {
+        put_i16(&mut cnf_acc, off, val);
+    }
+    cnf_acc[48..64].copy_from_slice(&copy_cstr_fixed::<16>(b"Tester"));
     let mut slot_eq = [Item::empty(); MAX_EQUIP];
     (slot_eq[0].index, slot_eq[2], slot_eq[7], slot_eq[15]) = (face_id, coat_15, bow_15, cape_15);
     for (i, it) in slot_eq.iter().enumerate() {
-        sel[272 + i * 8..272 + (i + 1) * 8].copy_from_slice(&it.to_le_bytes());
+        cnf_acc[304 + i * 8..304 + (i + 1) * 8].copy_from_slice(&it.to_le_bytes());
     }
     eng.inject_server_packet(&cnf_acc, now_ms);
     now_ms += 16;
@@ -156,20 +135,13 @@ fn wave17_18_real_assets_e2e_login_preview3d_to_armia_field3d_and_headless_wgpu(
 
     let (digits, confirm_pt, slot0_pt) = match eng.scene_bridge.active_state() {
         ActiveSceneState::SelectChar(c) => {
-            let ctr = |id| {
-                let r = c.widgets.screen_rect_by_id(id).unwrap();
-                (r.x + r.width * 0.5, r.y + r.height * 0.5)
-            };
+            let ctr = |r: tmclient::widgets::ScreenRect| (r.x + r.width * 0.5, r.y + r.height * 0.5);
+            let by_id = |id| ctr(c.widgets.screen_rect_by_id(id).unwrap());
             let vp0 = eng.scene_bridge.char_previews_3d()[0].viewport;
-            let s0 = c
-                .widgets
-                .screen_rect_by_id(BTN_CHAR_SLOT_BASE)
-                .map_or((vp0.x + vp0.width * 0.5, vp0.y + vp0.height * 0.5), |r| {
-                    (r.x + r.width * 0.5, r.y + r.height * 0.5)
-                });
+            let s0 = c.widgets.screen_rect_by_id(BTN_CHAR_SLOT_BASE).map_or(ctr(vp0), ctr);
             (
-                [0, 1, 2, 3].map(|d| ctr(BTN_KEYPAD_DIGIT_BASE + d)),
-                ctr(BTN_KEYPAD_CONFIRM),
+                [0, 1, 2, 3].map(|d| by_id(BTN_KEYPAD_DIGIT_BASE + d)),
+                by_id(BTN_KEYPAD_CONFIRM),
                 s0,
             )
         }
@@ -212,10 +184,10 @@ fn wave17_18_real_assets_e2e_login_preview3d_to_armia_field3d_and_headless_wgpu(
         put_i16(&mut cnf_chr, off, val);
     }
     cnf_chr[16..32].copy_from_slice(&copy_cstr_fixed::<16>(b"Tester"));
-    cnf_chr[36] = 3;
-    cnf_chr[121] = 6;
-    put_i32(&mut cnf_chr, 124, 18_000);
-    put_i32(&mut cnf_chr, 132, 18_000);
+    (cnf_chr[36], cnf_chr[121]) = (3, 6);
+    for off in [124, 132] {
+        put_i32(&mut cnf_chr, off, 18_000);
+    }
     for (i, it) in slot_eq.iter().enumerate() {
         cnf_chr[156 + i * 8..156 + (i + 1) * 8].copy_from_slice(&it.to_le_bytes());
     }
@@ -224,34 +196,33 @@ fn wave17_18_real_assets_e2e_login_preview3d_to_armia_field3d_and_headless_wgpu(
     let _ = eng.step_tick(Some(now_ms)).unwrap();
 
     let ScenePhase::EnterField(ef) = eng.scene_bridge.phase() else {
-        panic!("expected EnterField");
+        panic!("expected EnterField")
     };
     assert_eq!(
         (ef.client_id, ef.world_x, ef.world_y, trim_nul_bytes(&ef.mob_name)),
         (101, 2100, 2100, &b"Tester"[..])
     );
     assert_eq!(resolve_field_bgm_track(2100, 2100, 0, false), (1, true));
-    if has_derust {
-        assert_eq!(eng.audio.bgm().current_track(), Some(1));
-    }
     assert_eq!(
         eng.tex_cache.dimensions(TextureHandle::DYNAMIC_MINIMAP),
         Some((512, 512))
     );
+    if has_derust {
+        assert_eq!(eng.audio.bgm().current_track(), Some(1));
+    }
 
     // 3. Inject mob (0x0364), shop mannequin (0x0363), move (0x036C), +15 ground drop (0x026E), weather (0x018B).
-    for pkt in [
-        encode_mob_packet(OPCODE_CREATE_MOB, 1500, [2104, 2103], b"OrcScout", 250, 4_500, b""),
-        encode_mob_packet(
-            OPCODE_CREATE_MOB_TRADE,
-            205,
-            [2097, 2102],
-            b"Vendor",
-            1,
-            9_000,
-            b"Loja +15",
-        ),
-    ] {
+    let p_mob = encode_mob_packet(OPCODE_CREATE_MOB, 1500, [2104, 2103], b"OrcScout", 250, 4_500, b"");
+    let p_trd = encode_mob_packet(
+        OPCODE_CREATE_MOB_TRADE,
+        205,
+        [2097, 2102],
+        b"Vendor",
+        1,
+        9_000,
+        b"Loja +15",
+    );
+    for pkt in [p_mob, p_trd] {
         eng.inject_server_packet(&pkt, now_ms);
     }
 
@@ -308,9 +279,31 @@ fn wave17_18_real_assets_e2e_login_preview3d_to_armia_field3d_and_headless_wgpu(
         let f = eng.scene_bridge.field_scene().unwrap();
         assert_eq!(f.hovered_actor.map(|(id, _)| id), Some(ActorId(1500)));
         assert!(f.last_ground_pick.1);
+        let wo = f.world_objects.as_ref().unwrap();
+        if has_derust {
+            let me = f.actors.local_actor().unwrap();
+            let wi = resolve_weapon_anim_index(1, me.class_id, false, me.weapon_types, (false, 0));
+            let bow_ci = resolve_clip_index(&f.skel_cache, &f.ani_sound, 1, prev0.skin_ani_slot, wi, (31, false));
+            assert!(wi == 6 && f.skel_cache.skeleton(1).unwrap().clips[bow_ci].valid_id >= 699);
+            let mt = f.last_world_step.draws.iter().find_map(|d| {
+                let i = f
+                    .msa_cache
+                    .get(d.mesh_id)?
+                    .texture_indices
+                    .iter()
+                    .copied()
+                    .flatten()
+                    .next()?;
+                Some((i as i32 + d.texture_offset).max(0) as usize)
+            });
+            let (mh, eh) = (
+                TextureHandle::from_category(TextureCategory::Model, mt.unwrap() as u32),
+                TextureHandle::from_category(TextureCategory::Env, f.last_terrain_mesh.batches[0].tex0_env_idx),
+            );
+            assert!(eng.tex_cache.dimensions(mh).is_some() && eng.tex_cache.dimensions(eh).is_some());
+        }
         let (ro, rd) = f.camera.unproject_pick_ray(drop_screen[0], drop_screen[1], vw, vh);
         assert_eq!(f.env_entities.pick_ground_drop(&Ray3D::new(ro, rd)), Some(10_077));
-        let wo = f.world_objects.as_ref().unwrap();
         let gp = wo.gates()[gate_idx].world_pos;
         let gs = f
             .camera

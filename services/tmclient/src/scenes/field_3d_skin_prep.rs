@@ -19,7 +19,7 @@ use crate::{
     try_upload_vfs_categorized_tex,
     world_render::{
         MsaDrawUniforms, MsaMeshCache, StaticMsaPipeline, build_skin_root_matrix, ensure_skeleton_slot,
-        pack_msa_draw_flags, resolve_clip_index,
+        pack_msa_draw_flags, resolve_clip_index, resolve_weapon_anim_index,
     },
 };
 
@@ -49,15 +49,25 @@ pub(crate) fn prep_preview_slot(
         equip: slot.resolved_equip,
         ..Default::default()
     });
+    let eq = &slot.resolved_equip;
+    let mounted = eq.mount.mounted > 0;
+    let has_sh = slot.weapon_types[0] == 0 && eq.look.right_mesh > 0;
+    let w_idx = resolve_weapon_anim_index(
+        b_idx,
+        1 << slot.class_index,
+        mounted,
+        slot.weapon_types,
+        (has_sh, eq.look.face_mesh),
+    );
     let sc = [slot.char_scale; 3];
     let root = build_skin_root_matrix([0.0; 3], slot.turntable_yaw_rad, sc, b_idx, slot.skin_ani_slot);
     let pose = skels.evaluate_pose(&AnimEvalRequest {
         bone_ani_index: b_idx,
-        clip_index: resolve_clip_index(skels, ani, b_idx, slot.skin_ani_slot),
+        clip_index: resolve_clip_index(skels, ani, b_idx, slot.skin_ani_slot, w_idx, (eq.head_index, mounted)),
         server_time_ms: now_ms,
         fps: slot.skin_fps.max(1),
         root_transform: root,
-        left_weapon_mesh: slot.resolved_equip.look.left_mesh,
+        left_weapon_mesh: eq.look.left_mesh,
         ..Default::default()
     })?;
     let scene_u = SkinSceneUniform {
@@ -139,6 +149,8 @@ pub(crate) fn prep_field_actor(
             &field.ani_sound,
             mnt.skin_mesh_type,
             actor.anim_timing.0[1],
+            0,
+            (0, false),
         );
         let m_req = AnimEvalRequest {
             bone_ani_index: mnt.skin_mesh_type,
@@ -165,7 +177,24 @@ pub(crate) fn prep_field_actor(
             actor_root = mnt.compose_rider_root_matrix(&m_pose.out_matrix);
         }
     }
-    let clip = resolve_clip_index(&field.skel_cache, &field.ani_sound, b_idx, actor.anim_timing.0[0]);
+    let eq = &actor.resolved_equip;
+    let mounted = eq.mount.mounted > 0;
+    let has_sh = actor.weapon_types[0] == 0 && eq.look.right_mesh > 0;
+    let w_idx = resolve_weapon_anim_index(
+        b_idx,
+        actor.class_id,
+        mounted,
+        actor.weapon_types,
+        (has_sh, eq.look.face_mesh),
+    );
+    let clip = resolve_clip_index(
+        &field.skel_cache,
+        &field.ani_sound,
+        b_idx,
+        actor.anim_timing.0[0],
+        w_idx,
+        (eq.head_index, mounted),
+    );
     let req = AnimEvalRequest {
         bone_ani_index: b_idx,
         clip_index: clip,

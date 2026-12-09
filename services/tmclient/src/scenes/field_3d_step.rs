@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+use tmclient_assets::tex_policy::TextureCategory;
 use tmclient_scene::item_look_soa::LookTableView;
 use tmclient_world::{ATTR_ROOF_MASK, GATE_STATE_OPENING, SCENE_TYPE_FIELD, dungeon_zone_for_pos, is_in_water};
 
@@ -13,6 +14,7 @@ use crate::{
     clock_input::UiInputSnapshot,
     entities_render::{FieldPacketCtx, Ray3D, actors_arena::OPCODE_ACTION_MOVE},
     gpu::{BlendMode2D, GpuTextureCache, TextureHandle, textures::GpuUploadCtx},
+    try_upload_vfs_categorized_tex,
     ui_render::{DrawBatcher2D, TexturedQuad2D},
     vfs::AssetVfs,
     widgets::{ScreenRect, TextAlign, UiDrawPrimitive},
@@ -77,6 +79,22 @@ impl FieldScene3D {
         if let Some(ch) = &self.terrain.center {
             for (dst, &h) in self.height_buf.iter_mut().zip(&ch.heights.0) {
                 *dst = (h * 10.0).clamp(-126.0, 126.0) as i8;
+            }
+        }
+    }
+
+    #[rustfmt::skip]
+    pub(crate) fn warm_visible_3d_assets(&mut self, vfs: &AssetVfs, tc: &mut GpuTextureCache, gpu: GpuUploadCtx<'_>, now_ms: u32) {
+        for b in &self.last_terrain_mesh.batches {
+            let _ = try_upload_vfs_categorized_tex(tc, Some(vfs), gpu, TextureCategory::Env, b.tex0_env_idx as usize, now_ms);
+            let _ = try_upload_vfs_categorized_tex(tc, Some(vfs), gpu, TextureCategory::Env, b.tex1_env_idx as usize, now_ms);
+        }
+        for inst in &self.last_world_step.draws {
+            if let Ok(m) = self.msa_cache.ensure_loaded(inst.mesh_id, vfs, tc, gpu.map(|(d, q, _)| (d, q))) {
+                let cat = if m.is_effect_namespace { TextureCategory::Effect } else { TextureCategory::Model };
+                for ti in m.texture_indices.iter().copied().flatten() {
+                    let _ = try_upload_vfs_categorized_tex(tc, Some(vfs), gpu, cat, (ti as i32 + inst.texture_offset).max(0) as usize, now_ms);
+                }
             }
         }
     }
@@ -146,6 +164,7 @@ impl FieldScene3D {
         self.stream_chunk_if_needed(lx, lz, vfs, tc, gpu_2d);
         self.sync_zone_and_bgm(lx as i32, lz as i32, audio);
         self.refresh_world_and_entities(viewport_wh, now_ms, dt_ms, audio);
+        self.warm_visible_3d_assets(vfs, tc, gpu_2d, now_ms);
     }
 
     fn handle_left_click(&mut self, now_ms: u32, audio: &mut AudioEngine) {
