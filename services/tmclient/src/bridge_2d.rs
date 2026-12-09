@@ -208,6 +208,7 @@ impl SceneBridge2D {
                     snap,
                     env.viewport_wh,
                     env.vfs,
+                    env.boot,
                     env.tex_cache,
                     env.gpu_2d,
                     now_ms,
@@ -284,11 +285,15 @@ impl SceneBridge2D {
         self.frame_primitives.clear();
         let dt_s = (rc.now_ms.wrapping_sub(self.last_emit_ms).min(250) as f32) * 0.001;
         self.last_emit_ms = rc.now_ms;
-        let atlas = rc.cache.ui_atlas();
-        match &self.active {
-            ActiveSceneState::SelectServer(s) => s.emit_draw_primitives(atlas, &mut self.frame_primitives),
+        let atlas = rc.cache.ui_atlas().clone();
+        batcher.clear();
+        match &mut self.active {
+            ActiveSceneState::SelectServer(s) => {
+                s.emit_draw_primitives(&atlas, &mut self.frame_primitives);
+                translate_primitives_to_batcher(&self.frame_primitives, batcher, rc);
+            }
             ActiveSceneState::SelectChar(c) => {
-                c.emit_draw_primitives(atlas, &mut self.frame_primitives);
+                c.emit_draw_primitives(&atlas, &mut self.frame_primitives);
                 for (idx, _) in c.account.slots.iter().enumerate().filter(|(_, s)| s.occupied) {
                     let has = self
                         .frame_primitives
@@ -310,11 +315,12 @@ impl SceneBridge2D {
                     rc.now_ms,
                     if dt_s > 0.0 { dt_s } else { 0.016 },
                 );
+                translate_primitives_to_batcher(&self.frame_primitives, batcher, rc);
             }
-            ActiveSceneState::EnterField(f) => f.emit_draw_primitives(vp_wh, &mut self.frame_primitives),
+            ActiveSceneState::EnterField(f) => {
+                f.emit_and_batch_field_2d(vp_wh, &mut self.frame_primitives, batcher, rc);
+            }
         }
-        batcher.clear();
-        translate_primitives_to_batcher(&self.frame_primitives, batcher, rc);
         let _ = batcher.finalize_batches();
         self.frame_primitives.len()
     }

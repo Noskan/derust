@@ -1,7 +1,8 @@
 //! Unified pure-Rust 3D Gameplay Field Scene (`FieldScene3D`) integrating `Camera3D`,
 //! `TerrainChunkManager`, `MsaMeshCache`, `FieldWorldObjects`, `SkyAndWeather3D`,
-//! `SkeletonAnimCache`, `HumanVisualAssembler`, `FieldActorsArena`, and `FieldEnvironmentEntities`
-//! (**Phase 3 — Waves 17 & 18 Integration**).
+//! `SkeletonAnimCache`, `HumanVisualAssembler`, `FieldActorsArena`, `FieldEnvironmentEntities`,
+//! `FieldGameplayUi` (`HUD`, `Grids`, `Tooltips`, `QolEguiHub`, `FieldCombatController`), and
+//! `VfxSceneManager` (**Phase 3 — Waves 17, 18 & 19 Integration**).
 
 #![forbid(unsafe_code)]
 
@@ -20,8 +21,10 @@ use crate::{
     camera::Camera3D,
     entities_render::{ActorFrameStepReport, ActorId, FieldActorsArena, FieldEnvironmentEntities, FieldPacketCtx},
     gpu::{GpuTextureCache, textures::GpuUploadCtx},
+    hud::FieldGameplayUi,
     skin_render::{HumanVisualAssembler, SkeletonAnimCache},
     vfs::AssetVfs,
+    vfx_render::{VfxFrameOutput, VfxSceneManager},
     world_render::{
         FieldSceneStepOutput, FieldWorldObjects, MsaMeshCache, SkyAndWeather3D, TerrainChunkManager, TerrainFrameMesh,
         WeatherBatches3D,
@@ -99,6 +102,9 @@ pub struct FieldScene3D {
     pub assembler: HumanVisualAssembler,
     pub actors: FieldActorsArena,
     pub env_entities: FieldEnvironmentEntities,
+    pub ui: FieldGameplayUi,
+    pub vfx: VfxSceneManager,
+    pub last_vfx_frame: VfxFrameOutput,
     pub attr_map: Vec<u8>,
     pub height_buf: Vec<i8>,
     pub look_soa: SceneItemLookSoA,
@@ -158,6 +164,8 @@ impl FieldScene3D {
         sky_weather.set_precipitation(entered.weather == 1, entered.weather == 2, 1.0);
         let aspect = (viewport_wh[0].max(1) as f32) / (viewport_wh[1].max(1) as f32);
         let (wx, wz) = (f32::from(entered.world_x) + 0.5, f32::from(entered.world_y) + 0.5);
+        let mut ui = FieldGameplayUi::boot(vfs, boot, audio);
+        ui.enter_field(&entered, boot, &attr_map);
 
         let mut s = Self {
             entered,
@@ -170,6 +178,9 @@ impl FieldScene3D {
             assembler: HumanVisualAssembler::from_vfs(vfs),
             actors: FieldActorsArena::with_capacity(64),
             env_entities: FieldEnvironmentEntities::with_capacity(64),
+            ui,
+            vfx: VfxSceneManager::with_capacity(64),
+            last_vfx_frame: VfxFrameOutput::default(),
             attr_map,
             height_buf: vec![0_i8; 128 * 128],
             look_soa: SceneItemLookSoA::from_aos(&boot.items),
@@ -212,6 +223,7 @@ impl FieldScene3D {
         s.camera.set_focus_pos([wx, gh, wz]);
         s.sync_zone_and_bgm(i32::from(s.entered.world_x), i32::from(s.entered.world_y), audio);
         s.refresh_world_and_entities(viewport_wh, now_ms, 16, audio);
+        s.step_vfx_and_warm(viewport_wh, (16, now_ms), vfs, tex_cache, gpu_2d, audio);
         s.warm_visible_3d_assets(vfs, tex_cache, gpu_2d, now_ms);
         s
     }
@@ -245,12 +257,14 @@ impl FieldScene3D {
         }
     }
 
-    /// Drains all outbound field packets (`MSG_Action` ground-click movement).
+    /// Drains all outbound field packets (`HUD` + `Grids` + `QoL` + `Combat` + `Move`).
     pub fn take_outbound_packets(&mut self) -> Vec<Vec<u8>> {
-        core::mem::take(&mut self.out_pkts)
+        let mut out = core::mem::take(&mut self.out_pkts);
+        out.extend(self.ui.take_outbound_packets());
+        out
     }
 
-    /// Routes an inbound `S->C` field packet across actors, ground drops, and weather state.
+    /// Routes an inbound `S->C` field packet across `FieldGameplayUi`, `VfxSceneManager`, drops, actors, and weather.
     pub fn on_packet(
         &mut self,
         pkt: &[u8],
@@ -264,12 +278,24 @@ impl FieldScene3D {
         };
         if hdr.msg_type == OPCODE_WEATHER && pkt.len() >= 16 {
             let w = i32::from_le_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]);
-            self.sky_weather.set_precipitation(w == 1, w == 2, 1.0);
+            self.ui.hud.bars.weather = w;
+            let eff = if self.ui.visual_audio.weather_enabled { w } else { 0 };
+            self.sky_weather.set_precipitation(eff == 1, eff == 2, 1.0);
             return true;
+        }
+        let handled_ui = self.ui.on_packet(pkt, boot, now_ms);
+        let vfx_out = {
+            let actors = &self.actors;
+            self.vfx
+                .on_packet(pkt, now_ms, |id| actors.get(ActorId(id)).map(|a| a.world_pos))
+        };
+        for &s in &vfx_out.sfx_ids {
+            let _ = audio.play_sfx(s.max(0) as usize, 0.0, 0, u64::from(now_ms));
         }
         let tpl = boot.strdef.get_string(230);
         let coin_tpl = if tpl.is_empty() { "%d Gold" } else { tpl.as_str() };
         let trn = &self.terrain;
+        let mut handled_env = false;
         if let Some(sfx) = self
             .env_entities
             .on_packet(pkt, &boot.items, Some(&boot.item_soa), coin_tpl, |x, z| {
@@ -277,7 +303,7 @@ impl FieldScene3D {
             })
         {
             let _ = audio.play_sfx(sfx.max(0) as usize, 0.0, 0, u64::from(now_ms));
-            return true;
+            handled_env = true;
         }
         let [lx, _, lz] = self.actors.local_actor().map_or([0.0; 3], |a| a.world_pos);
         let (gh, grid) = (sample_h(&self.terrain, lx, lz), self.height_grid());
@@ -289,8 +315,8 @@ impl FieldScene3D {
             now_ms,
             ground_h: gh,
         };
-        let handled = self.actors.on_packet(pkt, &ctx);
-        if handled {
+        let handled_act = self.actors.on_packet(pkt, &ctx);
+        if handled_act {
             let sid = if pkt.len() >= 18 && matches!(hdr.msg_type, 0x0363 | 0x0364) {
                 ActorId(u16::from_le_bytes([pkt[16], pkt[17]]))
             } else {
@@ -298,6 +324,6 @@ impl FieldScene3D {
             };
             self.ensure_actor_skeletons(sid, vfs);
         }
-        handled
+        handled_ui || vfx_out.handled || handled_env || handled_act
     }
 }

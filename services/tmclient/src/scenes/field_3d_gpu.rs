@@ -1,7 +1,6 @@
-//! Unified `wgpu 30` 3D + 2D world and character-preview renderer (`WorldRenderer3D`)
-//! uniting `TerrainPipeline`, `StaticMsaPipeline`, `SkinnedMshPipeline`, `SkinMeshGpuCache`,
-//! `TMShade` terrain shadows, `SkyAndWeather3D` batches, `CharSelectPreview3D` sub-viewports,
-//! and `DrawBatcher2D` HUD overlays onto a single `Depth24Plus` frame pass.
+//! Unified `wgpu 30` 3D + VFX + 2D + `egui` world and character-preview renderer (`WorldRenderer3D`)
+//! uniting `TerrainPipeline`, `StaticMsaPipeline`, `SkinnedMshPipeline`, `VfxBillboardPipeline`,
+//! `DrawBatcher2D`, and `EguiWgpuPass` (`[F5]` `QolEguiHub`).
 
 #![forbid(unsafe_code)]
 
@@ -12,17 +11,21 @@ use super::field_3d::FieldScene3D;
 use super::field_3d_prep::{prep_shadows_and_weather, prep_world_and_drop_msas, record_msa_draws};
 use super::field_3d_skin_prep::{PreviewSlotBatch, prep_field_actor, prep_preview_slot, record_skin_draws};
 use super::field_3d_step::push_minimap_hud_quad;
+use super::field_3d_vfx_gpu::{encode_qol_egui_overlay, prepare_vfx_pass, record_vfx_draws};
 use crate::world_render::{begin_main_pass, ensure_tex};
 pub use crate::world_render::{
     build_skin_root_matrix, ensure_skeleton_slot, resolve_clip_index, resolve_weapon_anim_index,
 };
 use crate::{
+    bridge_2d::BatchRenderCtx,
     camera::mat4_identity,
     entities_render::{FieldActor, SlotPreview3DDescriptor},
     gpu::{GpuContext, GpuTextureCache, Pipeline2D, TextureHandle},
+    hud::EguiWgpuPass,
     skin_render::{HumanVisualAssembler, SkeletonAnimCache, SkinMeshGpuCache, SkinSceneUniform, SkinnedMshPipeline},
-    ui_render::DrawBatcher2D,
+    ui_render::{Cp1252FontAtlas, DrawBatcher2D},
     vfs::AssetVfs,
+    vfx_render::VfxBillboardPipeline,
     world_render::{
         MsaDrawUniforms, MsaMeshCache, StaticMsaPipeline, TerrainCullMode, TerrainPipeline, TerrainUniforms,
         pack_msa_draw_flags,
@@ -41,34 +44,43 @@ pub struct FrameRenderStats3D {
     pub skin_highlight_draws: usize,
     pub shadow_draws: usize,
     pub weather_vertices: usize,
+    pub vfx_batches: usize,
+    pub vfx_vertices: usize,
     pub preview_3d_draws: usize,
     pub ui_2d_commands: usize,
+    pub egui_primitives: usize,
 }
 
-/// Compiled 3D + 2D `wgpu` renderer owning terrain, static `.msa`, and skeletal `.msh` pipelines.
+/// Compiled 3D + VFX + 2D + `egui` `wgpu` renderer owning all 5 WGSL pipelines and `EguiWgpuPass`.
 pub struct WorldRenderer3D {
     pub terrain_pipe: TerrainPipeline,
     pub msa_pipe: StaticMsaPipeline,
     pub skin_pipe: SkinnedMshPipeline,
+    pub vfx_pipe: VfxBillboardPipeline,
+    pub egui_pass: EguiWgpuPass,
     pub skin_meshes: SkinMeshGpuCache,
     pub msa_preview_cache: MsaMeshCache,
     pub preview_skels: SkeletonAnimCache,
     pub preview_assembler: HumanVisualAssembler,
+    fallback_font: Cp1252FontAtlas,
     preview_ready: bool,
     pub last_stats: FrameRenderStats3D,
 }
 
 impl WorldRenderer3D {
-    /// Compiles all 3D WGSL pipelines (`terrain.wgsl`, `static_msa.wgsl`, `skinned_msh.wgsl`) for `ctx`.
+    /// Compiles all 3D/VFX WGSL pipelines (`terrain`, `static_msa`, `skinned_msh`, `vfx_billboard`) and `EguiWgpuPass`.
     pub fn for_context(ctx: &GpuContext) -> Self {
         Self {
             terrain_pipe: TerrainPipeline::for_context(ctx),
             msa_pipe: StaticMsaPipeline::for_context(ctx),
             skin_pipe: SkinnedMshPipeline::for_context(ctx),
+            vfx_pipe: VfxBillboardPipeline::for_context(ctx),
+            egui_pass: EguiWgpuPass::for_context(ctx),
             skin_meshes: SkinMeshGpuCache::new(),
             msa_preview_cache: MsaMeshCache::default(),
             preview_skels: SkeletonAnimCache::default(),
             preview_assembler: HumanVisualAssembler::new(),
+            fallback_font: Cp1252FontAtlas::new_bitmap_fallback(),
             preview_ready: false,
             last_stats: FrameRenderStats3D::default(),
         }
@@ -148,6 +160,17 @@ impl WorldRenderer3D {
         color_view: &wgpu::TextureView,
     ) -> FrameRenderStats3D {
         let ((w, h), dev, q) = (ctx.dimensions(), ctx.device(), ctx.queue());
+        if batcher.finalize_batches().1.is_empty() {
+            let mut scratch = Vec::new();
+            let mut rc = BatchRenderCtx {
+                font: &self.fallback_font,
+                cache: tc,
+                vfs: Some(vfs),
+                gpu: Some((dev, q, pipe_2d)),
+                now_ms,
+            };
+            field.emit_and_batch_field_2d([w, h], &mut scratch, batcher, &mut rc);
+        }
         push_minimap_hud_quad(w, tc, batcher, field);
         let mut stats = FrameRenderStats3D {
             ui_2d_commands: batcher.finalize_batches().1.len(),
@@ -239,6 +262,13 @@ impl WorldRenderer3D {
             &base_msa_u,
             &mut fx_draws,
         );
+        let vfx_pass = prepare_vfx_pass(
+            &self.vfx_pipe,
+            (ctx, pipe_2d, tc, vfs, now_ms),
+            field,
+            ([clear[0], clear[1], clear[2]], fog_s, fog_e, fog_on),
+            &mut stats,
+        );
 
         let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         {
@@ -263,9 +293,14 @@ impl WorldRenderer3D {
             );
             record_msa_draws(&self.msa_pipe, &weapon_draws, &mut rp);
             record_msa_draws(&self.msa_pipe, &fx_draws, &mut rp);
+            if let Some(vp_fx) = &vfx_pass {
+                record_vfx_draws(&self.vfx_pipe, vp_fx, &mut rp);
+            }
             batcher.render_in_pass(dev, q, pipe_2d, tc, [w as f32, h as f32], &mut rp);
         }
-        q.submit(core::iter::once(enc.finish()));
+        let mut cmds = encode_qol_egui_overlay(&mut self.egui_pass, ctx, &mut enc, color_view, field, &mut stats);
+        cmds.push(enc.finish());
+        q.submit(cmds);
         self.last_stats = stats;
         stats
     }

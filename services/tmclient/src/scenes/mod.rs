@@ -4,10 +4,12 @@
 #![forbid(unsafe_code)]
 
 pub mod field_3d;
+pub(crate) mod field_3d_gameplay;
 pub mod field_3d_gpu;
 pub(crate) mod field_3d_prep;
 pub(crate) mod field_3d_skin_prep;
 pub(crate) mod field_3d_step;
+pub(crate) mod field_3d_vfx_gpu;
 pub mod select_char;
 pub mod select_server;
 
@@ -223,15 +225,12 @@ pub(crate) fn apply_numeric_token_reply(keypad: &mut VirtualKeypadState, msg_typ
     Some(keep_open)
 }
 
-fn rd_i16(b: &[u8], o: usize) -> i16 {
-    i16::from_le_bytes([b[o], b[o + 1]])
-}
-fn rd_i32(b: &[u8], o: usize) -> i32 {
-    i32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
-}
-fn rd_i64(b: &[u8], o: usize) -> i64 {
-    b[o..o + 8].try_into().map_or(0, i64::from_le_bytes)
-}
+#[rustfmt::skip]
+fn rd_i16(b: &[u8], o: usize) -> i16 { i16::from_le_bytes([b[o], b[o + 1]]) }
+#[rustfmt::skip]
+fn rd_i32(b: &[u8], o: usize) -> i32 { i32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) }
+#[rustfmt::skip]
+fn rd_i64(b: &[u8], o: usize) -> i64 { b[o..o + 8].try_into().map_or(0, i64::from_le_bytes) }
 
 /// Decodes a 48-byte `STRUCT_SCORE` wire slice.
 #[must_use]

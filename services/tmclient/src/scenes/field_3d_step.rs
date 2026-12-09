@@ -4,15 +4,16 @@
 #![forbid(unsafe_code)]
 
 use tmclient_assets::tex_policy::TextureCategory;
+use tmclient_assets::tex_set_atlas::UiTextureAtlas;
 use tmclient_scene::item_look_soa::LookTableView;
-use tmclient_world::{ATTR_ROOF_MASK, GATE_STATE_OPENING, SCENE_TYPE_FIELD, dungeon_zone_for_pos, is_in_water};
+use tmclient_world::{ATTR_ROOF_MASK, SCENE_TYPE_FIELD, dungeon_zone_for_pos, is_in_water};
 
 use super::field_3d::{FieldScene3D, resolve_field_bgm_track, sample_h};
-use super::new_wire_pkt;
 use crate::{
     audio::AudioEngine,
+    bootstrap::ClientBootstrapData,
     clock_input::UiInputSnapshot,
-    entities_render::{FieldPacketCtx, Ray3D, actors_arena::OPCODE_ACTION_MOVE},
+    entities_render::FieldPacketCtx,
     gpu::{BlendMode2D, GpuTextureCache, TextureHandle, textures::GpuUploadCtx},
     try_upload_vfs_categorized_tex,
     ui_render::{DrawBatcher2D, TexturedQuad2D},
@@ -77,8 +78,14 @@ impl FieldScene3D {
             .or_else(|_| FieldWorldObjects::load_chunk(vfs, None, cx, cy))
             .ok();
         if let Some(ch) = &self.terrain.center {
-            for (dst, &h) in self.height_buf.iter_mut().zip(&ch.heights.0) {
-                *dst = (h * 10.0).clamp(-126.0, 126.0) as i8;
+            for (dst_row, src_row) in self
+                .height_buf
+                .as_chunks_mut::<128>()
+                .0
+                .iter_mut()
+                .zip(ch.mask_data.iter())
+            {
+                dst_row.copy_from_slice(src_row);
             }
         }
     }
@@ -113,13 +120,14 @@ impl FieldScene3D {
         }
     }
 
-    /// Steps input/camera/picking, actors, chunk streaming, sky/weather, `.msa` structures, shadows, drops, and fauna.
+    /// Steps QoL `egui` -> HUD/grids -> 3D camera/picking/combat -> actors -> chunk streaming -> VFX -> weather/shadows.
     #[allow(clippy::too_many_arguments)]
     pub fn step_frame(
         &mut self,
         snap: &UiInputSnapshot,
         viewport_wh: [u32; 2],
         vfs: &AssetVfs,
+        boot: &ClientBootstrapData,
         tc: &mut GpuTextureCache,
         gpu_2d: GpuUploadCtx<'_>,
         now_ms: u32,
@@ -129,74 +137,29 @@ impl FieldScene3D {
         self.last_step_ms = now_ms;
         let (vw, vh) = (viewport_wh[0].max(1) as f32, viewport_wh[1].max(1) as f32);
         self.camera.set_viewport_size(vw, vh);
-        if snap.keys_pressed.contains(&b'V') {
-            let _ = self.camera.cycle_preset(self.dungeon_zone != 0);
-        }
-        if snap.keys_pressed.contains(&b'R') {
-            self.camera.set_quarter_view(!self.camera.quarter_view);
-        }
-        let (dx, dy) = if snap.right_down {
-            (snap.mouse_dx, snap.mouse_dy)
-        } else {
-            (0, 0)
-        };
-        if dx != 0 || dy != 0 || snap.wheel_delta != 0 {
-            self.camera.orbit_and_zoom(dx, dy, snap.wheel_delta);
-        }
-        let (mx, my) = (snap.cursor_x as f32, snap.cursor_y as f32);
-        let (ro, rd) = self.camera.unproject_pick_ray(mx, my, vw, vh);
-        let (ray, my_g) = (Ray3D::new(ro, rd), self.actors.local_actor().map_or(0, |a| a.guild));
-        self.hovered_actor = self.actors.pick_hovered_actor(&ray, my_g, self.in_town);
-        self.hovered_drop_id = self.env_entities.pick_ground_drop(&ray);
-        self.hovered_gate_idx = self
-            .world_objects
-            .as_ref()
-            .and_then(|w| w.ray_pick_locked_gate(ray.origin, ray.dir));
-        if let Some(c) = &self.terrain.center {
-            self.last_ground_pick = self
-                .camera
-                .pick_ground_tile(c, mx, my, vw, vh, false, self.last_ground_pick.0);
-        }
-        if snap.left_just_pressed {
-            self.handle_left_click(now_ms, audio);
-        }
+
+        let [px, _, pz] = self.actors.local_actor().map_or(self.camera.focus_pos, |a| a.world_pos);
+        let (prev_cam, prev_bg) = (
+            self.ui.visual_audio.visual.camera_mode,
+            self.ui.visual_audio.visual.chat_backdrop_step,
+        );
+        let (cap, s3) = self.ui.step_qol_and_hud(
+            snap,
+            viewport_wh,
+            [px as i32, pz as i32],
+            self.dungeon_zone != 0,
+            boot,
+            now_ms,
+        );
+        self.apply_qol_visual_audio(prev_cam, prev_bg, audio);
+        self.step_world_input_and_combat(snap, s3, cap, viewport_wh, boot, now_ms, audio);
+
         let [lx, _, lz] = self.actors.local_actor().map_or([0.0; 3], |a| a.world_pos);
         self.stream_chunk_if_needed(lx, lz, vfs, tc, gpu_2d);
         self.sync_zone_and_bgm(lx as i32, lz as i32, audio);
         self.refresh_world_and_entities(viewport_wh, now_ms, dt_ms, audio);
+        self.step_vfx_and_warm(viewport_wh, (dt_ms, now_ms), vfs, tc, gpu_2d, audio);
         self.warm_visible_3d_assets(vfs, tc, gpu_2d, now_ms);
-    }
-
-    fn handle_left_click(&mut self, now_ms: u32, audio: &mut AudioEngine) {
-        if let (Some(gi), Some(w)) = (self.hovered_gate_idx, self.world_objects.as_mut()) {
-            if w.set_gate_state(gi, GATE_STATE_OPENING, now_ms) == Some(true) {
-                let _ = audio.play_sfx(57, 0.0, 0, u64::from(now_ms));
-            }
-            return;
-        }
-        if self.hovered_actor.is_some() || self.hovered_drop_id.is_some() || !self.last_ground_pick.1 {
-            return;
-        }
-        let Some(me) = self.actors.local_actor() else { return };
-        let (px, py) = (me.world_pos[0] as i16, me.world_pos[2] as i16);
-        let (tx, ty) = (self.last_ground_pick.0[0] as i16, self.last_ground_pick.0[2] as i16);
-        let mut pkt = new_wire_pkt(52, OPCODE_ACTION_MOVE, me.id.0, now_ms);
-        pkt[12..14].copy_from_slice(&px.to_le_bytes());
-        pkt[14..16].copy_from_slice(&py.to_le_bytes());
-        pkt[16..20].copy_from_slice(&(me.move_state.max_speed as i32).max(3).to_le_bytes());
-        pkt[48..50].copy_from_slice(&tx.to_le_bytes());
-        pkt[50..52].copy_from_slice(&ty.to_le_bytes());
-        let gh = sample_h(&self.terrain, f32::from(px), f32::from(py));
-        let ctx = FieldPacketCtx {
-            look: LookTableView::Soa(&self.look_soa, &self.item_soa),
-            ani: &self.ani_sound,
-            grid: self.height_grid(),
-            height_buf: &self.height_buf,
-            now_ms,
-            ground_h: gh,
-        };
-        let _ = self.actors.on_packet(&pkt, &ctx);
-        self.out_pkts.push(pkt);
     }
 
     pub(crate) fn refresh_world_and_entities(
@@ -233,7 +196,8 @@ impl FieldScene3D {
         let cell = (focus[2] as usize / 4)
             .saturating_mul(1024)
             .saturating_add(focus[0] as usize / 4);
-        self.open_house = self.attr_map.get(cell).is_some_and(|&a| (a & ATTR_ROOF_MASK) != 0);
+        self.open_house =
+            self.ui.visual_audio.roof_alpha_fade && self.attr_map.get(cell).is_some_and(|&a| (a & ATTR_ROOF_MASK) != 0);
 
         let (vm, eye) = (self.camera.view_matrix(), self.camera.eye_pos());
         let w_in = WeatherStepInput {
@@ -295,7 +259,7 @@ impl FieldScene3D {
     }
 
     /// Emits 2D projected actor overhead HUDs, ground drop tags, and the top-right minimap coordinate bar.
-    pub fn emit_draw_primitives(&self, viewport_wh: [u32; 2], out: &mut Vec<UiDrawPrimitive>) {
+    pub(crate) fn emit_world_2d_overlays(&self, viewport_wh: [u32; 2], out: &mut Vec<UiDrawPrimitive>) {
         let (vw, vh) = (viewport_wh[0].max(1) as f32, viewport_wh[1].max(1) as f32);
         for hud in &self.last_actor_report.overhead_huds {
             if let Some([sx, sy, nz]) = self.camera.project_world_to_screen(hud.world_head_xyz, vw, vh)
@@ -334,5 +298,22 @@ impl FieldScene3D {
             align: TextAlign::Center,
             check_zero: false,
         });
+    }
+
+    /// Emits all world 2D overlays, `TMFont3` floating damage numbers, HUD bars/chat/panels, and tooltip primitives.
+    pub fn emit_draw_primitives(
+        &mut self,
+        atlas: &UiTextureAtlas,
+        viewport_wh: [u32; 2],
+        out: &mut Vec<UiDrawPrimitive>,
+    ) {
+        self.emit_world_2d_overlays(viewport_wh, out);
+        out.extend_from_slice(&self.last_vfx_frame.ui_primitives);
+        self.ui.hud.emit_draw_primitives(atlas, viewport_wh, out);
+        let _ = self.ui.tooltips.emit_draw_primitives(
+            [viewport_wh[0].max(1) as f32, viewport_wh[1].max(1) as f32],
+            None,
+            out,
+        );
     }
 }

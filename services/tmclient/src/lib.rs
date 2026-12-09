@@ -1,11 +1,12 @@
-//! 100% Safe Rust standalone WYD 7662 / Global client engine (**Phase 3 — Waves 15–18**).
+//! 100% Safe Rust standalone WYD 7662 / Global client engine (**Phase 3 — Waves 15–19**).
 //!
 //! Unifies `AssetVfs`, `ClientBootstrapData`, non-blocking TCP `NetPump`, `ClientClock` &
-//! `InputBridge`, zero-C-dependency WAV/BGM `AudioEngine`, `wgpu 30` 2D & 3D rendering
+//! `InputBridge`, zero-C-dependency WAV/BGM `AudioEngine`, `wgpu 30` 2D, 3D & VFX rendering
 //! (`GpuContext`, `Pipeline2D`, `TerrainPipeline`, `StaticMsaPipeline`, `SkinnedMshPipeline`,
-//! `GpuTextureCache`, `Cp1252FontAtlas`, `DrawBatcher2D`), `.rc.bin` `WidgetArena`,
-//! `SelectServerScene` -> `SelectCharScene` (`CharSelectPreview3D`) -> `ScenePhase::EnterField`
-//! (`FieldScene3D`), and `winit 0.30` / `--headless` runtime execution.
+//! `VfxBillboardPipeline`, `EguiWgpuPass`, `GpuTextureCache`, `Cp1252FontAtlas`, `DrawBatcher2D`),
+//! `.rc.bin` `WidgetArena`, `SelectServerScene` -> `SelectCharScene` (`CharSelectPreview3D`) ->
+//! `ScenePhase::EnterField` (`FieldScene3D` + `FieldGameplayUi` + `VfxSceneManager`), and
+//! `winit 0.30` / `--headless` runtime execution.
 
 #![forbid(unsafe_code)]
 
@@ -24,11 +25,13 @@ pub mod camera;
 pub mod clock_input;
 pub mod entities_render;
 pub mod gpu;
+pub mod hud;
 pub mod net_pump;
 pub mod scenes;
 pub mod skin_render;
 pub mod ui_render;
 pub mod vfs;
+pub mod vfx_render;
 pub mod widgets;
 pub mod world_render;
 
@@ -285,7 +288,9 @@ fn play_ui_click_sfx(
     }
 }
 
-pub(crate) fn map_winit_key_to_vk(key: &Key) -> Option<u32> {
+/// Maps a `winit` logical [`Key`] to its Win32 virtual-key code (`0x08..=0x7B`).
+#[must_use]
+pub fn map_winit_key_to_vk(key: &Key) -> Option<u32> {
     match key {
         Key::Named(NamedKey::Backspace) => Some(0x08),
         Key::Named(NamedKey::Tab) => Some(0x09),
@@ -295,6 +300,23 @@ pub(crate) fn map_winit_key_to_vk(key: &Key) -> Option<u32> {
         Key::Named(NamedKey::Alt) => Some(clock_input::VK_ALT),
         Key::Named(NamedKey::Escape) => Some(0x1B),
         Key::Named(NamedKey::Space) => Some(0x20),
+        Key::Named(NamedKey::ArrowLeft) => Some(0x25),
+        Key::Named(NamedKey::ArrowUp) => Some(0x26),
+        Key::Named(NamedKey::ArrowRight) => Some(0x27),
+        Key::Named(NamedKey::ArrowDown) => Some(0x28),
+        Key::Named(NamedKey::Delete) => Some(0x2E),
+        Key::Named(NamedKey::F1) => Some(0x70),
+        Key::Named(NamedKey::F2) => Some(0x71),
+        Key::Named(NamedKey::F3) => Some(0x72),
+        Key::Named(NamedKey::F4) => Some(0x73),
+        Key::Named(NamedKey::F5) => Some(0x74),
+        Key::Named(NamedKey::F6) => Some(0x75),
+        Key::Named(NamedKey::F7) => Some(0x76),
+        Key::Named(NamedKey::F8) => Some(0x77),
+        Key::Named(NamedKey::F9) => Some(0x78),
+        Key::Named(NamedKey::F10) => Some(0x79),
+        Key::Named(NamedKey::F11) => Some(0x7A),
+        Key::Named(NamedKey::F12) => Some(0x7B),
         Key::Character(s) => s.bytes().next().map(|b| u32::from(b.to_ascii_uppercase())),
         _ => None,
     }
