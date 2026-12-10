@@ -249,6 +249,22 @@ impl InputBridge {
         transitioned
     }
 
+    /// Records a repeatable navigation/editing key press (`Backspace`, `Delete`, `Arrows`, `PageUp/Down`)
+    /// from OS key-repeat events without disturbing single-edge gameplay hotkey deduplication (`D1-08`).
+    pub fn on_key_repeat(&mut self, key_code: u32) -> bool {
+        if matches!(key_code, 0x08 | 0x21 | 0x22 | 0x25..=0x28 | 0x2E) {
+            self.keys_pressed.push(key_code as u8);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Converts every printable Unicode scalar in `text` to CP1252 and queues it (used by IME `Commit` & paste).
+    pub fn push_text_str(&mut self, text: &str) -> usize {
+        text.chars().filter(|&ch| self.push_char(ch)).count()
+    }
+
     /// Converts `ch` to printable Windows-1252 and queues it for the current frame if valid.
     pub fn push_char(&mut self, ch: char) -> bool {
         unicode_to_printable_cp1252(ch)
@@ -294,11 +310,22 @@ impl InputBridge {
         *slot = pressed;
     }
 
-    /// Releases all held keys and buttons (for example when the game window loses OS focus).
+    /// Releases all held keys and buttons (for example when the game window loses OS focus),
+    /// preserving persistent user settings such as `camera_rot_invert` (`D1-13`).
     pub fn reset_all(&mut self) {
-        let (x, y, has) = (self.cursor_x, self.cursor_y, self.has_cursor_pos);
+        let (x, y, has, inv) = (
+            self.cursor_x,
+            self.cursor_y,
+            self.has_cursor_pos,
+            self.camera_rot_invert,
+        );
         *self = Self::default();
-        (self.cursor_x, self.cursor_y, self.has_cursor_pos) = (x, y, has);
+        (
+            self.cursor_x,
+            self.cursor_y,
+            self.has_cursor_pos,
+            self.camera_rot_invert,
+        ) = (x, y, has, inv);
     }
 
     /// Emits the current frame's [`UiInputSnapshot`] and clears transient frame deltas/queues.

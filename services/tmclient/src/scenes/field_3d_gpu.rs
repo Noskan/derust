@@ -94,6 +94,11 @@ impl WorldRenderer3D {
         }
     }
 
+    /// Replaces the fallback 2D font atlas with the active engine font atlas (TTF or bitmap).
+    pub fn set_font_atlas(&mut self, font: Cp1252FontAtlas) {
+        self.fallback_font = font;
+    }
+
     /// Updates the display DPI scale factor used to map logical 2D UI coordinates onto physical swapchain pixels.
     pub fn set_scale_factor(&mut self, scale_factor: f32) {
         if scale_factor.is_finite() && scale_factor > 0.0 {

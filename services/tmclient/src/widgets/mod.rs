@@ -23,6 +23,7 @@ pub struct WidgetNode {
     pub children: Vec<usize>,
     pub kind: RcControlKind,
     pub texture_set: i32,
+    pub design_rect: ScreenRect,
     pub local_rect: ScreenRect,
     pub color_argb: u32,
     pub visible: bool,
@@ -62,6 +63,17 @@ impl ScreenRect {
     pub fn offset(self, dx: f32, dy: f32) -> Self {
         Self::new(self.x + dx, self.y + dy, self.width, self.height)
     }
+}
+
+/// Semantic WYD hardware/sprite cursor styles mapped to `UITextureSetList` Set `0` (`SCursor`, `D5-04`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[repr(usize)]
+pub enum WydCursorKind {
+    #[default]
+    Hand = 0,
+    AttackSword = 1,
+    Pickup = 2,
+    NpcTalk = 3,
 }
 
 /// High-level semantic UI interaction event emitted by [`WidgetArena`].
@@ -142,6 +154,7 @@ pub(crate) fn build_widget_node(r: &RcControlRecord, ui_strings: Option<&[[u8; 6
         kind,
         RcControlKind::Panel | RcControlKind::Text | RcControlKind::ProgressBar | RcControlKind::Obj3D
     );
+    let local_rect = ScreenRect::new(r.start_x as f32, r.start_y as f32, r.width as f32, r.height as f32);
     Some(WidgetNode {
         id: r.id,
         parent_id: r.parent_id,
@@ -149,7 +162,8 @@ pub(crate) fn build_widget_node(r: &RcControlRecord, ui_strings: Option<&[[u8; 6
         children: Vec::new(),
         kind,
         texture_set: r.texture_set_or_obj_index,
-        local_rect: ScreenRect::new(r.start_x as f32, r.start_y as f32, r.width as f32, r.height as f32),
+        design_rect: local_rect,
+        local_rect,
         color_argb: r.color as u32,
         visible: true,
         enabled: true,
@@ -189,7 +203,10 @@ pub fn resolve_atlas_quad(
 }
 
 fn emit_bg(tex: i32, sub: usize, rect: ScreenRect, col: u32, atlas: &UiTextureAtlas, out: &mut Vec<UiDrawPrimitive>) {
-    if let Some(quad) = resolve_atlas_quad(atlas, tex, sub, rect, col) {
+    // `SControl.cpp:367` & `RenderDevice_Geom.cpp:26-63`: textured `.rc.bin` sprites (`tex >= 0`
+    // or `tex < -2`) always draw at full `0xFFFF_FFFF` tint, ignoring `.rc.bin` `dwColor`
+    // (which is `0x0000_0000` on 13 controls and `0x7777_7777` on 478 controls in `FieldScene2.bin`).
+    if let Some(quad) = resolve_atlas_quad(atlas, tex, sub, rect, 0xFFFF_FFFF) {
         out.push(quad);
     } else if (tex == -2 || tex == -1 || atlas.get_set(0).is_none()) && (col & 0xFF00_0000) != 0 {
         out.push(UiDrawPrimitive::SolidRect {
@@ -228,6 +245,7 @@ pub(crate) fn emit_node_draw(
     node: &WidgetNode,
     rect: ScreenRect,
     atlas: &UiTextureAtlas,
+    focused_caret: bool,
     out: &mut Vec<UiDrawPrimitive>,
 ) {
     let (ts, col) = (node.texture_set, node.color_argb);
@@ -286,6 +304,15 @@ pub(crate) fn emit_node_draw(
         ControlPayload::EditableText(ed) => {
             let bc = ed.border.then_some(ed.border_color_argb);
             emit_text_box(bc, ed.display_bytes(), (col, ed.shadow, ed.align, false), rect, out);
+            if focused_caret {
+                let caret_x = (rect.x + 2.0 + (ed.cursor_pos as f32) * 6.5).min(rect.x + rect.width - 3.0);
+                let caret_h = (rect.height - 4.0).clamp(8.0, 14.0);
+                let caret_y = rect.y + ((rect.height - caret_h) * 0.5).max(1.0);
+                out.push(UiDrawPrimitive::SolidRect {
+                    dst_rect: ScreenRect::new(caret_x, caret_y, 1.5, caret_h),
+                    color_argb: 0xFFFF_EEAA,
+                });
+            }
         }
         ControlPayload::ListBox(lb) => {
             emit_bg(ts, 0, rect, col, atlas, out);

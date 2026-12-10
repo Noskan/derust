@@ -537,7 +537,7 @@ impl FieldActorsArena {
         let rnm: &[u8; 16] = pkt[18..34].try_into().unwrap_or(&[0; 16]);
         let rnk: &[u8; 26] = pkt[202..228].try_into().unwrap_or(&[0; 26]);
         let srv = pkt[if is_tr { 252 } else { 228 }] as i8;
-        let (name, _, _, tk, chaos, _) = decode_create_mob_identity(id.0, rnm, rnk, srv);
+        let (name, nick, _, tk, chaos, _) = decode_create_mob_identity(id.0, rnm, rnk, srv);
         let prev = self.get(id).map(|a| a.resolved_equip).unwrap_or_default();
         let mut eq = resolve_packet_equip_item(ctx.look, &s_eq, tk, &prev, false);
         let m_id = s_eq[14] & 0xFFF;
@@ -549,7 +549,8 @@ impl FieldActorsArena {
         apply_color_item(&mut eq.sanc_info, &mut eq.color_info, &eq2, false);
         let mut a = init_actor((id, self.local_actor_id == Some(id), xy, sc, s_eq), eq, ctx);
         let yaw = resolve_merchant_facing_radians(sc.merchant);
-        (a.yaw_rad, a.yaw_interp, a.name, a.trade_desc, a.affect) = (yaw, [yaw, yaw, 0.0], name, tdesc, aff);
+        (a.yaw_rad, a.yaw_interp, a.name, a.nick, a.trade_desc, a.affect) =
+            (yaw, [yaw, yaw, 0.0], name, nick, tdesc, aff);
         (a.is_trade_mannequin, a.guild, a.guild_level, a.chaos_level) =
             (mann || (is_tr && tdesc[0] != 0), u16_at(pkt, 130), pkt[132], chaos);
         self.upsert(a);
@@ -724,6 +725,17 @@ impl FieldActorsArena {
         true
     }
 
+    /// Attaches an overhead chat speech bubble to `id` (`TMHuman::SetChatMessage`, `D5-03`).
+    pub fn set_actor_chat_bubble(&mut self, id: ActorId, text: &[u8], expire_ms: u32) {
+        let clean = crate::widgets::trim_nul_bytes(text);
+        if clean.is_empty() {
+            return;
+        }
+        if let Some(a) = self.target_mut(id) {
+            a.chat_bubble = Some((clean.to_vec(), expire_ms));
+        }
+    }
+
     /// Steps every active actor for one frame at `c.now_ms`, producing interpolated transforms,
     /// `AniSound4` SFX triggers, `+9..+15`/Anct/monster bone auras, and overhead HUD labels.
     pub fn step_frame<F>(&mut self, c: &FieldPacketCtx<'_>, ws: i32, wt: [bool; 2], mut sh: F) -> ActorFrameStepReport
@@ -735,6 +747,12 @@ impl FieldActorsArena {
             if !step_actor_kinematics(a, c.now_ms, wt[1], c.ani, &mut sh) {
                 rep.expired_actors.push(a.id);
                 continue;
+            }
+            if a.chat_bubble
+                .as_ref()
+                .is_some_and(|(_, exp)| c.now_ms.wrapping_sub(*exp) < 0x8000_0000)
+            {
+                a.chat_bubble = None;
             }
             poll_actor_frame_sfx(a, (c.now_ms, ws, wt[0]), c.ani, &mut rep.sfx_to_play);
             a.collect_bone_auras(&mut rep.aura_attachments);

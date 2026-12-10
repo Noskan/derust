@@ -19,6 +19,7 @@ pub struct WidgetArena {
     focused_idx: Option<usize>,
     pressed_idx: Option<usize>,
     hovered_idx: Option<usize>,
+    caret_visible: bool,
 }
 
 impl WidgetArena {
@@ -271,14 +272,16 @@ impl WidgetArena {
     }
 
     fn visible_draw_order(&self) -> Vec<usize> {
+        // Pre-order FIFO sibling traversal matching C++ `SControlContainer` (earlier siblings draw
+        // underneath later siblings, and `hit_test()` reverses this order to hit topmost controls first).
         let (mut out, mut stack) = (Vec::with_capacity(self.nodes.len()), Vec::new());
         let top = |r: &usize, t: bool| self.nodes[*r].visible && self.nodes[*r].always_on_top == t;
         for pass_top in [false, true] {
-            stack.extend(self.roots.iter().copied().filter(|r| top(r, pass_top)));
+            stack.extend(self.roots.iter().rev().copied().filter(|r| top(r, pass_top)));
             while let Some(idx) = stack.pop() {
                 if self.nodes[idx].visible {
                     out.push(idx);
-                    stack.extend(self.nodes[idx].children.iter().copied());
+                    stack.extend(self.nodes[idx].children.iter().rev().copied());
                 }
             }
         }
@@ -395,10 +398,56 @@ impl WidgetArena {
         None
     }
 
+    /// Updates the 500ms blinking caret visibility phase for focused `EditableText` controls.
+    pub fn set_caret_blink(&mut self, now_ms: u32) {
+        self.caret_visible = (now_ms / 500).is_multiple_of(2);
+    }
+
+    /// Processes navigation/editing keys (`Left`, `Right`, `Home`, `End`, `Delete`) on the focused `EditableText`.
+    pub fn on_nav_key(&mut self, vk: u8) -> bool {
+        let Some(idx) = self.focused_idx.filter(|&i| self.can_focus(i)) else {
+            return false;
+        };
+        let ControlPayload::EditableText(ed) = &mut self.nodes[idx].payload else {
+            return false;
+        };
+        match vk {
+            0x23 => ed.move_end(),
+            0x24 => ed.move_home(),
+            0x25 => ed.move_left(),
+            0x27 => ed.move_right(),
+            0x2E => _ = ed.delete_forward(),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Returns the non-password CP1252 bytes of the focused `EditableText` for `Ctrl+C` copy.
+    #[must_use]
+    pub fn focused_copy_bytes(&self) -> Option<Vec<u8>> {
+        let idx = self.focused_idx.filter(|&i| self.can_focus(i))?;
+        match &self.nodes[idx].payload {
+            ControlPayload::EditableText(ed) if !ed.password_mask => Some(ed.raw_bytes().to_vec()),
+            _ => None,
+        }
+    }
+
+    /// Inserts CP1252 bytes into the focused `EditableText` for `Ctrl+V` paste.
+    pub fn paste_into_focused(&mut self, bytes: &[u8]) -> usize {
+        let Some(idx) = self.focused_idx.filter(|&i| self.can_focus(i)) else {
+            return 0;
+        };
+        let ControlPayload::EditableText(ed) = &mut self.nodes[idx].payload else {
+            return 0;
+        };
+        bytes.iter().filter(|&&b| ed.insert_cp1252(b)).count()
+    }
+
     /// Appends renderer-agnostic [`UiDrawPrimitive`] commands for all visible controls in painter's order.
     pub fn emit_draw_primitives(&self, atlas: &UiTextureAtlas, out: &mut Vec<UiDrawPrimitive>) {
         for idx in self.visible_draw_order() {
-            emit_node_draw(&self.nodes[idx], self.screen_rect(idx), atlas, out);
+            let show_caret = self.caret_visible && self.focused_idx == Some(idx);
+            emit_node_draw(&self.nodes[idx], self.screen_rect(idx), atlas, show_caret, out);
         }
     }
 }

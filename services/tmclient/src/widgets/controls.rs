@@ -149,10 +149,11 @@ pub struct TextControl {
     pub check_zero: bool,
 }
 
-/// Single-line CP1252 editable input field with optional `*` password masking (`CTRL_TYPE_EDITABLETEXT`).
+/// Single-line CP1252 editable input field with cursor navigation & optional `*` password masking (`CTRL_TYPE_EDITABLETEXT`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditableTextControl {
     raw_bytes: Vec<u8>,
+    pub cursor_pos: usize,
     pub max_len: usize,
     pub password_mask: bool,
     pub align: TextAlign,
@@ -175,8 +176,11 @@ impl EditableTextControl {
             .take(max_len)
             .map(|&b| if b == b'_' { b' ' } else { b })
             .collect();
+        let raw_bytes = if init.as_slice() == b" " { Vec::new() } else { init };
+        let cursor_pos = raw_bytes.len();
         Self {
-            raw_bytes: if init.as_slice() == b" " { Vec::new() } else { init },
+            raw_bytes,
+            cursor_pos,
             max_len,
             password_mask: rec.edit_password != 0,
             align: TextAlign::from_raw(rec.param_e),
@@ -202,26 +206,72 @@ impl EditableTextControl {
         }
     }
 
+    /// Returns the visual CP1252 string with an optional `|` caret inserted at `cursor_pos`.
+    #[must_use]
+    pub fn display_bytes_with_caret(&self, show_caret: bool) -> Vec<u8> {
+        let mut out = self.display_bytes();
+        if show_caret {
+            let pos = self.cursor_pos.min(out.len());
+            out.insert(pos, b'|');
+        }
+        out
+    }
+
     /// Replaces the text contents, truncating at the first NUL byte and `max_len`.
     pub fn set_bytes(&mut self, bytes: &[u8]) {
         let clean = trim_nul_bytes(bytes);
         self.raw_bytes.clear();
         self.raw_bytes
             .extend_from_slice(&clean[..clean.len().min(self.max_len)]);
+        self.cursor_pos = self.raw_bytes.len();
     }
 
-    /// Appends one printable CP1252 byte if `len < max_len`.
+    /// Inserts one printable CP1252 byte at `cursor_pos` if `len < max_len`.
     pub fn insert_cp1252(&mut self, byte: u8) -> bool {
         let ok = ((0x20..=0x7E).contains(&byte) || byte >= 0x80) && self.raw_bytes.len() < self.max_len;
         if ok {
-            self.raw_bytes.push(byte);
+            let pos = self.cursor_pos.min(self.raw_bytes.len());
+            self.raw_bytes.insert(pos, byte);
+            self.cursor_pos = pos + 1;
         }
         ok
     }
 
-    /// Deletes the trailing byte (`VK_BACK`), returning `true` if a byte was removed.
+    /// Deletes the byte immediately before `cursor_pos` (`VK_BACK`), returning `true` if removed.
     pub fn backspace(&mut self) -> bool {
-        self.raw_bytes.pop().is_some()
+        let pos = self.cursor_pos.min(self.raw_bytes.len());
+        if pos == 0 {
+            return false;
+        }
+        self.raw_bytes.remove(pos - 1);
+        self.cursor_pos = pos - 1;
+        true
+    }
+
+    /// Deletes the byte at `cursor_pos` (`VK_DELETE`), returning `true` if removed.
+    pub fn delete_forward(&mut self) -> bool {
+        let pos = self.cursor_pos.min(self.raw_bytes.len());
+        if pos >= self.raw_bytes.len() {
+            return false;
+        }
+        self.raw_bytes.remove(pos);
+        true
+    }
+
+    pub fn move_left(&mut self) {
+        self.cursor_pos = self.cursor_pos.min(self.raw_bytes.len()).saturating_sub(1);
+    }
+
+    pub fn move_right(&mut self) {
+        self.cursor_pos = (self.cursor_pos + 1).min(self.raw_bytes.len());
+    }
+
+    pub fn move_home(&mut self) {
+        self.cursor_pos = 0;
+    }
+
+    pub fn move_end(&mut self) {
+        self.cursor_pos = self.raw_bytes.len();
     }
 }
 

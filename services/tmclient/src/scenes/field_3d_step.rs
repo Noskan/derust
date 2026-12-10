@@ -328,18 +328,160 @@ impl FieldScene3D {
         self.env_entities
             .step_ground_drops(now_ms, (dt_ms as f32) * 0.001, self.hovered_drop_id, light_rgb);
         self.env_entities.step_ambient_fauna(now_ms, dt_ms, eye);
+        let local_bub = self.ui.hud.chat.last_local_bubble.take();
+        if let Some((txt, exp)) = local_bub
+            && let Some(lid) = self.actors.local_actor_id
+        {
+            self.actors.set_actor_chat_bubble(lid, &txt, exp);
+        }
         self.last_terrain_mesh = self.terrain.build_visible_mesh(&self.camera, SCENE_TYPE_FIELD, now_ms);
         self.last_weather = Some(weather);
     }
 
-    /// Emits 2D projected actor overhead HUDs, ground drop tags, and the top-right minimap coordinate bar.
-    pub(crate) fn emit_world_2d_overlays(&self, viewport_wh: [u32; 2], out: &mut Vec<UiDrawPrimitive>) {
+    /// Resolves the active WYD cursor sprite kind (`SetIndex: 0`) from current hover state (`D5-04`).
+    #[must_use]
+    pub fn active_cursor_kind(&self) -> crate::widgets::WydCursorKind {
+        use crate::widgets::WydCursorKind;
+        let [mx, my] = self.ui.last_cursor_xy;
+        if self.ui.drag_trade.dragged.is_some()
+            || self.ui.hud.wants_mouse_at(mx, my)
+            || self.ui.qol.wants_pointer_input()
+        {
+            return WydCursorKind::Hand;
+        }
+        if let Some((aid, _)) = self.hovered_actor
+            && let Some(a) = self.actors.get(aid)
+            && !a.is_local_player
+        {
+            let is_npc = a.is_trade_mannequin
+                || (!a.id.is_player()
+                    && tmclient_entities::human_lifecycle::is_merchant_entity(
+                        a.score.merchant,
+                        a.resolved_equip.head_index,
+                    ));
+            if is_npc {
+                return WydCursorKind::NpcTalk;
+            }
+            let hostile = !a.is_party && (!a.id.is_player() || self.pk_enabled || a.chaos_level < 10);
+            if hostile {
+                return WydCursorKind::AttackSword;
+            }
+        }
+        if self.hovered_drop_id.is_some() {
+            return WydCursorKind::Pickup;
+        }
+        WydCursorKind::Hand
+    }
+
+    /// Emits 2D projected actor overhead HUDs, top-center Target HP Bar + Target Affects (`90368`),
+    /// ground drop tags, and the top-right minimap coordinate bar.
+    pub(crate) fn emit_world_2d_overlays(
+        &self,
+        atlas: &UiTextureAtlas,
+        viewport_wh: [u32; 2],
+        out: &mut Vec<UiDrawPrimitive>,
+    ) {
         let (vw, vh) = (viewport_wh[0].max(1) as f32, viewport_wh[1].max(1) as f32);
+        let show_all_names = self.ui.hud.name_labels_visible;
+        let hovered_id = self.hovered_actor.map(|(id, _)| id);
+        let active_target = self
+            .ui
+            .combat
+            .locked_target_id
+            .or_else(|| {
+                (self.ui.combat.auto_target_id != 0)
+                    .then_some(crate::entities_render::ActorId(self.ui.combat.auto_target_id as u16))
+            })
+            .or(hovered_id);
         for hud in &self.last_actor_report.overhead_huds {
-            if let Some([sx, sy, nz]) = self.camera.project_world_to_screen(hud.world_head_xyz, vw, vh)
+            let keep = show_all_names
+                || !hud.chat_bubble_cp1252.is_empty()
+                || !hud.trade_title_cp1252.is_empty()
+                || Some(hud.actor_id) == hovered_id
+                || Some(hud.actor_id) == active_target;
+            if keep
+                && let Some([sx, sy, nz]) = self.camera.project_world_to_screen(hud.world_head_xyz, vw, vh)
                 && (0.0..=1.0).contains(&nz)
             {
                 hud.emit_2d_primitives([sx, sy], out);
+            }
+        }
+        // Top-center Target HP Bar + Nameplate + Target Affects (`TMHuman.cpp:355-368`, `TMFieldScene.cpp:587-621`).
+        if let Some(tid) = active_target
+            && let Some(t) = self.actors.get(tid)
+            && !t.is_local_player
+        {
+            let rh = (vh / 600.0).max(0.8);
+            let bar_w = 204.0_f32;
+            let bar_h = 18.0_f32;
+            let bx = (vw - bar_w) * 0.5;
+            let by = (26.0 * rh).clamp(16.0, 48.0);
+            let (hp, mhp) = if t.big_hp.1 > 0 {
+                (t.big_hp.0 as i32, t.big_hp.1.max(1) as i32)
+            } else {
+                (t.score.hp.max(0), t.score.max_hp.max(1))
+            };
+            let ratio = (hp as f32 / mhp as f32).clamp(0.0, 1.0);
+            let ally = t.is_party
+                || t.is_trade_mannequin
+                || (!t.id.is_player()
+                    && tmclient_entities::human_lifecycle::is_merchant_entity(
+                        t.score.merchant,
+                        t.resolved_equip.head_index,
+                    ));
+            out.push(UiDrawPrimitive::SolidRect {
+                dst_rect: ScreenRect::new(bx - 2.0, by - 2.0, bar_w + 4.0, bar_h + 4.0),
+                color_argb: 0xCC10_141E,
+            });
+            out.push(UiDrawPrimitive::ProgressBar {
+                dst_rect: ScreenRect::new(bx, by, bar_w, bar_h),
+                ratio,
+                fill_color_argb: if ally { 0xFF28_B844 } else { 0xFFC8_2222 },
+                bg_color_argb: 0xAA26_1A1A,
+                style: 1,
+                texture_set: -1,
+            });
+            let nm = crate::widgets::trim_nul_bytes(&t.name);
+            let title = if t.score.level > 0 {
+                format!("{} [Lv.{}]", crate::bootstrap::cp1252_to_string(nm), t.score.level)
+            } else {
+                crate::bootstrap::cp1252_to_string(nm)
+            };
+            out.push(UiDrawPrimitive::TextLabel {
+                dst_rect: ScreenRect::new(bx, by, bar_w, bar_h),
+                text_cp1252: crate::ui_render::utf8_to_cp1252(&title),
+                color_argb: 0xFFFF_FFAA,
+                shadow: true,
+                align: TextAlign::Center,
+                check_zero: false,
+            });
+            let mut slot_i = 0_usize;
+            for &raw_aff in &t.affect {
+                let aff_ty = (raw_aff >> 8) as usize;
+                if aff_ty == 0 {
+                    continue;
+                }
+                let col = slot_i % 10;
+                let row = slot_i / 10;
+                if row >= 2 {
+                    break;
+                }
+                let ax = bx + (col as f32) * 20.0;
+                let ay = by + bar_h + 4.0 + (row as f32) * 20.0;
+                let icon_r = ScreenRect::new(ax, ay, 18.0, 18.0);
+                let tex = tmclient_scene::item_look_soa::affect_skill_type_at(aff_ty);
+                if let Some(q) = (tex >= 0)
+                    .then(|| crate::widgets::resolve_atlas_quad(atlas, 199, tex as usize, icon_r, 0xFFFF_FFFF))
+                    .flatten()
+                {
+                    out.push(q);
+                } else {
+                    out.push(UiDrawPrimitive::SolidRect {
+                        dst_rect: icon_r,
+                        color_argb: 0xCC2C_68A8,
+                    });
+                }
+                slot_i += 1;
             }
         }
         for d in &self.env_entities.ground_drops {
@@ -381,7 +523,7 @@ impl FieldScene3D {
         viewport_wh: [u32; 2],
         out: &mut Vec<UiDrawPrimitive>,
     ) {
-        self.emit_world_2d_overlays(viewport_wh, out);
+        self.emit_world_2d_overlays(atlas, viewport_wh, out);
         out.extend_from_slice(&self.last_vfx_frame.ui_primitives);
         self.ui.hud.emit_draw_primitives(atlas, viewport_wh, out);
         let _ = self.ui.tooltips.emit_draw_primitives(

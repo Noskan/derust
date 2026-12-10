@@ -10,11 +10,11 @@
 
 #![forbid(unsafe_code)]
 
-use std::{io, path::PathBuf};
+use std::{io, path::PathBuf, sync::Mutex};
 use tmclient_assets::tex_list_soa::{TEXTURE_LIST_RECORD_SIZE, TextureTableSoA};
 use tmclient_assets::{tex_policy::TextureCategory, tex_set_atlas::UiTextureAtlas};
 use tmclient_common::app_config::MAX_ACTIVE_GROUPS;
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 
 pub mod app;
 pub mod app_winit;
@@ -250,6 +250,44 @@ pub(crate) fn try_upload_vfs_ui_tex(
     let _ = try_upload_vfs_categorized_tex(cache, vfs, gpu, TextureCategory::Ui, idx, now_ms);
 }
 
+static FALLBACK_CLIPBOARD: Mutex<String> = Mutex::new(String::new());
+static OS_CLIPBOARD: Mutex<Option<arboard::Clipboard>> = Mutex::new(None);
+
+/// Copies CP1252 text to the OS clipboard (via persistent `arboard::Clipboard`), falling back
+/// to an in-process buffer when headless or running without an X11/Wayland clipboard daemon (`D1-09`).
+pub fn write_clipboard_cp1252(bytes: &[u8]) {
+    let text = bootstrap::cp1252_to_string(bytes);
+    if let Ok(mut guard) = FALLBACK_CLIPBOARD.lock() {
+        *guard = text.clone();
+    }
+    if let Ok(mut slot) = OS_CLIPBOARD.lock() {
+        if slot.is_none() {
+            *slot = arboard::Clipboard::new().ok();
+        }
+        if let Some(cb) = slot.as_mut() {
+            let _ = cb.set_text(text);
+        }
+    }
+}
+
+/// Reads text from the OS clipboard (via persistent `arboard::Clipboard`), falling back to the
+/// in-process buffer, and encodes printable characters as Windows-1252 (`D1-09`).
+#[must_use]
+pub fn read_clipboard_cp1252() -> Vec<u8> {
+    let os_text = OS_CLIPBOARD.lock().ok().and_then(|mut slot| {
+        if slot.is_none() {
+            *slot = arboard::Clipboard::new().ok();
+        }
+        slot.as_mut()?.get_text().ok().filter(|s| !s.is_empty())
+    });
+    let text = os_text
+        .or_else(|| FALLBACK_CLIPBOARD.lock().ok().map(|g| g.clone()))
+        .unwrap_or_default();
+    text.chars()
+        .filter_map(clock_input::unicode_to_printable_cp1252)
+        .collect()
+}
+
 pub(crate) fn pump_widget_arena(
     arena: &mut widgets::WidgetArena,
     snap: &clock_input::UiInputSnapshot,
@@ -257,6 +295,7 @@ pub(crate) fn pump_widget_arena(
     audio: &mut audio::AudioEngine,
 ) -> Vec<widgets::WidgetEvent> {
     let (cx, cy, mut out) = (snap.cursor_x as f32, snap.cursor_y as f32, Vec::new());
+    arena.set_caret_blink(now_ms);
     arena.on_mouse_move(cx, cy);
     if snap.left_just_pressed
         && let Some(ev) = arena.on_mouse_down(cx, cy)
@@ -269,6 +308,22 @@ pub(crate) fn pump_widget_arena(
     {
         play_ui_click_sfx(arena, ev, now_ms, audio);
         out.push(ev);
+    }
+    for &vk in &snap.keys_pressed {
+        if snap.ctrl && vk == b'C' {
+            if let Some(bytes) = arena.focused_copy_bytes() {
+                write_clipboard_cp1252(&bytes);
+            }
+            continue;
+        }
+        if snap.ctrl && vk == b'V' {
+            let bytes = read_clipboard_cp1252();
+            let _ = arena.paste_into_focused(&bytes);
+            continue;
+        }
+        if matches!(vk, 0x23 | 0x24 | 0x25 | 0x27 | 0x2E) {
+            let _ = arena.on_nav_key(vk);
+        }
     }
     for &b in snap
         .typed_cp1252
@@ -304,7 +359,33 @@ fn play_ui_click_sfx(
     }
 }
 
-/// Maps a `winit` logical [`Key`] to its Win32 virtual-key code (`0x08..=0x7B`).
+/// Maps a `winit` logical [`Key`] + [`PhysicalKey`] to its exact Win32 virtual-key code
+/// without ASCII punctuation/arrow/UTF-8 collisions (`D1-08`).
+#[must_use]
+pub fn map_winit_key_event_to_vk(key: &Key, physical: PhysicalKey) -> Option<u32> {
+    if let PhysicalKey::Code(code) = physical {
+        let numpad = match code {
+            KeyCode::Numpad0 => Some(0x60),
+            KeyCode::Numpad1 => Some(0x61),
+            KeyCode::Numpad2 => Some(0x62),
+            KeyCode::Numpad3 => Some(0x63),
+            KeyCode::Numpad4 => Some(0x64),
+            KeyCode::Numpad5 => Some(0x65),
+            KeyCode::Numpad6 => Some(0x66),
+            KeyCode::Numpad7 => Some(0x67),
+            KeyCode::Numpad8 => Some(0x68),
+            KeyCode::Numpad9 => Some(0x69),
+            _ => None,
+        };
+        if numpad.is_some() {
+            return numpad;
+        }
+    }
+    map_winit_key_to_vk(key)
+}
+
+/// Maps a `winit` logical [`Key`] to its exact Win32 virtual-key code (`0x08..=0xDE`),
+/// eliminating `.`/`VK_DELETE` (`0x2E`), `-`/`VK_INSERT` (`0x2D`), `% & ' (` arrow, and UTF-8 `0xC3` collisions.
 #[must_use]
 pub fn map_winit_key_to_vk(key: &Key) -> Option<u32> {
     match key {
@@ -316,10 +397,15 @@ pub fn map_winit_key_to_vk(key: &Key) -> Option<u32> {
         Key::Named(NamedKey::Alt) => Some(clock_input::VK_ALT),
         Key::Named(NamedKey::Escape) => Some(0x1B),
         Key::Named(NamedKey::Space) => Some(0x20),
+        Key::Named(NamedKey::PageUp) => Some(0x21),
+        Key::Named(NamedKey::PageDown) => Some(0x22),
+        Key::Named(NamedKey::End) => Some(0x23),
+        Key::Named(NamedKey::Home) => Some(0x24),
         Key::Named(NamedKey::ArrowLeft) => Some(0x25),
         Key::Named(NamedKey::ArrowUp) => Some(0x26),
         Key::Named(NamedKey::ArrowRight) => Some(0x27),
         Key::Named(NamedKey::ArrowDown) => Some(0x28),
+        Key::Named(NamedKey::Insert) => Some(0x2D),
         Key::Named(NamedKey::Delete) => Some(0x2E),
         Key::Named(NamedKey::F1) => Some(0x70),
         Key::Named(NamedKey::F2) => Some(0x71),
@@ -333,7 +419,29 @@ pub fn map_winit_key_to_vk(key: &Key) -> Option<u32> {
         Key::Named(NamedKey::F10) => Some(0x79),
         Key::Named(NamedKey::F11) => Some(0x7A),
         Key::Named(NamedKey::F12) => Some(0x7B),
-        Key::Character(s) => s.bytes().next().map(|b| u32::from(b.to_ascii_uppercase())),
+        Key::Character(s) => {
+            let mut chars = s.chars();
+            let ch = chars.next()?;
+            if chars.next().is_some() {
+                return None;
+            }
+            match ch {
+                'a'..='z' | 'A'..='Z' => Some(u32::from((ch as u8).to_ascii_uppercase())),
+                '0'..='9' => Some(u32::from(ch as u8)),
+                ';' | ':' => Some(0xBA),
+                '=' | '+' => Some(0xBB),
+                ',' | '<' => Some(0xBC),
+                '-' | '_' => Some(0xBD),
+                '.' | '>' => Some(0xBE),
+                '/' | '?' => Some(0xBF),
+                '`' | '~' => Some(0xC0),
+                '[' | '{' => Some(0xDB),
+                '\\' | '|' => Some(0xDC),
+                ']' | '}' => Some(0xDD),
+                '\'' | '"' => Some(0xDE),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }

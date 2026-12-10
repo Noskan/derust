@@ -14,6 +14,7 @@ use tmclient_common::strings::{c_str_bytes, is_clear_string};
 use crate::{
     gpu::{GpuTextureCache, TextureHandle, textures::GpuUploadCtx},
     ui_render::{cp1252_byte_to_char, fallback_cp1252_bitmap, utf8_to_cp1252},
+    vfs::AssetVfs,
 };
 
 /// Width and height in pixels (`512x512`) of the shared `R8Unorm` CP1252 glyph atlas.
@@ -114,6 +115,22 @@ impl Cp1252FontAtlas {
             glyphs,
             line_height_px,
         })
+    }
+
+    /// Loads the best available TrueType font from VFS (`UI/*.ttf`, `font/*.ttf`), then the
+    /// embedded `epaint_default_fonts::UBUNTU_LIGHT` vector TTF, falling back cleanly to the
+    /// deterministic bitmap atlas if rasterization fails (`D5-10`).
+    #[must_use]
+    pub fn load_best_available(vfs: &AssetVfs, px_size: f32) -> Self {
+        for candidate in ["UI/font.ttf", "UI/wyd.ttf", "font/font.ttf", "font/default.ttf"] {
+            if let Ok(bytes) = vfs.read(candidate)
+                && let Ok(atlas) = Self::from_ttf_bytes(&bytes, px_size)
+            {
+                return atlas;
+            }
+        }
+        Self::from_ttf_bytes(epaint_default_fonts::UBUNTU_LIGHT, px_size)
+            .unwrap_or_else(|_| Self::new_bitmap_fallback())
     }
 
     /// Raw `512x512` `R8Unorm` coverage byte slice (`262,144` bytes).

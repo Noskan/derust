@@ -85,6 +85,10 @@ pub struct FieldChatAndModals {
     pub backdrop_color_argb: u32,
     pub typing_active: bool,
     pub edit_line: Vec<u8>,
+    pub edit_cursor: usize,
+    pub chat_size_step: u8,
+    pub last_now_ms: u32,
+    pub last_local_bubble: Option<(Vec<u8>, u32)>,
     pub history_cursor: usize,
     pub whisper_cursor: usize,
     pub panel_notice: Option<(Vec<u8>, u32)>,
@@ -103,16 +107,32 @@ pub struct ChatLayoutRects {
     pub edit_bar: ScreenRect,
 }
 
-/// Computes the single authoritative chat layout rectangles for `vp_wh` and `loaded_rc_bin`.
+/// Computes the single authoritative chat layout rectangles for `vp_wh`, `loaded_rc_bin`, and `size_step` (`0..=2`).
 #[must_use]
-pub fn chat_layout_rects(vp_wh: [u32; 2], loaded_rc_bin: bool) -> ChatLayoutRects {
-    let base_y = (vp_wh[1].max(300) as f32) - if loaded_rc_bin { 252.0 } else { 210.0 };
+pub fn chat_layout_rects_sized(vp_wh: [u32; 2], loaded_rc_bin: bool, size_step: u8) -> ChatLayoutRects {
+    let vh = vp_wh[1].max(300) as f32;
+    let rh = (vh / 600.0).max(0.8);
+    let backdrop_h = match size_step {
+        1 => 198.0 * rh.min(1.5),
+        2 => 282.0 * rh.min(1.5),
+        _ => 118.0,
+    };
+    let edit_h = 22.0;
+    let bottom_anchor = if loaded_rc_bin { 134.0 * rh } else { 90.0 };
+    let edit_y = (vh - bottom_anchor + 20.0).clamp(60.0, vh - edit_h - 4.0);
+    let base_y = (edit_y - backdrop_h - 2.0).max(24.0);
     ChatLayoutRects {
         base_y,
         tabs_bar: (!loaded_rc_bin).then(|| ScreenRect::new(10.0, base_y - 18.0, 310.0, 18.0)),
-        backdrop: ScreenRect::new(10.0, base_y, 310.0, 118.0),
-        edit_bar: ScreenRect::new(10.0, base_y + 120.0, 310.0, 22.0),
+        backdrop: ScreenRect::new(10.0, base_y, 320.0, backdrop_h),
+        edit_bar: ScreenRect::new(10.0, edit_y, 320.0, edit_h),
     }
+}
+
+/// Computes the single authoritative chat layout rectangles for `vp_wh` and `loaded_rc_bin`.
+#[must_use]
+pub fn chat_layout_rects(vp_wh: [u32; 2], loaded_rc_bin: bool) -> ChatLayoutRects {
+    chat_layout_rects_sized(vp_wh, loaded_rc_bin, 0)
 }
 
 /// Computes the `(ok_rect, cancel_rect)` clickable button bounds inside the centered `MsgBox` / `InputCoin` modal.
@@ -153,12 +173,60 @@ impl FieldChatAndModals {
         self.backdrop_color_argb
     }
 
-    /// Appends wrapped CP1252 text (`max_line_len = 46`) to `ChatTab::All` and `tab`.
+    /// Appends wrapped CP1252 text (`max_line_len = 46`) to `ChatTab::All` and `tab`,
+    /// auto-scrolling to bottom when the reader was already pinned to the newest line (`D5-05`).
     pub fn append_chat(&mut self, tab: ChatTab, text: &[u8], color_argb: u32, now_ms: u32) {
-        let _ = self.tabs[ChatTab::All as usize].add_wrapped_text(text, color_argb, 46, now_ms);
+        let mut push_tab = |slot: usize| {
+            let lb = &mut self.tabs[slot];
+            let vis = lb.visible_count.max(1);
+            let old_max = (lb.items.len() as i32 - vis).max(0);
+            let at_bottom = lb.start_item_index >= old_max;
+            let _ = lb.add_wrapped_text(text, color_argb, 46, now_ms);
+            if at_bottom {
+                lb.start_item_index = (lb.items.len() as i32 - vis).max(0);
+            }
+        };
+        push_tab(ChatTab::All as usize);
         if tab != ChatTab::All {
-            let _ = self.tabs[tab as usize].add_wrapped_text(text, color_argb, 46, now_ms);
+            push_tab(tab as usize);
         }
+    }
+
+    /// Scrolls the active chat tab by `delta_lines` (negative = older / scroll up, positive = newer / down).
+    pub fn scroll_active_tab(&mut self, delta_lines: i32) {
+        let lb = &mut self.tabs[self.active_tab as usize];
+        let max_start = (lb.items.len() as i32 - lb.visible_count.max(1)).max(0);
+        lb.start_item_index = (lb.start_item_index + delta_lines).clamp(0, max_start);
+    }
+
+    /// Handles left-click inside the chat log to extract `[PlayerName]` and open a whisper reply (`D5-05`).
+    pub fn try_click_chat_row(&mut self, x: f32, y: f32, vp_wh: [u32; 2], loaded_rc_bin: bool) -> bool {
+        let lay = chat_layout_rects_sized(vp_wh, loaded_rc_bin, self.chat_size_step);
+        if !lay.backdrop.contains(x, y) {
+            return false;
+        }
+        let row = ((y - (lay.base_y + 4.0)) / 14.0).floor() as i32;
+        if row < 0 {
+            return false;
+        }
+        let lb = &self.tabs[self.active_tab as usize];
+        let idx = (lb.start_item_index.max(0) + row) as usize;
+        let Some(item) = lb.items.get(idx) else {
+            return false;
+        };
+        let bytes = item.text_bytes();
+        if bytes.first() == Some(&b'[')
+            && let Some(end) = bytes[1..].iter().position(|&b| b == b']')
+        {
+            let name = &bytes[1..1 + end];
+            if !name.is_empty() && name.len() <= 16 && !name.contains(&b' ') {
+                self.edit_line = [b"/".as_slice(), name, b" "].concat();
+                self.edit_cursor = self.edit_line.len();
+                self.typing_active = true;
+                return true;
+            }
+        }
+        false
     }
 
     /// Recalls an entry from the 5-slot sent-chat history ring into `edit_line`.
@@ -168,7 +236,7 @@ impl FieldChatAndModals {
         for _ in 0..5 {
             let e = cstr_slice(&self.router.last_chat_list[self.history_cursor % 5]);
             self.history_cursor = (self.history_cursor + step) % 5;
-            if !e.is_empty() { self.edit_line = e.to_vec(); break; }
+            if !e.is_empty() { self.edit_line = e.to_vec(); self.edit_cursor = self.edit_line.len(); break; }
         }
         &self.edit_line
     }
@@ -179,7 +247,7 @@ impl FieldChatAndModals {
         for _ in 0..5 {
             let w = cstr_slice(&self.router.whisper_list[self.whisper_cursor % 5]);
             self.whisper_cursor = (self.whisper_cursor + 1) % 5;
-            if !w.is_empty() { self.edit_line = [b"/".as_slice(), w, b" "].concat(); break; }
+            if !w.is_empty() { self.edit_line = [b"/".as_slice(), w, b" "].concat(); self.edit_cursor = self.edit_line.len(); break; }
         }
         &self.edit_line
     }
@@ -189,6 +257,7 @@ impl FieldChatAndModals {
     pub fn select_channel(&mut self, control_id: u32, btn_label: &[u8], strdef: &StrDefTable) {
         self.router.select_channel(control_id, btn_label, strdef.get_bytes(389));
         self.edit_line = cstr_slice(&self.router.chat_type).to_vec();
+        self.edit_cursor = self.edit_line.len();
     }
 
     /// Evaluates chat/slash/channel submission with 4-slot flood guard and queues outbound wire packets.
@@ -199,13 +268,19 @@ impl FieldChatAndModals {
         let res = self.router.process_chat_input(raw, &mut self.visual_opts, &mk_chat_ctx(env, &msg_fn));
         push_arr_pkt(out, res.packet_140);
         push_arr_pkt(out, res.packet_160);
+        if let Some((bub, dur)) = res.overhead_bubble {
+            let txt = cstr_slice(&bub);
+            if !txt.is_empty() {
+                self.last_local_bubble = Some((txt.to_vec(), env.now_ms.wrapping_add(dur.max(4_000))));
+            }
+        }
         if let Some((line, col)) = res.wrapped_line { self.append_chat(lead_tab(lead), cstr_slice(&line), col, env.now_ms); }
         if let Some((sys, col)) = res.sys_line { self.append_chat(ChatTab::All, cstr_slice(&sys), col, env.now_ms); }
         if let Some((idx, dur)) = res.panel_notice_idx {
             let t = env.strdef.get_bytes(idx);
             self.panel_notice = Some(((if t.is_empty() { b"Notice".as_slice() } else { t }).to_vec(), env.now_ms.wrapping_add(dur)));
         }
-        if res.clear_edit_chat { self.edit_line = cstr_slice(&self.router.chat_type).to_vec(); }
+        if res.clear_edit_chat { self.edit_line = cstr_slice(&self.router.chat_type).to_vec(); self.edit_cursor = self.edit_line.len(); }
         (self.typing_active, self.history_cursor) = (self.typing_active && !res.close_edit_panel && !res.clear_edit_chat, 0);
         res
     }
@@ -351,12 +426,15 @@ impl FieldChatAndModals {
         self.emit_draw_primitives_with_rc(vp_wh, false, out);
     }
 
-    /// Emits chat rows/tabs and active modals, integrating cleanly into `FieldScene2.bin` when `loaded_rc_bin` is active.
+    /// Emits chat rows/tabs, vertical scrollbar thumb, blinking edit caret, and active modals,
+    /// integrating cleanly into `FieldScene2.bin` when `loaded_rc_bin` is active.
     #[rustfmt::skip]
     pub fn emit_draw_primitives_with_rc(&self, vp_wh: [u32; 2], loaded_rc_bin: bool, out: &mut Vec<UiDrawPrimitive>) {
-        let lay = chat_layout_rects(vp_wh, loaded_rc_bin);
+        let lay = chat_layout_rects_sized(vp_wh, loaded_rc_bin, self.chat_size_step);
         let base_y = lay.base_y;
         let lb = &self.tabs[self.active_tab as usize];
+        let max_fit = (((lay.backdrop.height - 8.0) / 14.0).floor() as usize).max(1);
+        let vis_rows = (lb.visible_count.max(1) as usize).min(max_fit);
         if (self.backdrop_color_argb & 0xFF00_0000) != 0 {
             out.push(UiDrawPrimitive::SolidRect { dst_rect: lay.backdrop, color_argb: self.backdrop_color_argb });
         }
@@ -366,10 +444,27 @@ impl FieldChatAndModals {
                 push_box_lbl(out, ScreenRect::new(10.0 + (idx as f32) * 62.0, base_y - 18.0, 60.0, 16.0), col, lbl.to_vec(), 0xFFFF_FFFF, TextAlign::Center);
             }
         }
-        for (row, it) in lb.items.iter().skip(lb.start_item_index.max(0) as usize).take(lb.visible_count.max(1) as usize).enumerate() {
-            push_lbl(out, ScreenRect::new(14.0, base_y + 4.0 + (row as f32) * 14.0, 300.0, 14.0), it.text_bytes().to_vec(), it.color, TextAlign::Left);
+        for (row, it) in lb.items.iter().skip(lb.start_item_index.max(0) as usize).take(vis_rows).enumerate() {
+            push_lbl(out, ScreenRect::new(14.0, base_y + 4.0 + (row as f32) * 14.0, lay.backdrop.width - 18.0, 14.0), it.text_bytes().to_vec(), it.color, TextAlign::Left);
         }
-        if self.typing_active { push_box_lbl(out, lay.edit_bar, 0xCC10_141C, self.edit_line.clone(), 0xFFFF_EEAA, TextAlign::Left); }
+        // Vertical scrollbar track + thumb when history exceeds visible rows (`D5-05`).
+        if lb.items.len() > vis_rows {
+            let track = ScreenRect::new(lay.backdrop.x + lay.backdrop.width - 7.0, lay.backdrop.y + 3.0, 5.0, (lay.backdrop.height - 6.0).max(8.0));
+            out.push(UiDrawPrimitive::SolidRect { dst_rect: track, color_argb: 0x6610_141C });
+            let max_start = (lb.items.len() - vis_rows).max(1) as f32;
+            let frac = (lb.start_item_index.max(0) as f32 / max_start).clamp(0.0, 1.0);
+            let thumb_h = ((vis_rows as f32 / lb.items.len() as f32) * track.height).clamp(12.0, track.height);
+            let thumb_y = track.y + frac * (track.height - thumb_h);
+            out.push(UiDrawPrimitive::SolidRect { dst_rect: ScreenRect::new(track.x, thumb_y, track.width, thumb_h), color_argb: 0xCCAA_C4E8 });
+        }
+        if self.typing_active {
+            push_box_lbl(out, lay.edit_bar, 0xCC10_141C, self.edit_line.clone(), 0xFFFF_EEAA, TextAlign::Left);
+            if (self.last_now_ms / 500).is_multiple_of(2) {
+                let cpos = self.edit_cursor.min(self.edit_line.len());
+                let cx = (lay.edit_bar.x + 3.0 + (cpos as f32) * 6.5).min(lay.edit_bar.x + lay.edit_bar.width - 4.0);
+                out.push(UiDrawPrimitive::SolidRect { dst_rect: ScreenRect::new(cx, lay.edit_bar.y + 4.0, 1.5, 14.0), color_argb: 0xFFFF_EEAA });
+            }
+        }
         let [cx, cy] = [(vp_wh[0].max(320) as f32) * 0.5 - 120.0, (vp_wh[1].max(240) as f32) * 0.5 - 50.0];
         if self.input_coin.visible {
             push_box_lbl(out, ScreenRect::new(cx, cy, 240.0, 96.0), 0xEE18_1C28, self.input_coin.prompt_cp1252.clone(), 0xFFFF_FFFF, TextAlign::Center);

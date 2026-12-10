@@ -462,6 +462,15 @@ impl FieldScene3D {
         if hdr.msg_type == 0x4501 && pkt.len() >= 12 {
             return true;
         }
+        if hdr.msg_type == 0x0333 && pkt.len() >= 140 {
+            let speaker = if hdr.id == 0 {
+                self.actors.local_actor_id.unwrap_or(ActorId(0))
+            } else {
+                ActorId(hdr.id)
+            };
+            self.actors
+                .set_actor_chat_bubble(speaker, &pkt[12..140], now_ms.wrapping_add(5_000));
+        }
         let sender_name_buf = (hdr.msg_type == 0x0333)
             .then(|| self.actors.get(ActorId(hdr.id)).map(|a| a.name))
             .flatten();

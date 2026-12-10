@@ -138,10 +138,13 @@ pub fn load_field_hud_arena(vfs: &AssetVfs, ui_strings: Option<&[[u8; 64]]>) -> 
             {
                 n.visible = false;
             } else if matches!(n.id, 65_614 | 65_616) {
+                (n.design_rect.x, n.design_rect.width) = (145.0, 115.0);
                 (n.local_rect.x, n.local_rect.width) = (145.0, 115.0);
             } else if matches!(n.id, 65_755 | 65_758 | 65_761 | 65_764) {
+                (n.design_rect.x, n.design_rect.width) = (52.0, 96.0);
                 (n.local_rect.x, n.local_rect.width) = (52.0, 96.0);
             } else if matches!(n.id, 65_753 | 65_756 | 65_759 | 65_762) {
+                (n.design_rect.x, n.design_rect.width) = (152.0, 62.0);
                 (n.local_rect.x, n.local_rect.width) = (152.0, 62.0);
             }
         }
@@ -215,7 +218,9 @@ impl FieldBarsAndAffects {
         s
     }
 
-    /// Anchors `FieldScene2.bin` bottom HUD (`65628`), chat controls, and left/center/right panels to `vp_wh` (`TMFieldScene_Init.cpp:961-1315`).
+    /// Scales all `800x600` `.rc.bin` controls to `vp_wh` (`SControl.cpp:31-36`) and anchors the
+    /// bottom HUD (`65628`), chat controls, and non-overlapping left/center/right panels
+    /// (`TMFieldScene_Init.cpp:961-1315`, `TMFieldScene_Panels.cpp:1294`).
     pub fn layout_for_viewport(&mut self, vp_wh: [u32; 2]) {
         if !self.loaded_rc_bin {
             return;
@@ -223,28 +228,65 @@ impl FieldBarsAndAffects {
         let [vw, vh] = [vp_wh[0].max(640) as f32, vp_wh[1].max(480) as f32];
         let [rw, rh] = [vw / 800.0, vh / 600.0];
         let panel_y = if vh >= 700.0 { (35.0 * rh).max(86.0) } else { 35.0 * rh };
+        // Pass 1: uniform 800x600 -> viewport scaling from immutable `.rc.bin` design coordinates.
+        for n in &mut self.widgets.nodes {
+            n.local_rect = ScreenRect::new(
+                n.design_rect.x * rw,
+                n.design_rect.y * rh,
+                n.design_rect.width * rw,
+                n.design_rect.height * rh,
+            );
+        }
+        // Pass 2: anchor root HUD bars, chat bar/dropdown, and floating panels without overlaps.
+        let mut chat_sel_rect = ScreenRect::new(32.0 * rw, vh - 114.0 * rh, 56.0 * rw, 20.0 * rh);
         for n in &mut self.widgets.nodes {
             match (n.kind, n.id) {
-                (RcControlKind::Panel, 65_628) => (n.local_rect.x, n.local_rect.y) = (0.0, vh - 74.0),
-                (RcControlKind::Panel, 66_817) => (n.local_rect.x, n.local_rect.y) = (110.0, vh - 82.0),
-                (RcControlKind::Panel, 65_788) => (n.local_rect.x, n.local_rect.y) = (445.0, vh - 80.0),
-                (RcControlKind::Panel, 65_672) => (n.local_rect.x, n.local_rect.y) = (32.0, vh - 134.0),
-                (RcControlKind::Panel, 65_670) => (n.local_rect.x, n.local_rect.y) = (32.0, vh - 114.0),
-                (RcControlKind::Button, 65_686) => (n.local_rect.x, n.local_rect.y) = (6.0, vh - 132.0),
-                (RcControlKind::Button, 65_687) => (n.local_rect.x, n.local_rect.y) = (6.0, vh - 108.0),
+                (RcControlKind::Panel, 65_628) => {
+                    n.local_rect.x = 0.0;
+                    n.local_rect.y = (vh - n.local_rect.height.max(60.0 * rh)).max(0.0);
+                }
+                (RcControlKind::Panel, 66_817) => (n.local_rect.x, n.local_rect.y) = (110.0 * rw, vh - 82.0 * rh),
+                (RcControlKind::Panel, 65_788) => (n.local_rect.x, n.local_rect.y) = (445.0 * rw, vh - 80.0 * rh),
+                (RcControlKind::Panel, 65_672) => (n.local_rect.x, n.local_rect.y) = (32.0 * rw, vh - 134.0 * rh),
+                (RcControlKind::Panel, 90_113) => {
+                    (n.local_rect.x, n.local_rect.y) = (32.0 * rw, vh - 114.0 * rh);
+                    chat_sel_rect = n.local_rect;
+                }
+                (RcControlKind::Panel, 65_670) => (n.local_rect.x, n.local_rect.y) = (32.0 * rw, vh - 114.0 * rh),
+                (RcControlKind::Button, 65_686) => (n.local_rect.x, n.local_rect.y) = (6.0 * rw, vh - 132.0 * rh),
+                (RcControlKind::Button, 65_687) => (n.local_rect.x, n.local_rect.y) = (6.0 * rw, vh - 108.0 * rh),
+                (RcControlKind::Panel, 475_136) => (n.local_rect.x, n.local_rect.y) = (8.0 * rw, panel_y),
                 (RcControlKind::Panel, 65_696 | 65_602) => (n.local_rect.x, n.local_rect.y) = (60.0 * rw, panel_y),
-                (RcControlKind::Panel, 65_692 | 65_686 | 576 | 65_857 | 6_432 | 6_185 | 6_400) => {
+                (RcControlKind::Panel, 646) => (n.local_rect.x, n.local_rect.y) = (254.0 * rw, panel_y),
+                (RcControlKind::Panel, 65_692 | 65_686 | 576 | 65_857 | 6_432 | 6_185 | 6_400 | 81_921 | 86_017) => {
                     (n.local_rect.x, n.local_rect.y) = (287.0 * rw, panel_y);
                 }
-                (RcControlKind::Panel, 589_832 | 65_567 | 646) => {
+                (RcControlKind::Panel, 589_832 | 65_567) => {
                     (n.local_rect.x, n.local_rect.y) = (514.0 * rw, panel_y);
                 }
                 (RcControlKind::Panel, 65_879 | 640 | 65_885 | 2_048) => {
                     n.local_rect.x = (vw - n.local_rect.width) * 0.5;
                     n.local_rect.y = (vh - n.local_rect.height) * 0.5;
                 }
+                (RcControlKind::Panel, 90_368) => {
+                    n.local_rect.x = (vw - n.local_rect.width.max(200.0 * rw)) * 0.5;
+                    n.local_rect.y = 48.0 * rh;
+                }
                 _ => {}
             }
+        }
+        // Anchor chat dropdown `90128` directly above `90113` channel selector (`TMFieldScene_Init.cpp:992`).
+        if let Some(dd) = self.widgets.get_mut_by_kind(90_128, RcControlKind::Panel) {
+            dd.local_rect.x = chat_sel_rect.x;
+            dd.local_rect.y = (chat_sel_rect.y - dd.local_rect.height.max(120.0 * rh)).max(8.0);
+            dd.always_on_top = true;
+        }
+        let sel_vis = self
+            .widgets
+            .get_by_kind(90_113, RcControlKind::Panel)
+            .is_some_and(|n| n.visible);
+        if sel_vis && let Some(ed) = self.widgets.get_mut_by_kind(65_670, RcControlKind::Panel) {
+            ed.local_rect.x = chat_sel_rect.x + chat_sel_rect.width;
         }
     }
 

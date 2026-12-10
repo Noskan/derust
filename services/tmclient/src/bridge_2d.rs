@@ -81,6 +81,9 @@ pub struct SceneBridge2D {
     last_net_activity_ms: Option<u32>,
     last_account_handoff: Option<AccountLoginPayload>,
     quit_requested: bool,
+    custom_cursor_enabled: bool,
+    custom_cursor_drawn: bool,
+    cursor_xy: [f32; 2],
     frame_primitives: Vec<UiDrawPrimitive>,
     unsent_outbound: Vec<Vec<u8>>,
     packet_audit: BTreeMap<u16, (usize, usize, usize)>,
@@ -136,6 +139,9 @@ impl SceneBridge2D {
             last_net_activity_ms: None,
             last_account_handoff: None,
             quit_requested: false,
+            custom_cursor_enabled: false,
+            custom_cursor_drawn: false,
+            cursor_xy: [-100.0, -100.0],
             frame_primitives: Vec::with_capacity(64),
             unsent_outbound: Vec::new(),
             packet_audit: BTreeMap::new(),
@@ -146,6 +152,26 @@ impl SceneBridge2D {
     #[must_use]
     pub const fn quit_requested(&self) -> bool {
         self.quit_requested
+    }
+
+    /// Enables or disables rendering the custom WYD cursor sprite (`SetIndex: 0`) on the top 2D layer (`D5-04`).
+    pub fn set_custom_cursor_enabled(&mut self, enabled: bool) {
+        self.custom_cursor_enabled = enabled;
+    }
+
+    /// Returns `true` when the custom WYD cursor sprite (`SetIndex: 0`) was rendered on the last frame.
+    #[must_use]
+    pub const fn uses_custom_cursor_sprite(&self) -> bool {
+        self.custom_cursor_enabled && self.custom_cursor_drawn
+    }
+
+    /// Returns the active WYD semantic cursor style (`Hand`, `AttackSword`, `Pickup`, `NpcTalk`).
+    #[must_use]
+    pub fn active_cursor_kind(&self) -> crate::widgets::WydCursorKind {
+        match &self.active {
+            ActiveSceneState::EnterField(f) => f.active_cursor_kind(),
+            _ => crate::widgets::WydCursorKind::Hand,
+        }
     }
 
     #[must_use]
@@ -210,6 +236,7 @@ impl SceneBridge2D {
     /// Steps input routing, scene timers, automatic TCP connect/reconnect, and packet I/O.
     pub fn step_frame(&mut self, snap: &UiInputSnapshot, now_ms: u32, env: &mut SceneStepEnv<'_>) -> io::Result<()> {
         let _ = *self.scene_enter_ms.get_or_insert(now_ms);
+        self.cursor_xy = [snap.cursor_x as f32, snap.cursor_y as f32];
         let strdef = &self.strdef;
         let mut connect_trigger = false;
         let mut back_to_srv = false;
@@ -224,6 +251,15 @@ impl SceneBridge2D {
                         self.quit_requested = true;
                     }
                     srv.handle_widget_event(ev, now_ms, strdef);
+                }
+                if snap.keys_pressed.contains(&0x1B)
+                    && srv
+                        .widgets
+                        .get(crate::scenes::select_server::PANEL_LOGIN_BOX)
+                        .is_some_and(|n| n.visible)
+                {
+                    drop_login_socket = true;
+                    srv.handle_widget_event(WidgetEvent::ButtonClicked(BTN_LOGIN_CANCEL), now_ms, strdef);
                 }
                 srv.tick(now_ms);
                 let out = srv.take_outbound_packets();
@@ -464,6 +500,25 @@ impl SceneBridge2D {
             ActiveSceneState::EnterField(f) => {
                 f.emit_and_batch_field_2d(vp_wh, &mut self.frame_primitives, batcher, rc)
             }
+        }
+        // Render WYD `SCursor` sprite (`SetIndex: 0`, `32x32`) on topmost 2D layer when enabled (`D5-04`).
+        self.custom_cursor_drawn = false;
+        let [cx, cy] = self.cursor_xy;
+        if self.custom_cursor_enabled
+            && cx >= 0.0
+            && cy >= 0.0
+            && let Some(quad) = crate::widgets::resolve_atlas_quad(
+                &atlas,
+                0,
+                self.active_cursor_kind() as usize,
+                crate::widgets::ScreenRect::new(cx, cy, 32.0, 32.0),
+                0xFFFF_FFFF,
+            )
+        {
+            batcher.set_layer(7);
+            translate_primitives_to_batcher(&[quad], batcher, rc);
+            batcher.set_layer(0);
+            self.custom_cursor_drawn = true;
         }
         self.frame_primitives.len()
     }

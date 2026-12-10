@@ -1106,9 +1106,9 @@ impl FieldScene3D {
         batcher: &mut DrawBatcher2D,
         rc: &mut BatchRenderCtx<'_>,
     ) {
-        self.emit_world_2d_overlays(viewport_wh, out_prims);
-        out_prims.extend_from_slice(&self.last_vfx_frame.ui_primitives);
         let atlas: UiTextureAtlas = rc.cache.ui_atlas().clone();
+        self.emit_world_2d_overlays(&atlas, viewport_wh, out_prims);
+        out_prims.extend_from_slice(&self.last_vfx_frame.ui_primitives);
         self.ui.hud.emit_draw_primitives(&atlas, viewport_wh, out_prims);
         batcher.set_layer(0);
         translate_primitives_to_batcher(out_prims, batcher, rc);

@@ -60,7 +60,7 @@ impl TmClientEngine {
 
         let ((sfx_cb, bgm_cb), c) = (bootstrap.audio_volumes_centibels(), &bootstrap.config);
         let cfg = AudioConfig::from_centibels(c.sound_level >= 0, c.music_level >= 0, sfx_cb, bgm_cb);
-        let (mut audio, font_atlas) = (AudioEngine::new(cfg), Cp1252FontAtlas::new_bitmap_fallback());
+        let (mut audio, font_atlas) = (AudioEngine::new(cfg), Cp1252FontAtlas::load_best_available(&vfs, 13.0));
         let desktop_audio = (!opts.headless)
             .then(DesktopAudioOutput::try_new)
             .flatten()
@@ -73,7 +73,8 @@ impl TmClientEngine {
             .then(GpuContext::new_headless_if_available)
             .flatten()
             .map(|ctx| {
-                let (pipe, w3d) = (Pipeline2D::for_context(&ctx), WorldRenderer3D::for_context(&ctx));
+                let (pipe, mut w3d) = (Pipeline2D::for_context(&ctx), WorldRenderer3D::for_context(&ctx));
+                w3d.set_font_atlas(font_atlas.clone());
                 (ctx, pipe, w3d)
             });
         let mut tex_cache = GpuTextureCache::new(gpu.as_ref().is_some_and(|(g, ..)| g.supports_bc_compression), 64);
@@ -116,12 +117,26 @@ impl TmClientEngine {
         let ctx = GpuContext::new_with_window(window, width, height)?;
         let (pipe, mut w3d) = (Pipeline2D::for_context(&ctx), WorldRenderer3D::for_context(&ctx));
         w3d.set_scale_factor(self.scale_factor as f32);
+        w3d.set_font_atlas(self.font_atlas.clone());
         let _ = self
             .font_atlas
             .upload_to_cache(&mut self.tex_cache, Some((ctx.device(), ctx.queue(), &pipe)));
+        self.scene_bridge.set_custom_cursor_enabled(true);
         self.gpu = Some((ctx, pipe, w3d));
         self.minimized = width == 0 || height == 0;
         Ok(())
+    }
+
+    /// Returns the active WYD cursor style (`Hand`, `AttackSword`, `Pickup`, `NpcTalk`).
+    #[must_use]
+    pub fn active_cursor_kind(&self) -> crate::widgets::WydCursorKind {
+        self.scene_bridge.active_cursor_kind()
+    }
+
+    /// Returns `true` when the custom WYD cursor sprite (`SetIndex: 0`) is rendered in-GPU.
+    #[must_use]
+    pub const fn uses_custom_cursor_sprite(&self) -> bool {
+        self.scene_bridge.uses_custom_cursor_sprite()
     }
 
     /// Updates the display HiDPI scale factor (logical ↔ physical pixel ratio).

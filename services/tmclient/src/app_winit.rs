@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
-    event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
+    event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow},
-    window::{Fullscreen, Window, WindowAttributes, WindowId},
+    window::{CursorIcon, Fullscreen, Window, WindowAttributes, WindowId},
 };
 
 use crate::{
@@ -17,7 +17,7 @@ use crate::{
     app::TmClientEngine,
     clock_input::{InputBridge, MouseButtonId},
     gpu::GpuError,
-    map_winit_key_to_vk,
+    map_winit_key_event_to_vk,
 };
 
 /// Active foreground target frame interval (`~60 Hz`, `16_667 us`).
@@ -79,6 +79,7 @@ impl ApplicationHandler for WinitClientApp {
         }
         match event_loop.create_window(attrs) {
             Ok(win) => {
+                win.set_ime_allowed(true);
                 let (psz, sf, arc) = (win.inner_size(), win.scale_factor(), Arc::new(win));
                 self.engine.set_scale_factor(sf);
                 match self.engine.attach_window_gpu(Arc::clone(&arc), psz.width, psz.height) {
@@ -120,6 +121,19 @@ impl ApplicationHandler for WinitClientApp {
                 let skip_gpu = self.engine.is_minimized() || self.occluded;
                 if !skip_gpu && matches!(self.engine.render_window_frame(), Err(GpuError::SurfaceLost(_))) {
                     event_loop.exit();
+                }
+                if let Some(win) = &self.window {
+                    let custom = self.engine.uses_custom_cursor_sprite();
+                    win.set_cursor_visible(!custom);
+                    if !custom {
+                        let icon = match self.engine.active_cursor_kind() {
+                            crate::widgets::WydCursorKind::Hand => CursorIcon::Default,
+                            crate::widgets::WydCursorKind::AttackSword => CursorIcon::Crosshair,
+                            crate::widgets::WydCursorKind::Pickup => CursorIcon::Grab,
+                            crate::widgets::WydCursorKind::NpcTalk => CursorIcon::Pointer,
+                        };
+                        win.set_cursor(icon);
+                    }
                 }
             }
             other => {
@@ -185,17 +199,26 @@ fn route_window_input(input: &mut InputBridge, event: WindowEvent, scale_factor:
             };
             input.on_mouse_wheel(dy);
         }
+        WindowEvent::Ime(Ime::Commit(text)) => {
+            let _ = input.push_text_str(&text);
+        }
         WindowEvent::KeyboardInput { event: kev, .. } => {
             let down = kev.state == ElementState::Pressed;
-            if let Some(vk) = map_winit_key_to_vk(&kev.logical_key) {
-                let _ = if down {
-                    input.on_key_down(vk)
-                } else {
+            if let Some(vk) = map_winit_key_event_to_vk(&kev.logical_key, kev.physical_key) {
+                let _ = if !down {
                     input.on_key_up(vk)
+                } else if kev.repeat {
+                    input.on_key_repeat(vk)
+                } else {
+                    input.on_key_down(vk)
                 };
             }
-            if down && let Some(txt) = &kev.text {
-                txt.chars().for_each(|ch| _ = input.push_char(ch));
+            if down
+                && !input.key_tracker().ctrl
+                && !input.key_tracker().alt
+                && let Some(txt) = &kev.text
+            {
+                let _ = input.push_text_str(txt);
             }
         }
         _ => {}

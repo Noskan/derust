@@ -31,7 +31,7 @@ use tmclient_ui::{
 
 use super::bars_affects::{FieldBarsAndAffects, ID_CC_MAIN_BTN, ID_CC_SYSTEM_BTN, ID_CHAT_EDIT, NON_SELECTABLE_IDS};
 use super::chat_modals::{
-    ChatSubmitEnv, ChatTab, FieldChatAndModals, chat_layout_rects, input_coin_button_rects, msgbox_button_rects,
+    ChatSubmitEnv, ChatTab, FieldChatAndModals, chat_layout_rects_sized, input_coin_button_rects, msgbox_button_rects,
 };
 use super::panels_mix::{FieldPanelsAndMix, OPCODE_CLOSE_TRADE, build_mix_message_table};
 use crate::scenes::{EnteredFieldState, decode_score_48};
@@ -139,9 +139,14 @@ impl FieldHudController {
         self.bars.layout_for_viewport(self.viewport_wh);
         let mut scratch = Vec::new();
         self.panels.sync_and_emit(&mut self.bars.widgets, &mut scratch);
-        // Mirror chat typing state onto `.rc.bin` chat edit panel (`65670`) and edit box (`65671`).
+        // Mirror chat typing state onto `.rc.bin` chat edit panel (`65670`), channel selector (`90113`), and edit box (`65671`).
         super::bars_affects::set_panel_visible(&mut self.bars.widgets, 65_670, self.chat.typing_active);
+        super::bars_affects::set_panel_visible(&mut self.bars.widgets, 90_113, self.chat.typing_active);
+        if !self.chat.typing_active {
+            super::bars_affects::set_panel_visible(&mut self.bars.widgets, 90_128, false);
+        }
         super::bars_affects::set_all_visible(&mut self.bars.widgets, ID_CHAT_EDIT, self.chat.typing_active);
+        self.bars.layout_for_viewport(self.viewport_wh);
     }
 
     /// Returns `true` when `(x, y)` hits an active modal, minimap, chat overlay, or visible `.rc.bin` panel/widget.
@@ -159,7 +164,7 @@ impl FieldHudController {
         if ScreenRect::new((vw - 140.0).max(8.0), 8.0, 132.0, 152.0).contains(x, y) {
             return true;
         }
-        let lay = chat_layout_rects(self.viewport_wh, self.bars.loaded_rc_bin);
+        let lay = chat_layout_rects_sized(self.viewport_wh, self.bars.loaded_rc_bin, self.chat.chat_size_step);
         if lay.tabs_bar.is_some_and(|r| r.contains(x, y))
             || (self.chat.typing_active && lay.edit_bar.contains(x, y))
             || ((self.chat.backdrop_color_argb & 0xFF00_0000) != 0 && lay.backdrop.contains(x, y))
@@ -438,11 +443,29 @@ impl FieldHudController {
         }
         if self.chat.typing_active {
             match vk {
-                0x08 => _ = self.chat.edit_line.pop(),
+                0x08 => {
+                    let pos = self.chat.edit_cursor.min(self.chat.edit_line.len());
+                    if pos > 0 {
+                        self.chat.edit_line.remove(pos - 1);
+                        self.chat.edit_cursor = pos - 1;
+                    }
+                }
+                0x2E => {
+                    let pos = self.chat.edit_cursor.min(self.chat.edit_line.len());
+                    if pos < self.chat.edit_line.len() {
+                        self.chat.edit_line.remove(pos);
+                    }
+                }
+                0x23 => self.chat.edit_cursor = self.chat.edit_line.len(),
+                0x24 => self.chat.edit_cursor = 0,
+                0x25 => self.chat.edit_cursor = self.chat.edit_cursor.min(self.chat.edit_line.len()).saturating_sub(1),
+                0x27 => self.chat.edit_cursor = (self.chat.edit_cursor + 1).min(self.chat.edit_line.len()),
+                0x21 => self.chat.scroll_active_tab(-3),
+                0x22 => self.chat.scroll_active_tab(3),
                 0x09 => _ = self.chat.recall_whisper_target(),
                 0x26 => _ = self.chat.recall_chat_history(true),
                 0x28 => _ = self.chat.recall_chat_history(false),
-                0x1B => (self.chat.typing_active, self.chat.edit_line) = (false, Vec::new()),
+                0x1B => (self.chat.typing_active, self.chat.edit_line, self.chat.edit_cursor) = (false, Vec::new(), 0),
                 0x0D if self.chat.edit_line.is_empty() => self.chat.typing_active = false,
                 0x0D => _ = self.submit_chat_line(&self.chat.edit_line.clone(), boot, now_ms),
                 _ => return false,
@@ -493,14 +516,11 @@ impl FieldHudController {
                 return true;
             }
             FieldKeyDownAction::ScrollChatUp => {
-                let lb = &mut self.chat.tabs[self.chat.active_tab as usize];
-                lb.start_item_index = (lb.start_item_index - 1).max(0);
+                self.chat.scroll_active_tab(-3);
                 return true;
             }
             FieldKeyDownAction::ScrollChatDown => {
-                let lb = &mut self.chat.tabs[self.chat.active_tab as usize];
-                let max_start = (lb.items.len() as i32 - lb.visible_count).max(0);
-                lb.start_item_index = (lb.start_item_index + 1).min(max_start);
+                self.chat.scroll_active_tab(3);
                 return true;
             }
             FieldKeyDownAction::ToggleQolHub | FieldKeyDownAction::None | FieldKeyDownAction::SelectInventoryTab(_) => {
@@ -652,15 +672,14 @@ impl FieldHudController {
         self.outbound_packets.push(pkt.to_vec());
     }
 
-    /// Cycles chat window visible line count (`6 -> 10 -> 14 -> 6`).
+    /// Cycles chat window visible line count & backdrop height (`7 -> 13 -> 19 -> 7`, `D5-05`).
     pub fn cycle_chat_size(&mut self) {
-        let next = match self.chat.tabs[0].visible_count {
-            ..=6 => 10,
-            7..=10 => 14,
-            _ => 6,
-        };
+        self.chat.chat_size_step = (self.chat.chat_size_step + 1) % 3;
+        let next = [7_i32, 13, 19][usize::from(self.chat.chat_size_step)];
         for lb in &mut self.chat.tabs {
             lb.visible_count = next;
+            let max_start = (lb.items.len() as i32 - next).max(0);
+            lb.start_item_index = lb.start_item_index.clamp(0, max_start);
         }
     }
 
@@ -825,10 +844,16 @@ impl FieldHudController {
         {
             self.chat.panel_notice = None;
         }
+        self.chat.last_now_ms = now_ms;
         if self.chat.input_coin.visible {
             push_printable(&mut self.chat.input_coin.edit_cp1252, &snap.typed_cp1252, 16);
         } else if self.chat.typing_active {
-            push_printable(&mut self.chat.edit_line, &snap.typed_cp1252, 120);
+            insert_printable_at(
+                &mut self.chat.edit_line,
+                &mut self.chat.edit_cursor,
+                &snap.typed_cp1252,
+                120,
+            );
         } else if self.panels.is_visible(PNL_SKILL) {
             // `Shift + 1..0` while `PNL_SKILL` is visible assigns hovered skill to belt slot `0..10`.
             for &ch in &snap.typed_cp1252 {
@@ -838,6 +863,20 @@ impl FieldHudController {
             }
         }
         for &vk in &snap.keys_pressed {
+            if snap.ctrl && self.chat.typing_active && vk == b'C' {
+                crate::write_clipboard_cp1252(&self.chat.edit_line);
+                continue;
+            }
+            if snap.ctrl && self.chat.typing_active && vk == b'V' {
+                let clip = crate::read_clipboard_cp1252();
+                insert_printable_at(&mut self.chat.edit_line, &mut self.chat.edit_cursor, &clip, 120);
+                continue;
+            }
+            if snap.ctrl && self.chat.input_coin.visible && vk == b'V' {
+                let clip = crate::read_clipboard_cp1252();
+                push_printable(&mut self.chat.input_coin.edit_cp1252, &clip, 16);
+                continue;
+            }
             let _ = self.handle_key_press(vk, boot, now_ms);
         }
         let (mx, my) = (snap.cursor_x as f32, snap.cursor_y as f32);
@@ -865,8 +904,12 @@ impl FieldHudController {
             return;
         }
         self.bars.widgets.on_mouse_move(mx, my);
+        let lay = chat_layout_rects_sized(self.viewport_wh, self.bars.loaded_rc_bin, self.chat.chat_size_step);
+        if snap.wheel_delta != 0 && lay.backdrop.contains(mx, my) {
+            let step = if snap.wheel_delta > 0 { -2 } else { 2 };
+            self.chat.scroll_active_tab(step);
+        }
         if snap.left_just_pressed {
-            let lay = chat_layout_rects(self.viewport_wh, self.bars.loaded_rc_bin);
             if lay.tabs_bar.is_some() {
                 let tabs = [
                     ChatTab::All,
@@ -881,6 +924,9 @@ impl FieldHudController {
                     }
                 }
             }
+            let _ = self
+                .chat
+                .try_click_chat_row(mx, my, self.viewport_wh, self.bars.loaded_rc_bin);
             let _ = self.bars.widgets.on_mouse_down(mx, my);
         }
         if snap.left_just_released
@@ -1072,12 +1118,16 @@ impl FieldHudController {
             65_686 => self.cycle_chat_size(),
             65_687 => self.cycle_chat_backdrop(),
             90_114 => {
+                // `TMFieldScene_Init.cpp:992`: chat channel dropdown panel is `90128` (`m_pChatListPanel`), NOT `90115`.
                 let vis = !self
                     .bars
                     .widgets
-                    .get_by_kind(90_115, RcControlKind::Panel)
+                    .get_by_kind(90_128, RcControlKind::Panel)
                     .is_some_and(|n| n.visible);
-                super::bars_affects::set_panel_visible(&mut self.bars.widgets, 90_115, vis);
+                if vis {
+                    self.chat.typing_active = true;
+                }
+                super::bars_affects::set_panel_visible(&mut self.bars.widgets, 90_128, vis);
             }
             90_129..=90_136 => {
                 let label: &[u8] = match id as u32 {
@@ -1093,7 +1143,8 @@ impl FieldHudController {
                 };
                 self.chat.select_channel(id as u32, label, &boot.strdef);
                 self.chat.typing_active = true;
-                super::bars_affects::set_panel_visible(&mut self.bars.widgets, 90_115, false);
+                let _ = self.bars.widgets.set_text_bytes(90_114, label);
+                super::bars_affects::set_panel_visible(&mut self.bars.widgets, 90_128, false);
             }
             65_677 => self.chat.active_tab = ChatTab::All,
             65_678 => self.chat.active_tab = ChatTab::Party,
@@ -1134,6 +1185,16 @@ fn push_printable(dst: &mut Vec<u8>, typed: &[u8], limit: usize) {
             dst.push(b);
         }
     }
+}
+fn insert_printable_at(dst: &mut Vec<u8>, cursor: &mut usize, typed: &[u8], limit: usize) {
+    let mut pos = (*cursor).min(dst.len());
+    for &b in typed.iter().filter(|&&c| c >= 0x20) {
+        if dst.len() < limit {
+            dst.insert(pos, b);
+            pos += 1;
+        }
+    }
+    *cursor = pos;
 }
 #[rustfmt::skip]
 fn push_notice(out: &mut Vec<UiDrawPrimitive>, cx: f32, text_cp1252: Vec<u8>) {

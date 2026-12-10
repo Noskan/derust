@@ -261,6 +261,23 @@ pub(crate) fn step_select_char_input(
     for ev in evs {
         chr.handle_widget_event(ev, now_ms, strdef);
     }
+    if snap.keys_pressed.contains(&0x1B) {
+        if chr
+            .widgets
+            .get(crate::scenes::select_char::PANEL_DELETE_PW)
+            .is_some_and(|n| n.visible)
+        {
+            chr.handle_widget_event(crate::widgets::WidgetEvent::ButtonClicked(65_887), now_ms, strdef);
+        } else if chr.in_create_mode {
+            chr.handle_widget_event(crate::widgets::WidgetEvent::ButtonClicked(1_552), now_ms, strdef);
+        } else if chr
+            .widgets
+            .get(crate::scenes::select_char::PANEL_NUMERIC_KEYPAD)
+            .is_some_and(|n| n.visible)
+        {
+            chr.handle_widget_event(crate::widgets::WidgetEvent::ButtonClicked(66_434), now_ms, strdef);
+        }
+    }
     if locked_before && !chr.is_unlocked() {
         for &b in snap
             .typed_cp1252

@@ -60,7 +60,9 @@ pub struct ActorOverheadHud {
     pub actor_id: ActorId,
     pub world_head_xyz: [f32; 3],
     pub display_name_cp1252: Vec<u8>,
+    pub nick_cp1252: Vec<u8>,
     pub trade_title_cp1252: Vec<u8>,
+    pub chat_bubble_cp1252: Vec<u8>,
     pub name_color_argb: u32,
     pub chaos_border: bool,
     pub guild_id: u16,
@@ -83,7 +85,14 @@ impl ActorOverheadHud {
         let nm = split_summon_name(&a.name).unwrap_or_else(|| trim_nul_bytes(&a.name));
         let mut h = Self::default();
         (h.actor_id, h.world_head_xyz) = (a.id, [a.world_pos[0], a.pick_aabb().1[1] + 0.25, a.world_pos[2]]);
-        (h.display_name_cp1252, h.trade_title_cp1252) = (nm.to_vec(), trim_nul_bytes(&a.trade_desc).to_vec());
+        (h.display_name_cp1252, h.nick_cp1252, h.trade_title_cp1252) = (
+            nm.to_vec(),
+            trim_nul_bytes(&a.nick).to_vec(),
+            trim_nul_bytes(&a.trade_desc).to_vec(),
+        );
+        if let Some((bub, _)) = &a.chat_bubble {
+            h.chat_bubble_cp1252 = bub.clone();
+        }
         (h.name_color_argb, h.chaos_border, h.guild_id) = (st.color_argb, st.border_action == 1, a.guild);
         h.guild_mark_meta = resolve_guild_mark_meta(a.guild, a.guild_level);
         h.hp_ratio = (num as f32 / den.max(1) as f32).clamp(0.0, 1.0);
@@ -93,43 +102,128 @@ impl ActorOverheadHud {
         h
     }
 
-    /// Emits 2D HUD draw primitives anchored at projected screen coordinates `screen_xy`.
+    /// Emits 2D HUD draw primitives (HP/mount bars, nameplate, guild mark emblem, nickname/title,
+    /// AutoTrade banner, and overhead speech bubble) anchored at projected screen coordinates `screen_xy`.
     pub fn emit_2d_primitives(&self, [sx, sy]: [f32; 2], out: &mut Vec<UiDrawPrimitive>) {
-        let bars = [(-8.0, 5.0, self.hp_ratio, self.hp_bar_color_argb)]
-            .into_iter()
-            .chain(self.mount_hp_ratio.map(|mr| (-2.0, 3.0, mr, 0xFFFF_AA22)));
-        for (dy, h, ratio, fill) in bars {
-            out.push(UiDrawPrimitive::ProgressBar {
-                dst_rect: ScreenRect::new(sx - 26.0, sy + dy, 52.0, h),
-                ratio: ratio.clamp(0.0, 1.0),
-                fill_color_argb: fill,
-                bg_color_argb: 0xAA18_1818,
-                style: 1,
-                texture_set: -1,
-            });
+        if self.trade_title_cp1252.is_empty() {
+            let bars = [(-8.0, 5.0, self.hp_ratio, self.hp_bar_color_argb)]
+                .into_iter()
+                .chain(self.mount_hp_ratio.map(|mr| (-2.0, 3.0, mr, 0xFFFF_AA22)));
+            for (dy, h, ratio, fill) in bars {
+                out.push(UiDrawPrimitive::ProgressBar {
+                    dst_rect: ScreenRect::new(sx - 26.0, sy + dy, 52.0, h),
+                    ratio: ratio.clamp(0.0, 1.0),
+                    fill_color_argb: fill,
+                    bg_color_argb: 0xAA18_1818,
+                    style: 1,
+                    texture_set: -1,
+                });
+            }
         }
         let r0 = ScreenRect::new(sx - 70.0, sy - 24.0, 140.0, 14.0);
-        let r1 = ScreenRect::new(sx - 76.0, sy - 42.0, 152.0, 16.0);
-        let bg0 = self.chaos_border.then_some(0x66FF_0000);
-        let bg1 = (!self.trade_title_cp1252.is_empty()).then_some(0xBB10_2438);
-        let (n0, n1) = (&self.display_name_cp1252, &self.trade_title_cp1252);
-        for (r, bg, txt, col) in [(r0, bg0, n0, self.name_color_argb), (r1, bg1, n1, 0xFFFF_EE88)] {
-            if let Some(bc) = bg {
+        let mut next_top_y = sy - 24.0;
+        if let Some((g_id, sub_g, _ch, medal)) = self.guild_mark_meta
+            && self.trade_title_cp1252.is_empty()
+        {
+            // Render 16x12 guild mark crest to the left of the character nameplate (`TMHuman_Render.cpp:1194`).
+            let name_half_w = ((self.display_name_cp1252.len() as f32) * 3.5).clamp(18.0, 62.0);
+            let gx = sx - name_half_w - 20.0;
+            let gy = sy - 23.0;
+            let h = (g_id.wrapping_mul(2654435761_u32 as i32) as u32) ^ ((sub_g as u32) << 8);
+            let crest_col = 0xFF00_0000
+                | (((h & 0x7F) + 0x60) << 16)
+                | ((((h >> 8) & 0x7F) + 0x60) << 8)
+                | (((h >> 16) & 0x7F) + 0x60);
+            out.push(UiDrawPrimitive::SolidRect {
+                dst_rect: ScreenRect::new(gx, gy, 16.0, 12.0),
+                color_argb: 0xFF12_1620,
+            });
+            out.push(UiDrawPrimitive::SolidRect {
+                dst_rect: ScreenRect::new(gx + 1.0, gy + 1.0, 14.0, 10.0),
+                color_argb: crest_col,
+            });
+            if medal > 0 {
                 out.push(UiDrawPrimitive::SolidRect {
-                    dst_rect: r,
-                    color_argb: bc,
+                    dst_rect: ScreenRect::new(gx + 4.0, gy + 3.0, 8.0, 6.0),
+                    color_argb: if medal >= 2 { 0xFFFF_DD44 } else { 0xFFD8_E4F0 },
                 });
             }
-            if !txt.is_empty() {
-                out.push(UiDrawPrimitive::TextLabel {
-                    dst_rect: r,
-                    text_cp1252: txt.clone(),
-                    color_argb: col,
-                    shadow: true,
-                    align: TextAlign::Center,
-                    check_zero: false,
-                });
-            }
+        }
+        if self.chaos_border {
+            out.push(UiDrawPrimitive::SolidRect {
+                dst_rect: r0,
+                color_argb: 0x66FF_0000,
+            });
+        }
+        if !self.display_name_cp1252.is_empty() {
+            out.push(UiDrawPrimitive::TextLabel {
+                dst_rect: r0,
+                text_cp1252: self.display_name_cp1252.clone(),
+                color_argb: self.name_color_argb,
+                shadow: true,
+                align: TextAlign::Center,
+                check_zero: false,
+            });
+        }
+        if !self.nick_cp1252.is_empty() {
+            next_top_y -= 15.0;
+            let rn = ScreenRect::new(sx - 74.0, next_top_y, 148.0, 14.0);
+            out.push(UiDrawPrimitive::TextLabel {
+                dst_rect: rn,
+                text_cp1252: self.nick_cp1252.clone(),
+                color_argb: 0xFFFF_FFAA,
+                shadow: true,
+                align: TextAlign::Center,
+                check_zero: false,
+            });
+        }
+        if !self.trade_title_cp1252.is_empty() {
+            next_top_y -= 18.0;
+            let r1 = ScreenRect::new(sx - 78.0, next_top_y, 156.0, 16.0);
+            out.push(UiDrawPrimitive::SolidRect {
+                dst_rect: r1,
+                color_argb: 0xCC10_2438,
+            });
+            out.push(UiDrawPrimitive::TextLabel {
+                dst_rect: r1,
+                text_cp1252: self.trade_title_cp1252.clone(),
+                color_argb: 0xFFFF_EE88,
+                shadow: true,
+                align: TextAlign::Center,
+                check_zero: false,
+            });
+        }
+        if !self.chat_bubble_cp1252.is_empty() {
+            // Overhead speech bubble (`TMHuman_Render.cpp:1766-1810`): auto-sized rounded box + tail.
+            let len = self.chat_bubble_cp1252.len();
+            let bw = if len >= 41 {
+                236.0
+            } else {
+                (len as f32 * 6.4 + 22.0).clamp(56.0, 236.0)
+            };
+            let bh = if len >= 41 { 40.0 } else { 22.0 };
+            let by = next_top_y - bh - 6.0;
+            let bx = sx - bw * 0.5;
+            out.push(UiDrawPrimitive::SolidRect {
+                dst_rect: ScreenRect::new(bx - 1.0, by - 1.0, bw + 2.0, bh + 2.0),
+                color_argb: 0xCC99_B4D8,
+            });
+            out.push(UiDrawPrimitive::SolidRect {
+                dst_rect: ScreenRect::new(bx, by, bw, bh),
+                color_argb: 0xDD10_1828,
+            });
+            out.push(UiDrawPrimitive::SolidRect {
+                dst_rect: ScreenRect::new(sx - 3.0, by + bh, 6.0, 4.0),
+                color_argb: 0xDD10_1828,
+            });
+            out.push(UiDrawPrimitive::TextLabel {
+                dst_rect: ScreenRect::new(bx + 4.0, by + 2.0, bw - 8.0, bh - 4.0),
+                text_cp1252: self.chat_bubble_cp1252.clone(),
+                color_argb: 0xFFFF_FFFF,
+                shadow: true,
+                align: TextAlign::Center,
+                check_zero: false,
+            });
         }
     }
 }
@@ -144,7 +238,9 @@ pub struct FieldActor {
     pub hide: bool,
     pub god_cos: bool,
     pub name: [u8; 16],
+    pub nick: [u8; 26],
     pub trade_desc: [u8; 24],
+    pub chat_bubble: Option<(Vec<u8>, u32)>,
     pub score: Score,
     pub s_equip: [u16; MAX_EQUIP],
     pub affect: [u16; 32],

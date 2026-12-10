@@ -64,7 +64,7 @@ impl BatchRenderCtx<'_> {
                 if p <= 0.0 {
                     return;
                 }
-                if *style == 2 {
+                if *style == 2 && *texture_set < 0 {
                     b.push_progress_fan(r.x, r.y, r.width, r.height, p, *fc);
                     return;
                 }
@@ -73,7 +73,14 @@ impl BatchRenderCtx<'_> {
                 } else {
                     ScreenRect::new(r.x, r.y, r.width * p, r.height)
                 };
-                if let Some(sq) = resolve_atlas_quad(self.cache.ui_atlas(), *texture_set, 0, fill, *fc) {
+                if let Some(mut sq) = resolve_atlas_quad(self.cache.ui_atlas(), *texture_set, 0, fill, 0xFFFF_FFFF) {
+                    // `SControl_Buttons.cpp:416-431`: `style == 2` textured progress bars clip source width
+                    // proportionally to `p` instead of squashing UVs or rendering an octagonal fan.
+                    if *style == 2
+                        && let UiDrawPrimitive::SpriteQuad { ref mut src_rect, .. } = sq
+                    {
+                        src_rect[2] = ((src_rect[2] as f32) * p).round().max(1.0) as i32;
+                    }
                     self.emit(b, &sq);
                 } else {
                     b.push_solid_rect(fill.x, fill.y, fill.width, fill.height, *fc, BlendMode2D::Alpha);
@@ -87,21 +94,37 @@ impl BatchRenderCtx<'_> {
                 align,
                 check_zero,
             } => {
-                let tw = self.font.measure_cp1252_width(text_cp1252, 1.0);
-                let tx = match align {
-                    TextAlign::Left => r.x + 2.0,
-                    TextAlign::NoMargin => r.x,
-                    TextAlign::Center | TextAlign::Battle => r.x + ((r.width - tw) * 0.5).max(0.0),
-                    TextAlign::Right => r.x + r.width - tw - 2.0,
-                };
-                let ty = r.y + ((r.height - self.font.line_height_px()) * 0.5).max(0.0);
                 let st = TextRunStyle2D {
                     color_argb: *color_argb,
                     shade_argb: shadow.then_some(0xFF00_0000),
                     check_zero: *check_zero,
                     ..Default::default()
                 };
-                b.push_cp1252_text(self.font, tx, ty, text_cp1252, &st);
+                let lh = self.font.line_height_px().max(10.0);
+                let max_w = if r.width > 12.0 { r.width - 2.0 } else { f32::INFINITY };
+                let tw = self.font.measure_cp1252_width(text_cp1252, 1.0);
+                let multiline = r.height >= lh * 1.9 && tw > max_w;
+                if multiline {
+                    let lines = wrap_cp1252_to_width(
+                        self.font,
+                        text_cp1252,
+                        max_w,
+                        ((r.height / lh).floor() as usize).clamp(1, 6),
+                    );
+                    let total_h = (lines.len() as f32) * lh;
+                    let start_y = r.y + ((r.height - total_h) * 0.5).max(0.0);
+                    for (li, line) in lines.into_iter().enumerate() {
+                        let lw = self.font.measure_cp1252_width(line, 1.0);
+                        let tx = aligned_text_x(*r, lw, *align);
+                        b.push_cp1252_text(self.font, tx, start_y + (li as f32) * lh, line, &st);
+                    }
+                } else {
+                    let clipped = clip_cp1252_to_width(self.font, text_cp1252, max_w);
+                    let cw = self.font.measure_cp1252_width(clipped, 1.0);
+                    let tx = aligned_text_x(*r, cw, *align);
+                    let ty = r.y + ((r.height - lh) * 0.5).max(0.0);
+                    b.push_cp1252_text(self.font, tx, ty, clipped, &st);
+                }
             }
             UiDrawPrimitive::Preview3D { .. } => {}
         }
@@ -140,4 +163,73 @@ impl BatchRenderCtx<'_> {
             blend_mode: BlendMode2D::Alpha,
         });
     }
+}
+
+#[inline]
+fn aligned_text_x(r: ScreenRect, tw: f32, align: TextAlign) -> f32 {
+    match align {
+        TextAlign::Left => r.x + 2.0,
+        TextAlign::NoMargin => r.x,
+        TextAlign::Center | TextAlign::Battle => r.x + ((r.width - tw) * 0.5).max(0.0),
+        TextAlign::Right => r.x + (r.width - tw - 2.0).max(0.0),
+    }
+}
+
+fn clip_cp1252_to_width<'a>(font: &Cp1252FontAtlas, bytes: &'a [u8], max_w: f32) -> &'a [u8] {
+    if !max_w.is_finite() {
+        return bytes;
+    }
+    let mut acc = 0.0_f32;
+    let mut end = 0_usize;
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == 0 || b == b'\n' || b == b'\r' {
+            break;
+        }
+        let adv = font.glyph(b).advance_px;
+        if end > 0 && acc + adv > max_w {
+            break;
+        }
+        acc += adv;
+        end = idx + 1;
+    }
+    &bytes[..end]
+}
+
+fn wrap_cp1252_to_width<'a>(font: &Cp1252FontAtlas, bytes: &'a [u8], max_w: f32, max_lines: usize) -> Vec<&'a [u8]> {
+    let nul = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    let mut rem = &bytes[..nul];
+    let mut out = Vec::with_capacity(max_lines.min(6));
+    while !rem.is_empty() && out.len() < max_lines {
+        if let Some(nl) = rem.iter().position(|&b| b == b'\n') {
+            let line = rem[..nl].strip_suffix(b"\r").unwrap_or(&rem[..nl]);
+            let mut sub = line;
+            while !sub.is_empty() && out.len() < max_lines {
+                let cut = split_width_idx(font, sub, max_w);
+                out.push(&sub[..cut]);
+                sub = sub[cut..].trim_ascii_start();
+            }
+            rem = &rem[nl + 1..];
+            continue;
+        }
+        let cut = split_width_idx(font, rem, max_w);
+        out.push(&rem[..cut]);
+        rem = rem[cut..].trim_ascii_start();
+    }
+    out
+}
+
+fn split_width_idx(font: &Cp1252FontAtlas, line: &[u8], max_w: f32) -> usize {
+    let mut acc = 0.0_f32;
+    let mut last_space = None;
+    for (i, &b) in line.iter().enumerate() {
+        let adv = font.glyph(b).advance_px;
+        if b == b' ' {
+            last_space = Some(i);
+        }
+        if i > 0 && acc + adv > max_w {
+            return last_space.filter(|&sp| sp > 0).unwrap_or(i);
+        }
+        acc += adv;
+    }
+    line.len()
 }

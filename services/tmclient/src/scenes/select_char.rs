@@ -316,7 +316,8 @@ impl SelectCharScene {
             MSG_CNF_NEW_CHARACTER_OPCODE | MSG_CNF_DELETE_CHARACTER_OPCODE if pkt.len() >= CNF_SELCHAR_UPDATE_WIRE_BYTES => {
                 if let Some(slots) = decode_sel_char_840(&pkt[16..856]) {
                     let prev_occ = self.account.slots.map(|s| s.occupied);
-                    (self.account.slots, _) = (slots, self.sync_ui());
+                    self.account.slots = slots;
+                    self.sync_ui();
                     self.set_status(b"");
                     self.exit_create_mode();
                     let _ = self.widgets.set_text_bytes(EDIT_CREATE_NAME, b"");
