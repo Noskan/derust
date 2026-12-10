@@ -20,8 +20,8 @@ use tmclient::{
     gpu::{GpuContext, GpuTextureCache, MINIMAP_DIM, Pipeline2D, TextureHandle},
     vfs::AssetVfs,
     world_render::terrain_gpu::{
-        MINIMAP_TILE_DIM, TERRAIN_STAGE1_ADD, TERRAIN_STAGE1_ALPHA_BLEND, TERRAIN_STAGE1_DISABLED, TERRAIN_WGSL,
-        TerrainChunkManager, TerrainCullMode, TerrainLoadError, TerrainPipeline, TerrainUniforms, TerrainVertex,
+        MINIMAP_TILE_DIM, TERRAIN_STAGE1_ADD, TERRAIN_STAGE1_DISABLED, TERRAIN_WGSL, TerrainChunkManager,
+        TerrainCullMode, TerrainLoadError, TerrainPipeline, TerrainUniforms, TerrainVertex,
     },
 };
 use tmclient_world::{
@@ -243,7 +243,7 @@ fn real_armia_trn_cdata_checksum_terrain_vb_quake_dungeon_scroll_minimap_and_hea
         mesh_calm
             .batches
             .iter()
-            .all(|b| b.stage1_mode == TERRAIN_STAGE1_ALPHA_BLEND)
+            .all(|b| b.stage1_mode == tmclient::world_render::TERRAIN_STAGE1_MODULATE)
     );
     assert!(mesh_calm.vertices.iter().all(|v| v.color_rgba[3] == 255));
 

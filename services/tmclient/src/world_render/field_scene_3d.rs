@@ -257,6 +257,17 @@ impl FieldWorldObjects {
                     emit(opq(eff, pos, ang, sc).ypr([ang, sway, 0.0]).tex(rec.texture_set_index).blend(MsaBlendVariant::OpaqueAlphaTest, [r, g, b, 1.0], ar));
                 }
                 ObjRole::Static => {
+                    // Match `TMObjectContainer::Load` (`TMObjectContainer.cpp:112-430`):
+                    // `2` = `TMSea`, `4/6/7/343` = `TMButterFly`, `12/344` = `TMFish`, `121` = skipped,
+                    // `311..=322` = `TMLeaf`, `501..=505` = torch/lamp billboards, `511..=518` = `TMLight`.
+                    if matches!(id, 2 | 4 | 6 | 7 | 12 | 121 | 311..=322 | 343 | 344 | 501..=505 | 511..=518) {
+                        continue;
+                    }
+                    if id == 506 || (520..=530).contains(&id) {
+                        let c = if id == 506 { [0.42, 0.38, 0.38, 0.55] } else { [0.14, 0.20, 0.20, 0.5] };
+                        emit(opq(id, pos, ang, sc).tex(rec.texture_set_index).blend(MsaBlendVariant::AdditiveBright, c, 0.0));
+                        continue;
+                    }
                     let lr = [inp.light_rgb[0], inp.light_rgb[1], inp.light_rgb[2], 1.0];
                     let tint = blend_lamp_ground_color(id, lr).map_or([1.0; 4], |(c, _)| argb_to_rgba_f32(c | 0xFF00_0000));
                     let (v, ar) = if is_alpha_object(id) { (MsaBlendVariant::AlphaBlend, 0.0) } else { (MsaBlendVariant::OpaqueAlphaTest, 0.5) };

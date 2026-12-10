@@ -206,9 +206,9 @@ type StageKey = (u32, u32, u32, u8);
 type QuadUv = [[f32; 2]; 4];
 
 impl TerrainChunkManager {
-    /// Creates an empty [`TerrainChunkManager`] defaulting `back_tile_mode` to [`TERRAIN_STAGE1_ALPHA_BLEND`].
+    /// Creates an empty [`TerrainChunkManager`] defaulting `back_tile_mode` to [`TERRAIN_STAGE1_MODULATE`] (`TMGround_Render.cpp:76`).
     #[rustfmt::skip]
-    pub fn new() -> Self { Self { back_tile_mode: TERRAIN_STAGE1_ALPHA_BLEND, ..Default::default() } }
+    pub fn new() -> Self { Self { back_tile_mode: TERRAIN_STAGE1_MODULATE, ..Default::default() } }
     /// Converts world-space `(world_x, world_z)` meters (`128m` per chunk) into `[chunk_x, chunk_y]`.
     pub fn chunk_coords_for_world_pos(world_x: f32, world_z: f32) -> [i32; 2] {
         [(world_x.floor() as i32) >> 7, (world_z.floor() as i32) >> 7]

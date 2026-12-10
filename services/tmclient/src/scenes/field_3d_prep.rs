@@ -288,7 +288,10 @@ pub(crate) fn prep_shadows_and_weather(
             let h = ensure_tex((ctx, p2d, tc, vfs, now_ms), TextureCategory::Effect, ti);
             let tex_bg = h
                 .and_then(|th| tc.get(th)?.view())
-                .map(|v| msa_pipe.create_texture_bind_group(dev, v, None));
+                .map(|v| msa_pipe.create_clamped_texture_bind_group(dev, v, None));
+            if ti.is_some() && tex_bg.is_none() {
+                continue;
+            }
             let variant = if quad.additive_bright {
                 MsaBlendVariant::AdditiveBright
             } else {

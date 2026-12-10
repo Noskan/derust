@@ -54,12 +54,24 @@ pub(crate) fn layout_select_server_widgets(widgets: &mut WidgetArena, vp_wh: [u3
         return;
     }
     let (vw, vh) = (vp_wh[0].max(640) as f32, vp_wh[1].max(480) as f32);
+    let mut panel_w = 287.0_f32;
     for (id, dy) in [(PANEL_SERVER_SELECT, 75.0_f32), (PANEL_LOGIN_BOX, 0.0_f32)] {
         if let Some(p) = widgets.get_mut(id) {
+            if id == PANEL_SERVER_SELECT {
+                panel_w = p.local_rect.width.max(240.0);
+            }
             p.local_rect.x = (vw - p.local_rect.width) * 0.5;
             p.local_rect.y = (vh - p.local_rect.height) * 0.5 + dy;
             p.color_argb |= (0xFF_u32 * u32::from((p.color_argb >> 24) == 0)) << 24;
         }
+    }
+    if let Some(lg) = widgets.get_mut(LIST_SERVER_GROUPS) {
+        let max_g = (134.0 - lg.local_rect.x).max(88.0);
+        lg.local_rect.width = lg.local_rect.width.max(max_g);
+    }
+    if let Some(lc) = widgets.get_mut(LIST_SERVER_CHANNELS) {
+        let max_c = (panel_w - 16.0 - lc.local_rect.x).max(96.0);
+        lc.local_rect.width = lc.local_rect.width.min(max_c);
     }
     if let Some(l1) = widgets.get_mut(311) {
         (l1.local_rect.x, l1.local_rect.y) = (vw * 0.5 - l1.local_rect.width, 16.0);

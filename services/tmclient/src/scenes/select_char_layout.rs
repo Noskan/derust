@@ -184,16 +184,18 @@ fn build_sample_slot_preview(
     [face, helm, body, mantua, right, left, sanc]: [i16; 7],
 ) -> CharSlotPreview {
     const CLASS_NAMES: [&[u8]; 4] = [b"TransKnight", b"Foema", b"BeastMaster", b"Huntress"];
-    let mk_it = |idx: i16| {
+    let mk_it = |idx: i16, eff_sanc: i16| {
         if idx <= 0 {
             return Item::empty();
         }
         let mut it = Item::empty();
         it.index = idx;
-        it.effects[0] = BonusEffect {
-            effect: 43,
-            value: sanc.clamp(0, 15) as u8,
-        };
+        if eff_sanc > 0 {
+            it.effects[0] = BonusEffect {
+                effect: 43,
+                value: eff_sanc.clamp(0, 15) as u8,
+            };
+        }
         it
     };
     let mut p = CharSlotPreview {
@@ -209,10 +211,17 @@ fn build_sample_slot_preview(
     };
     let nm = CLASS_NAMES[class_idx % 4];
     p.name[..nm.len()].copy_from_slice(nm);
-    (p.equip[0], p.equip[1], p.equip[6], p.equip[7], p.equip[15]) =
-        (mk_it(face), mk_it(helm), mk_it(left), mk_it(right), mk_it(mantua));
+    // Match `TMSelectCharScene.cpp:280, 314`: `Sanc0` (`Face`) is always `0`, and bare hair (`helm <= 49`) stays unrefined.
+    let helm_sanc = if helm > 49 { sanc } else { 0 };
+    (p.equip[0], p.equip[1], p.equip[6], p.equip[7], p.equip[15]) = (
+        mk_it(face, 0),
+        mk_it(helm, helm_sanc),
+        mk_it(left, sanc),
+        mk_it(right, sanc),
+        mk_it(mantua, sanc),
+    );
     for slot in &mut p.equip[2..6] {
-        *slot = mk_it(body);
+        *slot = mk_it(body, sanc);
     }
     p
 }
@@ -226,11 +235,14 @@ pub(crate) fn populate_selected_char_widgets(widgets: &mut WidgetArena, info: &C
     let _ = widgets.set_text_bytes(TEXT_CHAR_NAME, info.name_bytes());
     let _ = widgets.set_text_bytes(TEXT_CHAR_CLASS, strdef.get_bytes(cls_msg));
     let sc = &info.score;
+    let tier = if info.is_celestial_or_above { 3 } else { 1 };
+    let next_exp =
+        tmclient_ui::exp_tables::compute_exp_hud(i32::from(sc.level), tier, info.exp, 0, false).next_level_exp;
     for (id, v) in [
         (1289, i64::from(info.display_level())),
         (1313, i64::from(info.coin)),
         (1314, info.exp),
-        (1312, i64::from(info.guild)),
+        (1315, next_exp),
         (1316, i64::from(sc.str_stat)),
         (1317, i64::from(sc.int_stat)),
         (1318, i64::from(sc.dex_stat)),
@@ -242,13 +254,60 @@ pub(crate) fn populate_selected_char_widgets(widgets: &mut WidgetArena, info: &C
     ] {
         let _ = widgets.set_text_bytes(id, v.to_string().as_bytes());
     }
+    // `TMSelectCharScene.cpp:1029-1040`: empty guild string when `guild == 0` (prevents `"Cidadan0ia"`).
+    let g_val = info.guild & 0x7FFF;
+    let g_txt = if g_val > 0 { g_val.to_string() } else { String::new() };
+    let _ = widgets.set_text_bytes(1312, g_txt.as_bytes());
+    let town_msg = match (info.home_town_x / 128, info.home_town_y / 128) {
+        (19 | 20, 13) => 126_u16,
+        (19, 15) => 173,
+        (28, 24) => 321,
+        (8, 13) => 127,
+        _ => 125,
+    };
+    let town_bytes = strdef.get_bytes(town_msg);
+    let _ = widgets.set_text_bytes(1296, if town_bytes.is_empty() { b"Armia" } else { town_bytes });
     let m = info.equip[15].index;
     let flag =
         tmclient_scene::select_char_fsm::resolve_kingdom_flag_texture(m > 0, m.max(0) as u16, info.equip[1].index)
             .is_some();
     let _ = widgets.set_visible(PANEL_KINGDOM_FLAG, flag);
+    let _ = widgets.set_visible(5684, !flag);
     let _ = widgets.set_visible(PANEL_CHAR_INFO, true);
     let _ = widgets.set_visible(BTN_OPEN_DELETE, true);
+}
+
+fn parse_chardesc_line(raw: &[u8]) -> (u32, &[u8]) {
+    if raw.len() >= 7
+        && raw[6] == b' '
+        && let Ok(hex_str) = core::str::from_utf8(&raw[..6])
+        && let Ok(rgb) = u32::from_str_radix(hex_str, 16)
+    {
+        return (0xFF00_0000 | rgb, &raw[7..]);
+    }
+    (0xFFE6_E6E6, raw)
+}
+
+fn wrap_cp1252_words(line: &[u8], max_chars: usize) -> Vec<Vec<u8>> {
+    if line.len() <= max_chars {
+        return vec![line.to_vec()];
+    }
+    let mut out = Vec::new();
+    let mut cur = Vec::with_capacity(max_chars);
+    for word in line.split(|&b| b == b' ').filter(|w| !w.is_empty()) {
+        let sep = usize::from(!cur.is_empty());
+        if cur.len() + sep + word.len() > max_chars && !cur.is_empty() {
+            out.push(core::mem::take(&mut cur));
+        }
+        if !cur.is_empty() {
+            cur.push(b' ');
+        }
+        cur.extend_from_slice(word);
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
 }
 
 pub(crate) fn apply_class_stats_to_widgets(
@@ -268,7 +327,13 @@ pub(crate) fn apply_class_stats_to_widgets(
         }
     }
     if !desc_lines.is_empty() {
-        let rows = desc_lines.iter().map(|l| ListRowItem::plain(l, 0xFFE6_E6E6)).collect();
+        let mut rows = Vec::with_capacity(desc_lines.len() * 2);
+        for l in desc_lines {
+            let (col, txt) = parse_chardesc_line(l);
+            for wrapped in wrap_cp1252_words(txt, 32) {
+                rows.push(ListRowItem::plain(&wrapped, col));
+            }
+        }
         let _ = widgets.set_list_rows(5671, rows);
     }
 }

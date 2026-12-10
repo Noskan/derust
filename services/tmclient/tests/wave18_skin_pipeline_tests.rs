@@ -217,13 +217,27 @@ fn skeleton_anim_cache_evaluates_4x_slerp_hierarchy_palette_and_hands() {
     }
     let pose_half = cache.evaluate_pose(&eval_req(0, 60, 1705)).unwrap();
     let p_spine = transform_point3_d3d([0.0, 0.0, 0.0], &pose_half.out_matrix);
-    assert!((p_spine[0] - (3.0 + SQRT_2)).abs() < 1e-4 && (p_spine[1] - (4.0 + SQRT_2)).abs() < 1e-4);
+    // `TMSkinMesh.cpp:548-555` (`mod == 2`): normal playback linearly interpolates raw `4x4` `matAnimation`
+    // matrices so `det = -1` mirrored human limbs & bone scales survive intact (`mid = (I + rot_z90) * 0.5`).
+    assert!((p_spine[0] - 4.0).abs() < 1e-4 && (p_spine[1] - 5.0).abs() < 1e-4);
     assert!((p_spine[2] - 5.0).abs() < 1e-4);
     let p_ext70 = transform_point3_d3d([0.0, 0.0, 0.0], &pose_half.world_bone(70));
     assert!((p_ext70[2] - 9.0).abs() < 1e-4);
 
     let pal = pose_half.build_gpu_palette(&[6, 70], &[mat4_translation_d3d(-2.0, 0.0, 0.0), IDENTITY_MAT4]);
     assert!((pal[0][3][0] - 3.0).abs() < 1e-4 && (pal[1][3][2] - 9.0).abs() < 1e-4);
+
+    // Quaternion Slerp fallback remains verified when `raw_matrices` is empty.
+    let mut slerp_only = cache.clone();
+    let mut skel_q = slerp_only.skeleton(0).unwrap().clone();
+    skel_q.raw_matrices.clear();
+    slerp_only.insert_skeleton(skel_q);
+    let p_slerp = transform_point3_d3d(
+        [0.0, 0.0, 0.0],
+        &slerp_only.evaluate_pose(&eval_req(0, 60, 1705)).unwrap().out_matrix,
+    );
+    assert!((p_slerp[0] - (3.0 + SQRT_2)).abs() < 1e-4 && (p_slerp[1] - (4.0 + SQRT_2)).abs() < 1e-4);
+    assert!((p_slerp[2] - 5.0).abs() < 1e-4);
 
     let pose_no_shield = cache.evaluate_pose(&eval_req(0, 60, 0)).unwrap();
     assert_ne!(pose_half.right_hand_matrix, pose_no_shield.right_hand_matrix);

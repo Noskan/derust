@@ -162,7 +162,7 @@ impl FieldChatAndModals {
             self.panel_notice = Some(((if t.is_empty() { b"Notice".as_slice() } else { t }).to_vec(), env.now_ms.wrapping_add(dur)));
         }
         if res.clear_edit_chat { self.edit_line = cstr_slice(&self.router.chat_type).to_vec(); }
-        (self.typing_active, self.history_cursor) = (self.typing_active && !res.close_edit_panel, 0);
+        (self.typing_active, self.history_cursor) = (self.typing_active && !res.close_edit_panel && !res.clear_edit_chat, 0);
         res
     }
 
@@ -270,15 +270,23 @@ impl FieldChatAndModals {
     /// Emits chat backdrop, 5-tab header bar, visible chat rows, and active modal popups into `out`.
     #[rustfmt::skip]
     pub fn emit_draw_primitives(&self, vp_wh: [u32; 2], out: &mut Vec<UiDrawPrimitive>) {
-        let base_y = (vp_wh[1].max(300) as f32) - 210.0;
+        self.emit_draw_primitives_with_rc(vp_wh, false, out);
+    }
+
+    /// Emits chat rows/tabs and active modals, integrating cleanly into `FieldScene2.bin` when `loaded_rc_bin` is active.
+    #[rustfmt::skip]
+    pub fn emit_draw_primitives_with_rc(&self, vp_wh: [u32; 2], loaded_rc_bin: bool, out: &mut Vec<UiDrawPrimitive>) {
+        let base_y = (vp_wh[1].max(300) as f32) - if loaded_rc_bin { 252.0 } else { 210.0 };
+        let lb = &self.tabs[self.active_tab as usize];
         if (self.backdrop_color_argb & 0xFF00_0000) != 0 {
             out.push(UiDrawPrimitive::SolidRect { dst_rect: ScreenRect::new(10.0, base_y, 310.0, 118.0), color_argb: self.backdrop_color_argb });
         }
-        for (idx, lbl) in [b"All".as_slice(), b"Party", b"Guild", b"Whisper", b"Kingdom"].into_iter().enumerate() {
-            let col = if self.active_tab as usize == idx { 0xCC3A_6EA5 } else { 0x881A_1E24 };
-            push_box_lbl(out, ScreenRect::new(10.0 + (idx as f32) * 62.0, base_y - 18.0, 60.0, 16.0), col, lbl.to_vec(), 0xFFFF_FFFF, TextAlign::Center);
+        if !loaded_rc_bin {
+            for (idx, lbl) in [b"All".as_slice(), b"Party", b"Guild", b"Whisper", b"Kingdom"].into_iter().enumerate() {
+                let col = if self.active_tab as usize == idx { 0xCC3A_6EA5 } else { 0x881A_1E24 };
+                push_box_lbl(out, ScreenRect::new(10.0 + (idx as f32) * 62.0, base_y - 18.0, 60.0, 16.0), col, lbl.to_vec(), 0xFFFF_FFFF, TextAlign::Center);
+            }
         }
-        let lb = &self.tabs[self.active_tab as usize];
         for (row, it) in lb.items.iter().skip(lb.start_item_index.max(0) as usize).take(lb.visible_count.max(1) as usize).enumerate() {
             push_lbl(out, ScreenRect::new(14.0, base_y + 4.0 + (row as f32) * 14.0, 300.0, 14.0), it.text_bytes().to_vec(), it.color, TextAlign::Left);
         }

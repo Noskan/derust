@@ -181,10 +181,11 @@ impl WorldRenderer3D {
         );
         stats.msa_draws = msa_draws.len();
 
+        let [lx, ly, lz] = crate::skin_render::SKIN_D3D_LIGHT_DIR;
         let skin_scene = SkinSceneUniform {
             view: field.camera.view_matrix(),
             proj: field.camera.proj_matrix(),
-            light_dir: [sun_dir[0], sun_dir[1], sun_dir[2], ((now_ms % 4000) as f32) / 4000.0],
+            light_dir: [lx, ly, lz, ((now_ms % 4000) as f32) / 4000.0],
             fog_color: [clear[0], clear[1], clear[2], 1.0],
             fog_params: [fog_s, fog_e, fog_on as f32, 0.5],
         };

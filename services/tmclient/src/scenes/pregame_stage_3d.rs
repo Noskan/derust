@@ -166,10 +166,11 @@ impl PregameStage3D {
             flags: pack_msa_draw_flags(true, true, 0),
             ..Default::default()
         };
+        let [lx, ly, lz] = crate::skin_render::SKIN_D3D_LIGHT_DIR;
         let skin_u = SkinSceneUniform {
             view: cam.view_matrix(),
             proj: cam.proj_matrix(),
-            light_dir: [sun_dir[0], sun_dir[1], sun_dir[2], ((now_ms % 4000) as f32) / 4000.0],
+            light_dir: [lx, ly, lz, ((now_ms % 4000) as f32) / 4000.0],
             fog_color: [clear[0], clear[1], clear[2], 1.0],
             fog_params: [fog_s, fog_e, 1.0, 0.5],
         };
@@ -245,6 +246,7 @@ impl WorldRenderer3D {
                 elapsed_ms: 3_000,
                 in_create_mode: false,
                 panel_open: false,
+                focused_slot: None,
             }
         } else {
             PregameCamMode::SelectServer { elapsed_ms: now_ms }

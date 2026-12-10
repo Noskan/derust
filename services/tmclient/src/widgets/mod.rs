@@ -253,8 +253,21 @@ pub(crate) fn emit_node_draw(
             } else {
                 emit_bg(ts, state.atlas_sub_index(), rect, col, atlas, out);
             }
-            let st = (0xFFFF_FFFF, true, TextAlign::Center, false);
-            emit_text_box(None, caption_cp1252.clone(), st, rect, out);
+            let trimmed: Vec<u8> = caption_cp1252.iter().copied().skip_while(|&b| b == b' ').collect();
+            let has_real_atlas = atlas.get_set(0).is_some();
+            // Match `SButton` (`SControl_Buttons.cpp:37, 181-191`): only `ts == -1 || ts == -2`
+            // (or synthetic headless arenas without an atlas) draw permanent button captions;
+            // textured icon buttons (`ts >= 0 || ts < -2`) treat `caption_cp1252` as hover `m_pAltText`.
+            if ts == -1 || ts == -2 || !has_real_atlas {
+                let st = (0xFFFF_FFFF, true, TextAlign::Center, false);
+                emit_text_box(None, trimmed, st, rect, out);
+            } else if !trimmed.is_empty() && matches!(state, ButtonState::Hover | ButtonState::Pressed) {
+                let tw = ((trimmed.len() as f32) * 7.2 + 10.0).max(36.0);
+                let tx = (rect.x + rect.width - 10.0).max(2.0);
+                let tr = ScreenRect::new(tx, (rect.y - 18.0).max(2.0), tw, 16.0);
+                let st = (0xFFFF_FFFF, true, TextAlign::Center, false);
+                emit_text_box(Some(0xDD1E_222E), trimmed, st, tr, out);
+            }
         }
         ControlPayload::CheckBox { checked } => emit_bg(ts, usize::from(*checked), rect, col, atlas, out),
         ControlPayload::ProgressBar(pb) => out.push(UiDrawPrimitive::ProgressBar {
@@ -285,7 +298,8 @@ pub(crate) fn emit_node_draw(
                 emit_text_box(sel_bg, it.label_cp1252.clone(), st, rr, out);
                 if let Some((cur, max_v, fill_color_argb)) = it.busy_bar {
                     let ratio = ((cur.clamp(0, max_v.max(1)) as f32) / (max_v.max(1) as f32)).clamp(0.0, 1.0);
-                    let dst_rect = ScreenRect::new(rr.x + rr.width - 58.0, rr.y + 5.0, 20.0, 6.0);
+                    let right_pad = if it.badge_tex_set.is_some() { 42.0 } else { 22.0 };
+                    let dst_rect = ScreenRect::new(rr.x + rr.width - right_pad, rr.y + 5.0, 18.0, 6.0);
                     out.push(UiDrawPrimitive::ProgressBar {
                         dst_rect,
                         ratio,

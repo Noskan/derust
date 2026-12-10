@@ -45,6 +45,9 @@ pub const SKIN_FLAG_DISABLE_ALPHA_TEST: u32 = 2;
 /// Packed `flags.w` bit `2`: binds Stage-1 sheen sampler coordinates to `uv0` instead of scrolling view UVs.
 pub const SKIN_FLAG_STAGE1_UV0: u32 = 4;
 
+/// Fixed Direct3D9 `skinmesh1..4.bin` character directional light `normalize(-1, 1, 1)` (`CMesh.cpp:645-647`).
+pub const SKIN_D3D_LIGHT_DIR: [f32; 3] = [-0.577_350_26, 0.577_350_26, 0.577_350_26];
+
 /// Flat row-major `4x4` identity matrix (`[f32; 16]`).
 #[rustfmt::skip]
 pub const IDENTITY_MAT4: [f32; 16] = [
@@ -180,8 +183,12 @@ impl SkinDrawUniform {
             | (u32::from(is_dye) * SKIN_FLAG_STAGE1_UV0);
         let (mat_diffuse, mat_amb_emissive) = if is_dye && sheen.enabled {
             ([0.1, 0.1, 0.1, 0.89], [0.55, 0.55, 0.55, 0.89])
+        } else if sheen.stage0_color_op == 5 {
+            // `D3DTOP_MODULATE2X` (`* 2.0`) paired with `TMHuman_Animation.cpp:314` ground-light scaling
+            // keeps `+7..+15` refined armor luminous while preserving surface detail instead of white blowout.
+            ([0.48, 0.48, 0.48, 1.0], [0.16, 0.16, 0.16, 1.0])
         } else {
-            ([1.0, 1.0, 1.0, 1.0], [0.3, 0.3, 0.3, 1.0])
+            ([0.92, 0.92, 0.92, 1.0], [0.28, 0.28, 0.28, 1.0])
         };
         let s1 = if sheen.enabled { sheen.stage1_color_op } else { 1 };
         #[rustfmt::skip]

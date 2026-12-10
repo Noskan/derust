@@ -258,8 +258,8 @@ impl FieldTooltipRenderer {
         self.last_box_rect = r;
         out.push(UiDrawPrimitive::SolidRect { dst_rect: r, color_argb: TOOLTIP_BORDER_ARGB });
         out.push(UiDrawPrimitive::SolidRect { dst_rect: ScreenRect::new(r.x + 1.0, r.y + 1.0, (r.width - 2.0).max(1.0), (r.height - 2.0).max(1.0)), color_argb: TOOLTIP_BG_ARGB });
-        out.push(mk_label(ScreenRect::new(r.x + 6.0, r.y + 5.0, (r.width - 12.0).max(1.0), line_h), self.panel.name.text.as_bytes().to_vec(), self.panel.name.color, TextAlign::Center));
-        let body: Vec<(Vec<u8>, u32)> = self.populated_body_lines().into_iter().map(|(b, c)| (b.to_vec(), c)).collect();
+        out.push(mk_label(ScreenRect::new(r.x + 6.0, r.y + 5.0, (r.width - 12.0).max(1.0), line_h), self.panel.name.text.as_bytes().to_vec(), self.panel.name.color | 0xFF00_0000, TextAlign::Center));
+        let body: Vec<(Vec<u8>, u32)> = self.populated_body_lines().into_iter().map(|(b, c)| (b.to_vec(), c | 0xFF00_0000)).collect();
         if !body.is_empty() {
             let div_y = r.y + 7.0 + line_h;
             out.push(UiDrawPrimitive::SolidRect { dst_rect: ScreenRect::new(r.x + 5.0, div_y, (r.width - 10.0).max(1.0), 1.0), color_argb: TOOLTIP_DIVIDER_ARGB });

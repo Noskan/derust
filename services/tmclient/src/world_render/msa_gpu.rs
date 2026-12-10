@@ -168,7 +168,7 @@ pub fn build_msa_model_matrix(pos: [f32; 3], ypr: [f32; 3], [sh, sv]: [f32; 2]) 
 pub struct StaticMsaPipeline {
     pipelines: [wgpu::RenderPipeline; 3], u_bgl: wgpu::BindGroupLayout, texture_bgl: wgpu::BindGroupLayout,
     uniform_buf: wgpu::Buffer, uniform_bg: wgpu::BindGroup, repeat_sampler: wgpu::Sampler,
-    white_view: wgpu::TextureView, white_bg: wgpu::BindGroup,
+    clamp_sampler: wgpu::Sampler, white_view: wgpu::TextureView, white_bg: wgpu::BindGroup,
 }
 
 impl StaticMsaPipeline {
@@ -197,10 +197,13 @@ impl StaticMsaPipeline {
         (sd.address_mode_u, sd.address_mode_v, sd.address_mode_w) = (rep, rep, rep);
         (sd.mag_filter, sd.min_filter, sd.mipmap_filter) = (lin, lin, wgpu::MipmapFilterMode::Linear);
         let repeat_sampler = dev.create_sampler(&sd);
+        let clp = wgpu::AddressMode::ClampToEdge;
+        (sd.address_mode_u, sd.address_mode_v, sd.address_mode_w) = (clp, clp, clp);
+        let clamp_sampler = dev.create_sampler(&sd);
         let (w_tex, white_view) = create_2d_target(dev, "msa_w", 1, 1, wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
         write_texture_mip(q, &w_tex, 0, (1, 1), (4, 1), &[255, 255, 255, 255]);
         let white_bg = make_tex_bg(dev, &texture_bgl, &repeat_sampler, &white_view, &white_view);
-        Self { pipelines, u_bgl, texture_bgl, uniform_buf, uniform_bg, repeat_sampler, white_view, white_bg }
+        Self { pipelines, u_bgl, texture_bgl, uniform_buf, uniform_bg, repeat_sampler, clamp_sampler, white_view, white_bg }
     }
 
     /// Selects the [`wgpu::RenderPipeline`] matching `variant`.
@@ -219,6 +222,11 @@ impl StaticMsaPipeline {
     #[rustfmt::skip]
     pub fn create_texture_bind_group(&self, dev: &wgpu::Device, s0: &wgpu::TextureView, s1: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
         make_tex_bg(dev, &self.texture_bgl, &self.repeat_sampler, s0, s1.unwrap_or(&self.white_view))
+    }
+    /// Creates a `@group(1)` dual-stage texture bind group with `ClampToEdge` sampling (for `TMShade` quads).
+    #[rustfmt::skip]
+    pub fn create_clamped_texture_bind_group(&self, dev: &wgpu::Device, s0: &wgpu::TextureView, s1: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
+        make_tex_bg(dev, &self.texture_bgl, &self.clamp_sampler, s0, s1.unwrap_or(&self.white_view))
     }
     /// Allocates an independent `@group(0)` uniform buffer and bind group for multi-draw passes.
     #[rustfmt::skip]

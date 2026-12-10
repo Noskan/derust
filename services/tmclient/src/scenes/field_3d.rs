@@ -245,14 +245,19 @@ impl FieldScene3D {
     }
 
     pub(crate) fn ensure_actor_skeletons(&mut self, id: ActorId, vfs: &AssetVfs) {
-        if let Some((sk, msk)) = self
-            .actors
-            .get(id)
-            .map(|a| (a.skin_mesh_type, a.resolved_equip.mount.skin_mesh_type))
-        {
+        if let Some((sk, msk, has_cape)) = self.actors.get(id).map(|a| {
+            (
+                a.skin_mesh_type,
+                a.resolved_equip.mount.skin_mesh_type,
+                a.resolved_equip.mantua > 0,
+            )
+        }) {
             ensure_skeleton_slot(&mut self.skel_cache, vfs, sk.max(0) as usize);
             if msk > 0 {
                 ensure_skeleton_slot(&mut self.skel_cache, vfs, msk as usize);
+            }
+            if has_cape {
+                ensure_skeleton_slot(&mut self.skel_cache, vfs, 85);
             }
         }
     }
@@ -293,6 +298,15 @@ impl FieldScene3D {
             self.ui.hud.bars.weather = w;
             let eff = if self.ui.visual_audio.weather_enabled { w } else { 0 };
             self.sky_weather.set_precipitation(eff == 1, eff == 2, 1.0);
+            return true;
+        }
+        // `0x03A8` (`MSG_SendWarInfo`, 24 B): updates `castle_war` state (`TMFieldScene_Packets.cpp:167`).
+        if hdr.msg_type == 0x03A8 && pkt.len() >= 20 {
+            self.castle_war = i32::from_le_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]) != 0;
+            return true;
+        }
+        // `0x0166` (`MSG_PK_INFO`, 16 B) & `0x4501` (`MSG_GRIND_RANKING_DATA`, 172 B): informational field state packets.
+        if (hdr.msg_type == 0x0166 && pkt.len() >= 16) || (hdr.msg_type == 0x4501 && pkt.len() >= 12) {
             return true;
         }
         let handled_ui = self.ui.on_packet(pkt, boot, now_ms);

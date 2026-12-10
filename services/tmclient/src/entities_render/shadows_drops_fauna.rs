@@ -115,7 +115,7 @@ impl FieldEnvironmentEntities {
                 self.push_shade((Some(a.id), false, scol), [g, tex], [px, pz, a.yaw_rad, 0.05], &mut sh);
             }
             if a.god_cos || eq.sanc_info.sanc.iter().copied().max().unwrap_or(0) >= 12 {
-                let tint = [[0xBB, 0xFF, 0xE8, 0x88], [0xCC, 0xFF, 0xD7, 0x00]][usize::from(a.god_cos)];
+                let tint = [[0x55, 0xFF, 0xD8, 0x68], [0x66, 0xFF, 0xD0, 0x20]][usize::from(a.god_cos)];
                 let (_, acol) = compute_shade_fade_color(now_ms % 2_000, 2_000, tint, true, false, dng, false);
                 let pose = [px, pz, (now_ms as f32 * 0.002) % TAU, 0.08];
                 self.push_shade((Some(a.id), true, acol), [3, 2], pose, &mut sh);

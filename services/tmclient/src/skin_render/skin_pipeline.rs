@@ -3,7 +3,10 @@
 
 #![forbid(unsafe_code)]
 
-use std::{collections::BTreeMap, io};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+};
 use tmclient_assets::{
     error::AssetError,
     msa_parser::MeshBounds3,
@@ -56,6 +59,7 @@ impl CachedSkinMeshGpu {
 #[derive(Default)]
 pub struct SkinMeshGpuCache {
     entries: BTreeMap<String, CachedSkinMeshGpu>,
+    failed_stems: BTreeSet<String>,
 }
 
 impl SkinMeshGpuCache {
@@ -77,6 +81,7 @@ impl SkinMeshGpuCache {
     /// Clears all cached `.msh` CPU and GPU buffers.
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.failed_stems.clear();
     }
 
     /// Looks up a cached `.msh` entry by relative path or stem (case-insensitive).
@@ -120,6 +125,12 @@ impl SkinMeshGpuCache {
         rel_path: &str,
     ) -> Result<&CachedSkinMeshGpu, SkinMeshLoadError> {
         let stem = normalize_msh_stem(rel_path);
+        if self.failed_stems.contains(&stem) {
+            return Err(SkinMeshLoadError::Io(io::Error::new(
+                io::ErrorKind::NotFound,
+                "negative-cached missing .msh",
+            )));
+        }
         if !self.entries.contains_key(&stem) {
             let has_ext = rel_path.to_ascii_lowercase().ends_with(".msh");
             let cand = if has_ext {
@@ -127,7 +138,21 @@ impl SkinMeshGpuCache {
             } else {
                 format!("{rel_path}.msh")
             };
-            let _ = self.upload_parsed(gpu, &stem, &parse_msh(&vfs.read(&cand)?)?);
+            let raw = match vfs.read(&cand) {
+                Ok(b) => b,
+                Err(e) => {
+                    self.failed_stems.insert(stem);
+                    return Err(SkinMeshLoadError::Io(e));
+                }
+            };
+            let parsed = match parse_msh(&raw) {
+                Ok(p) => p,
+                Err(e) => {
+                    self.failed_stems.insert(stem);
+                    return Err(SkinMeshLoadError::Parse(e));
+                }
+            };
+            let _ = self.upload_parsed(gpu, &stem, &parsed);
         }
         Ok(self.entries.get(&stem).expect("entry inserted above"))
     }

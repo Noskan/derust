@@ -254,9 +254,10 @@ impl FieldHudController {
             let _ = self.handle_key_press(vk, boot, now_ms);
         }
         let (mx, my) = (snap.cursor_x as f32, snap.cursor_y as f32);
+        self.bars.layout_for_viewport(self.viewport_wh);
         self.bars.widgets.on_mouse_move(mx, my);
         if snap.left_just_pressed {
-            let base_y = (self.viewport_wh[1].max(300) as f32) - 210.0;
+            let base_y = (self.viewport_wh[1].max(300) as f32) - if self.bars.loaded_rc_bin { 260.0 } else { 210.0 };
             let tabs = [
                 ChatTab::All,
                 ChatTab::Party,
@@ -280,6 +281,19 @@ impl FieldHudController {
                 ID_CC_MAIN_BTN => _ = self.bars.cc_macro.cycle_game_auto(Some(pos), true),
                 66_819 => _ = self.bars.cc_macro.cycle_potion_mode(),
                 66_821 => _ = self.bars.cc_macro.cycle_position_mode(pos),
+                65_562 => _ = self.panels.toggle_inventory(&mut self.outbound_packets),
+                65_769 => _ = self.panels.toggle_panel_bit(PNL_CHAR),
+                65_568 => _ = self.panels.toggle_panel_bit(PNL_SKILL),
+                65_787 => {
+                    let vis = !self.bars.widgets.get(65_788).is_some_and(|n| n.visible);
+                    super::bars_affects::set_panel_visible(&mut self.bars.widgets, 65_788, vis);
+                }
+                67_076..=67_079 => {
+                    let c = &self.bars.mob_state.mob.carry;
+                    let _ =
+                        self.panels
+                            .select_inv_or_cargo_page(false, (id - 67_076) as usize, c[60].index, c[61].index);
+                }
                 _ => {}
             }
             let _ = self.bars.refresh_score(boot);
@@ -289,11 +303,13 @@ impl FieldHudController {
     /// Emits all visible HUD bars, affect icons, open panels, chat tabs/rows, and modal popups.
     pub fn emit_draw_primitives(&mut self, atlas: &UiTextureAtlas, vp_wh: [u32; 2], out: &mut Vec<UiDrawPrimitive>) {
         self.viewport_wh = vp_wh;
+        self.bars.layout_for_viewport(vp_wh);
         let mut panel_prims = Vec::new();
         self.panels.sync_and_emit(&mut self.bars.widgets, &mut panel_prims);
         self.bars.emit_draw_primitives(atlas, vp_wh, out);
         out.extend(panel_prims);
-        self.chat.emit_draw_primitives(vp_wh, out);
+        self.chat
+            .emit_draw_primitives_with_rc(vp_wh, self.bars.loaded_rc_bin, out);
         if let Some((txt, _)) = &self.chat.panel_notice {
             push_notice(out, (vp_wh[0].max(320) as f32) * 0.5 - 160.0, txt.clone());
         }

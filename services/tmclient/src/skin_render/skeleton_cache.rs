@@ -37,6 +37,7 @@ pub struct LoadedAniClip { pub valid_id: i32, pub base_tick: u32, pub num_ticks:
 pub struct LoadedSkeletonEntry {
     pub catalog: BoneAniCatalogEntry, pub links: Vec<BoneLink>, pub num_ani_frames: u32,
     pub clips: Vec<LoadedAniClip>, pub quats: Vec<[f32; 4]>, pub translations: Vec<[f32; 3]>,
+    pub raw_matrices: Vec<[f32; 16]>,
 }
 
 /// Parameters controlling [`SkeletonAnimCache::evaluate_pose`].
@@ -169,8 +170,16 @@ impl SkeletonAnimCache {
             let (true, Ok(raw_links)) = (bon_b.len() <= MAX_BON_BYTES, parse_bon_skeleton(&bon_b)) else {
                 continue;
             };
-            let (links, mut clips, mut quats, mut translations) =
-                (topo_sort_links(&raw_links), Vec::new(), Vec::new(), Vec::new());
+            let (links, mut clips, mut quats, mut translations, mut raw_matrices) = (
+                topo_sort_links(&raw_links),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            );
+            // Match `TMSkinMesh.cpp:512-569`: normal playback interpolates raw `4x4` `matAnimation` matrices
+            // for all skeletons (including humans `ch01`/`ch02`, which carry `det = -1` mirrored limb bones
+            // and non-unit bone scales).
             let (mut num_ani_frames, mut file_idx, mut base_tick) = (0_u32, 0_i16, 0_u32);
             let vids = valid_t.as_ref().and_then(|t| t.get(slot));
             for (n_fi, _) in [0_u8; MAX_VALID_ANI_SLOTS].iter().enumerate().take(entry.num_ani_types) {
@@ -188,8 +197,32 @@ impl SkeletonAnimCache {
                     num_ani_frames = frames;
                     quats.extend_from_slice(&sq);
                     let f4 = |c: &[u8], o: usize| f32::from_le_bytes([c[o], c[o + 1], c[o + 2], c[o + 3]]);
+                    let (tr_base, rm_base) = (translations.len(), raw_matrices.len());
+                    let mut tr_ok = Vec::with_capacity(sq.len());
                     for c in ani.get(8..).unwrap_or(&[]).as_chunks::<64>().0.iter().take(sq.len()) {
-                        translations.push([f4(c, 48), f4(c, 52), f4(c, 56)]);
+                        let mat: [f32; 16] = core::array::from_fn(|k| f4(c, k * 4));
+                        let ok = mat.iter().all(|v| v.is_finite() && v.abs() <= 1.0e4);
+                        tr_ok.push(ok);
+                        translations.push(if ok { [mat[12], mat[13], mat[14]] } else { [0.0; 3] });
+                        raw_matrices.push(if ok { mat } else { IDENTITY_MAT4 });
+                    }
+                    let (nt, nf) = (ticks as usize, frames as usize);
+                    if nf > 0 && tr_ok.len() == nt * nf && tr_ok.iter().any(|&ok| !ok) {
+                        for bone in 0..nf {
+                            let valid_t = (0..nt).find(|&t| tr_ok[t * nf + bone]);
+                            let mut last_tr = valid_t.map_or([0.0; 3], |t| translations[tr_base + t * nf + bone]);
+                            let mut last_rm = valid_t.map_or(IDENTITY_MAT4, |t| raw_matrices[rm_base + t * nf + bone]);
+                            for t in 0..nt {
+                                let idx = t * nf + bone;
+                                if tr_ok[idx] {
+                                    last_tr = translations[tr_base + idx];
+                                    last_rm = raw_matrices[rm_base + idx];
+                                } else {
+                                    translations[tr_base + idx] = last_tr;
+                                    raw_matrices[rm_base + idx] = last_rm;
+                                }
+                            }
+                        }
                     }
                     #[rustfmt::skip]
                     clips.push(LoadedAniClip { valid_id: vid, base_tick, num_ticks: ticks });
@@ -198,7 +231,7 @@ impl SkeletonAnimCache {
                 file_idx = file_idx.saturating_add(1);
             }
             #[rustfmt::skip]
-            let loaded = LoadedSkeletonEntry { catalog: entry, links, num_ani_frames, clips, quats, translations };
+            let loaded = LoadedSkeletonEntry { catalog: entry, links, num_ani_frames, clips, quats, translations, raw_matrices };
             cache.skeletons[slot] = Some(loaded);
         }
         Ok(cache)
@@ -223,7 +256,8 @@ impl SkeletonAnimCache {
         &self.lookup
     }
 
-    /// Evaluates `req` with `4x` sub-frame quaternion Slerp and parent-to-child hierarchy propagation.
+    /// Evaluates `req` with `4x` sub-frame `matAnimation` interpolation (or quaternion Slerp when
+    /// `raw_matrices` is empty) and parent-to-child hierarchy propagation.
     pub fn evaluate_pose(&self, req: &AnimEvalRequest) -> Option<EvaluatedSkeletonPose> {
         let skel = self.skeleton(req.bone_ani_index)?;
         let clip = skel.clips.get(req.clip_index)?;
@@ -246,18 +280,36 @@ impl SkeletonAnimCache {
         let base_b = (clip.base_tick.saturating_add((tick.frame_offset + 1) % dw_mod) as usize).saturating_mul(nf);
 
         let mut local = [IDENTITY_MAT4; MAX_SKELETON_BONE_ID];
-        for (b_idx, dst) in local.iter_mut().enumerate().take(nf) {
-            if let (Some(&qa), Some(&ta)) = (skel.quats.get(base_a + b_idx), skel.translations.get(base_a + b_idx)) {
-                let (mut q, mut tr) = (qa, ta);
-                if a > 0.0
-                    && let (Some(&qb), Some(&tb)) =
-                        (skel.quats.get(base_b + b_idx), skel.translations.get(base_b + b_idx))
-                {
-                    q = quat_slerp(qa, qb, a);
-                    tr = std::array::from_fn(|k| ta[k] + (tb[k] - ta[k]) * a);
+        // Match `TMSkinMesh.cpp:512-569`: normal playback linearly interpolates raw `4x4` `matAnimation`
+        // matrices for all skeletons (preserving 3ds Max `det = -1` mirrored limbs/wings & bone scales),
+        // falling back to quaternion Slerp only when `raw_matrices` is absent.
+        if !skel.raw_matrices.is_empty() {
+            for (b_idx, dst) in local.iter_mut().enumerate().take(nf) {
+                if let Some(&ma) = skel.raw_matrices.get(base_a + b_idx) {
+                    *dst = if a > 0.0
+                        && let Some(&mb) = skel.raw_matrices.get(base_b + b_idx)
+                    {
+                        core::array::from_fn(|k| ma[k] + (mb[k] - ma[k]) * a)
+                    } else {
+                        ma
+                    };
                 }
-                *dst = quat_to_d3d_matrix(&q);
-                (dst[12], dst[13], dst[14]) = (tr[0], tr[1], tr[2]);
+            }
+        } else {
+            for (b_idx, dst) in local.iter_mut().enumerate().take(nf) {
+                if let (Some(&qa), Some(&ta)) = (skel.quats.get(base_a + b_idx), skel.translations.get(base_a + b_idx))
+                {
+                    let (mut q, mut tr) = (qa, ta);
+                    if a > 0.0
+                        && let (Some(&qb), Some(&tb)) =
+                            (skel.quats.get(base_b + b_idx), skel.translations.get(base_b + b_idx))
+                    {
+                        q = quat_slerp(qa, qb, a);
+                        tr = std::array::from_fn(|k| ta[k] + (tb[k] - ta[k]) * a);
+                    }
+                    *dst = quat_to_d3d_matrix(&q);
+                    (dst[12], dst[13], dst[14]) = (tr[0], tr[1], tr[2]);
+                }
             }
         }
 

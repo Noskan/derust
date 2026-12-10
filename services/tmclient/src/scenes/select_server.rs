@@ -83,7 +83,9 @@ impl SelectServerScene {
             for (slot_i, src_g) in (0..adm).rev().take(10).enumerate() {
                 if channel_has_ip[src_g].iter().any(|&b| b) {
                     channel_has_ip[adm][slot_i] = true;
-                    sub_names[adm][slot_i] = sn_table.group_names[src_g];
+                    if sn_table.group_names[src_g] != sn_table.group_names[adm] {
+                        sub_names[adm][slot_i] = sn_table.group_names[src_g];
+                    }
                 }
             }
         }

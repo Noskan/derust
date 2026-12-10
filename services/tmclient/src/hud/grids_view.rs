@@ -4,7 +4,8 @@
 
 #![forbid(unsafe_code)]
 
-use std::array::from_fn;
+use std::{array::from_fn, collections::BTreeMap};
+use tmclient_assets::rc_bin_parser::RcControlKind;
 #[rustfmt::skip]
 use tmclient_common::{basedef_help::RawMixHelpView, codecs::item_icon_sheet_coord, effects::EF_CLASS, item_ability::get_item_ability, types::{Item, ItemListEntry, MAX_CARGO, MAX_ITEMLIST, Mob}};
 #[rustfmt::skip]
@@ -32,7 +33,7 @@ pub const OPEN_COMBINE: u16 = 1 << 7;
 pub const OPEN_COMBINE4: u16 = 1 << 8;
 pub const OPEN_BELT: u16 = 1 << 9;
 #[rustfmt::skip]
-const EQUIP_CTRL_IDS: [u32; EQUIP_SLOT_COUNT] = [65545, 65555, 65558, 65559, 65560, 65561, 65557, 65556, 65550, 65551, 65552, 65553, 65548, 65549, 65546, 65547, 65562, 65563];
+const EQUIP_CTRL_IDS: [u32; EQUIP_SLOT_COUNT] = [65545, 65555, 65558, 65559, 65560, 65561, 65557, 65556, 65550, 65551, 65552, 65553, 65548, 65549, 65546, 65547, 1048976, 1048977];
 
 /// Logical identifier addressing any live [`InventoryGrid`] owned by [`FieldGridsManager`].
 #[rustfmt::skip]
@@ -104,7 +105,7 @@ pub struct FieldGridsManager {
     pub trade_my: [InventoryGrid; 15], pub trade_op: [InventoryGrid; 15], pub auto_trade: [InventoryGrid; 12],
     pub combine_grid: InventoryGrid, pub combine4_slots: [InventoryGrid; 3],
     pub skill_belts: [InventoryGrid; 2], pub active_belt_page: usize, pub quick_slots: [InventoryGrid; 5],
-    pub item_icons: Vec<i32>, pub open_mask: u16,
+    pub item_icons: Vec<i32>, pub open_mask: u16, pub rc_rects: BTreeMap<u32, ScreenRect>,
 }
 
 impl FieldGridsManager {
@@ -124,7 +125,20 @@ impl FieldGridsManager {
             auto_trade: from_fn(|i| mk(8500 + i as u32, 1, 1, GridKind::TradeMy2)), combine_grid: mk(65700, 2, 4, GridKind::ItemMix),
             combine4_slots: from_fn(|i| mk(6436 + i as u32, 1, 1, GridKind::ItemMix4)), skill_belts: from_fn(|i| mk(65644 + i as u32, 1, 10, GridKind::SkillBelt)),
             active_belt_page: 0, quick_slots: from_fn(|i| mk(66560 + i as u32, 1, 1, qk[i])),
-            item_icons: load_item_icons(vfs), open_mask: OPEN_CARRY | OPEN_EQUIP | OPEN_BELT,
+            item_icons: load_item_icons(vfs), open_mask: OPEN_CARRY | OPEN_EQUIP | OPEN_BELT, rc_rects: BTreeMap::new(),
+        }
+    }
+
+    /// Synchronizes live `.rc.bin` `Grid` screen rectangles from `arena` when `loaded_rc_bin` is active.
+    pub fn sync_rc_rects_from_arena(&mut self, arena: &crate::widgets::WidgetArena, loaded_rc_bin: bool) {
+        self.rc_rects.clear();
+        if !loaded_rc_bin {
+            return;
+        }
+        for (idx, n) in arena.nodes.iter().enumerate() {
+            if n.kind == RcControlKind::Grid && n.id > 0 {
+                self.rc_rects.insert(n.id as u32, arena.screen_rect(idx));
+            }
         }
     }
 
@@ -165,10 +179,13 @@ impl FieldGridsManager {
         }
     }
 
-    /// Screen bounding rectangle for container `id` (`36px` standard cells, `28px` belt cells).
+    /// Screen bounding rectangle for container `id` (live `.rc.bin` `Grid` rect when loaded, or `800x600` fallback).
     #[must_use]
     #[rustfmt::skip]
     pub fn container_rect(&self, id: GridContainerId) -> ScreenRect {
+        if let Some(cid) = self.grid(id).map(|g| g.control_id) && let Some(&r) = self.rc_rects.get(&cid) {
+            return r;
+        }
         use GridContainerId::*;
         let sg = |x0: f32, y0: f32, c: usize, i: usize| ScreenRect::new(x0 + ((i % c) as f32) * 36.0, y0 + ((i / c) as f32) * 36.0, 34.0, 34.0);
         match id {
@@ -305,7 +322,9 @@ impl FieldGridsManager {
         for id in self.visible_containers() {
             let (rect, Some(g)) = (self.container_rect(id), self.grid(id).cloned()) else { continue };
             let (cw, ch) = (rect.width / (g.cols.max(1) as f32), rect.height / (g.rows.max(1) as f32));
-            for ry in 0..g.rows { for rx in 0..g.cols { out_prims.push(solid(ScreenRect::new(rect.x + (rx as f32) * cw, rect.y + (ry as f32) * ch, cw - 1.0, ch - 1.0), 0x8818_1C26)); } }
+            if !self.rc_rects.contains_key(&g.control_id) {
+                for ry in 0..g.rows { for rx in 0..g.cols { out_prims.push(solid(ScreenRect::new(rect.x + (rx as f32) * cw, rect.y + (ry as f32) * ch, cw - 1.0, ch - 1.0), 0x8818_1C26)); } }
+            }
             for pl in &g.items {
                 let dst = ScreenRect::new(rect.x + (pl.cell_x as f32) * cw, rect.y + (pl.cell_y as f32) * ch, (pl.cell_w.max(1) as f32) * cw - 1.0, (pl.cell_h.max(1) as f32) * ch - 1.0);
                 if pl.visual.texture_set_index == 199 { fg.extend(resolve_atlas_quad(cache.ui_atlas(), 199, pl.visual.texture_index.max(0) as usize, dst, pl.dw_color)); }

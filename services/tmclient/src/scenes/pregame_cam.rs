@@ -40,6 +40,7 @@ pub enum PregameCamMode {
         elapsed_ms: u32,
         in_create_mode: bool,
         panel_open: bool,
+        focused_slot: Option<usize>,
     },
 }
 
@@ -141,8 +142,16 @@ pub fn build_pregame_camera(
             elapsed_ms,
             in_create_mode,
             panel_open,
+            focused_slot,
         } => {
-            if in_create_mode {
+            // `TMSelectCharScene::LookSampleHuman` (`TMSelectCharScene.cpp:1730-1790`): when the right-hand
+            // character info or class-creation panel is open, zoom onto `focused_slot` offset slightly right
+            // in camera space (`+xaxis * 0.85`) so the selected hero stands centered on the open left stage!
+            if panel_open && let Some(slot) = focused_slot {
+                let tgt = selchar_pedestal_world_pos(slot, in_create_mode);
+                let eye_y = if in_create_mode { 5.19 } else { 1.30 };
+                ([tgt[0] - 3.05, eye_y, tgt[2] - 4.25], FRAC_PI_4, 0.0)
+            } else if in_create_mode {
                 let eye = if panel_open {
                     [2071.75, 5.5, 2070.55]
                 } else {
@@ -188,7 +197,7 @@ pub fn project_world_stage_slots(
         let pos = selchar_pedestal_world_pos(idx, in_create_mode);
         let top = [pos[0], pos[1] + 1.85 * s.char_scale.max(0.8), pos[2]];
         (s.use_world_stage, s.world_pos) = (true, pos);
-        s.world_yaw_rad = s.turntable_yaw_rad;
+        s.world_yaw_rad = WORLD_PEDESTAL_REST_YAW_RAD;
         s.hovered = hovered_slot == Some(idx) && s.occupied;
         if let (Some((f_xy, _)), Some((h_xy, _))) = (
             project_world_to_screen(vp_mat, vp_wh, pos),
@@ -219,16 +228,17 @@ pub(crate) fn build_fresh_server_scene(
 }
 
 pub(crate) fn selchar_cam_mode(chr: &SelectCharScene, elapsed_ms: u32) -> PregameCamMode {
-    let pid = if chr.in_create_mode {
-        PANEL_CREATE_CHAR
+    let (pid, focused_slot) = if chr.in_create_mode {
+        (PANEL_CREATE_CHAR, chr.creation_class)
     } else {
-        PANEL_CHAR_INFO
+        (PANEL_CHAR_INFO, chr.selected_slot)
     };
     let panel_open = chr.widgets.get(pid).is_some_and(|n| n.visible);
     PregameCamMode::SelectChar {
         elapsed_ms,
         in_create_mode: chr.in_create_mode,
         panel_open,
+        focused_slot,
     }
 }
 

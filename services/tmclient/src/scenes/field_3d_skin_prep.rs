@@ -44,6 +44,9 @@ pub(crate) fn prep_preview_slot(
 ) -> Option<PreviewSlotBatch> {
     let ((w, h), b_idx) = (ctx.dimensions(), slot.bone_ani_index.max(0) as usize);
     ensure_skeleton_slot(skels, vfs, b_idx);
+    if slot.resolved_equip.mantua > 0 {
+        ensure_skeleton_slot(skels, vfs, 85);
+    }
     let parts = asm.assemble(&ActorVisualRequest {
         bone_ani_index: b_idx,
         class_id: 1 << slot.class_index,
@@ -273,9 +276,11 @@ fn push_one_skin_part(
     };
     let stem = entry.stem.clone();
     let p_idx = tc.find_index_by_stem(TextureCategory::Model, &part.tex_path);
-    if let Some(i) = p_idx {
-        let _ = try_upload_vfs_categorized_tex(tc, Some(vfs), gpu2, TextureCategory::Model, i, now_ms);
-    }
+    let p_handle = if let Some(i) = p_idx {
+        try_upload_vfs_categorized_tex(tc, Some(vfs), gpu2, TextureCategory::Model, i, now_ms)
+    } else {
+        tc.get_or_upload_skin_vfs(gpu2, vfs, &part.tex_path)
+    };
     let a_tag = p_idx
         .and_then(|i| tc.table(TextureCategory::Model).alpha_at(i))
         .unwrap_or(b'A');
@@ -298,10 +303,7 @@ fn push_one_skin_part(
     if let Some(si) = s_idx {
         let _ = try_upload_vfs_categorized_tex(tc, Some(vfs), gpu2, TextureCategory::Effect, si, now_ms);
     }
-    let pv = p_idx.and_then(|i| {
-        tc.get(TextureHandle::from_category(TextureCategory::Model, i as u32))?
-            .view()
-    });
+    let pv = p_handle.and_then(|h| tc.get(h)?.view());
     let sv = s_idx.and_then(|si| {
         tc.get(TextureHandle::from_category(TextureCategory::Effect, si as u32))?
             .view()

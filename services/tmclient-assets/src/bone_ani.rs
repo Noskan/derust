@@ -168,9 +168,17 @@ pub fn quat_from_d3d_matrix(m: &[f32; 16]) -> [f32; 4] {
     }
 }
 
+/// Returns `true` when all 16 floats of a `4x4` `.ani` bone matrix are finite and bounded
+/// (rejecting uninitialized MSVC debug-heap `0xCDCDCDCD = -4.316e8` slots found in legacy `.ani` assets).
+#[inline]
+#[must_use]
+pub fn is_valid_ani_matrix(mat: &[f32; 16]) -> bool {
+    mat.iter().all(|v| v.is_finite() && v.abs() <= 1.0e4)
+}
+
 /// Decodes a binary `.ani` file (`u32 num_ticks`, `u32 num_frames`, followed by
-/// `num_ticks * num_frames` `4x4` `f32` matrices) directly into `out_quats` without
-/// allocating intermediate matrix vectors.
+/// `num_ticks * num_frames` `4x4` `f32` matrices) directly into `out_quats`, repairing any
+/// uninitialized `0xCDCDCDCD` matrices from the nearest valid tick for the same bone (or identity).
 pub fn parse_ani_quaternions_into(buf: &[u8], out_quats: &mut Vec<[f32; 4]>) -> Result<(u32, u32), AssetError> {
     let mut cur = BinaryCursor::new(buf);
     let num_ticks = cur.read_u32_le("ani numAniTick")?;
@@ -187,12 +195,36 @@ pub fn parse_ani_quaternions_into(buf: &[u8], out_quats: &mut Vec<[f32; 4]>) -> 
 
     out_quats.clear();
     out_quats.reserve(total_mats);
+    let mut valid_mask = Vec::with_capacity(total_mats);
     for chunk in raw.as_chunks::<64>().0 {
         let mut mat = [0.0_f32; 16];
         for (dst, src4) in mat.iter_mut().zip(chunk.as_chunks::<4>().0) {
             *dst = f32::from_le_bytes(*src4);
         }
-        out_quats.push(quat_from_d3d_matrix(&mat));
+        let ok = is_valid_ani_matrix(&mat);
+        valid_mask.push(ok);
+        out_quats.push(if ok {
+            quat_from_d3d_matrix(&mat)
+        } else {
+            [0.0, 0.0, 0.0, 1.0]
+        });
+    }
+    let (nt, nf) = (num_ticks as usize, num_frames as usize);
+    if nf > 0 && valid_mask.iter().any(|&ok| !ok) {
+        for bone in 0..nf {
+            let fallback = (0..nt)
+                .find(|&t| valid_mask[t * nf + bone])
+                .map_or([0.0, 0.0, 0.0, 1.0], |t| out_quats[t * nf + bone]);
+            let mut last = fallback;
+            for t in 0..nt {
+                let idx = t * nf + bone;
+                if valid_mask[idx] {
+                    last = out_quats[idx];
+                } else {
+                    out_quats[idx] = last;
+                }
+            }
+        }
     }
     Ok((num_ticks, num_frames))
 }

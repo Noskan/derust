@@ -47,7 +47,7 @@ pub const fn panel_mask_to_grid_open(pm: u32) -> u16 {
     const CARRY_M: u32 = PNL_INVEN | PNL_SHOP | PNL_CARGO | PNL_TRADE | PNL_AUTOTRADE | PNL_ITEMMIX | PNL_ITEMMIX4 | PNL_MRMIX;
     let mut m = OPEN_BELT;
     if (pm & CARRY_M) != 0 { m |= OPEN_CARRY; }
-    if (pm & (PNL_INVEN | PNL_CHAR)) != 0 { m |= OPEN_EQUIP; }
+    if (pm & PNL_INVEN) != 0 { m |= OPEN_EQUIP; }
     if (pm & PNL_CARGO) != 0 { m |= OPEN_CARGO; }
     if (pm & PNL_SHOP) != 0 { m |= OPEN_SHOP; }
     if (pm & PNL_SKILLM) != 0 { m |= OPEN_SKILL_MASTER; }
@@ -154,6 +154,9 @@ impl FieldGameplayUi {
         self.drag_trade.sync_short_skills(&entered.short_skill);
         self.combat.set_attr_map_bytes(attr_map);
         self.sync_panels_and_belt(boot, true);
+        self.hud.bars.layout_for_viewport(self.hud.viewport_wh);
+        self.grids
+            .sync_rc_rects_from_arena(&self.hud.bars.widgets, self.hud.bars.loaded_rc_bin);
     }
 
     /// Synchronizes `CcMacroState` belt page, skill belt slots, active bag/cargo pages, and `open_mask`.
@@ -227,6 +230,8 @@ impl FieldGameplayUi {
             p.dw_color = 0xFFFF_FFFF;
         }
         self.sync_panels_and_belt(boot, false);
+        self.grids
+            .sync_rc_rects_from_arena(&self.hud.bars.widgets, self.hud.bars.loaded_rc_bin);
         let hud_keyboard = was_typing || self.hud.is_chat_typing();
         let grid_ate = !qol_pointer && self.step_grids_and_tooltips(&s2, pos_xy, boot, now_ms);
         let hud_or_grid_mouse = grid_ate || self.hud_blocks_world_mouse(self.last_cursor_xy[0], self.last_cursor_xy[1], vp_wh);
@@ -307,6 +312,8 @@ impl FieldGameplayUi {
     /// Emits all visible grids (`ItemIcon01..99.wyt`), cursor drag overlay, and 14-line `TooltipPanel` into `batcher`.
     #[rustfmt::skip]
     pub fn emit_grids_and_tooltips_to_batcher(&mut self, vp_wh: [u32; 2], batcher: &mut DrawBatcher2D, rc: &mut BatchRenderCtx<'_>, out_prims: &mut Vec<UiDrawPrimitive>) {
+        self.hud.bars.layout_for_viewport(vp_wh);
+        self.grids.sync_rc_rects_from_arena(&self.hud.bars.widgets, self.hud.bars.loaded_rc_bin);
         let (mut g_prims, mut icons, ov) = (Vec::new(), Vec::new(), self.drag_trade.cursor_overlay(self.last_cursor_xy));
         self.grids.emit_frame(rc.cache, rc.vfs, rc.gpu, ov, &mut g_prims, &mut icons);
         let bg_end = g_prims.iter().take_while(|p| matches!(p, UiDrawPrimitive::SolidRect { color_argb: 0x8818_1C26, .. })).count();

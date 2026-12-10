@@ -57,7 +57,7 @@ impl BatchRenderCtx<'_> {
                 style,
                 texture_set,
             } => {
-                if (*bg & 0xFF00_0000) != 0 {
+                if *texture_set < 0 && (*bg & 0xFF00_0000) != 0 {
                     b.push_solid_rect(r.x, r.y, r.width, r.height, *bg, BlendMode2D::Alpha);
                 }
                 let p = ratio.clamp(0.0, 1.0);
@@ -92,7 +92,7 @@ impl BatchRenderCtx<'_> {
                     TextAlign::Left => r.x + 2.0,
                     TextAlign::NoMargin => r.x,
                     TextAlign::Center | TextAlign::Battle => r.x + ((r.width - tw) * 0.5).max(0.0),
-                    TextAlign::Right => r.x + (r.width - tw - 2.0).max(0.0),
+                    TextAlign::Right => r.x + r.width - tw - 2.0,
                 };
                 let ty = r.y + ((r.height - self.font.line_height_px()) * 0.5).max(0.0);
                 let st = TextRunStyle2D {

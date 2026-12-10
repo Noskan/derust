@@ -16,7 +16,7 @@ use tmclient_ui::ui_types::{AffectEntry, HudMobState};
 
 use crate::widgets::{
     ControlPayload, ScreenRect, TextAlign, UiDrawPrimitive, WidgetArena, make_edit_record, make_rc_record,
-    resolve_atlas_quad,
+    resolve_atlas_quad, trim_nul_bytes,
 };
 use crate::{bootstrap::ClientBootstrapData, scenes::EnteredFieldState, vfs::AssetVfs};
 
@@ -25,11 +25,23 @@ pub const FIELD_RC_PATHS: [&str; 3] = ["UI/MainFieldScene2.bin", "UI/FieldScene2
 
 /// Control IDs of WYD Global-only and initially closed modal/pop-up panels hidden at field entry.
 #[rustfmt::skip]
-pub const INITIAL_HIDDEN_PANEL_IDS: [i32; 49] = [
+pub const INITIAL_HIDDEN_PANEL_IDS: [i32; 59] = [
     90_631, 90_624, 589_832, 65_696, 65_567, 65_602, 65_692, 65_686, 576, 646, 65_857, 6_432, 81_921, 86_017,
     6_185, 6_400, 65_879, 640, 65_885, 475_136, 669, 12_288, 8_705, 8_961, 2_048, 880, 258, 65_670, 66_817,
-    131_073, 65_648, 771, 574, 65_768, 65_771, 90_128, 90_113, 65_610, 65_788, 65_636, 289, 819, 864, 12_544,
+    65_648, 771, 574, 65_768, 65_771, 90_128, 90_113, 65_610, 65_788, 65_636, 289, 819, 864, 12_544,
     1_616, 1_054_256, 1_054_276, 1_054_277, 1_054_278,
+    875, 878, 1_054_273, 65_642, 65_643, 65_668, 65_669, 5_749, 65_947, 65_943, 90_368,
+];
+
+#[rustfmt::skip]
+const MORTAL_SKILL_CELL_IDS: [i32; 24] = [
+    65_574, 65_575, 65_576, 65_577, 65_578, 65_579, 65_580, 65_581,
+    65_582, 65_583, 65_584, 65_585, 65_586, 65_587, 65_588, 65_589,
+    65_590, 65_591, 65_592, 65_593, 65_594, 65_595, 65_596, 65_597,
+];
+#[rustfmt::skip]
+const SEPHIRA_SKILL_CELL_IDS: [i32; 12] = [
+    94_208, 94_209, 94_210, 94_211, 94_212, 94_213, 94_214, 94_215, 94_216, 94_217, 94_218, 94_219,
 ];
 
 #[rustfmt::skip]
@@ -53,6 +65,12 @@ pub const ID_CHAT_EDIT: i32 = 65_671;
 #[rustfmt::skip]
 pub fn set_all_visible(arena: &mut WidgetArena, id: i32, visible: bool) {
     for n in &mut arena.nodes { if n.id == id { n.visible = visible; } }
+}
+
+/// Sets `visible` only on `Panel` nodes matching `id` (protecting button ID collisions such as `65686`).
+#[rustfmt::skip]
+pub fn set_panel_visible(arena: &mut WidgetArena, id: i32, visible: bool) {
+    for n in &mut arena.nodes { if n.id == id && n.kind == RcControlKind::Panel { n.visible = visible; } }
 }
 
 /// Builds a deterministic fallback field HUD `.rc.bin` control tree when `UI/*FieldScene*.bin` is absent.
@@ -96,7 +114,32 @@ pub fn load_field_hud_arena(vfs: &AssetVfs, ui_strings: Option<&[[u8; 64]]>) -> 
     let from_rc = loaded.is_some();
     let mut arena = loaded.unwrap_or_else(|| WidgetArena::from_records(&default_field_hud_rc_records(), ui_strings));
     for id in INITIAL_HIDDEN_PANEL_IDS {
+        if id == 65_686 {
+            set_panel_visible(&mut arena, id, false);
+        } else {
+            set_all_visible(&mut arena, id, false);
+        }
+    }
+    for id in 90_400..=90_431 {
         set_all_visible(&mut arena, id, false);
+    }
+    if from_rc {
+        for n in &mut arena.nodes {
+            if n.parent_id == 0
+                && n.id != 69_633
+                && n.local_rect.x < 32.0
+                && n.local_rect.y < 32.0
+                && n.local_rect.width <= 40.0
+            {
+                n.visible = false;
+            } else if matches!(n.id, 65_614 | 65_616) {
+                (n.local_rect.x, n.local_rect.width) = (145.0, 115.0);
+            } else if matches!(n.id, 65_755 | 65_758 | 65_761 | 65_764) {
+                (n.local_rect.x, n.local_rect.width) = (52.0, 96.0);
+            } else if matches!(n.id, 65_753 | 65_756 | 65_759 | 65_762) {
+                (n.local_rect.x, n.local_rect.width) = (152.0, 62.0);
+            }
+        }
     }
     for id in NON_SELECTABLE_IDS {
         if let Some(n) = arena.get_mut(id) {
@@ -104,7 +147,7 @@ pub fn load_field_hud_arena(vfs: &AssetVfs, ui_strings: Option<&[[u8; 64]]>) -> 
         }
     }
     for n in &mut arena.nodes {
-        if n.kind == RcControlKind::Button {
+        if !from_rc && n.kind == RcControlKind::Button {
             n.local_rect.width = n.local_rect.width.max(24.0);
             n.local_rect.height = n.local_rect.height.max(20.0);
         } else if n.kind == RcControlKind::ListBox && n.local_rect.y < 480.0 {
@@ -140,6 +183,8 @@ pub struct FieldBarsAndAffects {
     pub affect_visible: [bool; 32],
     pub cur_year: i32,
     pub cur_days: i32,
+    pub mortal_skill_tex: [i16; 24],
+    pub sephira_skill_tex: [i16; 12],
 }
 
 impl FieldBarsAndAffects {
@@ -150,13 +195,49 @@ impl FieldBarsAndAffects {
         let mut s = Self {
             widgets,
             loaded_rc_bin,
+            mortal_skill_tex: [-1; 24],
+            sephira_skill_tex: [-1; 12],
             ..Self::default()
         };
         (s.pos_xy, s.short_skills, s.cur_year, s.cur_days) = ([2100, 2100], [-1; 20], 26, 100);
         for t in [&mut s.gold_text, &mut s.cargo_gold_text, &mut s.exp_text] {
             t.comma_mode = CommaMode::Plain;
         }
+        s.layout_for_viewport([800, 600]);
         s
+    }
+
+    /// Anchors `FieldScene2.bin` bottom HUD (`65628`), chat controls, and left/center/right panels to `vp_wh` (`TMFieldScene_Init.cpp:961-1315`).
+    pub fn layout_for_viewport(&mut self, vp_wh: [u32; 2]) {
+        if !self.loaded_rc_bin {
+            return;
+        }
+        let [vw, vh] = [vp_wh[0].max(640) as f32, vp_wh[1].max(480) as f32];
+        let [rw, rh] = [vw / 800.0, vh / 600.0];
+        let panel_y = if vh >= 700.0 { (35.0 * rh).max(86.0) } else { 35.0 * rh };
+        for n in &mut self.widgets.nodes {
+            match (n.kind, n.id) {
+                (RcControlKind::Panel, 65_628) => (n.local_rect.x, n.local_rect.y) = (0.0, vh - 74.0),
+                (RcControlKind::Panel, 66_817) => (n.local_rect.x, n.local_rect.y) = (110.0, vh - 82.0),
+                (RcControlKind::Panel, 65_788) => (n.local_rect.x, n.local_rect.y) = (445.0, vh - 80.0),
+                (RcControlKind::Panel, 65_672) => (n.local_rect.x, n.local_rect.y) = (32.0, vh - 134.0),
+                (RcControlKind::Panel, 65_670) => (n.local_rect.x, n.local_rect.y) = (32.0, vh - 114.0),
+                (RcControlKind::Button, 65_686) => (n.local_rect.x, n.local_rect.y) = (6.0, vh - 132.0),
+                (RcControlKind::Button, 65_687) => (n.local_rect.x, n.local_rect.y) = (6.0, vh - 108.0),
+                (RcControlKind::Panel, 65_696 | 65_602) => (n.local_rect.x, n.local_rect.y) = (60.0 * rw, panel_y),
+                (RcControlKind::Panel, 65_692 | 65_686 | 576 | 65_857 | 6_432 | 6_185 | 6_400) => {
+                    (n.local_rect.x, n.local_rect.y) = (287.0 * rw, panel_y);
+                }
+                (RcControlKind::Panel, 589_832 | 65_567 | 646) => {
+                    (n.local_rect.x, n.local_rect.y) = (514.0 * rw, panel_y);
+                }
+                (RcControlKind::Panel, 65_879 | 640 | 65_885 | 2_048) => {
+                    n.local_rect.x = (vw - n.local_rect.width) * 0.5;
+                    n.local_rect.y = (vh - n.local_rect.height) * 0.5;
+                }
+                _ => {}
+            }
+        }
     }
 
     /// Populates local character state from `MSG_CNFCharacterLogin` ([`EnteredFieldState`]).
@@ -196,6 +277,16 @@ impl FieldBarsAndAffects {
         );
         let lrn = self.mob_state.mob.learned_skill;
         let _ = self.skill_grids.update_learned(snap.resolved_class, lrn[0], lrn[1]);
+        let cls_base = 5000 + 24 * i16::from(snap.resolved_class.min(3));
+        let sk_tex = |v: i16| {
+            if v >= 5000 {
+                boot.items.get(v as usize).map_or(v - 5000, |e| e.index_texture)
+            } else {
+                -1
+            }
+        };
+        self.mortal_skill_tex = core::array::from_fn(|i| sk_tex(cls_base + i as i16));
+        self.sephira_skill_tex = core::array::from_fn(|i| sk_tex(self.skill_grids.sec_sephira[i]));
         self.skill_grids
             .update_belts(&self.short_skills, self.select_short_skill);
         fmt_comma_i64(&mut self.gold_text, i64::from(self.mob_state.coin), 10);
@@ -204,22 +295,57 @@ impl FieldBarsAndAffects {
         let lv = i32::from(self.mob_state.mob.current_score.level);
         let (tier, re, fk) = (snap.class_tier, self.mob_state.exp, self.fake_exp);
         let exp = snap.exp_hud.unwrap_or_else(|| compute_exp_hud(lv, tier, re, fk, false));
-        self.sync_widgets(&snap, &exp, mhp, mfd);
+        self.sync_widgets(&snap, &exp, mhp, mfd, boot);
         self.last_score = Some(snap);
         snap
     }
 
     #[rustfmt::skip]
-    fn sync_widgets(&mut self, s: &HudScoreSnapshot, exp: &ExpHudSnapshot, mhp: (i32, i32), mfd: (i32, i32)) {
+    fn sync_widgets(&mut self, s: &HudScoreSnapshot, exp: &ExpHudSnapshot, mhp: (i32, i32), mfd: (i32, i32), boot: &ClientBootstrapData) {
         set_pb(&mut self.widgets, ID_HP_BAR, s.clamped_hp, s.max_hp, Some(s.hp_bar_tex));
         for (id, (c, m)) in [(ID_MP_BAR, (s.mp, s.max_mp)), (ID_MOUNT_HP_BAR, mhp), (ID_MOUNT_FEED_BAR, mfd)] { set_pb(&mut self.widgets, id, c, m, None); }
         set_all_visible(&mut self.widgets, 65_636, exp.exp_hold_visible);
         set_all_visible(&mut self.widgets, 66_817, self.cc_macro.panel_visible);
         for (idx, (&cur, &mx)) in exp.bars_cur.iter().zip(&exp.bars_max).enumerate() { set_pb(&mut self.widgets, ID_EXP_BAR_BASE + idx as i32, cur, mx, None); }
-        for (id, txt) in [(69_635, self.mob_state.mob_name.as_slice()), (ID_MONEY_TEXT, self.gold_text.text()), (65_689, self.cargo_gold_text.text()), (65_710, self.exp_text.text())] { let _ = self.widgets.set_text_bytes(id, txt); }
+        let nm = trim_nul_bytes(&self.mob_state.mob_name);
+        for (id, txt) in [(69_635, nm), (65_703, nm), (ID_MONEY_TEXT, self.gold_text.text()), (65_689, self.cargo_gold_text.text()), (65_710, self.exp_text.text())] { let _ = self.widgets.set_text_bytes(id, txt); }
+        let mut nxt_exp = STextState { comma_mode: CommaMode::Plain, ..STextState::default() };
+        fmt_comma_i64(&mut nxt_exp, exp.next_level_exp, 0);
+        let _ = self.widgets.set_text_bytes(65_711, nxt_exp.text());
+        let cls_b = boot.strdef.get_bytes(121 + usize::from(s.resolved_class.min(3)));
+        let _ = self.widgets.set_text_bytes(65_707, cls_b);
+        let f_idx = self.mob_state.mob.equip[0].index;
+        let sub_b = if (0..40).contains(&f_idx) && f_idx % 10 >= 6 { boot.strdef.get_bytes(121 + ((f_idx / 10).clamp(0, 3) as usize)) } else { b"" };
+        let _ = self.widgets.set_text_bytes(65_708, sub_b);
+        let _ = self.widgets.set_text_bytes(65_705, b"");
+        let _ = self.widgets.set_text_bytes(65_643, if self.cc_macro.skill_belt_page == 0 { b"1" } else { b"2" });
+        for (&msg_i, id) in s.caption_msg_indices.iter().zip([65_755, 65_758, 65_761, 65_764, 65_570, 65_571, 65_572]) {
+            let _ = self.widgets.set_text_bytes(id, boot.strdef.get_bytes(msg_i));
+        }
         let sc = &self.mob_state.mob.current_score;
-        let vals = [s.clamped_hp, s.mp, exp.display_level, sc.str_stat.into(), sc.int_stat.into(), sc.dex_stat.into(), sc.con_stat.into()];
-        for (id, v) in [65_614, 65_616, 65_713, 65_715, 65_718, 65_721, 65_724].into_iter().zip(vals) { let _ = self.widgets.set_text_bytes(id, format!("{v}").as_bytes()); }
+        if self.loaded_rc_bin {
+            let _ = self.widgets.set_text_bytes(65_614, format!("{}/{}", s.clamped_hp, s.max_hp).as_bytes());
+            let _ = self.widgets.set_text_bytes(65_616, format!("{}/{}", s.mp, s.max_mp).as_bytes());
+            let _ = self.widgets.set_text_bytes(65_615, b"");
+            let _ = self.widgets.set_text_bytes(65_617, b"");
+        } else {
+            let _ = self.widgets.set_text_bytes(65_614, format!("{}", s.clamped_hp).as_bytes());
+            let _ = self.widgets.set_text_bytes(65_616, format!("{}", s.mp).as_bytes());
+        }
+        let _ = self.widgets.set_text_bytes(65_729, format!("{}", s.clamped_hp).as_bytes());
+        let _ = self.widgets.set_text_bytes(65_731, format!("{}", s.mp).as_bytes());
+        let _ = self.widgets.set_text_bytes(65_741, format!("{}%", s.attack_speed_pct).as_bytes());
+        let _ = self.widgets.set_text_bytes(65_743, format!("{}.{}%", s.critical_tenths / 10, (s.critical_tenths % 10).abs()).as_bytes());
+        let vals = [
+            (65_613, exp.display_level), (65_713, exp.display_level),
+            (65_715, sc.str_stat.into()), (65_718, sc.int_stat.into()), (65_721, sc.dex_stat.into()), (65_724, sc.con_stat.into()),
+            (65_727, self.mob_state.score_bonus.into()), (65_765, self.mob_state.special_bonus.into()), (65_600, self.mob_state.skill_bonus.into()),
+            (65_733, sc.damage), (65_735, s.skill_damage), (65_737, s.speed_int), (65_739, sc.ac),
+            (65_745, s.resists_display[0].into()), (65_747, s.resists_display[1].into()), (65_749, s.resists_display[2].into()), (65_751, s.resists_display[3].into()),
+        ];
+        for (id, v) in vals { let _ = self.widgets.set_text_bytes(id, format!("{v}").as_bytes()); }
+        for id in [65_716, 65_719, 65_722, 65_725] { set_all_visible(&mut self.widgets, id, self.mob_state.score_bonus > 0); }
+        for id in [65_754, 65_757, 65_760, 65_763] { set_all_visible(&mut self.widgets, id, self.mob_state.special_bonus > 0); }
         for ((&sp, &cap), id) in sc.special.iter().zip(&s.mastery_caps).zip([65_753, 65_756, 65_759, 65_762]) { let _ = self.widgets.set_text_bytes(id, format!("{sp:3}/{cap:3}").as_bytes()); }
         let pos_tex = [463, 464, 465][(self.cc_macro.position_mode.clamp(0, 2)) as usize];
         for (id, t) in [(ID_CC_MAIN_BTN, self.cc_macro.main_button_visual().0), (66_819, self.cc_macro.potion_button_tex()), (66_821, pos_tex)] { if let Some(n) = self.widgets.get_mut(id) { n.texture_set = t; } }
@@ -279,32 +405,56 @@ impl FieldBarsAndAffects {
         }
     }
 
-    /// Emits `.rc.bin` HUD controls, 10-slot belt, `C.C` buttons, and 32-slot blinking affect strip.
+    /// Emits `.rc.bin` HUD controls, learned `PNL_SKILL` icons, 10-slot fallback belt, and 32-slot blinking affect strip.
     #[rustfmt::skip]
     pub fn emit_draw_primitives(&self, atlas: &UiTextureAtlas, vp_wh: [u32; 2], out: &mut Vec<UiDrawPrimitive>) {
         self.widgets.emit_draw_primitives(atlas, out);
-        let (belt_y, p0) = ((vp_wh[1].max(200) as f32) - 38.0, self.cc_macro.skill_belt_page == 0);
-        let bar = if p0 { &self.skill_grids.belt_bar1 } else { &self.skill_grids.belt_bar2 };
-        let active_local = self.select_short_skill - if p0 { 0 } else { 10 };
-        for (slot, &sk_item) in bar.iter().enumerate() {
-            let r = ScreenRect::new(210.0 + (slot as f32) * 30.0, belt_y, 26.0, 26.0);
-            out.push(UiDrawPrimitive::SolidRect { dst_rect: r, color_argb: if active_local == slot as i8 { 0xCC44_88FF } else { 0x9918_1C24 } });
-            if sk_item > 0 { push_txt(out, r, format!("F{}", slot + 1).into_bytes(), 0xFFFF_EE88); }
+        if self.widgets.get(65_567).is_some_and(|n| n.visible) {
+            let m_it = MORTAL_SKILL_CELL_IDS
+                .iter()
+                .enumerate()
+                .map(|(i, &cid)| (cid, self.mortal_skill_tex[i], self.skill_grids.sec_mortal[i] >= 5000));
+            let s_it = SEPHIRA_SKILL_CELL_IDS
+                .iter()
+                .enumerate()
+                .map(|(i, &cid)| (cid, self.sephira_skill_tex[i], true));
+            for (cid, tex, learned) in m_it.chain(s_it) {
+                if tex >= 0 && let Some((n_idx, _)) = self.widgets.nodes.iter().enumerate().find(|(_, n)| n.id == cid) {
+                    let tint = if learned { 0xFFFF_FFFF } else { 0x6688_8888 };
+                    out.extend(resolve_atlas_quad(atlas, 199, tex as usize, self.widgets.screen_rect(n_idx), tint));
+                }
+            }
         }
-        for (k, tex, tag) in [(0, self.cc_macro.main_button_visual().0, b"C.C".as_slice()), (1, self.cc_macro.potion_button_tex(), b"POT")] {
-            let r = ScreenRect::new(520.0 + (k as f32) * 36.0, belt_y, 32.0, 24.0);
-            if !push_quad_or_box(atlas, tex, r, 0xCC2A_3444, out) { push_txt(out, r, tag.to_vec(), 0xFFFF_FFFF); }
+        if !self.loaded_rc_bin {
+            let (belt_y, p0) = ((vp_wh[1].max(200) as f32) - 38.0, self.cc_macro.skill_belt_page == 0);
+            let bar = if p0 { &self.skill_grids.belt_bar1 } else { &self.skill_grids.belt_bar2 };
+            let active_local = self.select_short_skill - if p0 { 0 } else { 10 };
+            for (slot, &sk_item) in bar.iter().enumerate() {
+                let r = ScreenRect::new(210.0 + (slot as f32) * 30.0, belt_y, 26.0, 26.0);
+                out.push(UiDrawPrimitive::SolidRect { dst_rect: r, color_argb: if active_local == slot as i8 { 0xCC44_88FF } else { 0x9918_1C24 } });
+                if sk_item > 0 { push_txt(out, r, format!("F{}", slot + 1).into_bytes(), 0xFFFF_EE88); }
+            }
+            for (k, tex, tag) in [(0, self.cc_macro.main_button_visual().0, b"C.C".as_slice()), (1, self.cc_macro.potion_button_tex(), b"POT")] {
+                let r = ScreenRect::new(520.0 + (k as f32) * 36.0, belt_y, 32.0, 24.0);
+                if !push_quad_or_box(atlas, tex, r, 0xCC2A_3444, out) { push_txt(out, r, tag.to_vec(), 0xFFFF_FFFF); }
+            }
         }
         let mut avail = 0_usize;
         for (idx, (&st, &vis)) in self.st_affect.iter().zip(&self.affect_visible).enumerate() {
             if (self.affect_soa.active_mask & (1_u32 << idx)) == 0 { continue; }
-            let x = 30.0 + ((avail + 1) as f32) * 26.0;
+            let x = 12.0 + (avail as f32) * 26.0;
             avail += 1;
             if vis {
-                let _ = push_quad_or_box(atlas, self.affect_soa.icon_tex[idx], ScreenRect::new(x, 80.0, 24.0, 24.0), 0xCC22_5588, out);
+                let icon_r = ScreenRect::new(x, 88.0, 22.0, 22.0);
+                let ic = self.affect_soa.icon_tex[idx];
+                if let Some(q) = (ic >= 0).then(|| resolve_atlas_quad(atlas, 199, ic as usize, icon_r, 0xFFFF_FFFF)).flatten() {
+                    out.push(q);
+                } else {
+                    let _ = push_quad_or_box(atlas, ic, icon_r, 0xCC22_5588, out);
+                }
                 let lbl = if self.affect_soa.is_rental[idx] != 0 { format!("{}D", self.affect_soa.rental_free_days[idx]) } else { format!("{}", st.time.saturating_mul(8)) };
                 let col = (idx == 0).then_some(self.affect_soa.slot0_food_color).flatten().unwrap_or(0xFFFF_FFFF);
-                push_txt(out, ScreenRect::new(x - 4.0, 104.0, 32.0, 14.0), lbl.into_bytes(), col);
+                push_txt(out, ScreenRect::new(x - 5.0, 110.0, 32.0, 14.0), lbl.into_bytes(), col);
             }
         }
     }

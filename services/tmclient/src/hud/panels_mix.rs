@@ -12,7 +12,7 @@ use tmclient_gameplay::{
 use tmclient_scene::pkt_items::normalize_shop_skill_5027_order;
 use tmclient_ui::{controls_dispatch::*, input_coin::*, panel_coordinator::*, wire_packets::*};
 
-use super::{bars_affects::set_all_visible, chat_modals::push_arr_pkt};
+use super::{bars_affects::set_panel_visible, chat_modals::push_arr_pkt};
 use crate::{
     bootstrap::{ClientBootstrapData, StrDefTable},
     scenes::new_wire_pkt,
@@ -301,7 +301,7 @@ impl FieldPanelsAndMix {
     /// Synchronizes `.rc.bin` panel visibilities and emits overlay headers for open commerce/crafting panels.
     #[rustfmt::skip]
     pub fn sync_and_emit(&self, arena: &mut WidgetArena, out: &mut Vec<UiDrawPrimitive>) {
-        for (id, bit) in PANEL_WIDGET_MAP { set_all_visible(arena, id, self.is_visible(bit)); }
+        for (id, bit) in PANEL_WIDGET_MAP { set_panel_visible(arena, id, self.is_visible(bit)); }
         if self.is_visible(PNL_MRMIX) {
             out.push(UiDrawPrimitive::SolidRect { dst_rect: ScreenRect::new(160.0, 35.0, 260.0, 220.0), color_argb: 0xCC18_202C });
             for (idx, row) in self.mix_session.rows.iter().enumerate().filter(|(_, r)| r.name_len > 0) {
