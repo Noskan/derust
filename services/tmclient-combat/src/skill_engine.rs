@@ -359,7 +359,14 @@ pub fn skill_use(
         pkt.target_x = pkt.pos_x;
         pkt.target_y = pkt.pos_y;
     }
-    let sz = pkt.apply_max_target(spell.max_target);
+    // Weapon-range melee skills (`spell.range == -1`) write physical hit `dam[0] = -2` AND skill hit
+    // `dam[1] = -1`; never truncate `dam[1]` when `spell.max_target == 1`.
+    let effective_max = if spell.range == -1 {
+        spell.max_target.max(dam_slot as i32)
+    } else {
+        spell.max_target
+    };
+    let sz = pkt.apply_max_target(effective_max);
     scene.sent_packets.push(pkt.to_wire_bytes(sz));
     inc_skill_sel(scene);
     scene.local_packet_events.push(u32::from(pkt.opcode));

@@ -11,8 +11,10 @@ use tmclient_common::{basedef_help::RawMixHelpView, codecs::item_icon_sheet_coor
 #[rustfmt::skip]
 use tmclient_inventory::{grid_bits::{GridBitboard64, GridItemType, GridKind, InventoryGrid}, item_visual::{GridItemVisual, resolve_grid_item_visual}};
 use tmclient_net::header::PacketHeader;
-#[rustfmt::skip]
-use tmclient_scene::pkt_items::{SlotBank, normalize_shop_skill_5027_order, paginated_grid_coords, skill_master_grid_cell, validate_slot_bank};
+use tmclient_scene::pkt_items::{
+    GetItemOutcome, SlotBank, apply_cnf_drop_item_backing, apply_cnf_get_item_backing, normalize_shop_skill_5027_order,
+    paginated_grid_coords, skill_master_grid_cell, validate_slot_bank,
+};
 #[rustfmt::skip]
 use crate::{bridge_2d::{BatchRenderCtx, translate_primitives_to_batcher}, gpu::{BlendMode2D, GpuTextureCache, TextureHandle, textures::GpuUploadCtx}, scenes::EnteredFieldState, ui_render::{DrawBatcher2D, TexturedQuad2D}, vfs::AssetVfs, widgets::{ScreenRect, TextAlign, UiDrawPrimitive, resolve_atlas_quad}};
 
@@ -104,7 +106,7 @@ pub struct FieldGridsManager {
     pub shop_grid: InventoryGrid, pub skill_master_grid: InventoryGrid, pub shop_tax: i32,
     pub trade_my: [InventoryGrid; 15], pub trade_op: [InventoryGrid; 15], pub auto_trade: [InventoryGrid; 12],
     pub combine_grid: InventoryGrid, pub combine4_slots: [InventoryGrid; 3],
-    pub skill_belts: [InventoryGrid; 2], pub active_belt_page: usize, pub quick_slots: [InventoryGrid; 5],
+    pub skill_belts: [InventoryGrid; 2], pub active_belt_page: usize, pub belt_cooldown_frac: [f32; 10], pub quick_slots: [InventoryGrid; 5],
     pub item_icons: Vec<i32>, pub open_mask: u16, pub rc_rects: BTreeMap<u32, ScreenRect>,
 }
 
@@ -124,7 +126,7 @@ impl FieldGridsManager {
             trade_my: from_fn(|i| mk(8448 + i as u32, 1, 1, GridKind::TradeMy)), trade_op: from_fn(|i| mk(8464 + i as u32, 1, 1, GridKind::TradeOp)),
             auto_trade: from_fn(|i| mk(8500 + i as u32, 1, 1, GridKind::TradeMy2)), combine_grid: mk(65700, 2, 4, GridKind::ItemMix),
             combine4_slots: from_fn(|i| mk(6436 + i as u32, 1, 1, GridKind::ItemMix4)), skill_belts: from_fn(|i| mk(65644 + i as u32, 1, 10, GridKind::SkillBelt)),
-            active_belt_page: 0, quick_slots: from_fn(|i| mk(66560 + i as u32, 1, 1, qk[i])),
+            active_belt_page: 0, belt_cooldown_frac: [0.0; 10], quick_slots: from_fn(|i| mk(66560 + i as u32, 1, 1, qk[i])),
             item_icons: load_item_icons(vfs), open_mask: OPEN_CARRY | OPEN_EQUIP | OPEN_BELT, rc_rects: BTreeMap::new(),
         }
     }
@@ -311,6 +313,56 @@ impl FieldGridsManager {
                 } else { self.cargo_coin = coin; }
                 true
             }
+            // `0x0171` (`MSG_CNFGetItem`, 28B): places non-gold picked-up items into Carry grid (gold handled in HUD).
+            0x0171 if pkt.len() >= 28 => {
+                let dp = i32::from_le_bytes([pkt[16], pkt[17], pkt[18], pkt[19]]);
+                let it = Item::from_le_bytes([pkt[20], pkt[21], pkt[22], pkt[23], pkt[24], pkt[25], pkt[26], pkt[27]]);
+                let mut dummy_coin = 0_i32;
+                if let GetItemOutcome::PlacedInCarry { dest_pos, item } =
+                    apply_cnf_get_item_backing(items, dp, it, &mut dummy_coin, &mut mob.carry)
+                {
+                    let (p, cx, cy) = paginated_grid_coords(SlotBank::Carry, dest_pos);
+                    let _ = self.carry_pages[p].pickup_item(cx as i32, cy as i32);
+                    let _ = self.place_resolved_item(GridContainerId::CarryPage(p), item, (cx as i32, cy as i32), items, mh);
+                }
+                true
+            }
+            // `0x0175` (`MSG_CNFDropItem`, 28B): clears dropped item slot from Equip/Carry/Cargo.
+            0x0175 if pkt.len() >= 20 => {
+                let st = i32::from_le_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]);
+                let sp = i32::from_le_bytes([pkt[16], pkt[17], pkt[18], pkt[19]]);
+                if cargo.len() < MAX_CARGO { cargo.resize(MAX_CARGO, Item::empty()); }
+                let mut cargo_arr = [Item::empty(); MAX_CARGO];
+                cargo_arr.copy_from_slice(&cargo[..MAX_CARGO]);
+                if apply_cnf_drop_item_backing(st, sp, &mut mob.equip, &mut mob.carry, &mut cargo_arr) {
+                    cargo[..MAX_CARGO].copy_from_slice(&cargo_arr);
+                    if let Some((bank, pos)) = validate_slot_bank(st, sp) {
+                        let (p, cx, cy) = paginated_grid_coords(bank, pos);
+                        match bank {
+                            SlotBank::Equip if pos > 0 => self.equip_slots[pos].empty(),
+                            SlotBank::Carry => { let _ = self.carry_pages[p].pickup_item(cx as i32, cy as i32); }
+                            SlotBank::Cargo => { let _ = self.cargo_pages[p].pickup_item(cx as i32, cy as i32); }
+                            SlotBank::Equip => {}
+                        }
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            // `0x0185` (`MSG_UpdateCarry`, 528B): full 64-slot carry inventory sync.
+            0x0185 if pkt.len() >= 524 => {
+                for (dst, chunk) in mob.carry.iter_mut().zip(pkt[12..524].as_chunks::<8>().0) {
+                    *dst = Item::from_le_bytes(*chunk);
+                }
+                self.gold_bags = [mob.carry[60], mob.carry[61]];
+                self.carry_pages.iter_mut().for_each(InventoryGrid::empty);
+                for (pos, &it) in mob.carry.iter().take(60).enumerate() {
+                    let (p, cx, cy) = paginated_grid_coords(SlotBank::Carry, pos);
+                    let _ = self.place_resolved_item(GridContainerId::CarryPage(p), it, (cx as i32, cy as i32), items, mh);
+                }
+                true
+            }
             _ => false,
         }
     }
@@ -329,6 +381,13 @@ impl FieldGridsManager {
                 let dst = ScreenRect::new(rect.x + (pl.cell_x as f32) * cw, rect.y + (pl.cell_y as f32) * ch, (pl.cell_w.max(1) as f32) * cw - 1.0, (pl.cell_h.max(1) as f32) * ch - 1.0);
                 if pl.visual.texture_set_index == 199 { fg.extend(resolve_atlas_quad(cache.ui_atlas(), 199, pl.visual.texture_index.max(0) as usize, dst, pl.dw_color)); }
                 else { out_icons.extend(resolve_item_icon_quad(&pl.visual, dst, (pl.dw_color, false), cache, vfs, gpu)); }
+                if matches!(id, GridContainerId::SkillBelt(_)) && (0..10).contains(&pl.cell_x) {
+                    let frac = self.belt_cooldown_frac[pl.cell_x as usize].clamp(0.0, 1.0);
+                    if frac > 0.01 {
+                        let ch_h = dst.height * frac;
+                        fg.push(solid(ScreenRect::new(dst.x, dst.y + (dst.height - ch_h), dst.width, ch_h), 0xAA00_0000));
+                    }
+                }
                 if pl.dw_color == 0xFFFF_0000 { fg.push(solid(dst, 0x33FF_0000)); }
                 if !pl.visual.label_slice().is_empty() {
                     let dst_rect = ScreenRect::new(dst.x, dst.y + (dst.height - 14.0).max(0.0), dst.width, 14.0);

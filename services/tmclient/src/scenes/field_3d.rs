@@ -13,6 +13,7 @@ use tmclient_common::{item_soa::ItemTableSoA, tables::DEFAULT_GUILD_ZONES, types
 use tmclient_entities::anisound_table::AniSoundTable;
 use tmclient_net::header::PacketHeader;
 use tmclient_scene::item_look_soa::{LookTableView, SceneItemLookSoA};
+use tmclient_ui::wire_packets::encode_req_mob_by_id;
 use tmclient_world::{ATTR_MAP_BYTES, ChecksumMatrix};
 
 use super::EnteredFieldState;
@@ -120,6 +121,10 @@ pub struct FieldScene3D {
     pub in_town: bool,
     pub dungeon_zone: i32,
     pub castle_war: bool,
+    pub war_guild: i32,
+    pub war_clan: i32,
+    pub ally_guild: i32,
+    pub pk_enabled: bool,
     pub open_house: bool,
     pub hovered_actor: Option<(ActorId, u32)>,
     pub hovered_drop_id: Option<u16>,
@@ -216,6 +221,10 @@ impl FieldScene3D {
             in_town: false,
             dungeon_zone: 0,
             castle_war: false,
+            war_guild: 0,
+            war_clan: 0,
+            ally_guild: 0,
+            pk_enabled: false,
             open_house: false,
             hovered_actor: None,
             hovered_drop_id: None,
@@ -389,20 +398,72 @@ impl FieldScene3D {
             self.sky_weather.set_precipitation(eff == 1, eff == 2, 1.0);
             return true;
         }
-        // `0x03A8` (`MSG_SendWarInfo`, 24 B): updates `castle_war` state (`TMFieldScene_Packets.cpp:167`).
-        if hdr.msg_type == 0x03A8 && pkt.len() >= 20 {
+        // `0x03A8` (`MSG_SendWarInfo`, 24 B): `Parm1 = WarGuild`, `Parm2 = WarClan`, `Parm3 = AllyGuild` (`TMFieldScene_Packets.cpp:1625-1650`).
+        if hdr.msg_type == 0x03A8 && pkt.len() >= 24 {
+            self.war_guild = i32::from_le_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]);
+            self.war_clan = i32::from_le_bytes([pkt[16], pkt[17], pkt[18], pkt[19]]);
+            self.ally_guild = i32::from_le_bytes([pkt[20], pkt[21], pkt[22], pkt[23]]);
+            return true;
+        }
+        // `0x03A4` (`MSG_SendCastleState`, 16 B): updates `castle_war` state.
+        if hdr.msg_type == 0x03A4 && pkt.len() >= 16 {
             self.castle_war = i32::from_le_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]) != 0;
             return true;
         }
-        // `0x0166` (`MSG_PK_INFO`, 16 B) & `0x4501` (`MSG_GRIND_RANKING_DATA`, 172 B): informational field state packets.
-        if (hdr.msg_type == 0x0166 && pkt.len() >= 16) || (hdr.msg_type == 0x4501 && pkt.len() >= 12) {
+        // `0x0166` (`MSG_PK_INFO`, 16 B): updates `pk_enabled` flag.
+        if hdr.msg_type == 0x0166 && pkt.len() >= 16 {
+            self.pk_enabled = i32::from_le_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]) != 0;
             return true;
         }
-        let handled_ui = self.ui.on_packet(pkt, boot, now_ms);
+        // `0x019A` (`MSG_SoundEffect`, 16 B): triggers server SFX ID.
+        if hdr.msg_type == 0x019A && pkt.len() >= 16 {
+            let sfx = i32::from_le_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]);
+            if sfx >= 0 {
+                let _ = audio.play_sfx(sfx as usize, 0.0, 0, u64::from(now_ms));
+            }
+            return true;
+        }
+        // `0x0174` (`MSG_UpdateItem`, 20 B): updates world gate open/close state and refreshes `height_buf`.
+        if hdr.msg_type == 0x0174 && pkt.len() >= 20 {
+            let raw_id = i32::from_le_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]);
+            let state = i32::from_le_bytes([pkt[16], pkt[17], pkt[18], pkt[19]]).clamp(0, 255) as u8;
+            if let Some(w) = self.world_objects.as_mut() {
+                let idx = (raw_id >= 10_000)
+                    .then_some((raw_id - 10_000) as usize)
+                    .filter(|&i| i < w.gates().len())
+                    .or_else(|| w.gates().iter().position(|g| i32::from(g.item_index) == raw_id));
+                if let Some(gi) = idx {
+                    if w.set_gate_state(gi, state, now_ms) == Some(true) {
+                        let _ = audio.play_sfx(57, 0.0, 0, u64::from(now_ms));
+                    }
+                    self.rebuild_height_buf();
+                }
+            }
+            return true;
+        }
+        // `0x4501` (`MSG_GRIND_RANKING_DATA`, 172 B): informational field state packet.
+        if hdr.msg_type == 0x4501 && pkt.len() >= 12 {
+            return true;
+        }
+        let sender_name_buf = (hdr.msg_type == 0x0333)
+            .then(|| self.actors.get(ActorId(hdr.id)).map(|a| a.name))
+            .flatten();
+        let handled_ui =
+            self.ui
+                .on_packet_with_sender(pkt, boot, sender_name_buf.as_ref().map(|b| b.as_slice()), now_ms);
+        if let Some(sfx) = self.ui.hud.last_pickup_sfx.take() {
+            let _ = audio.play_sfx(sfx.max(0) as usize, 0.0, 0, u64::from(now_ms));
+        }
+        if matches!(hdr.msg_type, 0x037D | 0x037E) {
+            self.actors.sync_party_flags(&self.ui.combat.party_ids);
+        }
+        let local_id_u16 = self.actors.local_actor_id.map(|a| a.0);
         let vfx_out = {
             let actors = &self.actors;
             self.vfx
-                .on_packet(pkt, now_ms, |id| actors.get(ActorId(id)).map(|a| a.world_pos))
+                .on_packet_with_context(pkt, now_ms, local_id_u16, &boot.spells, |id| {
+                    actors.get(ActorId(id)).map(|a| a.world_pos)
+                })
         };
         for &s in &vfx_out.sfx_ids {
             let _ = audio.play_sfx(s.max(0) as usize, 0.0, 0, u64::from(now_ms));
@@ -430,7 +491,7 @@ impl FieldScene3D {
             now_ms,
             ground_h: gh,
         };
-        let handled_act = self.actors.on_packet(pkt, &ctx);
+        let handled_act = self.actors.on_packet_with_spells(pkt, &boot.spells, &ctx);
         if handled_act {
             let sid = if pkt.len() >= 18 && matches!(hdr.msg_type, 0x0363 | 0x0364) {
                 ActorId(u16::from_le_bytes([pkt[16], pkt[17]]))
@@ -438,6 +499,33 @@ impl FieldScene3D {
                 ActorId(hdr.id)
             };
             self.ensure_actor_skeletons(sid, vfs);
+            if let Some((aid, dam)) = self.actors.take_hp_dam()
+                && let Some(pos) = self.actors.get(aid).map(|a| a.world_pos)
+            {
+                let is_local = self.actors.local_actor_id == Some(aid);
+                self.vfx.spawn_hp_dam_number(pos, dam, is_local, now_ms);
+            }
+            if let Some(missing_id) = self.actors.take_offscreen_req_mob() {
+                self.out_pkts
+                    .push(encode_req_mob_by_id(self.entered.client_id, i32::from(missing_id)).to_vec());
+            }
+            if let Some((cur_mp, _, cur_exp)) = self.actors.take_attack_local_sync() {
+                if cur_mp >= 0 {
+                    self.ui.hud.bars.mob_state.mob.current_score.mp = cur_mp;
+                }
+                if cur_exp > 0 {
+                    self.ui.hud.bars.mob_state.exp = cur_exp;
+                }
+                let _ = self.ui.hud.bars.refresh_score(boot);
+            }
+            if self.actors.take_local_death() {
+                self.ui.combat.clear_manual_targets();
+                self.desired_walk_target = None;
+                self.ground_lmb_held = false;
+                self.ui.hud.bars.mob_state.mob.current_score.hp = 0;
+                let _ = self.ui.hud.dead_since_ms.get_or_insert(now_ms);
+                let _ = self.ui.hud.bars.refresh_score(boot);
+            }
             if let Some((op, [tx, ty])) = self.actors.take_local_teleport() {
                 let (wx, wz) = (tx as f32 + 0.5, ty as f32 + 0.5);
                 if let Some((tc, gpu_2d)) = gpu_ctx.as_mut() {
@@ -462,6 +550,7 @@ impl FieldScene3D {
                 self.camera.set_focus_pos([wx, new_gh, wz]);
                 self.sync_zone_and_bgm(tx, ty, audio);
                 self.sync_combat_position_after_warp(tx, ty, now_ms);
+                self.ui.combat.clear_manual_targets();
                 let _ = self.vfx.effects.spawn_effect(
                     EffectSpawnSpec::new(
                         EffectFamily19::EffectStart,

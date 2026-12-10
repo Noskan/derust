@@ -113,12 +113,12 @@ pub fn run_workloads_2_and_3(
                     add * 1_000_000 + yr * 10_000 + dy
                 }
             };
-            let lv = rng.range(0, 200) as u16;
+            let lv = rng.range(0, 200) as u8;
             us_aff[a] = ((af_type as u16) << 8) | ((af_val as u16) & 0xFF);
             st_aff[a] = AffectEntry {
                 affect_type: af_type as u8,
-                value: af_val as u8,
                 level: lv,
+                value: af_val as u16,
                 time: af_time as u32,
             };
         }

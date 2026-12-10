@@ -49,5 +49,6 @@ winit = { version = "0.30.13", default-features = false, features = [
 ] }
 
 [dev-dependencies]
+dbsrv-core = { path = "../dbsrv-core" }
 epaint_default_fonts = "0.36.2"
 tmsrv-core = { path = "../tmsrv-core" }

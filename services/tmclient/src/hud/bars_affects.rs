@@ -6,7 +6,11 @@
 
 use tmclient_assets::{rc_bin_parser::RcControlKind, rc_bin_parser::RcControlRecord, tex_set_atlas::UiTextureAtlas};
 use tmclient_common::effects::{EF_MOUNTFEED, EF_MOUNTHP};
-use tmclient_scene::{human_affects::step_affect_icon_blink, human_mount::resolve_gameauto_mount_max_hp};
+use tmclient_scene::human_affects::{
+    AffectEntry as SceneAffectEntry, HumanAffectFlags, apply_packet_update_affect, evaluate_check_affect,
+    step_affect_icon_blink,
+};
+use tmclient_scene::human_mount::resolve_gameauto_mount_max_hp;
 use tmclient_ui::cc_macro::CcMacroState;
 use tmclient_ui::exp_tables::{ExpHudSnapshot, compute_exp_hud};
 use tmclient_ui::hud_batch_soa::{HudAffectSoA, HudSkillGrids};
@@ -182,6 +186,9 @@ pub struct FieldBarsAndAffects {
     pub affect_start_ms: [u32; 32],
     pub affect_blink_ms: [u32; 32],
     pub affect_visible: [bool; 32],
+    pub affect_flags: HumanAffectFlags,
+    pub affect_event_time: u32,
+    pub belt_cooldown_frac: [f32; 10],
     pub cur_year: i32,
     pub cur_days: i32,
     pub mortal_skill_tex: [i16; 24],
@@ -377,17 +384,65 @@ impl FieldBarsAndAffects {
         Some((full, bar[usize::from(local_slot)]))
     }
 
-    /// Loads `MSG_UpdateAffect` (`0x03B9`) or `MSG_UpdateScore` affects into [`HudAffectSoA`].
-    pub fn apply_affects(&mut self, us: &[u16; 32], st: &[AffectEntry; 32], now_ms: u32) {
+    /// Loads `MSG_UpdateAffect` (`0x03B9`) affects into [`HudAffectSoA`] and computes [`HumanAffectFlags`].
+    /// Returns `true` when the client should request `"day"` via `MSG_MessageWhisper`.
+    pub fn apply_affects(&mut self, us: &[u16; 32], st: &[AffectEntry; 32], now_ms: u32) -> bool {
+        let to_scene = |a: AffectEntry| SceneAffectEntry {
+            affect_type: a.affect_type,
+            level: a.level,
+            value: a.value,
+            time: a.time,
+        };
+        let inc_scene: [SceneAffectEntry; 32] = core::array::from_fn(|i| to_scene(st[i]));
+        let mut cur_scene: [SceneAffectEntry; 32] = core::array::from_fn(|i| to_scene(self.st_affect[i]));
+        let need_day = apply_packet_update_affect(
+            &inc_scene,
+            &mut cur_scene,
+            &mut self.affect_start_ms,
+            &mut self.affect_flags,
+            now_ms,
+            self.cur_year,
+            self.cur_days,
+            &mut self.affect_event_time,
+        );
         for (idx, (&inc_us, &inc_st)) in us.iter().zip(st).enumerate() {
-            if self.st_affect[idx].affect_type != inc_st.affect_type || self.st_affect[idx].time != inc_st.time {
-                self.affect_start_ms[idx] = now_ms;
-            }
             (self.us_affect[idx], self.st_affect[idx]) = (inc_us, inc_st);
             self.affect_visible[idx] = inc_st.affect_type > 0 && (self.affect_visible[idx] || inc_st.time > 0);
         }
+        self.recompute_affect_flags();
         self.affect_soa.load_from_aos(&self.us_affect, &self.st_affect);
         self.affect_soa.evaluate_soa(self.cur_year, self.cur_days);
+        need_day
+    }
+
+    /// Updates `us_affect` from `MSG_UpdateScore` (`0x0336`) and recomputes [`HumanAffectFlags`].
+    pub fn apply_us_affects(&mut self, us: &[u16; 32]) {
+        self.us_affect = *us;
+        self.recompute_affect_flags();
+        self.affect_soa.load_from_aos(&self.us_affect, &self.st_affect);
+        self.affect_soa.evaluate_soa(self.cur_year, self.cur_days);
+    }
+
+    /// Re-evaluates `TMHuman::CheckAffect` (`cant_attk`, `cant_move`, `skill_black`, `dilpunch_jewel`, `shadow`, `freeze`).
+    pub fn recompute_affect_flags(&mut self) {
+        let st_scene: [SceneAffectEntry; 32] = core::array::from_fn(|i| SceneAffectEntry {
+            affect_type: self.st_affect[i].affect_type,
+            level: self.st_affect[i].level,
+            value: self.st_affect[i].value,
+            time: self.st_affect[i].time,
+        });
+        let mob = &self.mob_state.mob;
+        evaluate_check_affect(
+            &self.us_affect,
+            &st_scene,
+            i32::from(mob.class),
+            mob.equip[0].index,
+            mob.equip[6].index,
+            mob.equip[7].index,
+            i8::from(mob.equip[7].index > 0),
+            &mut self.affect_flags,
+            false,
+        );
     }
 
     /// Advances expiring buff icon blink timers (`1 < remaining_sec <= 10`) across all 32 slots.

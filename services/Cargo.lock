@@ -5013,6 +5013,7 @@ name = "tmclient"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "dbsrv-core",
  "egui",
  "egui-wgpu",
  "epaint_default_fonts",

@@ -6,6 +6,7 @@
 
 use core::f32::consts::PI;
 use tmclient_assets::tex_set_atlas::UiTextureAtlas;
+use tmclient_common::types::SpellEntry;
 use tmclient_net::header::PacketHeader;
 use tmclient_scene::pkt_wire::decode_attack_wire;
 use tmclient_vfx::billboard_trajectory::clamp_u8_from_f32;
@@ -133,6 +134,12 @@ impl FloatingDamageArena {
         self.entries.is_empty()
     }
 
+    /// Borrows all active floating combat damage entries.
+    #[must_use]
+    pub fn entries(&self) -> &[FloatingDamageEntry] {
+        &self.entries
+    }
+
     /// Spawns a formatted combat damage, heal, critical, or miss number anchored at `world_pos`.
     #[rustfmt::skip]
     pub fn spawn_damage(&mut self, world_pos: [f32; 3], amount: i32, kind: FloatingDamageKind, delay_ms: u32, now_ms: u32) {
@@ -247,56 +254,202 @@ impl VfxSceneManager {
 
     /// Decodes inbound `0x0367`/`0x039D`/`0x039E` (`MSG_Attack*`), `0x0338` (`MSG_CNFMobKill`),
     /// and `0x03B2` (`MSG_ReqSummon`) packets into spells, weapon swings, SFX, and floating numbers.
-    #[rustfmt::skip]
-    pub fn on_packet(&mut self, pkt: &[u8], now_ms: u32, actor_pos: impl Fn(u16) -> Option<[f32; 3]>) -> VfxPacketOutcome {
+    pub fn on_packet(
+        &mut self,
+        pkt: &[u8],
+        now_ms: u32,
+        actor_pos: impl Fn(u16) -> Option<[f32; 3]>,
+    ) -> VfxPacketOutcome {
+        self.on_packet_with_context(pkt, now_ms, None, &[], actor_pos)
+    }
+
+    /// Context-aware inbound VFX packet handler distinguishing heals (`instance_type == 6`),
+    /// misses (`-3`/`-4`), `double_critical` (`& 1` Double, `& 2` Critical, `& 3` DoubleCritical),
+    /// red `EnemyHit` on `local_actor_id`, and skipping duplicate local cast VFX on server echo.
+    pub fn on_packet_with_context(
+        &mut self,
+        pkt: &[u8],
+        now_ms: u32,
+        local_actor_id: Option<u16>,
+        spells: &[SpellEntry],
+        actor_pos: impl Fn(u16) -> Option<[f32; 3]>,
+    ) -> VfxPacketOutcome {
         if let Some(atk) = decode_attack_wire(pkt) {
-            let mut out = VfxPacketOutcome { handled: true, ..Default::default() };
-            let start = actor_pos(atk.attacker_id).unwrap_or([f32::from(atk.pos_x) + 0.5, 1.0, f32::from(atk.pos_y) + 0.5]);
+            let mut out = VfxPacketOutcome {
+                handled: true,
+                ..Default::default()
+            };
+            let start =
+                actor_pos(atk.attacker_id).unwrap_or([f32::from(atk.pos_x) + 0.5, 1.0, f32::from(atk.pos_y) + 0.5]);
             let first_tid = atk.dam.first().map(|d| d.target_id).filter(|&id| id != 0);
-            let target = first_tid.and_then(&actor_pos).unwrap_or([f32::from(atk.target_x) + 0.5, 1.0, f32::from(atk.target_y) + 0.5]);
-            if atk.skill_index >= 0 {
-                let skill = VisualSkill24::from_skill_index(atk.skill_index);
-                let rep = self.skills.cast_skill(SkillCastRequest { skill, level: i32::from(atk.skill_parm).max(0), start_pos: start, target_pos: target, caster_id: Some(atk.attacker_id), target_id: first_tid, owner_xy: [start[0], start[2]], owner_height: start[1], start_ms: now_ms, fps: 60.0 }, &mut self.effects);
-                out.triggered_skill = Some(skill);
-                out.sfx_ids.extend(rep.sfx_ids);
-            } else if (target[0] - start[0]).powi(2) + (target[2] - start[2]).powi(2) > 12.25 {
-                self.effects.spawn_arrow(ArrowSpawnSpec { start_pos: [start[0], start[1] + 1.1, start[2]], target_pos: [target[0], target[1] + 1.0, target[2]], arc_height: 0.9, proj_type: 151, level: 1, start_ms: now_ms });
-                out.sfx_ids.push(152);
-            } else {
-                let sw = self.effects.spawn_sw_swing(SwSwingSpawnSpec { owner_id: Some(atk.attacker_id), start_ms: now_ms, ..Default::default() });
-                for step in [0.0_f32, 0.35, 0.7, 1.05] {
-                    let (s, c) = step.sin_cos();
-                    self.effects.push_swing_sample(sw, [start[0] + c * 0.4, start[1] + 1.0, start[2] + s * 0.4], [start[0] + c * 1.7, start[1] + 1.3, start[2] + s * 1.7]);
+            let target = first_tid.and_then(&actor_pos).unwrap_or([
+                f32::from(atk.target_x) + 0.5,
+                1.0,
+                f32::from(atk.target_y) + 0.5,
+            ]);
+            // Skip re-spawning local cast/swing VFX on server echo (`FlagLocal == 0`) since the client
+            // already triggered cast VFX when sending the attack packet (`TMFieldScene_PacketAttack.cpp:204`).
+            let skip_local_echo_cast = local_actor_id == Some(atk.attacker_id) && atk.flag_local == 0;
+            if !skip_local_echo_cast {
+                if atk.skill_index >= 0 {
+                    let skill = VisualSkill24::from_skill_index(atk.skill_index);
+                    let rep = self.skills.cast_skill(
+                        SkillCastRequest {
+                            skill,
+                            level: i32::from(atk.skill_parm).max(0),
+                            start_pos: start,
+                            target_pos: target,
+                            caster_id: Some(atk.attacker_id),
+                            target_id: first_tid,
+                            owner_xy: [start[0], start[2]],
+                            owner_height: start[1],
+                            start_ms: now_ms,
+                            fps: 60.0,
+                        },
+                        &mut self.effects,
+                    );
+                    out.triggered_skill = Some(skill);
+                    out.sfx_ids.extend(rep.sfx_ids);
+                } else if (target[0] - start[0]).powi(2) + (target[2] - start[2]).powi(2) > 12.25 {
+                    self.effects.spawn_arrow(ArrowSpawnSpec {
+                        start_pos: [start[0], start[1] + 1.1, start[2]],
+                        target_pos: [target[0], target[1] + 1.0, target[2]],
+                        arc_height: 0.9,
+                        proj_type: 151,
+                        level: 1,
+                        start_ms: now_ms,
+                    });
+                    out.sfx_ids.push(152);
+                } else {
+                    let sw = self.effects.spawn_sw_swing(SwSwingSpawnSpec {
+                        owner_id: Some(atk.attacker_id),
+                        start_ms: now_ms,
+                        ..Default::default()
+                    });
+                    for step in [0.0_f32, 0.35, 0.7, 1.05] {
+                        let (s, c) = step.sin_cos();
+                        self.effects.push_swing_sample(
+                            sw,
+                            [start[0] + c * 0.4, start[1] + 1.0, start[2] + s * 0.4],
+                            [start[0] + c * 1.7, start[1] + 1.3, start[2] + s * 1.7],
+                        );
+                    }
+                    out.sfx_ids.push(151);
                 }
-                out.sfx_ids.push(151);
             }
-            for (idx, d) in atk.dam.iter().take(atk.target_count).filter(|d| d.target_id != 0).enumerate() {
+            let is_heal_skill = atk.skill_index >= 0
+                && spells
+                    .get(atk.skill_index as usize)
+                    .is_some_and(|sp| sp.instance_type == 6);
+            let is_double = (atk.double_critical & 1) != 0;
+            let is_crit = (atk.double_critical & 2) != 0;
+            for (idx, d) in atk
+                .dam
+                .iter()
+                .take(atk.target_count)
+                .filter(|d| d.target_id != 0)
+                .enumerate()
+            {
                 let tpos = actor_pos(d.target_id).unwrap_or(target);
-                let kind = if d.damage < -1 { FloatingDamageKind::Heal }
-                    else if d.damage <= 0 { FloatingDamageKind::Miss }
-                    else if (atk.double_critical & 2) != 0 { FloatingDamageKind::DoubleCritical }
-                    else if (atk.double_critical & 1) != 0 { FloatingDamageKind::Critical }
-                    else if atk.skill_index >= 0 { FloatingDamageKind::MagicHit }
-                    else { FloatingDamageKind::NormalHit };
-                self.damage_numbers.spawn_damage([tpos[0], tpos[1] + 2.0, tpos[2]], d.damage, kind, (idx as u32) * 80, now_ms);
-                out.spawned_damage_count += 1;
+                let anchor = [tpos[0], tpos[1] + 2.0, tpos[2]];
+                let delay = (idx as u32) * 80;
+                // Wire convention (`TMFieldScene_PacketAttack.cpp:1623,1652-1654`):
+                // `-3`/`-4` = Miss, `instance_type == 6` or `<= -6` = Heal.
+                if d.damage == -3 || d.damage == -4 || d.damage == 0 {
+                    self.damage_numbers
+                        .spawn_damage(anchor, 0, FloatingDamageKind::Miss, delay, now_ms);
+                    out.spawned_damage_count += 1;
+                } else if is_heal_skill || d.damage <= -6 {
+                    self.damage_numbers
+                        .spawn_damage(anchor, d.damage.abs(), FloatingDamageKind::Heal, delay, now_ms);
+                    out.spawned_damage_count += 1;
+                } else {
+                    let is_enemy_hit = local_actor_id == Some(d.target_id);
+                    let kind = if is_double && is_crit {
+                        FloatingDamageKind::DoubleCritical
+                    } else if is_crit {
+                        FloatingDamageKind::Critical
+                    } else if is_enemy_hit {
+                        FloatingDamageKind::EnemyHit
+                    } else if atk.skill_index >= 0 {
+                        FloatingDamageKind::MagicHit
+                    } else {
+                        FloatingDamageKind::NormalHit
+                    };
+                    if is_double && d.damage > 1 {
+                        let half = d.damage / 2;
+                        self.damage_numbers.spawn_damage(anchor, half, kind, delay, now_ms);
+                        self.damage_numbers
+                            .spawn_damage(anchor, d.damage - half, kind, delay + 140, now_ms);
+                        out.spawned_damage_count += 2;
+                    } else {
+                        self.damage_numbers.spawn_damage(anchor, d.damage, kind, delay, now_ms);
+                        out.spawned_damage_count += 1;
+                    }
+                }
             }
             return out;
         }
         if let Some(mk) = decode_cnf_mob_kill_wire(pkt) {
             let kpos = actor_pos(mk.killer).unwrap_or([0.0, 1.0, 0.0]);
             let dpos = actor_pos(mk.killed_mob).unwrap_or(kpos);
-            self.effects.spawn_effect(EffectSpawnSpec::new(EffectFamily19::EffectCharge, kpos, 0xFFFF_FFFF, [now_ms, 1000]).with_owner(Some(mk.killer)));
-            self.effects.spawn_effect(EffectSpawnSpec::new(EffectFamily19::EffectGold, dpos, 0xFFFF_DD44, [now_ms, 900]).with_end([dpos[0] + 0.8, dpos[1], dpos[2] + 0.6]));
-            return VfxPacketOutcome { handled: true, sfx_ids: vec![154], ..Default::default() };
+            self.effects.spawn_effect(
+                EffectSpawnSpec::new(EffectFamily19::EffectCharge, kpos, 0xFFFF_FFFF, [now_ms, 1000])
+                    .with_owner(Some(mk.killer)),
+            );
+            self.effects.spawn_effect(
+                EffectSpawnSpec::new(EffectFamily19::EffectGold, dpos, 0xFFFF_DD44, [now_ms, 900]).with_end([
+                    dpos[0] + 0.8,
+                    dpos[1],
+                    dpos[2] + 0.6,
+                ]),
+            );
+            return VfxPacketOutcome {
+                handled: true,
+                sfx_ids: vec![154],
+                ..Default::default()
+            };
         }
         if let Some(rs) = decode_req_summon_wire(pkt) {
             let pos = actor_pos(rs.header_id).unwrap_or([0.0, 1.0, 0.0]);
             self.last_summoner_name = Some(rs.summoner_name);
-            let rep = self.skills.cast_skill(SkillCastRequest { skill: VisualSkill24::Summon, start_pos: pos, target_pos: pos, caster_id: Some(rs.header_id), owner_xy: [pos[0], pos[2]], owner_height: pos[1], start_ms: now_ms, ..Default::default() }, &mut self.effects);
-            return VfxPacketOutcome { handled: true, triggered_skill: Some(VisualSkill24::Summon), sfx_ids: rep.sfx_ids, ..Default::default() };
+            let rep = self.skills.cast_skill(
+                SkillCastRequest {
+                    skill: VisualSkill24::Summon,
+                    start_pos: pos,
+                    target_pos: pos,
+                    caster_id: Some(rs.header_id),
+                    owner_xy: [pos[0], pos[2]],
+                    owner_height: pos[1],
+                    start_ms: now_ms,
+                    ..Default::default()
+                },
+                &mut self.effects,
+            );
+            return VfxPacketOutcome {
+                handled: true,
+                triggered_skill: Some(VisualSkill24::Summon),
+                sfx_ids: rep.sfx_ids,
+                ..Default::default()
+            };
         }
         VfxPacketOutcome::default()
+    }
+
+    /// Spawns a floating damage or heal number for `0x018A` (`MSG_SetHpDam`, `TMHuman_Packets.cpp:1423-1514`).
+    pub fn spawn_hp_dam_number(&mut self, world_pos: [f32; 3], dam: i16, is_local: bool, now_ms: u32) {
+        if dam == 0 {
+            return;
+        }
+        let anchor = [world_pos[0], world_pos[1] + 2.0, world_pos[2]];
+        let (val, kind) = if dam < 0 {
+            (i32::from(dam).abs(), FloatingDamageKind::Heal)
+        } else if is_local {
+            (i32::from(dam), FloatingDamageKind::EnemyHit)
+        } else {
+            (i32::from(dam), FloatingDamageKind::NormalHit)
+        };
+        self.damage_numbers.spawn_damage(anchor, val, kind, 0, now_ms);
     }
 
     /// Steps skills, all 19 effect families, and 3D->2D floating `TMFont3` damage projection for one frame.

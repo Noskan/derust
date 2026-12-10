@@ -184,16 +184,24 @@ impl FieldGameplayUi {
     }
 
     /// Routes inbound `S->C` packets across `QolEguiHub` (`0x03F1`), `FieldHudController`, and `FieldGridsManager`.
-    #[rustfmt::skip]
     pub fn on_packet(&mut self, pkt: &[u8], boot: &ClientBootstrapData, now_ms: u32) -> bool {
-        let (h_qol, h_hud) = (self.qol.on_packet(pkt), self.hud.on_packet(pkt, boot, now_ms));
+        self.on_packet_with_sender(pkt, boot, None, now_ms)
+    }
+
+    /// Context-aware inbound packet router passing optional `0x0333` chat sender name and syncing party IDs.
+    #[rustfmt::skip]
+    pub fn on_packet_with_sender(&mut self, pkt: &[u8], boot: &ClientBootstrapData, sender_name: Option<&[u8]>, now_ms: u32) -> bool {
+        let (h_qol, h_hud) = (self.qol.on_packet(pkt), self.hud.on_packet_with_sender(pkt, boot, sender_name, now_ms));
         let mh = self.tooltips.help.mix_help();
         let h_grd = self.grids.on_inbound_packet(pkt, &mut self.hud.bars.mob_state.mob, &mut self.cargo_items, &boot.items, mh);
         if h_grd { self.hud.panels.sync_carry_and_cargo(&self.hud.bars.mob_state.mob.carry, &self.cargo_items, self.hud.client_id); }
-        if h_hud && self.hud.panels.is_visible(PNL_TRADE) {
-            for (slot, &it) in self.hud.panels.peer_trade_items.iter().enumerate() {
-                if let Some(g) = self.grids.trade_op.get_mut(slot) { g.empty(); }
-                let _ = self.grids.place_resolved_item(GridContainerId::TradeOp(slot), it, (0, 0), &boot.items, mh);
+        if h_hud {
+            self.combat.party_ids = self.hud.party_members.iter().map(|&id| u32::from(id)).collect();
+            if self.hud.panels.is_visible(PNL_TRADE) {
+                for (slot, &it) in self.hud.panels.peer_trade_items.iter().enumerate() {
+                    if let Some(g) = self.grids.trade_op.get_mut(slot) { g.empty(); }
+                    let _ = self.grids.place_resolved_item(GridContainerId::TradeOp(slot), it, (0, 0), &boot.items, mh);
+                }
             }
         }
         if h_hud || h_grd { self.sync_panels_and_belt(boot, false); }

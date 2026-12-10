@@ -4,25 +4,38 @@
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
-use tmclient_combat::packets::MoveStopState;
+use tmclient_combat::packets::{DamEntry, MoveStopState};
 use tmclient_common::combat::get_speed;
-use tmclient_common::types::{HeightGridInfo, MAX_EQUIP, Score};
+use tmclient_common::types::{HeightGridInfo, MAX_EQUIP, Score, SpellEntry};
 use tmclient_entities::anisound_table::AniSoundTable;
-use tmclient_entities::motion_fsm::{MOTION_DIE, MOTION_RUN, MOTION_STAND01, MOTION_WALK, compute_race_scale};
+use tmclient_entities::motion_fsm::{
+    MOTION_ATTACK01, MOTION_DIE, MOTION_LEVELUP, MOTION_RUN, MOTION_STAND01, MOTION_STRIKE, MOTION_WALK,
+    compute_race_scale,
+};
 use tmclient_net::header::PacketHeader;
+use tmclient_scene::attack_impact::{
+    TargetHpState, apply_direct_damage_hp, apply_direct_heal_hp, check_offscreen_attacker_should_req_mob,
+};
 use tmclient_scene::item_look_soa::LookTableView;
 use tmclient_scene::{human_look::*, human_look_wire::*, human_mount::*, human_move::*, human_route::*, pkt_wire::*};
 
 use super::preview_3d::{apply_actor_motion, compute_turn_target, poll_actor_frame_sfx, step_actor_kinematics};
 use super::{ActorId, ActorOverheadHud, BoneAuraAttachment, FieldActor, Ray3D, pick_hovered_actor};
 use crate::scenes::{EnteredFieldState, decode_score_48};
+use crate::vfx_render::decode_cnf_mob_kill_wire;
 
-/// Field entity removal, movement, and score/etc opcodes matching `shared/protocol/Opcodes.h`.
+/// Field entity removal, movement, combat, equip, motion, and score/etc opcodes matching `shared/protocol/Opcodes.h`.
 pub const OPCODE_REMOVE_MOB: u16 = 0x0165;
 pub const OPCODE_ACTION_MOVE: u16 = 0x036C;
 pub const OPCODE_ACTION_STOP: u16 = 0x0366;
+pub const OPCODE_MOTION: u16 = 0x036A;
+pub const OPCODE_UPDATE_EQUIP: u16 = 0x036B;
 pub const OPCODE_UPDATE_SCORE: u16 = 0x0336;
 pub const OPCODE_UPDATE_ETC: u16 = 0x0337;
+pub const OPCODE_CNF_MOB_KILL: u16 = 0x0338;
+pub const OPCODE_ATTACK_MULTI: u16 = 0x0367;
+pub const OPCODE_ATTACK_ONE: u16 = 0x039D;
+pub const OPCODE_ATTACK_TWO: u16 = 0x039E;
 
 /// Immutable world, item-table, and animation-table context for inbound field packet dispatch.
 #[derive(Clone, Copy)]
@@ -56,6 +69,10 @@ pub struct FieldActorsArena {
     pub local_req_mp: i32,
     last_local_teleport: Option<(u16, [i32; 2])>,
     last_local_action_sync: Option<([i32; 2], [i32; 2])>,
+    last_hp_dam: Option<(ActorId, i16)>,
+    last_local_death: bool,
+    last_offscreen_req_mob: Option<u16>,
+    last_attack_local_sync: Option<(i32, i32, i64)>,
 }
 
 impl FieldActorsArena {
@@ -112,6 +129,58 @@ impl FieldActorsArena {
         self.last_local_action_sync.take()
     }
 
+    /// Consumes the latest `0x018A` (`MSG_SetHpDam`) `(actor_id, signed_dam)` for floating damage display.
+    pub fn take_hp_dam(&mut self) -> Option<(ActorId, i16)> {
+        self.last_hp_dam.take()
+    }
+
+    /// Consumes whether the local player transitioned to dead state on the last packet (`0x0292 Mode == 22` or `0x0338`).
+    pub fn take_local_death(&mut self) -> bool {
+        core::mem::take(&mut self.last_local_death)
+    }
+
+    /// Consumes an off-screen attacker ID that should be queried via `0x0369` (`MSG_REQMobByID`).
+    pub fn take_offscreen_req_mob(&mut self) -> Option<u16> {
+        self.last_offscreen_req_mob.take()
+    }
+
+    /// Consumes `(current_mp, req_mp, current_exp)` when the local player was the attacker on `0x0367`/`0x039D`/`0x039E`.
+    pub fn take_attack_local_sync(&mut self) -> Option<(i32, i32, i64)> {
+        self.last_attack_local_sync.take()
+    }
+
+    /// Updates `is_party` on every actor in the arena according to `party_ids`.
+    pub fn sync_party_flags(&mut self, party_ids: &[u32]) {
+        for a in self.slots.iter_mut().filter_map(Option::as_mut) {
+            a.is_party = party_ids.contains(&u32::from(a.id.0));
+        }
+    }
+
+    /// Rotates `attacker` to face `target_xz` and plays an attack animation (`MOTION_ATTACK01..=STRIKE`).
+    pub fn trigger_attack_animation(
+        &mut self,
+        attacker_id: ActorId,
+        target_xz: [f32; 2],
+        requested_motion: i32,
+        ctx: &FieldPacketCtx<'_>,
+    ) {
+        let Some(a) = self.get_mut(attacker_id) else {
+            return;
+        };
+        let (dx, dz) = (target_xz[0] - a.world_pos[0], target_xz[1] - a.world_pos[2]);
+        if dx.abs() > 1e-4 || dz.abs() > 1e-4 {
+            a.yaw_interp = compute_turn_target(a.yaw_rad, dx, dz);
+            a.yaw_rad = a.yaw_interp[0];
+            a.timers_ms[1] = ctx.now_ms;
+        }
+        let m = if (MOTION_ATTACK01..=MOTION_STRIKE).contains(&requested_motion) {
+            requested_motion
+        } else {
+            MOTION_ATTACK01
+        };
+        apply_actor_motion(a, [m, 0], false, ctx.ani, ctx.now_ms);
+    }
+
     /// Iterates over all active [`FieldActor`] instances in arena order.
     pub fn iter(&self) -> impl Iterator<Item = &FieldActor> {
         self.slots.iter().filter_map(Option::as_ref)
@@ -164,8 +233,14 @@ impl FieldActorsArena {
             .map(|a| apply_actor_motion(a, m, t, ctx.ani, ctx.now_ms))
     }
 
-    /// Processes inbound field packets (`0x0364`, `0x0363`, `0x036C`/`0x0366`, `0x0165`, `0x0336`/`0x0337`, HP).
+    /// Processes inbound field packets (`0x0364`/`0x0363`, `0x036C`/`0x0366`/`0x0368`, `0x0165`,
+    /// `0x0336`/`0x0337`/`0x0338`, `0x0367`/`0x039D`/`0x039E`, `0x036A`/`0x036B`, `0x0181`/`0x018A`/`0x0292`).
     pub fn on_packet(&mut self, pkt: &[u8], ctx: &FieldPacketCtx<'_>) -> bool {
+        self.on_packet_with_spells(pkt, &[], ctx)
+    }
+
+    /// Processes inbound field packets with `SkillData.bin` (`spells`) so attack packets distinguish heals from damage.
+    pub fn on_packet_with_spells(&mut self, pkt: &[u8], spells: &[SpellEntry], ctx: &FieldPacketCtx<'_>) -> bool {
         let Ok(hdr) = PacketHeader::decode(pkt) else {
             return false;
         };
@@ -175,23 +250,247 @@ impl FieldActorsArena {
             OPCODE_ACTION_MOVE | OPCODE_ACTION_STOP | 0x0368 => {
                 decode_action_wire(pkt).is_some_and(|(op, sid, act)| self.on_action(ActorId(sid), op, &act, ctx))
             }
+            OPCODE_ATTACK_MULTI | OPCODE_ATTACK_ONE | OPCODE_ATTACK_TWO => self.on_attack(pkt, spells, ctx),
+            OPCODE_CNF_MOB_KILL => self.on_cnf_mob_kill(pkt, ctx),
+            OPCODE_MOTION if pkt.len() >= 20 => {
+                let Some(a) = self.target_mut(id) else { return false };
+                let m = i32::from(i16::from_le_bytes([pkt[12], pkt[13]]));
+                if m >= 0 {
+                    apply_actor_motion(a, [m, 0], false, ctx.ani, ctx.now_ms);
+                }
+                true
+            }
+            OPCODE_UPDATE_EQUIP if pkt.len() >= 60 => self.on_update_equip(id, pkt, ctx.look),
             OPCODE_REMOVE_MOB => self.on_remove_mob(id, pkt, ctx.ani, ctx.now_ms),
             OPCODE_UPDATE_SCORE if pkt.len() >= 148 => self.on_update_score(id, pkt, ctx.look),
-            OPCODE_UPDATE_ETC if pkt.len() >= 44 => {
+            OPCODE_UPDATE_ETC if pkt.len() >= 44 && (id.0 == 0 || self.local_actor_id == Some(id)) => {
                 self.local_exp = i64::from_le_bytes(pkt[16..24].try_into().unwrap_or([0; 8]));
                 self.local_coin = i32_at(pkt, 40);
                 true
             }
-            0x0181 | 0x018A | 0x0292 if pkt.len() >= 18 => {
+            0x0181 if pkt.len() >= 20 => {
+                let is_local = id.0 == 0 || self.local_actor_id == Some(id);
+                let Some(a) = self.target_mut(id) else { return false };
+                let hp = i32_at(pkt, 12);
+                let mp = i32_at(pkt, 16);
+                let was_dead = a.move_state.is_dead || a.death_state.0 != 0;
+                (a.score.hp, a.score.mp) = (hp, mp);
+                if hp > 0 && was_dead {
+                    (a.move_state.is_dead, a.death_state) = (false, (0, 0));
+                    apply_actor_motion(a, [MOTION_LEVELUP, 0], false, ctx.ani, ctx.now_ms);
+                }
+                if is_local && pkt.len() >= 28 {
+                    self.local_req_hp = i32_at(pkt, 20);
+                    self.local_req_mp = i32_at(pkt, 24);
+                }
+                true
+            }
+            0x018A if pkt.len() >= 18 => {
+                let Some(a) = self.target_mut(id) else { return false };
+                let aid = a.id;
+                a.score.hp = i32_at(pkt, 12);
+                let dam = i16::from_le_bytes([pkt[16], pkt[17]]);
+                if dam != 0 {
+                    self.last_hp_dam = Some((aid, dam));
+                }
+                true
+            }
+            0x0292 if pkt.len() >= 18 => {
+                let is_local = id.0 == 0 || self.local_actor_id == Some(id);
                 let Some(a) = self.target_mut(id) else { return false };
                 a.score.hp = i32_at(pkt, 12);
-                if hdr.msg_type == 0x0181 && pkt.len() >= 28 {
-                    a.score.mp = i32_at(pkt, 16);
+                let mode = i16::from_le_bytes([pkt[16], pkt[17]]);
+                if mode == 22 {
+                    (
+                        a.move_state.is_dead,
+                        a.death_state,
+                        a.timers_ms[2],
+                        a.move_state.max_route_index,
+                    ) = (true, (1, 1), ctx.now_ms, 0);
+                    apply_actor_motion(a, [MOTION_DIE, 0], false, ctx.ani, ctx.now_ms);
+                    if is_local {
+                        self.last_local_death = true;
+                    }
                 }
                 true
             }
             _ => false,
         }
+    }
+
+    fn on_attack(&mut self, pkt: &[u8], spells: &[SpellEntry], ctx: &FieldPacketCtx<'_>) -> bool {
+        let Some(atk) = decode_attack_wire(pkt) else {
+            return false;
+        };
+        let local_id = self.local_actor_id.map_or(0, |a| a.0);
+        let attacker_id = ActorId(atk.attacker_id);
+        let first_target = atk.dam.first().map(|d| d.target_id).filter(|&t| t != 0);
+        let target_xz = first_target
+            .and_then(|tid| self.get(ActorId(tid)).map(|a| [a.world_pos[0], a.world_pos[2]]))
+            .unwrap_or([f32::from(atk.target_x) + 0.5, f32::from(atk.target_y) + 0.5]);
+
+        if self.get(attacker_id).is_none() {
+            let mut dam13 = [DamEntry::default(); 13];
+            for (dst, src) in dam13.iter_mut().zip(atk.dam.iter().take(atk.target_count)) {
+                *dst = DamEntry {
+                    target_id: src.target_id,
+                    damage: src.damage,
+                };
+            }
+            if atk.attacker_id != 0
+                && check_offscreen_attacker_should_req_mob(&dam13, atk.target_count, local_id, atk.skill_index)
+            {
+                self.last_offscreen_req_mob = Some(atk.attacker_id);
+            }
+        } else {
+            let is_local_echo = atk.attacker_id == local_id && atk.flag_local == 0;
+            let already_attacking = self
+                .get(attacker_id)
+                .is_some_and(|a| matches!(a.motion, MOTION_ATTACK01..=MOTION_STRIKE));
+            if !is_local_echo || !already_attacking {
+                self.trigger_attack_animation(attacker_id, target_xz, i32::from(atk.motion), ctx);
+            }
+            if atk.attacker_id == local_id {
+                if let Some(me) = self.get_mut(attacker_id)
+                    && atk.current_mp >= 0
+                {
+                    me.score.mp = atk.current_mp;
+                }
+                if atk.req_mp >= 0 {
+                    self.local_req_mp = atk.req_mp;
+                }
+                if atk.current_exp > 0 {
+                    self.local_exp = atk.current_exp;
+                }
+                self.last_attack_local_sync = Some((atk.current_mp, atk.req_mp, atk.current_exp));
+            }
+        }
+
+        let is_heal_skill = atk.skill_index >= 0
+            && spells
+                .get(atk.skill_index as usize)
+                .is_some_and(|sp| sp.instance_type == 6);
+        let flag_local = atk.flag_local != 0;
+        for d in atk.dam.iter().take(atk.target_count).filter(|d| d.target_id != 0) {
+            // `-3` / `-4` = miss on wire; `0` = no HP change.
+            if d.damage == -3 || d.damage == -4 || d.damage == 0 {
+                continue;
+            }
+            let tid = ActorId(d.target_id);
+            let is_me = tid.0 == local_id && local_id != 0;
+            let (mut req_hp_i32, mut req_mp_i32) = (self.local_req_hp, self.local_req_mp);
+            let mut update_local_req = false;
+            {
+                let Some(t) = self.get_mut(tid) else { continue };
+                let heal = is_heal_skill || d.damage <= -6;
+                if t.big_hp.1 > 0 || t.score.max_hp <= i32::from(i16::MAX) {
+                    let mut st = TargetHpState {
+                        hp: t.score.hp.clamp(0, i32::from(i16::MAX)) as i16,
+                        max_hp: t.score.max_hp.clamp(0, i32::from(i16::MAX)) as i16,
+                        mp: t.score.mp.clamp(0, i32::from(i16::MAX)) as i16,
+                        max_mp: t.score.max_mp.clamp(0, i32::from(i16::MAX)) as i16,
+                        big_hp: t.big_hp.0,
+                        max_big_hp: t.big_hp.1,
+                        damage_rate: 1,
+                    };
+                    let mut req_hp = req_hp_i32.clamp(0, i32::from(u16::MAX)) as u16;
+                    let mut req_mp = req_mp_i32.max(0) as u32;
+                    if heal {
+                        let heal_raw = if d.damage > 0 { -d.damage } else { d.damage };
+                        apply_direct_heal_hp(&mut st, is_me, flag_local, heal_raw, &mut req_hp, false);
+                    } else {
+                        apply_direct_damage_hp(
+                            &mut st,
+                            is_me,
+                            flag_local,
+                            d.damage,
+                            atk.attacker_id,
+                            atk.req_mp,
+                            &mut req_hp,
+                            &mut req_mp,
+                            false,
+                        );
+                    }
+                    t.score.hp = i32::from(st.hp);
+                    if t.big_hp.1 > 0 {
+                        t.big_hp.0 = st.big_hp;
+                    }
+                    if is_me && !flag_local {
+                        (req_hp_i32, req_mp_i32, update_local_req) = (i32::from(req_hp), req_mp as i32, true);
+                    }
+                } else if !flag_local {
+                    // High-HP (> 32767) characters/bosses without BigHp: saturating 32-bit HP update.
+                    let delta = d.damage.clamp(-1_000_000, 1_000_000);
+                    if heal {
+                        let amt = delta.abs();
+                        t.score.hp = t.score.hp.saturating_add(amt).min(t.score.max_hp.max(t.score.hp));
+                    } else if delta > 0 {
+                        t.score.hp = t.score.hp.saturating_sub(delta).max(0);
+                    }
+                    if is_me {
+                        (req_hp_i32, update_local_req) = (t.score.hp, true);
+                    }
+                }
+                if !heal
+                    && d.damage > 0
+                    && t.score.hp > 0
+                    && t.move_state.max_route_index == 0
+                    && !matches!(t.motion, MOTION_ATTACK01..=MOTION_STRIKE | MOTION_DIE)
+                {
+                    apply_actor_motion(t, [MOTION_STRIKE, 0], false, ctx.ani, ctx.now_ms);
+                }
+            }
+            if update_local_req {
+                (self.local_req_hp, self.local_req_mp) = (req_hp_i32, req_mp_i32);
+            }
+        }
+        true
+    }
+
+    fn on_cnf_mob_kill(&mut self, pkt: &[u8], ctx: &FieldPacketCtx<'_>) -> bool {
+        let Some(mk) = decode_cnf_mob_kill_wire(pkt) else {
+            return false;
+        };
+        let killed_id = ActorId(mk.killed_mob);
+        let is_local_killed = self.local_actor_id == Some(killed_id);
+        if let Some(a) = self.get_mut(killed_id) {
+            (
+                a.score.hp,
+                a.move_state.is_dead,
+                a.death_state,
+                a.timers_ms[2],
+                a.move_state.max_route_index,
+            ) = (0, true, (1, 1), ctx.now_ms, 0);
+            apply_actor_motion(a, [MOTION_DIE, 0], false, ctx.ani, ctx.now_ms);
+            if is_local_killed {
+                self.last_local_death = true;
+            }
+        }
+        if self.local_actor_id == Some(ActorId(mk.killer)) && mk.exp > 0 {
+            self.local_exp = mk.exp;
+        }
+        true
+    }
+
+    fn on_update_equip(&mut self, id: ActorId, pkt: &[u8], look: LookTableView<'_>) -> bool {
+        let Some(a) = self.target_mut(id) else { return false };
+        let mut s_eq: [u16; MAX_EQUIP] = core::array::from_fn(|i| u16_at(pkt, 12 + i * 2));
+        let eq2: [u8; MAX_EQUIP] = pkt[44..60].try_into().unwrap_or([0; MAX_EQUIP]);
+        let mut eq = resolve_packet_equip_item(look, &s_eq, 0, &a.resolved_equip, false);
+        let m_id = s_eq[14] & 0xFFF;
+        if m_id != 0 && eq2[14] != 0 && !(3980..3999).contains(&m_id) {
+            let m = &mut eq.mount;
+            let (lk, sn, os) = (&mut m.look, &mut m.sanc, &mut m.old_sanc);
+            apply_mount_costume(u32::from(eq2[14]), lk, sn, os, &mut m.skin_mesh_type, &mut m.scale);
+        }
+        apply_color_item(&mut eq.sanc_info, &mut eq.color_info, &eq2, false);
+        mirror_dual_wield_if_wtype_41(look, (s_eq[6] & 0xFFF) as i16, &mut eq.look, &mut eq.sanc_info);
+        a.s_equip = s_eq;
+        a.resolved_equip = eq;
+        a.weapon_types = [7, 6].map(|k| look.weapon_type(i32::from(s_eq[k] & 0xFFF)));
+        a.god_cos = (4150..=4200).contains(&s_eq[12]);
+        let _ = &mut s_eq;
+        true
     }
 
     fn on_create_mob(&mut self, pkt: &[u8], op: u16, ctx: &FieldPacketCtx<'_>) -> bool {
@@ -364,14 +663,20 @@ impl FieldActorsArena {
     }
 
     fn target_mut(&mut self, id: ActorId) -> Option<&mut FieldActor> {
-        let has = self.id_to_slot.contains_key(&id);
-        self.get_mut(if has { id } else { self.local_actor_id? })
+        // NEVER fall back to `local_actor_id` for unknown non-zero IDs (off-screen entities would
+        // silently corrupt the local player's stats, HP/MP, and guild!).
+        if id.0 == 0 {
+            self.local_actor_mut()
+        } else {
+            self.get_mut(id)
+        }
     }
 
     fn on_update_score(&mut self, id: ActorId, pkt: &[u8], look: LookTableView<'_>) -> bool {
         let Some(a) = self.target_mut(id) else { return false };
         a.score = decode_score_48(&pkt[12..60]);
         a.move_state.max_speed = get_speed(&a.score) as f32;
+        a.hide = a.id.0 < 1000 && (a.score.merchant & 1) != 0;
         a.affect = core::array::from_fn(|i| u16_at(pkt, 62 + i * 2));
         (a.guild, a.guild_level) = (u16_at(pkt, 126), pkt[128]);
         if a.score.chaos_rate != 0 {

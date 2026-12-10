@@ -12,6 +12,7 @@ use tmclient_common::{
     world::get_distance,
 };
 use tmclient_scene::auto_hunt_soa::{CC_CHASE_RADIUS, CC_SPOT_ACQUIRE_RADIUS, CC_SPOT_KEEP_RADIUS};
+use tmclient_scene::human_affects::HumanAffectFlags;
 use tmclient_scene::{human_mount::resolve_gameauto_mount_max_hp, pkt_wire::*};
 use tmclient_ui::cc_macro::CcMacroState;
 
@@ -61,6 +62,11 @@ pub struct FieldCombatController {
     /** Tactical skill-belt, cooldown, `MSG_MOVESTOP`, and packet buffer state. */ pub scene: CombatSceneState,
     /** Active party member actor IDs (`1..999`). */ pub party_ids: Vec<u32>,
     /** Currently locked `C.C` macro target entity ID (`0` when idle). */ pub auto_target_id: u32,
+    /** Persistent manual attack target lock (`m_pAttackTarget`) for continuous 200ms auto-attack. */ pub locked_target_id: Option<ActorId>,
+    /** Out-of-range melee target being chased (`m_pMoveTargetHuman`). */ pub pending_melee_target: Option<ActorId>,
+    /** Out-of-range skill `(target_id, belt_slot)` being chased (`m_pMoveSkillTargetHuman`). */ pub pending_skill_target: Option<(ActorId, usize)>,
+    /** Ground drop ID clicked at distance awaiting auto-pickup on arrival (`MoveGet`). */ pub pending_pickup_drop_id: Option<u16>,
+    last_auto_attack_ms: u32,
     last_potion_ms: u32,
     attr_rows: Vec<[u8; 1024]>,
     vfx_queue: Vec<CombatVfxEvent>,
@@ -101,6 +107,76 @@ impl FieldCombatController {
             self.scene.short_skills[slot] = skill_id;
             if slot < 10 { self.scene.belt2_has_item[slot] = skill_id >= 0; } else { self.scene.belt3_has_item[slot - 10] = skill_id >= 0; }
         }
+    }
+
+    /// Clears manual target lock, chase-to-range, and pending ground pickup state (on ground click, warp, or death).
+    pub fn clear_manual_targets(&mut self) {
+        self.locked_target_id = None;
+        self.pending_melee_target = None;
+        self.pending_skill_target = None;
+        self.pending_pickup_drop_id = None;
+        self.caster.has_move_target = false;
+        self.caster.has_move_skill_target = false;
+    }
+
+    /// Synchronizes world/guild/PK/coin state and `TMHuman::CheckAffect` flags into `CombatSceneState` and `CasterState`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sync_world_and_affect_state(
+        &mut self,
+        coin: i32,
+        castle_war: bool,
+        pk_enabled: bool,
+        war_guild: i32,
+        ally_guild: i32,
+        my_sanc: i32,
+        affects: &HumanAffectFlags,
+    ) {
+        self.scene.coin = coin;
+        self.scene.castle_war = castle_war;
+        self.scene.pk_enabled = pk_enabled;
+        self.scene.war_guild = war_guild as u16;
+        self.scene.ally_guild = ally_guild as u16;
+        self.scene.my_sanc = my_sanc;
+        self.caster.party = !self.party_ids.is_empty();
+        self.caster.cant_attk = affects.cant_attk;
+        self.caster.cant_move = affects.cant_move;
+        self.caster.skill_black = affects.skill_black != 0;
+        self.caster.dilpunch_jewel = affects.dilpunch_jewel != 0;
+        self.caster.jewel_glasses = affects.jewel_glasses != 0;
+    }
+
+    /// Drains queued combat notice indices (`chat_messages` + `panel_msg_index`) so MP/cooldown failures surface in UI.
+    pub fn drain_combat_notices(&mut self) -> (Vec<usize>, Option<(usize, u32)>) {
+        let msgs = core::mem::take(&mut self.scene.chat_messages);
+        let panel = self.scene.panel_msg_index.take().map(|idx| (idx, 2_000_u32));
+        (msgs, panel)
+    }
+
+    /// Computes normalized remaining cooldown `[0.0, 1.0]` for the 10 visible slots of `belt_page` (`0` or `1`).
+    #[must_use]
+    pub fn belt_cooldown_fractions(&self, belt_page: usize, spells: &[SpellEntry], now_ms: u32) -> [f32; 10] {
+        let base = usize::from(belt_page != 0) * 10;
+        core::array::from_fn(|col| {
+            let sk = self.scene.short_skills[base + col];
+            if !(0..104).contains(&sk) {
+                return 0.0;
+            }
+            let last = self.scene.skill_last_time[sk as usize];
+            if last == 0 {
+                return 0.0;
+            }
+            let delay_s = spells.get(sk as usize).map_or(0, |sp| sp.delay);
+            if delay_s <= 0 {
+                return 0.0;
+            }
+            let delay_ms = (delay_s as u32).saturating_mul(1_000);
+            let elapsed = now_ms.wrapping_sub(last);
+            if elapsed >= delay_ms {
+                0.0
+            } else {
+                1.0 - (elapsed as f32 / delay_ms as f32)
+            }
+        })
     }
 
     /// Drains all outbound combat/movement/pickup/potion wire packets accumulated so far.
@@ -178,19 +254,140 @@ impl FieldCombatController {
         rc
     }
 
-    /// Steps one frame of manual combat input (`F1..F10`, left/right click) AND `C.C` (`CcMacroState`) automation.
-    #[rustfmt::skip]
+    /// Steps one frame of manual combat input (`F1..F10`, left/right click, target lock/chase,
+    /// ground auto-pickup) AND `C.C` (`CcMacroState`) automation.
     pub fn step_tick(&mut self, snap: &UiInputSnapshot, cc: &mut CcMacroState, env: &CombatStepEnv<'_>) {
         self.sync_from_actors(env.actors, env.hovered_actor);
-        (self.scene.alt_pressed, self.scene.left_btn_down, self.scene.belt3_visible) = (snap.alt, snap.left_down, cc.skill_belt_page != 0);
+        (
+            self.scene.alt_pressed,
+            self.scene.left_btn_down,
+            self.scene.belt3_visible,
+        ) = (snap.alt, snap.left_down, cc.skill_belt_page != 0);
+        // Dead-player guard: never emit manual attacks/skills/pickups while `hp <= 0` (`tmsrv-core/attack.rs:48-52`).
+        if env.mob.current_score.hp <= 0 {
+            self.clear_manual_targets();
+            return;
+        }
         let page_off = usize::from(cc.skill_belt_page != 0) * 10;
         for &vk in &snap.keys_pressed {
-            if (0x70..=0x79).contains(&vk) { let _ = self.manual_skill_cast(page_off + usize::from(vk - 0x70), env.hovered_actor, env); }
+            if (0x70..=0x79).contains(&vk) {
+                let slot = page_off + usize::from(vk - 0x70);
+                let _ = self.manual_skill_cast(slot, env.hovered_actor.or(self.locked_target_id), env);
+            }
         }
-        if snap.left_just_pressed && env.hovered_actor.is_some() { let _ = self.manual_melee_attack(env.hovered_actor, env); }
-        else if snap.left_just_pressed && env.hovered_drop_id.is_some() { let _ = self.try_pickup_drop(env.hovered_drop_id, true, None, env); }
-        if snap.right_just_released { let _ = self.manual_skill_cast(self.scene.select_short_skill.clamp(0, 19) as usize, env.hovered_actor, env); }
-        if cc.game_auto > 0 { self.step_cc_macro(cc, env); }
+        if snap.left_just_pressed && env.hovered_actor.is_some() {
+            self.pending_pickup_drop_id = None;
+            self.pending_skill_target = None;
+            let tid = env.hovered_actor;
+            let _ = self.manual_melee_attack(tid, env);
+            if let Some(target_id) = tid
+                && env
+                    .actors
+                    .get(target_id)
+                    .is_some_and(|a| !a.move_state.is_dead && a.death_state.0 == 0 && (a.score.merchant & 0x0F) == 0)
+            {
+                self.locked_target_id = Some(target_id);
+                self.pending_melee_target = self.caster.has_move_target.then_some(target_id);
+                self.last_auto_attack_ms = env.server_time_ms;
+            }
+        } else if snap.left_just_pressed && env.hovered_drop_id.is_some() {
+            self.clear_manual_targets();
+            self.pending_pickup_drop_id = env.hovered_drop_id;
+            if self.try_pickup_drop(env.hovered_drop_id, true, None, env)
+                && self.pending_pickup_drop_id.is_some_and(|did| {
+                    env.drops.iter().any(|d| {
+                        d.item_id == did
+                            && get_distance(
+                                self.caster.pos[0] as i32,
+                                self.caster.pos[1] as i32,
+                                i32::from(d.grid_xy[0]),
+                                i32::from(d.grid_xy[1]),
+                            ) <= 1
+                    })
+                })
+            {
+                self.pending_pickup_drop_id = None;
+            }
+        }
+        if snap.right_just_released {
+            let slot = self.scene.select_short_skill.clamp(0, 19) as usize;
+            let target = env.hovered_actor.or(self.locked_target_id);
+            let before = self.scene.sent_packets.len();
+            let _ = self.manual_skill_cast(slot, target, env);
+            if (self.caster.has_move_skill_target || self.scene.request_approach_route)
+                && self.scene.sent_packets.len() == before
+                && let Some(tid) = target
+            {
+                self.pending_skill_target = Some((tid, slot));
+            }
+        }
+        self.step_pending_manual_loops(env);
+        if cc.game_auto > 0 {
+            self.step_cc_macro(cc, env);
+        }
+    }
+
+    /// Drives persistent target lock (`200ms` auto-attack), chase-to-range melee/skill execution, and
+    /// ground drop auto-pickup upon arrival (`TMFieldScene_FrameMove.cpp:328-329, 472-485`).
+    fn step_pending_manual_loops(&mut self, env: &CombatStepEnv<'_>) {
+        if let Some(drop_id) = self.pending_pickup_drop_id {
+            let Some(drop) = env.drops.iter().find(|d| d.item_id == drop_id) else {
+                self.pending_pickup_drop_id = None;
+                return;
+            };
+            let (cx, cy) = (self.caster.pos[0] as i32, self.caster.pos[1] as i32);
+            let (gx, gy) = (i32::from(drop.grid_xy[0]), i32::from(drop.grid_xy[1]));
+            if get_distance(cx, cy, gx, gy) <= 1 {
+                if self.try_pickup_drop(Some(drop_id), false, None, env) {
+                    self.pending_pickup_drop_id = None;
+                }
+            } else if !self.caster.moving {
+                self.emit_approach_action([gx, gy], env);
+            }
+            return;
+        }
+        if let Some((tid, slot)) = self.pending_skill_target {
+            let alive = env
+                .actors
+                .get(tid)
+                .is_some_and(|a| !a.move_state.is_dead && a.death_state.0 == 0 && a.score.hp > 0);
+            if !alive {
+                self.pending_skill_target = None;
+            } else if !self.caster.moving || env.server_time_ms.wrapping_sub(self.last_auto_attack_ms) >= 200 {
+                let before = self.scene.sent_packets.len();
+                let aim = env
+                    .actors
+                    .get(tid)
+                    .map_or(env.aim_xz, |a| [a.world_pos[0], a.world_pos[2]]);
+                let _ = self.manual_skill_cast(slot, Some(tid), &CombatStepEnv { aim_xz: aim, ..*env });
+                let sent_attack = self.scene.sent_packets[before..]
+                    .iter()
+                    .any(|p| p.len() >= 12 && u16::from_le_bytes([p[4], p[5]]) != OPCODE_ACTION);
+                if sent_attack {
+                    self.pending_skill_target = None;
+                }
+                self.last_auto_attack_ms = env.server_time_ms;
+            }
+            return;
+        }
+        if let Some(tid) = self.pending_melee_target.or(self.locked_target_id) {
+            let alive = env
+                .actors
+                .get(tid)
+                .is_some_and(|a| !a.move_state.is_dead && a.death_state.0 == 0 && a.score.hp > 0);
+            if !alive {
+                self.locked_target_id = None;
+                self.pending_melee_target = None;
+            } else if env.server_time_ms.wrapping_sub(self.last_auto_attack_ms) >= 200 {
+                let aim = env
+                    .actors
+                    .get(tid)
+                    .map_or(env.aim_xz, |a| [a.world_pos[0], a.world_pos[2]]);
+                let _ = self.manual_melee_attack(Some(tid), &CombatStepEnv { aim_xz: aim, ..*env });
+                self.pending_melee_target = self.caster.has_move_target.then_some(tid);
+                self.last_auto_attack_ms = env.server_time_ms;
+            }
+        }
     }
 
     #[rustfmt::skip]
@@ -337,30 +534,66 @@ impl FieldCombatController {
         true
     }
 
-    #[rustfmt::skip]
     fn try_pickup_drop(&mut self, want: Option<u16>, mv: bool, leash: Option<[i32; 2]>, e: &CombatStepEnv<'_>) -> bool {
-        if e.server_time_ms <= self.scene.get_item_time.wrapping_add(1000) { return false; }
+        if self.scene.get_item_time != 0 && e.server_time_ms.wrapping_sub(self.scene.get_item_time) <= 1_000 {
+            return false;
+        }
         let (cx, cy) = (self.caster.pos[0] as i32, self.caster.pos[1] as i32);
-        let cand = e.drops.iter().filter(|d| {
-            let (dx, dy) = (i32::from(d.grid_xy[0]), i32::from(d.grid_xy[1]));
-            let ok_it = d.item.index > 0 && !matches!(d.item.index, 359 | 746 | 773 | 1733..=1736 | 3145..=3149);
-            want.is_none_or(|id| d.item_id == id) && ok_it && leash.is_none_or(|[ax, ay]| get_distance(ax, ay, dx, dy) <= CC_SPOT_ACQUIRE_RADIUS)
-        }).min_by_key(|d| get_distance(cx, cy, i32::from(d.grid_xy[0]), i32::from(d.grid_xy[1])));
+        let cand = e
+            .drops
+            .iter()
+            .filter(|d| {
+                let (dx, dy) = (i32::from(d.grid_xy[0]), i32::from(d.grid_xy[1]));
+                let ok_it = d.item.index > 0 && !matches!(d.item.index, 359 | 746 | 773 | 1733..=1736 | 3145..=3149);
+                want.is_none_or(|id| d.item_id == id)
+                    && ok_it
+                    && leash.is_none_or(|[ax, ay]| get_distance(ax, ay, dx, dy) <= CC_SPOT_ACQUIRE_RADIUS)
+            })
+            .min_by_key(|d| get_distance(cx, cy, i32::from(d.grid_xy[0]), i32::from(d.grid_xy[1])));
         let Some(drop) = cand else { return false };
         let (gx, gy) = (i32::from(drop.grid_xy[0]), i32::from(drop.grid_xy[1]));
         let dist = get_distance(cx, cy, gx, gy);
         if dist <= 1 {
-            let Some(dest_pos) = (if drop.item_type == 2 { Some(0) } else { e.mob.carry.iter().position(|it| it.index <= 0) }) else { return false };
+            let unlocked = unlocked_carry_slots(e.mob);
+            let Some(dest_pos) = (if drop.item_type == 2 {
+                Some(0)
+            } else {
+                e.mob.carry[..unlocked].iter().position(|it| it.index <= 0)
+            }) else {
+                return false;
+            };
             let mut pkt = new_wire_pkt(28, OPCODE_GET_ITEM, self.caster.id as u16, e.server_time_ms);
             pkt[12..20].copy_from_slice(&[1_i32.to_le_bytes(), (dest_pos as i32).to_le_bytes()].concat());
-            pkt[20..26].copy_from_slice(&[drop.item_id.to_le_bytes(), drop.grid_xy[0].to_le_bytes(), drop.grid_xy[1].to_le_bytes()].concat());
+            pkt[20..26].copy_from_slice(
+                &[
+                    drop.item_id.to_le_bytes(),
+                    drop.grid_xy[0].to_le_bytes(),
+                    drop.grid_xy[1].to_le_bytes(),
+                ]
+                .concat(),
+            );
             self.scene.get_item_time = e.server_time_ms;
             self.scene.sent_packets.push(pkt);
             return true;
         }
-        if mv && dist <= CC_CHASE_RADIUS { self.emit_approach_action([gx, gy], e); return true; }
+        // Manual clicks (`want.is_some()`) approach from any distance; macro pickups stay within `CC_CHASE_RADIUS`.
+        if mv && (want.is_some() || dist <= CC_CHASE_RADIUS) {
+            self.emit_approach_action([gx, gy], e);
+            return true;
+        }
         false
     }
+}
+
+fn unlocked_carry_slots(mob: &Mob) -> usize {
+    let mut slots = 30_usize;
+    if mob.carry[60].index == 3467 {
+        slots += 15;
+    }
+    if mob.carry[61].index == 3467 {
+        slots += 15;
+    }
+    slots.min(60)
 }
 
 #[rustfmt::skip]

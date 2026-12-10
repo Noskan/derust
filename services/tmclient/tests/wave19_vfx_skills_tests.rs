@@ -305,7 +305,9 @@ fn attack_0x0367_and_combat_packets_trigger_vfx_and_project_tmfont3_damage() {
 
     let pkt_367 = build_attack_pkt(OPCODE_ATTACK_MULTI, 168, 1, 27, 1, &[(2, 1450), (3, -320), (4, 0)]);
     let out_367 = mgr.on_packet(&pkt_367, 1000, actor_pos);
-    assert!(out_367.handled && out_367.spawned_damage_count == 3);
+    // double_critical = 1 (bit 0 = Double Attack): positive hit 1450 splits into 2 staggered hits,
+    // plus 1 Heal (-320) and 1 Miss (0) = 4 floating pops.
+    assert!(out_367.handled && out_367.spawned_damage_count == 4);
     assert_eq!(out_367.triggered_skill, Some(VisualSkill24::MeteorStorm));
 
     let pkt_39d = build_attack_pkt(OPCODE_ATTACK_ONE, 72, 1, -1, 0, &[(2, 275)]);

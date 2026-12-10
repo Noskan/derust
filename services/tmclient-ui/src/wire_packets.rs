@@ -10,7 +10,9 @@ use crate::text_format::cstr_slice;
 
 // WYD 7662 Client -> Server Opcodes
 pub const MSG_APPLY_BONUS_OPCODE: u16 = 631;
+pub const MSG_RECALL_OPCODE: u16 = 0x0289;
 pub const MSG_QUEST_OPCODE: u16 = 651;
+pub const MSG_REQ_MOB_BY_ID_OPCODE: u16 = 0x0369;
 pub const MSG_DEPRIVATE_OPCODE: u16 = 652;
 pub const MSG_CHALLENGE_CONFIRM_OPCODE: u16 = 655;
 pub const MSG_REQ_TELEPORT_OPCODE: u16 = 656;
@@ -67,6 +69,23 @@ fn write_fixed_cstr(dst: &mut [u8], src: &[u8]) {
 #[inline]
 fn write_struct_item(dst: &mut [u8], item: &Item) {
     dst[..8].copy_from_slice(&item.to_le_bytes());
+}
+
+/// Encodes `MSG_STANDARD` (`12` bytes), e.g., `MSG_Recall_Opcode` (`0x0289`, revive/restart in town).
+#[must_use]
+pub fn encode_recall(id: u16) -> [u8; 12] {
+    let mut b = [0_u8; 12];
+    b[0..2].copy_from_slice(&12_u16.to_le_bytes());
+    write_header(&mut b, MSG_RECALL_OPCODE, id);
+    b
+}
+
+/// Encodes `MSG_REQMobByID` (`0x0369`, `16` bytes `MSG_STANDARDPARM`) to request an off-screen entity.
+#[must_use]
+pub fn encode_req_mob_by_id(id: u16, target_mob_id: i32) -> [u8; 16] {
+    let mut b = encode_std_parm(MSG_REQ_MOB_BY_ID_OPCODE, id, target_mob_id);
+    b[0..2].copy_from_slice(&16_u16.to_le_bytes());
+    b
 }
 
 /// Encodes `MSG_STANDARDPARM` (`16` bytes).

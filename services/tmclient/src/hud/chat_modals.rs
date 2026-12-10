@@ -115,6 +115,17 @@ pub fn chat_layout_rects(vp_wh: [u32; 2], loaded_rc_bin: bool) -> ChatLayoutRect
     }
 }
 
+/// Computes the `(ok_rect, cancel_rect)` clickable button bounds inside the centered `MsgBox` modal.
+#[must_use]
+pub fn msgbox_button_rects(vp_wh: [u32; 2]) -> (ScreenRect, ScreenRect) {
+    let cx = (vp_wh[0].max(320) as f32) * 0.5 - 120.0;
+    let cy = (vp_wh[1].max(240) as f32) * 0.5 - 50.0;
+    (
+        ScreenRect::new(cx + 26.0, cy + 58.0, 84.0, 24.0),
+        ScreenRect::new(cx + 130.0, cy + 58.0, 84.0, 24.0),
+    )
+}
+
 impl FieldChatAndModals {
     /// Creates a fresh 5-tab chat log (`All`, `Party`, `Guild`, `Whisper`, `Kingdom`) and closed modals.
     #[must_use]
@@ -189,21 +200,55 @@ impl FieldChatAndModals {
     }
 
     /// Decodes inbound `0x0333` (`MSG_MessageChat`), `0x0334` (`MSG_MessageWhisper`), or `0x0101` (`MSG_MessagePanel`).
-    #[rustfmt::skip]
     pub fn on_inbound_chat_packet(&mut self, opcode: u16, pkt: &[u8], my_name: &[u8], now_ms: u32) -> bool {
+        self.on_inbound_chat_packet_with_sender(opcode, pkt, my_name, None, now_ms)
+    }
+
+    /// Context-aware chat packet decoder prepending `[Sender]> ` on `0x0333` and pushing incoming
+    /// whisper senders onto `router.whisper_list` for `Tab` reply.
+    pub fn on_inbound_chat_packet_with_sender(
+        &mut self,
+        opcode: u16,
+        pkt: &[u8],
+        my_name: &[u8],
+        sender_name: Option<&[u8]>,
+        now_ms: u32,
+    ) -> bool {
         if matches!(opcode, 0x0101 | 0x0333) && pkt.len() >= 140 {
             let txt = cstr_slice(&pkt[12..140]);
             if !txt.is_empty() {
-                if opcode == 0x0101 { self.panel_notice = Some((txt.to_vec(), now_ms.wrapping_add(4_000))); }
-                self.append_chat(ChatTab::All, txt, if opcode == 0x0101 { 0xFFCC_AAFF } else { 0xFFAA_FFAA }, now_ms);
+                if opcode == 0x0101 {
+                    self.panel_notice = Some((txt.to_vec(), now_ms.wrapping_add(4_000)));
+                    self.append_chat(ChatTab::All, txt, 0xFFCC_AAFF, now_ms);
+                } else {
+                    let formatted = match sender_name.map(cstr_slice).filter(|s| !s.is_empty()) {
+                        Some(sn) => [b"[".as_slice(), sn, b"]> ", txt].concat(),
+                        None => txt.to_vec(),
+                    };
+                    self.append_chat(ChatTab::All, &formatted, 0xFFAA_FFAA, now_ms);
+                }
             }
             return true;
         }
-        if opcode != 0x0334 || pkt.len() < 158 { return false; }
-        let (tab, col, skip) = classify_whisper(cstr_slice(&pkt[28..156]), i16::from_le_bytes([pkt[156], pkt[157]]));
-        let (s, b) = (String::from_utf8_lossy(cstr_slice(&pkt[12..28])), String::from_utf8_lossy(cstr_slice(&pkt[28..156]).get(skip..).unwrap_or(b"")));
+        if opcode != 0x0334 || pkt.len() < 158 {
+            return false;
+        }
+        let sender_raw = cstr_slice(&pkt[12..28]);
+        let body_raw = cstr_slice(&pkt[28..156]);
+        let (tab, col, skip) = classify_whisper(body_raw, i16::from_le_bytes([pkt[156], pkt[157]]));
+        if tab == ChatTab::Whisper && !sender_raw.is_empty() && sender_raw != cstr_slice(my_name) {
+            self.router.push_whisper_history(sender_raw);
+        }
+        let (s, b) = (
+            String::from_utf8_lossy(sender_raw),
+            String::from_utf8_lossy(body_raw.get(skip..).unwrap_or(b"")),
+        );
         let me = String::from_utf8_lossy(cstr_slice(my_name));
-        let line = if tab == ChatTab::Whisper { format!("[{s}] : {me}> {b}") } else { format!("[{s}]> {b}") };
+        let line = if tab == ChatTab::Whisper {
+            format!("[{s}] : {me}> {b}")
+        } else {
+            format!("[{s}]> {b}")
+        };
         self.append_chat(tab, line.as_bytes(), col, now_ms);
         true
     }
@@ -323,7 +368,12 @@ impl FieldChatAndModals {
             let [px, py] = self.player_menu.anchor_xy;
             push_box_lbl(out, ScreenRect::new(px, py, 112.0, 100.0), 0xEE1A_202C, cstr_slice(&self.player_menu.peer_name).to_vec(), 0xFF88_DDFF, TextAlign::Center);
         }
-        if self.msgbox.visible { push_box_lbl(out, ScreenRect::new(cx, cy, 240.0, 92.0), 0xEE20_1824, self.msgbox.prompt_cp1252.clone(), 0xFFFF_FFFF, TextAlign::Center); }
+        if self.msgbox.visible {
+            push_box_lbl(out, ScreenRect::new(cx, cy, 240.0, 92.0), 0xEE20_1824, self.msgbox.prompt_cp1252.clone(), 0xFFFF_FFFF, TextAlign::Center);
+            let (ok_r, cancel_r) = msgbox_button_rects(vp_wh);
+            push_box_lbl(out, ok_r, 0xEE2B_5A8E, b"OK".to_vec(), 0xFFFF_FFFF, TextAlign::Center);
+            push_box_lbl(out, cancel_r, 0xEE5A_2B2B, b"Cancel".to_vec(), 0xFFFF_FFFF, TextAlign::Center);
+        }
     }
 }
 

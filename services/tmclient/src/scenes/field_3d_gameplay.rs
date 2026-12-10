@@ -8,6 +8,7 @@ use tmclient_assets::tex_policy::TextureCategory;
 use tmclient_assets::tex_set_atlas::UiTextureAtlas;
 use tmclient_combat::movement::{mob_move, mob_stop};
 use tmclient_common::combat::get_speed;
+use tmclient_entities::motion_fsm::MOTION_ATTACK01;
 use tmclient_scene::human_get_route::{GetRouteState, OccupiedTile, plan_get_route};
 use tmclient_scene::human_route::{IVec2, Vec2f};
 use tmclient_scene::item_look_soa::LookTableView;
@@ -28,7 +29,7 @@ use crate::{
         actors_arena::{OPCODE_ACTION_MOVE, OPCODE_ACTION_STOP},
     },
     gpu::{GpuTextureCache, textures::GpuUploadCtx},
-    hud::{CombatStepEnv, CombatVfxEvent, GameplayUiCapture},
+    hud::{CombatStepEnv, CombatVfxEvent, GameplayUiCapture, chat_modals::ChatTab},
     try_upload_vfs_categorized_tex,
     ui_render::DrawBatcher2D,
     vfs::AssetVfs,
@@ -154,6 +155,25 @@ impl FieldScene3D {
             self.ui.hud.chat.open_player_menu(peer, &pa.name, mx, my);
             s3.right_just_released = false;
         }
+        let is_local_dead = self.ui.hud.bars.mob_state.mob.current_score.hp <= 0
+            || self
+                .actors
+                .local_actor()
+                .is_some_and(|a| a.move_state.is_dead || a.death_state.0 != 0);
+        if is_local_dead && s3.left_just_pressed && !self.ui.hud.chat.msgbox.visible {
+            // `TMFieldScene_Input.cpp:552-566`: clicking while dead opens Revive-in-town MsgBox (code 11).
+            let raw = boot.strdef.get_bytes(27);
+            let prompt = if raw.is_empty() {
+                b"Return to town?".as_slice()
+            } else {
+                raw
+            };
+            self.ui.hud.chat.open_msgbox(11, 0, prompt, None);
+            self.ground_lmb_held = false;
+            self.desired_walk_target = None;
+            self.ui.combat.clear_manual_targets();
+            s3.left_just_pressed = false;
+        }
         if s3.left_just_pressed {
             if let (Some(gi), Some(w)) = (self.hovered_gate_idx, self.world_objects.as_mut()) {
                 if w.set_gate_state(gi, GATE_STATE_OPENING, now_ms) == Some(true) {
@@ -161,6 +181,7 @@ impl FieldScene3D {
                 }
                 self.ground_lmb_held = false;
                 self.desired_walk_target = None;
+                self.ui.combat.clear_manual_targets();
                 s3.left_just_pressed = false;
             } else if let Some((aid, _)) = self.hovered_actor
                 && self
@@ -174,12 +195,14 @@ impl FieldScene3D {
                     .request_npc_shop(aid.0, &mut self.ui.hud.outbound_packets);
                 self.ground_lmb_held = false;
                 self.desired_walk_target = None;
+                self.ui.combat.clear_manual_targets();
                 s3.left_just_pressed = false;
             } else if self.hovered_actor.is_none() && self.hovered_drop_id.is_none() && self.last_ground_pick.1 {
                 let target = [self.last_ground_pick.0[0] as i32, self.last_ground_pick.0[2] as i32];
                 self.ground_lmb_held = true;
                 self.ground_lmb_down_ms = now_ms;
                 self.desired_walk_target = Some(target);
+                self.ui.combat.clear_manual_targets();
                 let _ = self.trigger_local_get_route(target, 0, now_ms);
                 s3.left_just_pressed = false;
             } else {
@@ -196,6 +219,22 @@ impl FieldScene3D {
             self.step_move_continuation(now_ms);
         }
 
+        // Sync world/guild/PK/coin and affect flags (`cant_attk`, `cant_move`, `skill_black`, `dilpunch_jewel`)
+        // into `FieldCombatController` before stepping combat.
+        let my_sanc = self.actors.local_actor().map_or(0, |a| {
+            let s = &a.resolved_equip.sanc_info.sanc;
+            i32::from(s[1..=5].iter().all(|&v| v >= 9)) * 9
+        });
+        let aff = self.ui.hud.bars.affect_flags;
+        self.ui.combat.sync_world_and_affect_state(
+            self.ui.hud.bars.mob_state.coin,
+            self.castle_war,
+            self.pk_enabled,
+            self.war_guild,
+            self.ally_guild,
+            my_sanc,
+            &aff,
+        );
         let grid = self.height_grid();
         let c_env = CombatStepEnv {
             actors: &self.actors,
@@ -212,6 +251,23 @@ impl FieldScene3D {
             height_buf: &self.height_buf,
         };
         self.ui.combat.step_tick(&s3, &mut self.ui.hud.bars.cc_macro, &c_env);
+        let (chat_idxs, panel_idx) = self.ui.combat.drain_combat_notices();
+        for idx in chat_idxs {
+            let txt = boot.strdef.get_bytes(idx);
+            if !txt.is_empty() {
+                self.ui.hud.chat.append_chat(ChatTab::All, txt, 0xFFFF_AA44, now_ms);
+            }
+        }
+        if let Some((idx, dur)) = panel_idx {
+            let txt = boot.strdef.get_bytes(idx);
+            if !txt.is_empty() {
+                self.ui.hud.chat.panel_notice = Some((txt.to_vec(), now_ms.wrapping_add(dur.max(1_000))));
+            }
+        }
+        let belt_page = usize::from(self.ui.hud.bars.cc_macro.skill_belt_page != 0);
+        let cd = self.ui.combat.belt_cooldown_fractions(belt_page, &boot.spells, now_ms);
+        self.ui.hud.bars.belt_cooldown_frac = cd;
+        self.ui.grids.belt_cooldown_frac = cd;
         if self.ui.hud.bars.select_short_skill != self.ui.combat.scene.select_short_skill {
             self.ui.hud.bars.select_short_skill = self.ui.combat.scene.select_short_skill;
             self.ui
@@ -619,21 +675,27 @@ impl FieldScene3D {
         }
     }
 
-    /// Routes [`CombatVfxEvent`]s from [`crate::hud::FieldCombatController`] into [`crate::vfx_render::VfxSceneManager`].
+    /// Routes [`CombatVfxEvent`]s from [`crate::hud::FieldCombatController`] into [`crate::vfx_render::VfxSceneManager`]
+    /// and triggers immediate attacker yaw + swing/cast animations on [`FieldActorsArena`].
     #[rustfmt::skip]
     pub fn route_combat_vfx_events(&mut self, events: &[CombatVfxEvent], now_ms: u32, audio: &mut AudioEngine) {
+        let grid = self.height_grid();
         for ev in events {
             match *ev {
                 CombatVfxEvent::SkillCast { attacker_id, primary_target_id, skill_index, skill_parm, origin_xz, target_xz } => {
                     let start = self.actors.get(ActorId(attacker_id)).map_or([origin_xz[0], sample_h(&self.terrain, origin_xz[0], origin_xz[1]) + 1.0, origin_xz[1]], |a| a.world_pos);
                     let target = (primary_target_id != 0).then(|| self.actors.get(ActorId(primary_target_id)).map(|a| a.world_pos)).flatten().unwrap_or([target_xz[0], sample_h(&self.terrain, target_xz[0], target_xz[1]) + 1.0, target_xz[1]]);
+                    let ctx = FieldPacketCtx { look: LookTableView::Soa(&self.look_soa, &self.item_soa), ani: &self.ani_sound, grid, height_buf: &self.height_buf, now_ms, ground_h: start[1] };
+                    self.actors.trigger_attack_animation(ActorId(attacker_id), [target[0], target[2]], MOTION_ATTACK01, &ctx);
                     let rep = self.vfx.skills.cast_skill(SkillCastRequest { skill: VisualSkill24::from_skill_index(skill_index), level: i32::from(skill_parm).max(0), start_pos: start, target_pos: target, caster_id: Some(attacker_id), target_id: (primary_target_id != 0).then_some(primary_target_id), owner_xy: [start[0], start[2]], owner_height: start[1], start_ms: now_ms, fps: 60.0 }, &mut self.vfx.effects);
                     let _ = self.vfx.effects.spawn_effect(EffectSpawnSpec::new(EffectFamily19::EffectStart, start, 0xFFFF_DD88, [now_ms, 550]).with_sub_type(2));
                     for s in rep.sfx_ids { let _ = audio.play_sfx(s.max(0) as usize, 0.0, 0, u64::from(now_ms)); }
                 }
-                CombatVfxEvent::MeleeSwing { attacker_id, target_id, swing_tex_index, .. } => {
+                CombatVfxEvent::MeleeSwing { attacker_id, target_id, motion, swing_tex_index, .. } => {
                     let start = self.actors.get(ActorId(attacker_id)).map_or(self.camera.focus_pos, |a| a.world_pos);
                     let target = self.actors.get(ActorId(target_id)).map_or(start, |a| a.world_pos);
+                    let ctx = FieldPacketCtx { look: LookTableView::Soa(&self.look_soa, &self.item_soa), ani: &self.ani_sound, grid, height_buf: &self.height_buf, now_ms, ground_h: start[1] };
+                    self.actors.trigger_attack_animation(ActorId(attacker_id), [target[0], target[2]], i32::from(motion), &ctx);
                     if (target[0] - start[0]).powi(2) + (target[2] - start[2]).powi(2) > 9.0 {
                         let _ = self.vfx.effects.spawn_arrow(ArrowSpawnSpec { start_pos: [start[0], start[1] + 1.1, start[2]], target_pos: [target[0], target[1] + 1.0, target[2]], arc_height: 0.8, proj_type: 151, level: 1, start_ms: now_ms });
                         let _ = audio.play_sfx(152, 0.0, 0, u64::from(now_ms));
@@ -646,8 +708,8 @@ impl FieldScene3D {
                     let _ = audio.play_sfx(151, 0.0, 0, u64::from(now_ms));
                 }
                 CombatVfxEvent::DamagePop { damage, is_critical, skill_index, world_xyz, .. } => {
-                    let kind = if damage < -1 { FloatingDamageKind::Heal } else if damage <= 0 { FloatingDamageKind::Miss } else if is_critical { FloatingDamageKind::Critical } else if skill_index >= 0 { FloatingDamageKind::MagicHit } else { FloatingDamageKind::NormalHit };
-                    self.vfx.damage_numbers.spawn_damage([world_xyz[0], world_xyz[1] + 2.0, world_xyz[2]], damage, kind, 0, now_ms);
+                    let kind = if damage == -3 || damage == -4 || damage == 0 { FloatingDamageKind::Miss } else if damage <= -6 { FloatingDamageKind::Heal } else if is_critical { FloatingDamageKind::Critical } else if skill_index >= 0 { FloatingDamageKind::MagicHit } else { FloatingDamageKind::NormalHit };
+                    self.vfx.damage_numbers.spawn_damage([world_xyz[0], world_xyz[1] + 2.0, world_xyz[2]], damage.abs(), kind, 0, now_ms);
                 }
             }
         }

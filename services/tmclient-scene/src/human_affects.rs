@@ -14,7 +14,7 @@
 //! let mut us_affect = [0u16; 32];
 //! let mut st_affect = [AffectEntry::default(); 32];
 //! us_affect[0] = (8u16 << 8) | 1;
-//! st_affect[0] = AffectEntry { affect_type: 8, value: 1, level: 0, time: 50 };
+//! st_affect[0] = AffectEntry { affect_type: 8, level: 0, value: 1, time: 50 };
 //!
 //! let mut flags = HumanAffectFlags::default();
 //! evaluate_check_affect(&us_affect, &st_affect, 0, 1, 1, 0, 0, &mut flags, false);
@@ -31,16 +31,17 @@ use tmclient_inventory::cp1252_fmt::{FmtArg, InlineText, MessageTableView, c_snp
 
 use crate::item_look_soa::affect_skill_type_at;
 
-/// 8-byte `STRUCT_AFFECT` entry (`Type`, `Value`, `Level`, `Time`).
+/// 8-byte `STRUCT_AFFECT` entry (`Type@0: u8`, `Level@1: u8`, `Value@2..4: u16`, `Time@4..8: u32`)
+/// matching `shared/protocol/GameStructs.h:77-83` and `tmsrv-core::packets::send_packets_state::encode_send_affect`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct AffectEntry {
     /// Affect category (`Type`, `u8`).
     pub affect_type: u8,
-    /// Affect bitfield/magnitude (`Value`, `u8`).
-    pub value: u8,
-    /// Caster mastery level (`Level`, `u16`).
-    pub level: u16,
+    /// Server-side affect level / skill value (`Level`, `u8`).
+    pub level: u8,
+    /// Affect magnitude or type-8 jewel bitfield (`Value`, `u16`).
+    pub value: u16,
     /// Remaining ticks or YMD calendar stamp (`Time`, `u32`).
     pub time: u32,
 }

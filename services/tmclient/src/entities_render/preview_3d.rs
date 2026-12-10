@@ -301,6 +301,17 @@ where
         }
     } else {
         a.world_pos[1] = sh(a.world_pos[0], a.world_pos[2]) + step.die_sink_height;
+        // Return one-shot combat / hit / level-up animations cleanly back to `MOTION_STAND01` once elapsed.
+        if !a.move_state.is_dead
+            && a.death_state.0 == 0
+            && matches!(a.motion, MOTION_ATTACK01..=MOTION_STRIKE | MOTION_LEVELUP)
+        {
+            let fps = a.anim_timing.1[0].max(1);
+            let clip_ms = (20_000 / fps).clamp(400, 1_100);
+            if now.wrapping_sub(a.timers_ms[3]) >= clip_ms {
+                apply_actor_motion(a, [MOTION_STAND01, 1], t, ani, now);
+            }
+        }
     }
     true
 }
