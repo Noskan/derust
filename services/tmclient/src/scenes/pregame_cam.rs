@@ -144,13 +144,13 @@ pub fn build_pregame_camera(
             panel_open,
             focused_slot,
         } => {
-            // `TMSelectCharScene::LookSampleHuman` (`TMSelectCharScene.cpp:1730-1790`): when the right-hand
-            // character info or class-creation panel is open, zoom onto `focused_slot` offset slightly right
-            // in camera space (`+xaxis * 0.85`) so the selected hero stands centered on the open left stage!
+            // `TMSelectCharScene::LookSampleHuman` (`TMSelectCharScene.cpp:1730-1790`): zoom to ~4.0 m
+            // in front of `focused_slot` shifted slightly right so the selected hero stands centered on
+            // the open left stage without neighboring pedestals bleeding behind the right panel.
             if panel_open && let Some(slot) = focused_slot {
                 let tgt = selchar_pedestal_world_pos(slot, in_create_mode);
                 let eye_y = if in_create_mode { 5.19 } else { 1.30 };
-                ([tgt[0] - 3.05, eye_y, tgt[2] - 4.25], FRAC_PI_4, 0.0)
+                ([tgt[0] - 2.30, eye_y, tgt[2] - 3.25], FRAC_PI_4, 0.0)
             } else if in_create_mode {
                 let eye = if panel_open {
                     [2071.75, 5.5, 2070.55]

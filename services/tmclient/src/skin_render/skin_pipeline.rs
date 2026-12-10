@@ -337,8 +337,13 @@ fn build_skin_pipeline(
         color: mk_b(wgpu::BlendFactor::SrcAlpha),
         alpha: mk_b(wgpu::BlendFactor::One),
     });
+    let write_mask = if depth_write {
+        wgpu::ColorWrites::COLOR
+    } else {
+        wgpu::ColorWrites::ALL
+    };
     #[rustfmt::skip]
-    let targets = [Some(wgpu::ColorTargetState { format: c_fmt, blend, write_mask: wgpu::ColorWrites::ALL })];
+    let targets = [Some(wgpu::ColorTargetState { format: c_fmt, blend, write_mask })];
     let vbufs = [Some(SkinnedVertexGpu::buffer_layout())];
     #[rustfmt::skip]
     let depth_stencil = Some(wgpu::DepthStencilState {

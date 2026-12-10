@@ -231,5 +231,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     let fog_on = scene.fog_params.z > 0.5;
     let final_rgb = select(combined_rgb, mix(scene.fog_color.rgb, combined_rgb, in.fog_factor), fog_on);
-    return vec4<f32>(final_rgb, stage0_a);
+    // Main skeletal pass is opaque (`blend: None`): never write `alpha='C'` gloss mask into framebuffer alpha.
+    return vec4<f32>(final_rgb, 1.0);
 }

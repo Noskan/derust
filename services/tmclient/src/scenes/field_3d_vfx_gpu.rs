@@ -39,7 +39,7 @@ pub(crate) fn prep_weather_draws(
     let mut w_verts = 0_usize;
     for (verts, eff_idx, variant) in [
         (&wb.sea_vertices, None, MsaBlendVariant::AlphaBlend),
-        (&wb.star_vertices, None, MsaBlendVariant::AdditiveBright),
+        (&wb.star_vertices, Some(56), MsaBlendVariant::AdditiveBright),
         (&wb.rain_vertices, r_i, MsaBlendVariant::AlphaBlend),
         (&wb.snow_vertices, s_i, MsaBlendVariant::AlphaBlend),
     ] {

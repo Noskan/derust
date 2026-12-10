@@ -34,8 +34,8 @@ pub const CLASS_SHOWCASE_MOTIONS: [i32; MAX_CHAR_SLOTS] =
 /// Resting unselected character yaw (`-45°` matching `TMSelectCharScene.cpp:343`).
 pub const DEFAULT_REST_YAW_RAD: f32 = -FRAC_PI_4;
 
-/// Duration (`ms`) of the selection showcase attack flourish before settling into `STAND02`.
-pub const SELECTION_FLOURISH_MS: u32 = 1_200;
+/// Duration (`ms`) of one selection showcase attack flourish before settling into `STAND02`.
+pub const SELECTION_FLOURISH_MS: u32 = 700;
 
 /// Ready-to-render 3D character preview descriptor for one of the 4 `SelectCharScene` slots.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -52,6 +52,7 @@ pub struct SlotPreview3DDescriptor {
     pub class_index: usize,
     pub bone_ani_index: i32,
     pub motion: i32,
+    pub motion_start_ms: u32,
     pub skin_ani_slot: i32,
     pub skin_fps: u32,
     pub turntable_yaw_rad: f32,
@@ -66,7 +67,8 @@ pub struct SlotPreview3DDescriptor {
 /// Stateful 4-slot 3D character-selection turntable and equipment/sheen resolver.
 #[derive(Debug, Clone)]
 pub struct CharSelectPreview3D {
-    slots: [(f32, u32, bool); MAX_CHAR_SLOTS],
+    slots: [(f32, u32, bool, u32); MAX_CHAR_SLOTS],
+    last_create_mode: bool,
     pub turntable_speed_rad_per_sec: f32,
 }
 
@@ -81,7 +83,8 @@ impl CharSelectPreview3D {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            slots: [(DEFAULT_REST_YAW_RAD, 0, false); MAX_CHAR_SLOTS],
+            slots: [(DEFAULT_REST_YAW_RAD, 0, false, 0); MAX_CHAR_SLOTS],
+            last_create_mode: false,
             turntable_speed_rad_per_sec: 0.95,
         }
     }
@@ -110,6 +113,12 @@ impl CharSelectPreview3D {
         let viewports = extract_slot_viewports(prims);
         let ok = dt_sec.is_finite() && dt_sec > 0.0;
         let dt = if ok { dt_sec } else { 0.0 };
+        if self.last_create_mode != scene.in_create_mode {
+            self.last_create_mode = scene.in_create_mode;
+            for st in &mut self.slots {
+                (st.1, st.2, st.3) = (0, false, now_ms);
+            }
+        }
         core::array::from_fn(|idx| {
             let (slot_data, sel) = if scene.in_create_mode {
                 (&scene.sample_slots[idx], scene.creation_class == Some(idx))
@@ -119,7 +128,14 @@ impl CharSelectPreview3D {
             };
             let st = &mut self.slots[idx];
             if sel && !st.2 {
-                st.1 = now_ms.saturating_add(SELECTION_FLOURISH_MS);
+                // `TMSelectCharScene.cpp:1273-1287`: showcase attack flourishes play only on `m_pSampleHuman`
+                // in character-creation mode; existing characters stay in `STAND02` when selected.
+                st.1 = if scene.in_create_mode {
+                    now_ms.saturating_add(SELECTION_FLOURISH_MS)
+                } else {
+                    0
+                };
+                st.3 = now_ms;
             }
             st.2 = sel;
             if sel {
@@ -127,7 +143,8 @@ impl CharSelectPreview3D {
             } else {
                 st.0 += (DEFAULT_REST_YAW_RAD - st.0) * (dt * 6.0).clamp(0.0, 1.0);
             }
-            build_slot_descriptor((idx, sel, now_ms < st.1), slot_data, st.0, viewports[idx], look, ani)
+            let in_fl = scene.in_create_mode && now_ms < st.1;
+            build_slot_descriptor((idx, sel, in_fl, st.3), slot_data, st.0, viewports[idx], look, ani)
         })
     }
 }
@@ -295,7 +312,7 @@ fn extract_slot_viewports(primitives: &[UiDrawPrimitive]) -> [ScreenRect; MAX_CH
 }
 
 fn build_slot_descriptor(
-    (slot_index, selected, in_fl): (usize, bool, bool),
+    (slot_index, selected, in_fl, motion_start_ms): (usize, bool, bool, u32),
     slot: &CharSlotPreview,
     yaw: f32,
     vp: ScreenRect,
@@ -330,7 +347,12 @@ fn build_slot_descriptor(
         resolve_refine_aura(&a)
     });
     (d.occupied, d.selected, d.bone_ani_index, d.char_scale) = (true, selected, bone_ani, char_scale);
-    (d.motion, d.skin_ani_slot, d.skin_fps) = (rem.resolved_motion, rem.skin_ani_slot, post.skin_fps.max(1));
+    (d.motion, d.motion_start_ms, d.skin_ani_slot, d.skin_fps) = (
+        rem.resolved_motion,
+        motion_start_ms,
+        rem.skin_ani_slot,
+        post.skin_fps.max(1),
+    );
     (d.weapon_types, d.resolved_equip, d.right_weapon_sheen, d.part_sheens) = ([wr, wl], eq, sheens[6], sheens);
     d
 }

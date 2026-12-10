@@ -191,6 +191,16 @@ impl HumanVisualAssembler {
             (l.face_mesh, l.face_skin), (l.helm_mesh, l.helm_skin), (l.coat_mesh, l.coat_skin),
             (l.pants_mesh, l.pants_skin), (l.gloves_mesh, l.gloves_skin), (l.boots_mesh, l.boots_skin),
         ];
+        // Match `TMHuman.cpp:485-508, 1543-1568`: Arch/Celestial/sample faces (`40`, `64`, `80`)
+        // default unequipped body meshes to `40` and bind `HelmMesh` to `FaceMesh` (e.g. `ch0*0241.msh`).
+        if matches!(l.face_mesh, 40 | 64 | 80) {
+            for p in &mut pairs[2..6] {
+                if p.0 == 0 {
+                    p.0 = 40;
+                }
+            }
+            pairs[1].0 = l.face_mesh;
+        }
         if matches!(req.class_id, 39 | 40 | 63) {
             let (p0, s0, lg0, c0) = (pairs[0], sanc.sanc[0], sanc.legend[0], col.sanc[0]);
             pairs.fill(p0);

@@ -326,11 +326,21 @@ fn tmshade_terrain_shadows_ground_drops_fauna_and_char_select_preview_3d() {
     let d0 = preview.sync_and_step(&sel_scene, &p_ui, look, &ani, 2_000, 0.5);
     let s0 = (d0[0].bone_ani_index, d0[0].motion, d0[1].occupied);
     let s3 = (d0[3].bone_ani_index, d0[3].viewport, d0[3].motion);
-    assert_eq!(
-        (s0, s3),
-        ((0, MOTION_STAND01, false), (1, vp3, CLASS_SHOWCASE_MOTIONS[3]))
-    );
+    // `TMSelectCharScene.cpp:1273-1287`: existing characters stay in `MOTION_STAND02` when selected.
+    assert_eq!((s0, s3), ((0, MOTION_STAND01, false), (1, vp3, MOTION_STAND02)));
     assert!(d0[3].turntable_yaw_rad != DEFAULT_REST_YAW_RAD && d0[3].right_weapon_sheen.effective_sanc == 15);
     let d1 = preview.sync_and_step(&sel_scene, &[], look, &ani, 3_500, 0.5);
     assert!(d1[3].motion == MOTION_STAND02 && d1[3].turntable_yaw_rad != d0[3].turntable_yaw_rad);
+
+    // Create-character sample heroes trigger `CLASS_SHOWCASE_MOTIONS` anchored at `motion_start_ms`, then settle.
+    sel_scene.sample_slots[3] = sel_scene.account.slots[3];
+    sel_scene.in_create_mode = true;
+    sel_scene.creation_class = Some(3);
+    let dc0 = preview.sync_and_step(&sel_scene, &p_ui, look, &ani, 4_000, 0.1);
+    assert_eq!(
+        (dc0[3].motion, dc0[3].motion_start_ms),
+        (CLASS_SHOWCASE_MOTIONS[3], 4_000)
+    );
+    let dc1 = preview.sync_and_step(&sel_scene, &p_ui, look, &ani, 5_500, 0.1);
+    assert_eq!(dc1[3].motion, MOTION_STAND02);
 }

@@ -255,7 +255,8 @@ fn create_msa_layouts(dev: &wgpu::Device) -> (wgpu::BindGroupLayout, wgpu::BindG
 #[rustfmt::skip]
 fn build_msa_pipe(ctx: &PipeCtx<'_>, blend: Option<wgpu::BlendState>, depth_write: bool) -> wgpu::RenderPipeline {
     let (comp, v_bufs) = (wgpu::PipelineCompilationOptions::default(), [Some(MsaVertexGpu::buffer_layout())]);
-    let targets = [Some(wgpu::ColorTargetState { format: ctx.3, blend, write_mask: wgpu::ColorWrites::ALL })];
+    let write_mask = if depth_write { wgpu::ColorWrites::COLOR } else { wgpu::ColorWrites::ALL };
+    let targets = [Some(wgpu::ColorTargetState { format: ctx.3, blend, write_mask })];
     let ds = wgpu::DepthStencilState { format: ctx.4, depth_write_enabled: Some(depth_write), depth_compare: Some(wgpu::CompareFunction::LessEqual), stencil: Default::default(), bias: Default::default() };
     ctx.0.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: None, layout: Some(ctx.1), primitive: Default::default(), depth_stencil: Some(ds), multisample: Default::default(), multiview_mask: None, cache: None,

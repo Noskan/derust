@@ -92,6 +92,18 @@ impl SelectServerScene {
         let has_real_origin_panels = widgets
             .get(PANEL_SERVER_SELECT)
             .is_some_and(|p| (p.local_rect.x, p.local_rect.y) == (0.0, 0.0));
+        if has_real_origin_panels {
+            // Match `TMSelectServerScene.cpp:109-125`: shift header labels (`Servidor`, `Canal`, `Login`)
+            // down `+5px` into their ornamented top bars (`65540`/`65541` in `SelServerScene2.bin`).
+            for id in [5635_i32, 5636, 65_540, 65_541, 65_876] {
+                if let Some(t) = widgets.get_mut(id) {
+                    t.local_rect.y += 5.0;
+                    if id == 5636 {
+                        t.local_rect.x += 13.0;
+                    }
+                }
+            }
+        }
         let _ = widgets.set_visible(PANEL_SERVER_SELECT, true);
         let _ = widgets.set_visible(PANEL_LOGIN_BOX, false);
         let mut scene = Self {

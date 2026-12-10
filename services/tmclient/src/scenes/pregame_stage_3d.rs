@@ -7,6 +7,8 @@
 pub mod cam;
 pub use cam::*;
 
+use core::f32::consts::{FRAC_PI_2, PI};
+use tmclient_assets::tex_policy::TextureCategory;
 use tmclient_entities::anisound_table::AniSoundTable;
 use tmclient_world::{GroundChunkSoA, SCENE_TYPE_SELECT_SERVER};
 
@@ -18,12 +20,15 @@ use crate::{
     camera::{Camera3D, mat4_identity},
     entities_render::SlotPreview3DDescriptor,
     gpu::{GpuContext, GpuTextureCache, Pipeline2D},
-    skin_render::SkinSceneUniform,
+    skin_render::{
+        SkinSceneUniform, mat4_mul_d3d, mat4_rotation_ypr_d3d, mat4_scaling_d3d, mat4_translation_d3d, mat16_to_4x4,
+    },
     ui_render::DrawBatcher2D,
     vfs::AssetVfs,
     world_render::{
-        FieldSceneStepInput, FieldWorldObjects, MsaDrawUniforms, MsaMeshCache, SkyAndWeather3D, StaticMsaPipeline,
-        TerrainChunkManager, TerrainCullMode, TerrainFrameMesh, WeatherStepInput, begin_main_pass, pack_msa_draw_flags,
+        FieldSceneStepInput, FieldWorldObjects, MsaBlendVariant, MsaDrawUniforms, MsaMeshCache, SkyAndWeather3D,
+        StaticMsaPipeline, TerrainChunkManager, TerrainCullMode, TerrainFrameMesh, WeatherStepInput, alloc_vbuf,
+        begin_main_pass, ensure_tex, pack_msa_draw_flags,
     },
 };
 
@@ -34,6 +39,7 @@ type StagePrepOutput = (
     TerrainFrameMesh,
     MsaDrawUniforms,
     SkinSceneUniform,
+    Option<PreparedMsaDraw>,
     Vec<PreparedMsaDraw>,
     Vec<PreparedMsaDraw>,
 );
@@ -120,20 +126,19 @@ impl PregameStage3D {
             return None;
         }
         let (w, h) = ctx.dimensions();
-        let want_weather = if matches!(mode, PregameCamMode::SelectChar { .. }) {
-            3
-        } else {
-            0
-        };
+        let is_selchar = matches!(mode, PregameCamMode::SelectChar { .. });
+        let want_weather = if is_selchar { 3 } else { 0 };
         if self.active_weather_state != want_weather {
             self.active_weather_state = want_weather;
             self.sky_weather.set_weather_state(want_weather, now_ms, 1);
         }
         let cam = build_pregame_camera(mode, [w, h], &self.demo_track, &self.sel_track);
         let eye = cam.eye_pos();
+        // Match `TMSky.cpp:122`: `ESCENE_SELCHAR` runs indoors (no sky dome or floating stars).
         let wb = self.sky_weather.step_frame(
             &WeatherStepInput {
                 server_time_ms: now_ms,
+                dungeon_zone: i32::from(is_selchar),
                 scene_type: SCENE_TYPE_SELECT_SERVER,
                 focus_pos: [eye[0] + 6.0, eye[2] + 6.0],
                 has_focused_obj: false,
@@ -151,8 +156,12 @@ impl PregameStage3D {
             wb.clear_rgba[2].max(0.14),
             1.0,
         ];
-        let fog_s = wb.sky.fog_start.max(42.0);
-        let fog_e = wb.sky.fog_end.max(fog_s + 75.0);
+        // Match `TMSky.cpp:21-25, 55-56`: dissolve `Character.trn` horizon smoothly into the sky on `SelectServer`.
+        let (fog_s, fog_e) = if is_selchar {
+            (wb.sky.fog_start.max(42.0), wb.sky.fog_end.max(117.0))
+        } else {
+            (22.0_f32, 52.0_f32)
+        };
         let (fog_on, sun_dir, l_rgba) = (1_u32, wb.sun_direction, wb.sky.light_rgba);
         let trn_mesh = self.terrain.build_visible_mesh(&cam, SCENE_TYPE_SELECT_SERVER, now_ms);
         let base_msa = MsaDrawUniforms {
@@ -208,11 +217,25 @@ impl PregameStage3D {
                 &mut msa_draws,
             );
         }
+        let sky_draw = if !is_selchar {
+            prep_skydome_draw(
+                msa_cache,
+                msa_pipe,
+                (ctx, p2d, tc, vfs, now_ms),
+                &base_msa,
+                eye,
+                wb.sky.mesh_tex0.max(0) as usize,
+            )
+        } else {
+            None
+        };
         let mut fx_u = base_msa;
         (fx_u.model, fx_u.ambient_rgb_alpha_ref[3], fx_u.flags) =
             (mat4_identity(), 0.0, pack_msa_draw_flags(false, true, 0));
         let (_, fx_bg) = msa_pipe.create_draw_binding(ctx.device(), ctx.queue(), &fx_u);
-        let _ = prep_weather_draws(&wb, msa_pipe, (ctx, p2d, tc, vfs, now_ms), &fx_bg, &mut fx_draws);
+        if !is_selchar {
+            let _ = prep_weather_draws(&wb, msa_pipe, (ctx, p2d, tc, vfs, now_ms), &fx_bg, &mut fx_draws);
+        }
         Some((
             cam,
             clear,
@@ -220,10 +243,56 @@ impl PregameStage3D {
             trn_mesh,
             base_msa,
             skin_u,
+            sky_draw,
             msa_draws,
             fx_draws,
         ))
     }
+}
+
+fn prep_skydome_draw(
+    msa_cache: &mut MsaMeshCache,
+    msa_pipe: &StaticMsaPipeline,
+    (ctx, p2d, tc, vfs, now_ms): UploadEnv<'_>,
+    base_msa: &MsaDrawUniforms,
+    eye: [f32; 3],
+    sky_eff_tex: usize,
+) -> Option<PreparedMsaDraw> {
+    let (dev, q) = (ctx.device(), ctx.queue());
+    let m = msa_cache.ensure_loaded(1, vfs, tc, Some((dev, q))).ok()?;
+    let (_, ib) = m.gpu_buffers.clone()?;
+    let idx_cnt = m.indices_u16.len() as u32;
+    if idx_cnt == 0 {
+        return None;
+    }
+    // `mesh/sky001.msa` stores `0x00000000` in its FVF 322 diffuse slots (`TMSky.cpp:166` ignores vertex
+    // diffuse via stage op); promote vertex colors to opaque white so the cloud dome renders visibly.
+    let mut sky_verts = m.vertices.clone();
+    for v in &mut sky_verts {
+        v.color_rgba = [1.0, 1.0, 1.0, 1.0];
+    }
+    let vb = alloc_vbuf(dev, q, wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(&sky_verts));
+    // Match `TMSky::Render` (`TMSky.cpp:44-48, 148-157, 173`): `RotYPR(PI, -PI/2, 0) * Scale(0.5, 0.25, 0.5) * Trans`.
+    let rot = mat4_rotation_ypr_d3d(PI, -FRAC_PI_2, 0.0);
+    let rs = mat4_mul_d3d(&rot, &mat4_scaling_d3d(0.5, 0.25, 0.5));
+    let model = mat4_mul_d3d(&rs, &mat4_translation_d3d(eye[0], -4.0, eye[2]));
+    let mut u = *base_msa;
+    u.model = mat16_to_4x4(&model);
+    u.tint_rgba = [1.0, 1.0, 1.0, 1.0];
+    u.ambient_rgb_alpha_ref[3] = 0.0;
+    u.flags = pack_msa_draw_flags(false, false, 0);
+    let (_, draw_bg) = msa_pipe.create_draw_binding(dev, q, &u);
+    let h = ensure_tex((ctx, p2d, tc, vfs, now_ms), TextureCategory::Effect, Some(sky_eff_tex))?;
+    let view = tc.get(h)?.view()?;
+    let tex_bg = Some(msa_pipe.create_texture_bind_group(dev, view, None));
+    Some(PreparedMsaDraw {
+        variant: MsaBlendVariant::AlphaBlend,
+        draw_bg,
+        tex_bg,
+        vb,
+        ib: Some((ib, 0, idx_cnt)),
+        vtx_count: sky_verts.len() as u32,
+    })
 }
 
 impl WorldRenderer3D {
@@ -283,15 +352,27 @@ impl WorldRenderer3D {
             (ctx, pipe_2d, tc, vfs, now_ms),
         );
         let (mut clear, mut trn_gpu) = ([0.08, 0.10, 0.14, 1.0], None);
-        if let Some((ref cam, cl, trn_env, ref trn_mesh, _, _, ref msas, _)) = stage {
+        if let Some((ref cam, cl, trn_env, ref trn_mesh, _, _, ref sky, ref msas, _)) = stage {
             clear = cl;
-            stats.msa_draws += msas.len();
+            stats.msa_draws += msas.len() + usize::from(sky.is_some());
             trn_gpu =
                 Some(self.prepare_terrain_mesh((ctx, pipe_2d, tc, vfs, now_ms), cam, trn_mesh, trn_env, &mut stats));
         }
         let stage_cam = stage.as_ref().map(|(c, _, _, _, bm, bs, ..)| (c, bm, bs));
+        let solo_focus = match cam_mode {
+            PregameCamMode::SelectChar {
+                panel_open: true,
+                focused_slot: Some(focus),
+                ..
+            } => Some(focus),
+            _ => None,
+        };
         let mut slot_draws: Vec<PreviewSlotBatch> = Vec::new();
-        for slot in previews.into_iter().flatten().filter(|s| s.occupied) {
+        for slot in previews
+            .into_iter()
+            .flatten()
+            .filter(|s| s.occupied && solo_focus.is_none_or(|f| f == s.slot_index))
+        {
             let sk = (&mut self.skin_meshes, &self.skin_pipe, &mut self.preview_skels);
             let ms = (&mut self.msa_preview_cache, &self.msa_pipe, &self.preview_assembler);
             if let Some(b) = prep_preview_slot(sk, ms, (ctx, pipe_2d, tc, vfs, now_ms), ani, slot, stage_cam) {
@@ -302,6 +383,9 @@ impl WorldRenderer3D {
         let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         {
             let mut rp = begin_main_pass(&mut enc, color_view, ctx.depth_view(), clear);
+            if let Some((_, _, _, _, _, _, Some(ref sky), _, _)) = stage {
+                record_msa_draws(&self.msa_pipe, core::slice::from_ref(sky), &mut rp);
+            }
             if let Some((ref vb, ref ib, ref bgs)) = trn_gpu
                 && !bgs.is_empty()
             {
@@ -314,7 +398,7 @@ impl WorldRenderer3D {
                     rp.draw_indexed(range.clone(), 0, 0..1);
                 }
             }
-            if let Some((_, _, _, _, _, _, ref msas, ref fxs)) = stage {
+            if let Some((_, _, _, _, _, _, _, ref msas, ref fxs)) = stage {
                 record_msa_draws(&self.msa_pipe, msas, &mut rp);
                 record_msa_draws(&self.msa_pipe, fxs, &mut rp);
             }

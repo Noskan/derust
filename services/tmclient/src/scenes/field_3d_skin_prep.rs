@@ -75,6 +75,7 @@ pub(crate) fn prep_preview_slot(
         bone_ani_index: b_idx,
         clip_index: resolve_clip_index(skels, ani, b_idx, slot.skin_ani_slot, w_idx, (eq.head_index, mounted)),
         server_time_ms: now_ms,
+        start_offset_ms: slot.motion_start_ms,
         fps: slot.skin_fps.max(1),
         root_transform: root,
         left_weapon_mesh: eq.look.left_mesh,

@@ -95,6 +95,43 @@ pub(crate) fn sanitize_real_selchar_arena(widgets: &mut WidgetArena) -> Vec<u8> 
     ]) {
         let _ = widgets.set_visible(id, false);
     }
+    // Match `TMSelectCharScene.cpp:168-170`: shift panel title headers down `+5px` into the top bar,
+    // and keep left-column mastery/info captions cleanly inset from the inner frame border.
+    if let Some(t) = widgets.get_mut(5656) {
+        t.local_rect.y += 5.0;
+    }
+    for id in [5643_i32, 5653] {
+        if let Some(t) = widgets.get_mut(id) {
+            t.local_rect.x = t.local_rect.x.max(10.0);
+        }
+    }
+    for id in 5648..=5651 {
+        if let Some(t) = widgets.get_mut(id) {
+            (t.local_rect.x, t.local_rect.width) = (18.0, 96.0);
+        }
+    }
+    if let Some(lb) = widgets.get_mut(5671) {
+        (lb.local_rect.x, lb.local_rect.width, lb.local_rect.height) = (12.0, 226.0, 160.0);
+        if let crate::widgets::ControlPayload::ListBox(ref mut st) = lb.payload {
+            st.max_count = st.max_count.max(12);
+            st.visible_count = st.visible_count.max(12);
+        }
+    }
+    for n in &mut widgets.nodes {
+        if n.parent_id == PANEL_CREATE_CHAR
+            && matches!(n.kind, tmclient_assets::rc_bin_parser::RcControlKind::Text)
+            && n.local_rect.y < 10.0
+        {
+            if n.id == 5661 {
+                (n.local_rect.x, n.local_rect.y, n.local_rect.width) = (0.0, n.local_rect.y + 2.0, 250.0);
+                if let crate::widgets::ControlPayload::Text(ref mut tc) = n.payload {
+                    tc.align = TextAlign::Center;
+                }
+            } else {
+                n.local_rect.y += 5.0;
+            }
+        }
+    }
     let _ = widgets.set_visible(PANEL_NUMERIC_KEYPAD, true);
     widgets
         .text_bytes(TEXT_KEYPAD_MASK)
@@ -254,6 +291,15 @@ pub(crate) fn populate_selected_char_widgets(widgets: &mut WidgetArena, info: &C
     ] {
         let _ = widgets.set_text_bytes(id, v.to_string().as_bytes());
     }
+    // `TMSelectCharScene.cpp:190-196, 1073-1099`: update the 4 mastery lineage labels (`m_pSp1Caption..4`)
+    // for the selected character's class (`TK: 242..245`, `FM: 246..249`, `BM: 250..253`, `HT: 254..257`).
+    let sp_base = 242_u16 + 4 * (info.class_index.min(3) as u16);
+    for (k, cid) in [5648_i32, 5649, 5650, 5651].into_iter().enumerate() {
+        let lbl = strdef.get_bytes(sp_base + (k as u16));
+        if !lbl.is_empty() {
+            let _ = widgets.set_text_bytes(cid, lbl);
+        }
+    }
     // `TMSelectCharScene.cpp:1029-1040`: empty guild string when `guild == 0` (prevents `"Cidadan0ia"`).
     let g_val = info.guild & 0x7FFF;
     let g_txt = if g_val > 0 { g_val.to_string() } else { String::new() };
@@ -288,26 +334,45 @@ fn parse_chardesc_line(raw: &[u8]) -> (u32, &[u8]) {
     (0xFFE6_E6E6, raw)
 }
 
-fn wrap_cp1252_words(line: &[u8], max_chars: usize) -> Vec<Vec<u8>> {
-    if line.len() <= max_chars {
-        return vec![line.to_vec()];
+fn reflow_chardesc_paragraphs(desc_lines: &[Vec<u8>], max_chars: usize) -> Vec<ListRowItem> {
+    let mut groups: Vec<(u32, Vec<Vec<u8>>)> = Vec::new();
+    for raw in desc_lines {
+        let (col, txt) = parse_chardesc_line(raw);
+        let words: Vec<Vec<u8>> = txt
+            .split(|&b| b == b' ' || b == b'\t')
+            .filter(|w| !w.is_empty())
+            .map(<[u8]>::to_vec)
+            .collect();
+        if words.is_empty() {
+            continue;
+        }
+        if let Some(last) = groups.last_mut()
+            && last.0 == col
+        {
+            last.1.extend(words);
+        } else {
+            groups.push((col, words));
+        }
     }
-    let mut out = Vec::new();
-    let mut cur = Vec::with_capacity(max_chars);
-    for word in line.split(|&b| b == b' ').filter(|w| !w.is_empty()) {
-        let sep = usize::from(!cur.is_empty());
-        if cur.len() + sep + word.len() > max_chars && !cur.is_empty() {
-            out.push(core::mem::take(&mut cur));
+    let mut rows = Vec::with_capacity(12);
+    for (col, words) in groups {
+        let mut cur = Vec::with_capacity(max_chars);
+        for w in words {
+            let sep = usize::from(!cur.is_empty());
+            if cur.len() + sep + w.len() > max_chars && !cur.is_empty() {
+                rows.push(ListRowItem::plain(&cur, col));
+                cur.clear();
+            }
+            if !cur.is_empty() {
+                cur.push(b' ');
+            }
+            cur.extend_from_slice(&w);
         }
         if !cur.is_empty() {
-            cur.push(b' ');
+            rows.push(ListRowItem::plain(&cur, col));
         }
-        cur.extend_from_slice(word);
     }
-    if !cur.is_empty() {
-        out.push(cur);
-    }
-    out
+    rows
 }
 
 pub(crate) fn apply_class_stats_to_widgets(
@@ -327,13 +392,9 @@ pub(crate) fn apply_class_stats_to_widgets(
         }
     }
     if !desc_lines.is_empty() {
-        let mut rows = Vec::with_capacity(desc_lines.len() * 2);
-        for l in desc_lines {
-            let (col, txt) = parse_chardesc_line(l);
-            for wrapped in wrap_cp1252_words(txt, 32) {
-                rows.push(ListRowItem::plain(&wrapped, col));
-            }
-        }
+        // Reflow `UI/chardesc*.txt` into clean 34-char lines so all 4 class descriptions fit inside
+        // listbox `5671` (`226x160`, 12 rows) with zero right-edge overflow, truncation, or orphan words.
+        let rows = reflow_chardesc_paragraphs(desc_lines, 34);
         let _ = widgets.set_list_rows(5671, rows);
     }
 }
@@ -348,13 +409,25 @@ pub(crate) fn emit_projected_char_plaques(
     if scene.widgets.get(BTN_CHAR_SLOT_BASE).is_some() {
         return;
     }
-    let slots = if scene.in_create_mode {
-        &scene.sample_slots
+    let (slots, solo_focus) = if scene.in_create_mode {
+        let focus = scene
+            .widgets
+            .get(PANEL_CREATE_CHAR)
+            .is_some_and(|n| n.visible)
+            .then_some(scene.creation_class)
+            .flatten();
+        (&scene.sample_slots, focus)
     } else {
-        &scene.account.slots
+        let focus = scene
+            .widgets
+            .get(PANEL_CHAR_INFO)
+            .is_some_and(|n| n.visible)
+            .then_some(scene.selected_slot)
+            .flatten();
+        (&scene.account.slots, focus)
     };
     for (idx, (desc, slot)) in previews.iter().zip(slots.iter()).enumerate() {
-        if !slot.occupied || desc.viewport.width <= 1.0 {
+        if !slot.occupied || desc.viewport.width <= 1.0 || solo_focus.is_some_and(|f| f != idx) {
             continue;
         }
         let sel = if scene.in_create_mode {
