@@ -340,6 +340,8 @@ impl WorldRenderer3D {
         color_view: &wgpu::TextureView,
     ) -> FrameRenderStats3D {
         let ((w, h), dev, q) = (ctx.dimensions(), ctx.device(), ctx.queue());
+        let [lw, lh] = self.logical_viewport((w, h));
+        let sf = self.scale_factor.clamp(0.5, 4.0);
         self.ensure_preview_assets(vfs);
         let mut stats = FrameRenderStats3D {
             ui_2d_commands: batcher.finalize_batches().1.len(),
@@ -403,14 +405,22 @@ impl WorldRenderer3D {
                 record_msa_draws(&self.msa_pipe, fxs, &mut rp);
             }
             for (rect, s_bg, skins, msas) in &slot_draws {
-                if rect[0] + rect[2] <= w as f32 && rect[1] + rect[3] <= h as f32 {
-                    rp.set_viewport(rect[0], rect[1], rect[2], rect[3], 0.0, 1.0);
+                let (rx, ry, rw, rh) = (rect[0] * sf, rect[1] * sf, rect[2] * sf, rect[3] * sf);
+                if rw > 0.0 && rh > 0.0 && rx + rw <= w as f32 + 1.0 && ry + rh <= h as f32 + 1.0 {
+                    rp.set_viewport(
+                        rx.max(0.0),
+                        ry.max(0.0),
+                        rw.min(w as f32 - rx.max(0.0)),
+                        rh.min(h as f32 - ry.max(0.0)),
+                        0.0,
+                        1.0,
+                    );
                 }
                 record_skin_draws(&self.skin_pipe, &self.skin_meshes, s_bg, skins, &mut rp);
                 record_msa_draws(&self.msa_pipe, msas, &mut rp);
             }
             rp.set_viewport(0.0, 0.0, w as f32, h as f32, 0.0, 1.0);
-            batcher.render_in_pass(dev, q, pipe_2d, tc, [w as f32, h as f32], &mut rp);
+            batcher.render_in_pass(dev, q, pipe_2d, tc, [lw as f32, lh as f32], &mut rp);
         }
         q.submit(core::iter::once(enc.finish()));
         self.last_stats = stats;

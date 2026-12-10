@@ -43,6 +43,8 @@ pub struct TmClientEngine {
     audio_rem_numer: u64,
     last_step_ms: u32,
     tick_count: u64,
+    scale_factor: f64,
+    minimized: bool,
 }
 
 impl TmClientEngine {
@@ -98,6 +100,8 @@ impl TmClientEngine {
             audio_rem_numer: 0,
             last_step_ms: 0,
             tick_count: 0,
+            scale_factor: 1.0,
+            minimized: false,
         })
     }
 
@@ -110,29 +114,76 @@ impl TmClientEngine {
     /// Attaches a windowed `wgpu` swapchain surface for [`winit::window::Window`].
     pub fn attach_window_gpu(&mut self, window: Arc<Window>, width: u32, height: u32) -> Result<(), GpuError> {
         let ctx = GpuContext::new_with_window(window, width, height)?;
-        let (pipe, w3d) = (Pipeline2D::for_context(&ctx), WorldRenderer3D::for_context(&ctx));
+        let (pipe, mut w3d) = (Pipeline2D::for_context(&ctx), WorldRenderer3D::for_context(&ctx));
+        w3d.set_scale_factor(self.scale_factor as f32);
         let _ = self
             .font_atlas
             .upload_to_cache(&mut self.tex_cache, Some((ctx.device(), ctx.queue(), &pipe)));
         self.gpu = Some((ctx, pipe, w3d));
+        self.minimized = width == 0 || height == 0;
         Ok(())
     }
 
-    /// Resizes the active GPU swapchain or offscreen target.
+    /// Updates the display HiDPI scale factor (logical ↔ physical pixel ratio).
+    pub fn set_scale_factor(&mut self, scale_factor: f64) {
+        if scale_factor.is_finite() && scale_factor > 0.0 {
+            self.scale_factor = scale_factor.clamp(0.5, 4.0);
+            if let Some((_, _, w3d)) = &mut self.gpu {
+                w3d.set_scale_factor(self.scale_factor as f32);
+            }
+            if let Some(field) = self.scene_bridge.field_scene_mut() {
+                field.ui.qol.set_pixels_per_point(self.scale_factor as f32);
+            }
+        }
+    }
+
+    /// Active display HiDPI scale factor (`1.0` in headless mode or standard-DPI windows).
+    #[must_use]
+    pub const fn scale_factor(&self) -> f64 {
+        self.scale_factor
+    }
+
+    /// Returns `true` when the desktop window is currently minimized (`0x0` physical size).
+    #[must_use]
+    pub const fn is_minimized(&self) -> bool {
+        self.minimized
+    }
+
+    /// Resizes the active GPU swapchain or offscreen target (skipping `0x0` minimized resizes).
     pub fn resize_viewport(&mut self, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            self.minimized = true;
+            return;
+        }
+        self.minimized = false;
         if let Some((ctx, ..)) = &mut self.gpu {
             ctx.resize(width, height);
         }
     }
 
-    /// Active viewport `[width, height]` in physical pixels (`800x600` fallback without GPU).
+    /// Active swapchain/offscreen `[width, height]` in raw physical pixels (`800x600` fallback without GPU).
     #[must_use]
-    pub fn viewport_dimensions(&self) -> [u32; 2] {
+    pub fn physical_viewport_dimensions(&self) -> [u32; 2] {
         let (w, h) = self
             .gpu
             .as_ref()
             .map_or(DEFAULT_HEADLESS_SIZE, |(c, ..)| c.dimensions());
         [w, h]
+    }
+
+    /// Active viewport `[width, height]` in logical pixels (`physical / scale_factor`).
+    #[must_use]
+    pub fn viewport_dimensions(&self) -> [u32; 2] {
+        let [w, h] = self.physical_viewport_dimensions();
+        let sf = if self.scale_factor.is_finite() && self.scale_factor > 0.0 {
+            self.scale_factor
+        } else {
+            1.0
+        };
+        [
+            ((f64::from(w)) / sf).round().max(1.0) as u32,
+            ((f64::from(h)) / sf).round().max(1.0) as u32,
+        ]
     }
 
     /// Returns `true` when backed by an initialized `wgpu` device.
@@ -207,6 +258,9 @@ impl TmClientEngine {
         let prev_ms = self.last_step_ms;
         let now_ms = explicit_now_ms.unwrap_or_else(|| self.clock.now_ms());
         self.last_step_ms = now_ms;
+        if let Some(field) = self.scene_bridge.field_scene_mut() {
+            field.ui.qol.set_pixels_per_point(self.scale_factor as f32);
+        }
         let (snap, vp_wh) = (self.input.take_frame_snapshot(), self.viewport_dimensions());
         let gpu_2d = self.gpu.as_ref().map(|(c, p, _)| (c.device(), c.queue(), p));
         let mut env = SceneStepEnv {
@@ -291,9 +345,13 @@ impl TmClientEngine {
 
     /// Renders the active 3D world or 2D/3D character-preview scene onto the `winit` swapchain surface.
     pub fn render_window_frame(&mut self) -> Result<bool, GpuError> {
+        if self.minimized {
+            return Ok(false);
+        }
         let Some((ctx, pipe, w3d)) = &mut self.gpu else {
             return Ok(false);
         };
+        w3d.set_scale_factor(self.scale_factor as f32);
         let Some(frame) = ctx.acquire_surface_frame()? else {
             return Ok(false);
         };

@@ -58,7 +58,8 @@ impl ApplicationHandler for WinitClientApp {
         }
         match event_loop.create_window(attrs) {
             Ok(win) => {
-                let (psz, arc) = (win.inner_size(), Arc::new(win));
+                let (psz, sf, arc) = (win.inner_size(), win.scale_factor(), Arc::new(win));
+                self.engine.set_scale_factor(sf);
                 match self.engine.attach_window_gpu(Arc::clone(&arc), psz.width, psz.height) {
                     Ok(()) => self.window = Some(arc),
                     Err(e) => (self.init_error = Some(ClientAppError::Gpu(e)), event_loop.exit()).1,
@@ -81,30 +82,52 @@ impl ApplicationHandler for WinitClientApp {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(sz) => self.engine.resize_viewport(sz.width, sz.height),
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                self.engine.set_scale_factor(scale_factor);
+                if let Some(win) = &self.window {
+                    let psz = win.inner_size();
+                    self.engine.resize_viewport(psz.width, psz.height);
+                }
+            }
             WindowEvent::RedrawRequested => {
                 let _ = self.engine.step_tick(None);
-                if matches!(self.engine.render_window_frame(), Err(GpuError::SurfaceLost(_))) {
+                if !self.engine.is_minimized()
+                    && matches!(self.engine.render_window_frame(), Err(GpuError::SurfaceLost(_)))
+                {
                     event_loop.exit();
                 }
             }
-            other => route_window_input(&mut self.engine.input, other),
+            other => {
+                let sf = self.engine.scale_factor();
+                route_window_input(&mut self.engine.input, other, sf);
+            }
         }
     }
 
     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(win) = &self.window {
+        if let Some(win) = &self.window
+            && !self.engine.is_minimized()
+        {
             win.request_redraw();
         }
     }
 }
 
-fn route_window_input(input: &mut InputBridge, event: WindowEvent) {
+fn route_window_input(input: &mut InputBridge, event: WindowEvent, scale_factor: f64) {
+    let sf = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
     match event {
         WindowEvent::Focused(false) => input.reset_all(),
         WindowEvent::ModifiersChanged(m) => {
             input.set_modifiers(m.state().alt_key(), m.state().control_key(), m.state().shift_key());
         }
-        WindowEvent::CursorMoved { position, .. } => input.on_cursor_moved(position.x as i32, position.y as i32),
+        WindowEvent::CursorMoved { position, .. } => {
+            let lp = position.to_logical::<f64>(sf);
+            input.on_cursor_moved(lp.x.round() as i32, lp.y.round() as i32);
+        }
         WindowEvent::MouseInput { state, button, .. } => {
             let b = match button {
                 MouseButton::Left => Some(MouseButtonId::Left),
@@ -119,7 +142,7 @@ fn route_window_input(input: &mut InputBridge, event: WindowEvent) {
         WindowEvent::MouseWheel { delta, .. } => {
             let dy = match delta {
                 MouseScrollDelta::LineDelta(_, y) => (y * 120.0) as i32,
-                MouseScrollDelta::PixelDelta(p) => p.y as i32,
+                MouseScrollDelta::PixelDelta(p) => p.to_logical::<f64>(sf).y.round() as i32,
             };
             input.on_mouse_wheel(dy);
         }

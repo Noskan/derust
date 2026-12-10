@@ -8,7 +8,8 @@ use tmclient_combat::{
     autoskill_engine::auto_skill_use_with_move, melee_move::mob_attack, packets::*, rules::*, skill_engine::skill_use,
 };
 use tmclient_common::{
-    item_ability::get_item_ability, item_soa::ItemTableSoA, route::get_route, types::*, world::get_distance,
+    combat::get_speed, item_ability::get_item_ability, item_soa::ItemTableSoA, route::get_route, types::*,
+    world::get_distance,
 };
 use tmclient_scene::auto_hunt_soa::{CC_CHASE_RADIUS, CC_SPOT_ACQUIRE_RADIUS, CC_SPOT_KEEP_RADIUS};
 use tmclient_scene::{human_mount::resolve_gameauto_mount_max_hp, pkt_wire::*};
@@ -133,7 +134,7 @@ impl FieldCombatController {
                 if !self.caster.moving || self.caster.last_send_target_pos == [0, 0] {
                     (self.caster.last_send_target_pos, self.scene.move_stop.next_x, self.scene.move_stop.next_y) = ([tx, ty], tx, ty);
                 }
-                self.scene.human_speed = (a.move_state.max_speed as i32).max(2);
+                self.scene.human_speed = get_speed(&a.score);
             }
         }
         let attr: &[[u8; 1024]; 1024] = self.attr_rows.as_slice().try_into().unwrap_or(&[[0; 1024]; 1024]);
@@ -188,7 +189,7 @@ impl FieldCombatController {
         }
         if snap.left_just_pressed && env.hovered_actor.is_some() { let _ = self.manual_melee_attack(env.hovered_actor, env); }
         else if snap.left_just_pressed && env.hovered_drop_id.is_some() { let _ = self.try_pickup_drop(env.hovered_drop_id, true, None, env); }
-        if snap.right_just_pressed { let _ = self.manual_skill_cast(self.scene.select_short_skill.clamp(0, 19) as usize, env.hovered_actor, env); }
+        if snap.right_just_released { let _ = self.manual_skill_cast(self.scene.select_short_skill.clamp(0, 19) as usize, env.hovered_actor, env); }
         if cc.game_auto > 0 { self.step_cc_macro(cc, env); }
     }
 
@@ -284,14 +285,39 @@ impl FieldCombatController {
         }
     }
 
-    #[rustfmt::skip]
     fn emit_approach_action(&mut self, [mut tx, mut ty]: [i32; 2], e: &CombatStepEnv<'_>) {
         let (sx, sy) = (self.caster.pos[0] as i32, self.caster.pos[1] as i32);
-        if sx == tx && sy == ty { return; }
+        if sx == tx && sy == ty {
+            return;
+        }
+        if self.caster.old_move_packet_time != 0
+            && e.server_time_ms.wrapping_sub(self.caster.old_move_packet_time) <= 1000
+        {
+            return;
+        }
         let mut route = [0_u8; 24];
         let _ = get_route(sx, sy, &mut tx, &mut ty, &mut route, 12, e.height_grid, e.height_buf, 8);
-        let pkt = encode_msg_action(self.caster.id as u16, OPCODE_ACTION, sx as i16, sy as i16, 0, self.scene.human_speed.max(3), &route, tx as u16, ty as u16);
-        (self.caster.last_send_target_pos, self.caster.old_move_packet_time, self.scene.move_stop.next_x, self.scene.move_stop.next_y) = ([tx, ty], e.server_time_ms, tx, ty);
+        if route[0] == 0 || (sx == tx && sy == ty) {
+            return;
+        }
+        let speed = self.scene.human_speed.clamp(1, 7);
+        let pkt = encode_msg_action(
+            self.caster.id as u16,
+            OPCODE_ACTION,
+            sx as i16,
+            sy as i16,
+            0,
+            speed,
+            &route,
+            tx as u16,
+            ty as u16,
+        );
+        self.caster.last_send_target_pos = [tx, ty];
+        self.caster.old_move_packet_time = e.server_time_ms;
+        self.scene.move_stop.last_x = sx;
+        self.scene.move_stop.last_y = sy;
+        self.scene.move_stop.next_x = tx;
+        self.scene.move_stop.next_y = ty;
         self.scene.sent_packets.push(pkt.to_vec());
     }
 

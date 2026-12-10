@@ -255,6 +255,29 @@ impl WidgetArena {
             .find(|&i| self.nodes[i].selectable && self.screen_rect(i).contains(x, y))
     }
 
+    /// Returns `true` when `(x, y)` lies over any visible interactive widget or visible opaque/textured
+    /// `Panel` (excluding `passthrough_panel_ids`), matching `SControl.cpp:260-335` without hardcoded rects.
+    #[must_use]
+    pub fn blocks_world_mouse(&self, x: f32, y: f32, passthrough_panel_ids: &[i32]) -> bool {
+        for i in self.visible_draw_order().into_iter().rev() {
+            let n = &self.nodes[i];
+            let r = self.screen_rect(i);
+            if r.width <= 0.0 || r.height <= 0.0 || !r.contains(x, y) {
+                continue;
+            }
+            if n.selectable {
+                return true;
+            }
+            if n.kind == RcControlKind::Panel && !passthrough_panel_ids.contains(&n.id) {
+                let has_surface = n.texture_set >= 0 || n.texture_set < -2 || (n.color_argb & 0xFF00_0000) != 0;
+                if has_surface {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Updates hover/pressed 3-state button visuals for cursor move to `(x, y)`.
     pub fn on_mouse_move(&mut self, x: f32, y: f32) {
         use ButtonState as BS;

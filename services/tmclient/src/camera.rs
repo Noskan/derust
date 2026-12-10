@@ -170,8 +170,9 @@ impl Camera3D {
         (self.focus_pos, self.explicit_pose) = (focus_xyz, None);
     }
 
-    /// Applies a [`CameraPreset`] from `tmclient_ui::camera_preset`.
+    /// Applies a [`CameraPreset`] from `tmclient_ui::camera_preset` (`TMFieldScene_HUD.cpp:756` clears `quarter_view`).
     pub fn apply_preset(&mut self, p: CameraPreset) {
+        self.quarter_view = false;
         (self.camera_mode, self.vertical_angle, self.horizon_angle) = (p.new_mode, p.vertical_angle, p.horizon_angle);
         (self.sight_length, self.cam_height, self.explicit_pose) = (p.sight_length, p.cam_height, None);
     }
@@ -210,6 +211,31 @@ impl Camera3D {
         if wheel_delta != 0 {
             self.sight_length =
                 (self.sight_length + (wheel_delta as f32) / 240.0).clamp(self.min_close, self.max_cam_len);
+        }
+    }
+
+    /// Pulls `sight_length` inward whenever the camera eye dips below `ground_height + 0.27`
+    /// (`TMCamera.cpp:320-355`), and gently eases back toward `want_length` when clear.
+    pub fn clamp_eye_above_ground<F>(&mut self, want_length: f32, mut sample_ground: F)
+    where
+        F: FnMut(f32, f32) -> f32,
+    {
+        if self.explicit_pose.is_some() {
+            return;
+        }
+        let target = want_length.clamp(self.min_close, self.max_cam_len);
+        if self.sight_length < target {
+            self.sight_length = (self.sight_length + 0.35).min(target);
+        } else if self.sight_length > self.max_cam_len {
+            self.sight_length = self.max_cam_len;
+        }
+        for _ in 0..16 {
+            let eye = self.eye_pos();
+            let min_y = sample_ground(eye[0], eye[2]) + 0.27;
+            if eye[1] >= min_y || self.sight_length <= self.min_close + 0.02 {
+                break;
+            }
+            self.sight_length = (self.sight_length - 0.6).max(self.min_close);
         }
     }
 

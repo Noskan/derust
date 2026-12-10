@@ -78,6 +78,7 @@ pub struct QolEguiHub {
     /** Pure domain state machine (`QolEngine`) for teleport & loot filter. */ pub engine: QolEngine,
     /** Cache-aligned `QolCatalogSoA` with 64-bit ASCII bloom masks for all 28 destinations. */ pub catalog_soa: QolCatalogSoA,
     /** Currently selected QoL Hub tab. */ pub active_tab: QolTab,
+    pixels_per_point: f32,
     prev_buttons: [bool; 3],
     wants_pointer: bool,
     wants_keyboard: bool,
@@ -93,10 +94,16 @@ impl QolEguiHub {
     #[must_use]
     #[rustfmt::skip]
     pub fn with_loot_config(cfg_contents: Option<&str>) -> Self {
-        let mut hub = Self::default();
+        let mut hub = Self { pixels_per_point: 1.0, ..Self::default() };
         hub.ctx.set_theme(egui::Theme::Dark);
         hub.engine.init_with_config(cfg_contents);
         hub
+    }
+    /// Sets the window HiDPI scale factor (`pixels_per_point`) used for `egui` tessellation.
+    pub fn set_pixels_per_point(&mut self, ppp: f32) {
+        if ppp.is_finite() && ppp > 0.0 {
+            self.pixels_per_point = ppp.clamp(0.5, 4.0);
+        }
     }
     /// Returns `true` when the `[F5]` QoL Hub window is currently open.
     #[must_use]
@@ -166,10 +173,12 @@ impl QolEguiHub {
     #[allow(clippy::too_many_arguments)]
     #[rustfmt::skip]
     pub fn step_frame(&mut self, snap: &UiInputSnapshot, vp: [u32; 2], now_ms: u32, player: &PlayerSnapshot, pos_xy: (i32, i32), cc: &mut CcMacroState, va: &mut QolVisualAudioSettings) -> QolFrameOutput {
+        let ppp = if self.pixels_per_point.is_finite() && self.pixels_per_point > 0.0 { self.pixels_per_point } else { 1.0 };
         let (mut out, raw_input) = (QolFrameOutput::default(), self.build_raw_input(snap, vp, now_ms));
-        out.pixels_per_point = 1.0;
+        out.pixels_per_point = ppp;
         if let Some(pkt28) = self.engine.update_periodic(player.char_id, player.char_id != 0) { out.outbound_packets.push(pkt28.to_vec()); }
         if !self.engine.visible { (self.wants_pointer, self.wants_keyboard) = (false, false); return out; }
+        self.ctx.set_pixels_per_point(ppp);
         let (ctx, mut open) = (self.ctx.clone(), self.engine.visible);
         let full = ctx.run_ui(raw_input, |root_ui| {
             egui::Window::new("Hub de Qualidade de Vida [F5]").open(&mut open).fade_in(false).fade_out(false).default_pos([56.0, 40.0]).default_size([660.0, 430.0]).collapsible(false).show(root_ui.ctx(), |ui| {

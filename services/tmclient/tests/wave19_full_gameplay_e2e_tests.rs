@@ -284,14 +284,20 @@ fn wave19_full_armia_huntress_hud_grids_tooltips_mix_qol_cc_combat_vfx_and_wgpu_
     let [hx, hy] = {
         let f = eng.scene_bridge.field_scene().unwrap();
         let mut spot = [2066_i16, 2049_i16];
+        let g = f.height_grid();
+        let h_at = |wx: usize, wy: usize| -> i8 {
+            let rx = wx.wrapping_sub(g.pos_x as usize);
+            let ry = wy.wrapping_sub(g.pos_y as usize);
+            f.height_buf[ry * (g.width as usize) + rx]
+        };
         'scan: for ly in 2..124_usize {
             for lx in 2..122_usize {
                 let (wx, wy) = (2048 + lx, 2048 + ly);
                 let a0 = f.attr_map.get((wy / 4) * 1024 + (wx / 4)).copied().unwrap_or(0);
                 let a1 = f.attr_map.get((wy / 4) * 1024 + ((wx + 2) / 4)).copied().unwrap_or(0);
                 let ok_h = (0..=2_usize).all(|d| {
-                    let h = f.height_buf[ly * 128 + lx + d];
-                    h != 127 && (i32::from(h) - i32::from(f.height_buf[ly * 128 + lx])).abs() <= 4
+                    let h = h_at(wx + d, wy);
+                    h != 127 && (i32::from(h) - i32::from(h_at(wx, wy))).abs() <= 4
                 });
                 if (a0 & 5) == 0 && (a1 & 5) == 0 && ok_h { spot = [wx as i16, wy as i16]; break 'scan; }
             }
@@ -300,7 +306,8 @@ fn wave19_full_armia_huntress_hud_grids_tooltips_mix_qol_cc_combat_vfx_and_wgpu_
     };
     let mut mv_out = new_wire_pkt(52, OPCODE_ACTION_MOVE, 101, now_ms);
     for (off, val) in [(12, hx), (14, hy), (48, hx), (50, hy)] { put_i16(&mut mv_out, off, val); }
-    put_i32(&mut mv_out, 16, 6);
+    put_i32(&mut mv_out, 16, 1);
+    put_i32(&mut mv_out, 20, 6);
     eng.inject_server_packet(&mv_out, now_ms);
     eng.inject_server_packet(&encode_monster_pkt(1501, [hx + 1, hy], b"OrcScout", 250, 6_000, now_ms), now_ms);
 

@@ -5030,6 +5030,7 @@ dependencies = [
  "tmclient-ui",
  "tmclient-vfx",
  "tmclient-world",
+ "tmsrv-core",
  "wgpu",
  "winit",
 ]

@@ -6,7 +6,9 @@
 
 #![forbid(unsafe_code)]
 
+use core::f32::consts::FRAC_PI_4;
 use std::fmt;
+use tmclient_combat::packets::MoveStopState;
 use tmclient_common::{item_soa::ItemTableSoA, tables::DEFAULT_GUILD_ZONES, types::HeightGridInfo, world::get_village};
 use tmclient_entities::anisound_table::AniSoundTable;
 use tmclient_net::header::PacketHeader;
@@ -24,7 +26,7 @@ use crate::{
     hud::FieldGameplayUi,
     skin_render::{HumanVisualAssembler, SkeletonAnimCache},
     vfs::AssetVfs,
-    vfx_render::{VfxFrameOutput, VfxSceneManager},
+    vfx_render::{EffectFamily19, EffectSpawnSpec, VfxFrameOutput, VfxSceneManager},
     world_render::{
         FieldSceneStepOutput, FieldWorldObjects, MsaMeshCache, SkyAndWeather3D, TerrainChunkManager, TerrainFrameMesh,
         WeatherBatches3D,
@@ -33,6 +35,8 @@ use crate::{
 
 /// Server-to-client weather transition opcode (`MSG_Weather = 0x018B`).
 pub const OPCODE_WEATHER: u16 = 0x018B;
+/// Stitched 3×3 chunk heightmap buffer dimension (`3 * 128 = 384` tiles per axis).
+pub const HEIGHT_BUF_DIM: usize = 384;
 
 /// Loads `AniSound4.txt` from `vfs` (`AniSound4.txt` or `Mesh/AniSound4.txt`), falling back to empty defaults.
 #[must_use]
@@ -127,6 +131,14 @@ pub struct FieldScene3D {
     pub last_actor_report: ActorFrameStepReport,
     pub(crate) last_step_ms: u32,
     pub(crate) out_pkts: Vec<Vec<u8>>,
+    pub(crate) ground_lmb_held: bool,
+    pub(crate) ground_lmb_down_ms: u32,
+    pub(crate) desired_walk_target: Option<[i32; 2]>,
+    pub(crate) cam_orbit_origin: Option<[i32; 2]>,
+    pub(crate) cam_orbit_rmb_dragged: bool,
+    pub(crate) cam_orbit_active_in_world: bool,
+    pub(crate) cam_back_angles: [f32; 2],
+    pub(crate) cam_want_length: f32,
 }
 
 impl fmt::Debug for FieldScene3D {
@@ -167,9 +179,21 @@ impl FieldScene3D {
         let mut ui = FieldGameplayUi::boot(vfs, boot, audio);
         ui.enter_field(&entered, boot, &attr_map);
 
+        let mut camera = Camera3D::new(aspect);
+        // `TMFieldScene_HUD.cpp:734,756`: entering the field unlocks free isometric camera orbit.
+        camera.quarter_view = false;
+        camera.max_cam_len = if (i32::from(entered.world_y) >> 7) > 25 {
+            11.0
+        } else {
+            15.0
+        };
+        camera.sight_length = camera.sight_length.clamp(camera.min_close, camera.max_cam_len);
+        let cam_back_angles = [camera.horizon_angle, camera.vertical_angle];
+        let cam_want_length = camera.sight_length;
+
         let mut s = Self {
             entered,
-            camera: Camera3D::new(aspect),
+            camera,
             terrain,
             msa_cache: MsaMeshCache::from_vfs(vfs).unwrap_or_default(),
             world_objects: None,
@@ -182,7 +206,7 @@ impl FieldScene3D {
             vfx: VfxSceneManager::with_capacity(64),
             last_vfx_frame: VfxFrameOutput::default(),
             attr_map,
-            height_buf: vec![0_i8; 128 * 128],
+            height_buf: vec![127_i8; HEIGHT_BUF_DIM * HEIGHT_BUF_DIM],
             look_soa: SceneItemLookSoA::from_aos(&boot.items),
             item_soa: boot.item_soa.clone(),
             ani_sound: load_ani_sound_table(vfs),
@@ -203,6 +227,14 @@ impl FieldScene3D {
             last_actor_report: ActorFrameStepReport::default(),
             last_step_ms: now_ms,
             out_pkts: Vec::new(),
+            ground_lmb_held: false,
+            ground_lmb_down_ms: 0,
+            desired_walk_target: None,
+            cam_orbit_origin: None,
+            cam_orbit_rmb_dragged: false,
+            cam_orbit_active_in_world: false,
+            cam_back_angles,
+            cam_want_length,
         };
         s.stream_chunk_if_needed(wx, wz, vfs, tex_cache, gpu_2d);
         let gh = s.sample_ground_height(wx, wz);
@@ -220,8 +252,10 @@ impl FieldScene3D {
             s.actors.spawn_from_entered_field(&entered_clone, &ctx)
         };
         s.ensure_actor_skeletons(lid, vfs);
+        let (ix, iy) = (i32::from(s.entered.world_x), i32::from(s.entered.world_y));
+        s.sync_combat_position_after_warp(ix, iy, now_ms);
         s.camera.set_focus_pos([wx, gh, wz]);
-        s.sync_zone_and_bgm(i32::from(s.entered.world_x), i32::from(s.entered.world_y), audio);
+        s.sync_zone_and_bgm(ix, iy, audio);
         s.refresh_world_and_entities(viewport_wh, now_ms, 16, audio);
         s.step_vfx_and_warm(viewport_wh, (16, now_ms), vfs, tex_cache, gpu_2d, audio);
         s.warm_visible_3d_assets(vfs, tex_cache, gpu_2d, now_ms);
@@ -234,14 +268,41 @@ impl FieldScene3D {
         sample_h(&self.terrain, wx, wz)
     }
 
-    pub(crate) fn height_grid(&self) -> HeightGridInfo {
+    /// Returns the stitched `384x384` (3×3 chunk) height/route grid bounds around `active_chunk_xy`.
+    #[must_use]
+    pub fn height_grid(&self) -> HeightGridInfo {
         let [cx, cy] = self.active_chunk_xy;
+        let base_cx = if cx == i32::MIN { 0 } else { cx.saturating_sub(1).max(0) };
+        let base_cy = if cy == i32::MIN { 0 } else { cy.saturating_sub(1).max(0) };
         HeightGridInfo {
-            pos_x: cx.max(0) * 128,
-            pos_y: cy.max(0) * 128,
-            width: 128,
-            height: 128,
+            pos_x: base_cx * 128,
+            pos_y: base_cy * 128,
+            width: HEIGHT_BUF_DIM as i32,
+            height: HEIGHT_BUF_DIM as i32,
         }
+    }
+
+    /// Resets combat/movement trackers after initial spawn or server teleport/snapback.
+    pub(crate) fn sync_combat_position_after_warp(&mut self, tx: i32, ty: i32, now_ms: u32) {
+        self.ui.combat.caster.last_send_target_pos = [tx, ty];
+        self.ui.combat.caster.old_move_packet_time = now_ms.wrapping_sub(2_000);
+        self.ui.combat.caster.vec_target_pos = [tx, ty];
+        self.ui.combat.caster.has_move_target = false;
+        self.ui.combat.caster.has_move_skill_target = false;
+        self.ui.combat.scene.has_ground = true;
+        self.ui.combat.scene.app_active = true;
+        self.ui.combat.scene.vec_my_next = [tx, ty];
+        self.ui.combat.scene.last_stop_opcode = 0;
+        self.ui.combat.scene.move_stop = MoveStopState {
+            current_x: tx,
+            current_y: ty,
+            last_x: tx,
+            last_y: ty,
+            next_x: tx,
+            next_y: ty,
+        };
+        self.desired_walk_target = None;
+        self.ground_lmb_held = false;
     }
 
     pub(crate) fn ensure_actor_skeletons(&mut self, id: ActorId, vfs: &AssetVfs) {
@@ -281,12 +342,40 @@ impl FieldScene3D {
         out
     }
 
-    /// Routes an inbound `S->C` field packet across `FieldGameplayUi`, `VfxSceneManager`, drops, actors, and weather.
+    /// Routes an inbound `S->C` field packet (headless/test variant without minimap GPU re-upload).
     pub fn on_packet(
         &mut self,
         pkt: &[u8],
         vfs: &AssetVfs,
         boot: &ClientBootstrapData,
+        now_ms: u32,
+        audio: &mut AudioEngine,
+    ) -> bool {
+        self.on_packet_inner(pkt, vfs, boot, None, now_ms, audio)
+    }
+
+    /// Routes an inbound `S->C` field packet with live GPU context so teleports immediately stream
+    /// destination `.trn`/`.dat`, rebuild `height_buf`, update the `3x3` minimap, and snap camera.
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_packet_with_gpu(
+        &mut self,
+        pkt: &[u8],
+        vfs: &AssetVfs,
+        boot: &ClientBootstrapData,
+        tex_cache: &mut GpuTextureCache,
+        gpu_2d: GpuUploadCtx<'_>,
+        now_ms: u32,
+        audio: &mut AudioEngine,
+    ) -> bool {
+        self.on_packet_inner(pkt, vfs, boot, Some((tex_cache, gpu_2d)), now_ms, audio)
+    }
+
+    fn on_packet_inner(
+        &mut self,
+        pkt: &[u8],
+        vfs: &AssetVfs,
+        boot: &ClientBootstrapData,
+        mut gpu_ctx: Option<(&mut GpuTextureCache, GpuUploadCtx<'_>)>,
         now_ms: u32,
         audio: &mut AudioEngine,
     ) -> bool {
@@ -349,6 +438,48 @@ impl FieldScene3D {
                 ActorId(hdr.id)
             };
             self.ensure_actor_skeletons(sid, vfs);
+            if let Some((op, [tx, ty])) = self.actors.take_local_teleport() {
+                let (wx, wz) = (tx as f32 + 0.5, ty as f32 + 0.5);
+                if let Some((tc, gpu_2d)) = gpu_ctx.as_mut() {
+                    self.stream_chunk_if_needed(wx, wz, vfs, tc, *gpu_2d);
+                } else {
+                    let _ = self.stream_chunk_terrain_and_world(wx, wz, vfs);
+                }
+                let new_gh = self.sample_ground_height(wx, wz);
+                if let Some(me) = self.actors.local_actor_mut() {
+                    me.world_pos = [wx, new_gh, wz];
+                }
+                self.camera.max_cam_len = if (ty >> 7) > 25 { 11.0 } else { 15.0 };
+                self.camera.sight_length = self
+                    .camera
+                    .sight_length
+                    .clamp(self.camera.min_close, self.camera.max_cam_len);
+                if op != 0x0368 {
+                    self.camera.horizon_angle = FRAC_PI_4;
+                }
+                self.cam_back_angles = [self.camera.horizon_angle, self.camera.vertical_angle];
+                self.cam_want_length = self.camera.sight_length;
+                self.camera.set_focus_pos([wx, new_gh, wz]);
+                self.sync_zone_and_bgm(tx, ty, audio);
+                self.sync_combat_position_after_warp(tx, ty, now_ms);
+                let _ = self.vfx.effects.spawn_effect(
+                    EffectSpawnSpec::new(
+                        EffectFamily19::EffectStart,
+                        [wx, new_gh, wz],
+                        0xFFFF_DD88,
+                        [now_ms, 550],
+                    )
+                    .with_sub_type(2),
+                );
+                let sfx = if op == 0x0368 { 175 } else { 151 };
+                let _ = audio.play_sfx(sfx, 0.0, 0, u64::from(now_ms));
+            } else if let Some(([px, py], [tx, ty])) = self.actors.take_local_action_sync() {
+                self.ui.combat.caster.last_send_target_pos = [tx, ty];
+                self.ui.combat.scene.move_stop.last_x = px;
+                self.ui.combat.scene.move_stop.last_y = py;
+                self.ui.combat.scene.move_stop.next_x = tx;
+                self.ui.combat.scene.move_stop.next_y = ty;
+            }
         }
         handled_ui || vfx_out.handled || handled_env || handled_act
     }

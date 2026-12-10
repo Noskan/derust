@@ -214,7 +214,12 @@ fn wave19_panels_hotkeys_shop_trade_autotrade_and_real_mixlist_combine_packets()
     hud.chat.backdrop_color_argb = 0;
 
     assert!(!hud.wants_mouse_at(450.0, 220.0) && hud.wants_mouse_at(240.0, 560.0));
-    assert!(hud.handle_key_press(b'I', &boot, 1_000) && hud.panels.is_visible(PNL_INVEN) && hud.wants_mouse_at(250.0, 120.0));
+    assert!(
+        hud.handle_key_press(b'I', &boot, 1_000)
+            && hud.panels.is_visible(PNL_INVEN)
+            && !hud.wants_mouse_at(250.0, 120.0)
+            && hud.wants_mouse_at(600.0, 120.0)
+    );
     assert!(hud.handle_key_press(b'C', &boot, 1_010) && hud.panels.is_visible(PNL_CHAR));
     assert!(hud.handle_key_press(b'S', &boot, 1_020) && hud.panels.is_visible(PNL_SKILL));
     assert!(hud.handle_key_press(0x0D, &boot, 1_030) && hud.is_chat_typing());

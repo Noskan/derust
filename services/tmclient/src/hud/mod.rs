@@ -33,7 +33,7 @@ use crate::{
     audio::AudioEngine, bootstrap::ClientBootstrapData,
     bridge_2d::{BatchRenderCtx, translate_primitives_to_batcher}, clock_input::UiInputSnapshot,
     gpu::BlendMode2D, load_ui_strings, scenes::EnteredFieldState,
-    ui_render::{DrawBatcher2D, TexturedQuad2D}, vfs::AssetVfs, widgets::{ScreenRect, UiDrawPrimitive},
+    ui_render::{DrawBatcher2D, TexturedQuad2D}, vfs::AssetVfs, widgets::UiDrawPrimitive,
 };
 use grids_view::{
     OPEN_AUTO_TRADE, OPEN_BELT, OPEN_CARGO, OPEN_CARRY, OPEN_COMBINE, OPEN_COMBINE4, OPEN_EQUIP, OPEN_SHOP,
@@ -201,57 +201,126 @@ impl FieldGameplayUi {
     }
 
     /// Steps Stage 1 (`QolEguiHub`) and Stage 2 (`FieldHudController` + `FieldGridsManager`/`DragTradeController`).
-    #[rustfmt::skip]
-    pub fn step_qol_and_hud(&mut self, snap: &UiInputSnapshot, vp_wh: [u32; 2], pos_xy: [i32; 2], in_dungeon: bool, boot: &ClientBootstrapData, now_ms: u32) -> (GameplayUiCapture, UiInputSnapshot) {
+    pub fn step_qol_and_hud(
+        &mut self,
+        snap: &UiInputSnapshot,
+        vp_wh: [u32; 2],
+        pos_xy: [i32; 2],
+        in_dungeon: bool,
+        boot: &ClientBootstrapData,
+        now_ms: u32,
+    ) -> (GameplayUiCapture, UiInputSnapshot) {
         self.last_cursor_xy = [snap.cursor_x as f32, snap.cursor_y as f32];
         (self.hud.viewport_wh, self.hud.bars.pos_xy, self.visual_audio.in_dungeon) = (vp_wh, pos_xy, in_dungeon);
+        let was_typing = self.hud.is_chat_typing();
         let was_qol_vis = self.qol.is_visible();
         let mob = &self.hud.bars.mob_state.mob;
-        let player = PlayerSnapshot { char_id: u32::from(self.hud.client_id), hp: mob.current_score.hp, raw_level: i32::from(mob.current_score.level), equip0_index: mob.equip[0].index };
-        let mut qol_out = self.qol.step_frame(snap, vp_wh, now_ms, &player, (pos_xy[0], pos_xy[1]), &mut self.hud.bars.cc_macro, &mut self.visual_audio);
+        let player = PlayerSnapshot {
+            char_id: u32::from(self.hud.client_id),
+            hp: mob.current_score.hp,
+            raw_level: i32::from(mob.current_score.level),
+            equip0_index: mob.equip[0].index,
+        };
+        // `TMFieldScene_Input.cpp:337-344`: suppress `[F5]` QoL Hub toggle while chat/InputCoin typing is active.
+        let mut qol_snap;
+        let qol_in = if was_typing {
+            qol_snap = snap.clone();
+            qol_snap.keys_pressed.retain(|&k| k != VK_F5);
+            &qol_snap
+        } else {
+            snap
+        };
+        let mut qol_out = self.qol.step_frame(
+            qol_in,
+            vp_wh,
+            now_ms,
+            &player,
+            (pos_xy[0], pos_xy[1]),
+            &mut self.hud.bars.cc_macro,
+            &mut self.visual_audio,
+        );
         self.qol_outbound.append(&mut qol_out.outbound_packets);
-        if let Some(cfg) = qol_out.saved_loot_cfg.take() { self.last_saved_loot_cfg = Some(cfg); }
-        self.pending_egui_textures.append(core::mem::take(&mut qol_out.textures_delta));
-        (self.last_egui_primitives, self.last_egui_ppp) = (core::mem::take(&mut qol_out.primitives), qol_out.pixels_per_point);
+        if let Some(cfg) = qol_out.saved_loot_cfg.take() {
+            self.last_saved_loot_cfg = Some(cfg);
+        }
+        self.pending_egui_textures
+            .append(core::mem::take(&mut qol_out.textures_delta));
+        (self.last_egui_primitives, self.last_egui_ppp) =
+            (core::mem::take(&mut qol_out.primitives), qol_out.pixels_per_point);
 
         let qol_pointer = self.qol.wants_pointer_input() || (was_qol_vis && self.qol.ctx.egui_wants_pointer_input());
-        let (qol_keyboard, qol_ate_esc) = (self.qol.wants_keyboard_input(), was_qol_vis && !self.qol.is_visible() && snap.keys_pressed.contains(&0x1B));
+        let (qol_keyboard, qol_ate_esc) = (
+            self.qol.wants_keyboard_input(),
+            was_qol_vis && !self.qol.is_visible() && snap.keys_pressed.contains(&0x1B),
+        );
         let mut s2 = snap.clone();
-        s2.keys_pressed.retain(|&k| k != VK_F5 && !(qol_ate_esc && k == 0x1B));
-        if qol_keyboard { s2.keys_pressed.clear(); s2.keys_released.clear(); s2.typed_cp1252.clear(); s2.ctrl_accel_cmds.clear(); }
-        if qol_pointer { (s2.left_just_pressed, s2.left_just_released, s2.right_just_pressed, s2.right_just_released, s2.wheel_delta) = (false, false, false, false, 0); }
+        s2.keys_pressed
+            .retain(|&k| (was_typing || k != VK_F5) && !(qol_ate_esc && k == 0x1B));
+        if qol_keyboard {
+            s2.keys_pressed.clear();
+            s2.keys_released.clear();
+            s2.typed_cp1252.clear();
+            s2.ctrl_accel_cmds.clear();
+        }
+        if qol_pointer {
+            s2.left_down = false;
+            s2.left_just_pressed = false;
+            s2.left_just_released = false;
+            s2.right_down = false;
+            s2.right_just_pressed = false;
+            s2.right_just_released = false;
+            s2.middle_down = false;
+            s2.wheel_delta = 0;
+        }
 
-        let was_typing = self.hud.is_chat_typing();
         self.hud.step_frame(&s2, boot, now_ms);
         if !self.hud.chat.input_coin.visible
             && let Some(req) = self.drag_trade.pending_split.take()
-            && let Some(p) = self.grids.grid_mut(req.container).and_then(|g| g.items.iter_mut().find(|p| [p.cell_x, p.cell_y] == req.cell_xy))
+            && let Some(p) = self
+                .grids
+                .grid_mut(req.container)
+                .and_then(|g| g.items.iter_mut().find(|p| [p.cell_x, p.cell_y] == req.cell_xy))
         {
             p.dw_color = 0xFFFF_FFFF;
         }
         self.sync_panels_and_belt(boot, false);
+        self.hud.sync_panel_widgets();
         self.grids
             .sync_rc_rects_from_arena(&self.hud.bars.widgets, self.hud.bars.loaded_rc_bin);
         let hud_keyboard = was_typing || self.hud.is_chat_typing();
         let grid_ate = !qol_pointer && self.step_grids_and_tooltips(&s2, pos_xy, boot, now_ms);
-        let hud_or_grid_mouse = grid_ate || self.hud_blocks_world_mouse(self.last_cursor_xy[0], self.last_cursor_xy[1], vp_wh);
+        let hud_or_grid_mouse = grid_ate || self.hud_blocks_world_mouse(self.last_cursor_xy[0], self.last_cursor_xy[1]);
 
         let mut s3 = s2;
-        if hud_keyboard { s3.keys_pressed.clear(); s3.typed_cp1252.clear(); }
-        if hud_or_grid_mouse { (s3.left_just_pressed, s3.left_just_released, s3.right_just_pressed, s3.right_just_released) = (false, false, false, false); }
-        (GameplayUiCapture { qol_pointer, qol_keyboard, hud_or_grid_mouse, hud_keyboard }, s3)
+        if hud_keyboard {
+            s3.keys_pressed.clear();
+            s3.keys_released.clear();
+            s3.typed_cp1252.clear();
+            s3.ctrl_accel_cmds.clear();
+        }
+        if hud_or_grid_mouse {
+            s3.left_down = false;
+            s3.left_just_pressed = false;
+            s3.left_just_released = false;
+            s3.right_down = false;
+            s3.right_just_pressed = false;
+            s3.right_just_released = false;
+            s3.middle_down = false;
+            s3.wheel_delta = 0;
+        }
+        (
+            GameplayUiCapture {
+                qol_pointer,
+                qol_keyboard,
+                hud_or_grid_mouse,
+                hud_keyboard,
+            },
+            s3,
+        )
     }
 
-    #[rustfmt::skip]
-    fn hud_blocks_world_mouse(&self, x: f32, y: f32, vp_wh: [u32; 2]) -> bool {
-        let [vw, vh] = [vp_wh[0].max(320) as f32, vp_wh[1].max(240) as f32];
-        if (self.hud.chat.input_coin.visible || self.hud.chat.msgbox.visible) && ScreenRect::new(vw * 0.5 - 120.0, vh * 0.5 - 50.0, 240.0, 96.0).contains(x, y) { return true; }
-        let [px, py] = self.hud.chat.player_menu.anchor_xy;
-        if self.hud.chat.player_menu.visible && ScreenRect::new(px, py, 112.0, 100.0).contains(x, y) { return true; }
-        let by = vh.max(300.0) - 210.0;
-        if ScreenRect::new(10.0, by - 18.0, 310.0, 18.0).contains(x, y) || (self.hud.chat.typing_active && ScreenRect::new(10.0, by + 120.0, 310.0, 22.0).contains(x, y)) { return true; }
-        if self.hud.panels.visible_mask != 0 && ScreenRect::new(160.0, 35.0, 380.0, 340.0).contains(x, y) { return true; }
-        y >= vh - 80.0 || self.hud.bars.widgets.hit_test(x, y).is_some()
+    fn hud_blocks_world_mouse(&self, x: f32, y: f32) -> bool {
+        self.hud.wants_mouse_at(x, y)
     }
 
     #[rustfmt::skip]

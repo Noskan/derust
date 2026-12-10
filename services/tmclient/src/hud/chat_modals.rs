@@ -93,6 +93,28 @@ pub struct FieldChatAndModals {
     pub msgbox: MsgBoxModal,
 }
 
+/// Unified screen rectangles for the chat backdrop, fallback tab bar, and edit line so rendering,
+/// tab clicks, and mouse blocking never disagree on `Y` offsets.
+#[derive(Clone, Copy, Debug)]
+pub struct ChatLayoutRects {
+    pub base_y: f32,
+    pub tabs_bar: Option<ScreenRect>,
+    pub backdrop: ScreenRect,
+    pub edit_bar: ScreenRect,
+}
+
+/// Computes the single authoritative chat layout rectangles for `vp_wh` and `loaded_rc_bin`.
+#[must_use]
+pub fn chat_layout_rects(vp_wh: [u32; 2], loaded_rc_bin: bool) -> ChatLayoutRects {
+    let base_y = (vp_wh[1].max(300) as f32) - if loaded_rc_bin { 252.0 } else { 210.0 };
+    ChatLayoutRects {
+        base_y,
+        tabs_bar: (!loaded_rc_bin).then(|| ScreenRect::new(10.0, base_y - 18.0, 310.0, 18.0)),
+        backdrop: ScreenRect::new(10.0, base_y, 310.0, 118.0),
+        edit_bar: ScreenRect::new(10.0, base_y + 120.0, 310.0, 22.0),
+    }
+}
+
 impl FieldChatAndModals {
     /// Creates a fresh 5-tab chat log (`All`, `Party`, `Guild`, `Whisper`, `Kingdom`) and closed modals.
     #[must_use]
@@ -276,12 +298,13 @@ impl FieldChatAndModals {
     /// Emits chat rows/tabs and active modals, integrating cleanly into `FieldScene2.bin` when `loaded_rc_bin` is active.
     #[rustfmt::skip]
     pub fn emit_draw_primitives_with_rc(&self, vp_wh: [u32; 2], loaded_rc_bin: bool, out: &mut Vec<UiDrawPrimitive>) {
-        let base_y = (vp_wh[1].max(300) as f32) - if loaded_rc_bin { 252.0 } else { 210.0 };
+        let lay = chat_layout_rects(vp_wh, loaded_rc_bin);
+        let base_y = lay.base_y;
         let lb = &self.tabs[self.active_tab as usize];
         if (self.backdrop_color_argb & 0xFF00_0000) != 0 {
-            out.push(UiDrawPrimitive::SolidRect { dst_rect: ScreenRect::new(10.0, base_y, 310.0, 118.0), color_argb: self.backdrop_color_argb });
+            out.push(UiDrawPrimitive::SolidRect { dst_rect: lay.backdrop, color_argb: self.backdrop_color_argb });
         }
-        if !loaded_rc_bin {
+        if lay.tabs_bar.is_some() {
             for (idx, lbl) in [b"All".as_slice(), b"Party", b"Guild", b"Whisper", b"Kingdom"].into_iter().enumerate() {
                 let col = if self.active_tab as usize == idx { 0xCC3A_6EA5 } else { 0x881A_1E24 };
                 push_box_lbl(out, ScreenRect::new(10.0 + (idx as f32) * 62.0, base_y - 18.0, 60.0, 16.0), col, lbl.to_vec(), 0xFFFF_FFFF, TextAlign::Center);
@@ -290,7 +313,7 @@ impl FieldChatAndModals {
         for (row, it) in lb.items.iter().skip(lb.start_item_index.max(0) as usize).take(lb.visible_count.max(1) as usize).enumerate() {
             push_lbl(out, ScreenRect::new(14.0, base_y + 4.0 + (row as f32) * 14.0, 300.0, 14.0), it.text_bytes().to_vec(), it.color, TextAlign::Left);
         }
-        if self.typing_active { push_box_lbl(out, ScreenRect::new(10.0, base_y + 120.0, 310.0, 20.0), 0xCC10_141C, self.edit_line.clone(), 0xFFFF_EEAA, TextAlign::Left); }
+        if self.typing_active { push_box_lbl(out, lay.edit_bar, 0xCC10_141C, self.edit_line.clone(), 0xFFFF_EEAA, TextAlign::Left); }
         let [cx, cy] = [(vp_wh[0].max(320) as f32) * 0.5 - 120.0, (vp_wh[1].max(240) as f32) * 0.5 - 50.0];
         if self.input_coin.visible {
             push_box_lbl(out, ScreenRect::new(cx, cy, 240.0, 96.0), 0xEE18_1C28, self.input_coin.prompt_cp1252.clone(), 0xFFFF_FFFF, TextAlign::Center);

@@ -9,8 +9,8 @@ use tmclient_assets::tex_set_atlas::UiTextureAtlas;
 use tmclient_net::header::PacketHeader;
 use tmclient_ui::{chat_router::ChatOutcome, panel_coordinator::*, ui_types::AffectEntry};
 
-use super::bars_affects::{FieldBarsAndAffects, ID_CC_MAIN_BTN, ID_CC_SYSTEM_BTN, ID_CHAT_EDIT};
-use super::chat_modals::{ChatSubmitEnv, ChatTab, FieldChatAndModals};
+use super::bars_affects::{FieldBarsAndAffects, ID_CC_MAIN_BTN, ID_CC_SYSTEM_BTN, ID_CHAT_EDIT, NON_SELECTABLE_IDS};
+use super::chat_modals::{ChatSubmitEnv, ChatTab, FieldChatAndModals, chat_layout_rects};
 use super::panels_mix::{FieldPanelsAndMix, OPCODE_CLOSE_TRADE, build_mix_message_table};
 use crate::scenes::{EnteredFieldState, decode_score_48};
 use crate::widgets::{ScreenRect, TextAlign, UiDrawPrimitive, WidgetEvent};
@@ -31,10 +31,6 @@ pub const OPCODE_COMBINE_ITEM: u16 = 0x03A6;
 pub const OPCODE_COMBINE_COMPLETE: u16 = 0x03A7;
 pub const OPCODE_COMBINE_AILYN: u16 = 0x03B5;
 pub const OPCODE_UPDATE_AFFECT: u16 = 0x03B9;
-
-#[rustfmt::skip]
-const OPEN_PANEL_MASK: u32 = PNL_INVEN | PNL_CHAR | PNL_SKILL | PNL_SKILLM | PNL_SHOP | PNL_CARGO | PNL_TRADE
-    | PNL_AUTOTRADE | PNL_ITEMMIX | PNL_ITEMMIX4 | PNL_MRMIX | PNL_MISSION | PNL_HELLGATE | PNL_GAMBLE | PNL_SYSTEM;
 
 /// Top-level 2D Field HUD controller uniting bars/affects, multi-tab chat/modals, and panels/crafting.
 #[derive(Clone, Debug)]
@@ -77,19 +73,37 @@ impl FieldHudController {
         self.chat.typing_active || self.chat.input_coin.visible || self.bars.widgets.focused_id() == Some(ID_CHAT_EDIT)
     }
 
-    /// Returns `true` when `(x, y)` hits an active modal, open HUD panel, chat tab bar, or HUD widget.
+    /// Synchronizes `.rc.bin` panel layout and `visible` flags immediately so hit-testing and grids
+    /// observe panel toggles on the exact same frame without 1-frame lag.
+    pub fn sync_panel_widgets(&mut self) {
+        self.bars.layout_for_viewport(self.viewport_wh);
+        let mut scratch = Vec::new();
+        self.panels.sync_and_emit(&mut self.bars.widgets, &mut scratch);
+    }
+
+    /// Returns `true` when `(x, y)` hits an active modal, minimap, chat overlay, or visible `.rc.bin` panel/widget.
     #[must_use]
-    #[rustfmt::skip]
     pub fn wants_mouse_at(&self, x: f32, y: f32) -> bool {
-        let [vw, vh] = [self.viewport_wh[0].max(320) as f32, self.viewport_wh[1].max(240) as f32];
-        if (self.chat.input_coin.visible || self.chat.msgbox.visible) && ScreenRect::new(vw * 0.5 - 120.0, vh * 0.5 - 50.0, 240.0, 96.0).contains(x, y) { return true; }
+        // `TMFieldScene_Input.cpp:512-523`: modal dialogs capture the entire viewport.
+        if self.chat.input_coin.visible || self.chat.msgbox.visible {
+            return true;
+        }
         let [px, py] = self.chat.player_menu.anchor_xy;
-        if self.chat.player_menu.visible && ScreenRect::new(px, py, 112.0, 100.0).contains(x, y) { return true; }
-        let by = vh.max(300.0) - 210.0;
-        let bg = (self.chat.backdrop_color_argb & 0xFF00_0000) != 0 && ScreenRect::new(10.0, by, 310.0, 118.0).contains(x, y);
-        if ScreenRect::new(10.0, by - 18.0, 310.0, 18.0).contains(x, y) || (self.chat.typing_active && ScreenRect::new(10.0, by + 120.0, 310.0, 22.0).contains(x, y)) || bg { return true; }
-        if (self.panels.visible_mask & OPEN_PANEL_MASK) != 0 && ScreenRect::new(160.0, 35.0, 380.0, 340.0).contains(x, y) { return true; }
-        y >= vh - 80.0 || self.bars.widgets.hit_test(x, y).is_some()
+        if self.chat.player_menu.visible && ScreenRect::new(px, py, 112.0, 100.0).contains(x, y) {
+            return true;
+        }
+        let vw = self.viewport_wh[0].max(320) as f32;
+        if ScreenRect::new((vw - 140.0).max(8.0), 8.0, 132.0, 152.0).contains(x, y) {
+            return true;
+        }
+        let lay = chat_layout_rects(self.viewport_wh, self.bars.loaded_rc_bin);
+        if lay.tabs_bar.is_some_and(|r| r.contains(x, y))
+            || (self.chat.typing_active && lay.edit_bar.contains(x, y))
+            || ((self.chat.backdrop_color_argb & 0xFF00_0000) != 0 && lay.backdrop.contains(x, y))
+        {
+            return true;
+        }
+        self.bars.widgets.blocks_world_mouse(x, y, &NON_SELECTABLE_IDS)
     }
 
     /// Submits `line` through the multi-tab chat/slash/channel router and queues any outbound packets.
@@ -231,6 +245,7 @@ impl FieldHudController {
             b'1'..=b'9' => _ = self.bars.select_belt_slot(vk - b'1'), b'0' => _ = self.bars.select_belt_slot(9),
             _ => return false,
         }
+        self.sync_panel_widgets();
         true
     }
 
@@ -254,20 +269,22 @@ impl FieldHudController {
             let _ = self.handle_key_press(vk, boot, now_ms);
         }
         let (mx, my) = (snap.cursor_x as f32, snap.cursor_y as f32);
-        self.bars.layout_for_viewport(self.viewport_wh);
+        self.sync_panel_widgets();
         self.bars.widgets.on_mouse_move(mx, my);
         if snap.left_just_pressed {
-            let base_y = (self.viewport_wh[1].max(300) as f32) - if self.bars.loaded_rc_bin { 260.0 } else { 210.0 };
-            let tabs = [
-                ChatTab::All,
-                ChatTab::Party,
-                ChatTab::Guild,
-                ChatTab::Whisper,
-                ChatTab::Kingdom,
-            ];
-            for (idx, tab) in tabs.into_iter().enumerate() {
-                if ScreenRect::new(10.0 + (idx as f32) * 62.0, base_y - 18.0, 60.0, 16.0).contains(mx, my) {
-                    self.chat.active_tab = tab;
+            let lay = chat_layout_rects(self.viewport_wh, self.bars.loaded_rc_bin);
+            if lay.tabs_bar.is_some() {
+                let tabs = [
+                    ChatTab::All,
+                    ChatTab::Party,
+                    ChatTab::Guild,
+                    ChatTab::Whisper,
+                    ChatTab::Kingdom,
+                ];
+                for (idx, tab) in tabs.into_iter().enumerate() {
+                    if ScreenRect::new(10.0 + (idx as f32) * 62.0, lay.base_y - 18.0, 60.0, 16.0).contains(mx, my) {
+                        self.chat.active_tab = tab;
+                    }
                 }
             }
             let _ = self.bars.widgets.on_mouse_down(mx, my);
@@ -296,6 +313,7 @@ impl FieldHudController {
                 }
                 _ => {}
             }
+            self.sync_panel_widgets();
             let _ = self.bars.refresh_score(boot);
         }
     }

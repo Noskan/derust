@@ -6,19 +6,27 @@
 
 use tmclient_assets::tex_policy::TextureCategory;
 use tmclient_assets::tex_set_atlas::UiTextureAtlas;
+use tmclient_combat::movement::{mob_move, mob_stop};
+use tmclient_common::combat::get_speed;
+use tmclient_scene::human_get_route::{GetRouteState, OccupiedTile, plan_get_route};
+use tmclient_scene::human_route::{IVec2, Vec2f};
 use tmclient_scene::item_look_soa::LookTableView;
 use tmclient_ui::cc_macro::CHAT_BACKDROP_COLORS;
+use tmclient_ui::key_tracker::{CameraStepInput, ESCENE_FIELD, step_camera_orbit_and_zoom};
+use tmclient_ui::panel_coordinator::PNL_CARGO;
 use tmclient_ui::player_menu::{PeerSnapshot, PlayerMenuContext};
 use tmclient_world::GATE_STATE_OPENING;
 
 use super::field_3d::{FieldScene3D, sample_h};
-use super::new_wire_pkt;
 use crate::{
     audio::AudioEngine,
     bootstrap::ClientBootstrapData,
     bridge_2d::{BatchRenderCtx, translate_primitives_to_batcher},
     clock_input::UiInputSnapshot,
-    entities_render::{ActorId, FieldPacketCtx, Ray3D, actors_arena::OPCODE_ACTION_MOVE},
+    entities_render::{
+        ActorId, FieldPacketCtx, Ray3D,
+        actors_arena::{OPCODE_ACTION_MOVE, OPCODE_ACTION_STOP},
+    },
     gpu::{GpuTextureCache, textures::GpuUploadCtx},
     hud::{CombatStepEnv, CombatVfxEvent, GameplayUiCapture},
     try_upload_vfs_categorized_tex,
@@ -40,6 +48,8 @@ impl FieldScene3D {
         if self.ui.visual_audio.camera_cycle_requested {
             self.ui.visual_audio.camera_cycle_requested = false;
             self.ui.visual_audio.visual.camera_mode = self.camera.cycle_preset(in_dng).new_mode;
+            self.cam_back_angles = [self.camera.horizon_angle, self.camera.vertical_angle];
+            self.cam_want_length = self.camera.sight_length;
         } else if self.ui.visual_audio.visual.camera_mode != prev_cam_mode {
             let want = self.ui.visual_audio.visual.camera_mode;
             for _ in 0..3 {
@@ -49,6 +59,8 @@ impl FieldScene3D {
                 let _ = self.camera.cycle_preset(in_dng);
             }
             self.ui.visual_audio.visual.camera_mode = self.camera.camera_mode;
+            self.cam_back_angles = [self.camera.horizon_angle, self.camera.vertical_angle];
+            self.cam_want_length = self.camera.sight_length;
         }
         if self.ui.visual_audio.visual.chat_backdrop_step != prev_bg_step {
             let step = self.ui.visual_audio.visual.chat_backdrop_step;
@@ -89,24 +101,17 @@ impl FieldScene3D {
         if !cap.qol_pointer && self.ui.hud.chat.player_menu.visible && raw_snap.left_just_pressed {
             self.handle_player_menu_click(mx, my, boot);
         }
-        if !cap.qol_keyboard && !cap.hud_keyboard {
-            if s3.keys_pressed.contains(&b'V') {
-                self.ui.visual_audio.visual.camera_mode = self.camera.cycle_preset(self.dungeon_zone != 0).new_mode;
-            }
-            if s3.keys_pressed.contains(&b'R') {
-                self.camera.set_quarter_view(!self.camera.quarter_view);
-            }
+        if !cap.qol_keyboard && !cap.hud_keyboard && s3.keys_pressed.contains(&0x09) {
+            // `TMFieldScene_Input.cpp`: `Tab` (`0x09`) cycles camera view presets (`V`/`R` stay free for Mount/QuickSlot).
+            self.ui.visual_audio.visual.camera_mode = self.camera.cycle_preset(self.dungeon_zone != 0).new_mode;
+            self.cam_back_angles = [self.camera.horizon_angle, self.camera.vertical_angle];
+            self.cam_want_length = self.camera.sight_length;
         }
-        if !cap.qol_pointer {
-            let (dx, dy) = if raw_snap.right_down {
-                (raw_snap.mouse_dx, raw_snap.mouse_dy)
-            } else {
-                (0, 0)
-            };
-            if dx != 0 || dy != 0 || s3.wheel_delta != 0 {
-                self.camera.orbit_and_zoom(dx, dy, s3.wheel_delta);
-            }
+        let suppress_rmb_action = self.step_camera_controls(raw_snap, &s3, cap, now_ms);
+        if suppress_rmb_action {
+            s3.right_just_released = false;
         }
+
         if !cap.qol_pointer && !cap.hud_or_grid_mouse {
             let (ro, rd) = self.camera.unproject_pick_ray(mx, my, vw, vh);
             let (ray, my_g) = (Ray3D::new(ro, rd), self.actors.local_actor().map_or(0, |a| a.guild));
@@ -116,17 +121,14 @@ impl FieldScene3D {
                 .world_objects
                 .as_ref()
                 .and_then(|w| w.ray_pick_locked_gate(ray.origin, ray.dir));
-            if let Some(c) = &self.terrain.center {
-                self.last_ground_pick = self
-                    .camera
-                    .pick_ground_tile(c, mx, my, vw, vh, false, self.last_ground_pick.0);
-            }
+            self.last_ground_pick = self.pick_ground_across_terrain(mx, my, vw, vh, false);
         } else {
             (self.hovered_actor, self.hovered_drop_id, self.hovered_gate_idx) = (None, None, None);
         }
 
         if s3.left_just_pressed && self.ui.drag_trade.dragged.is_some() {
             s3.left_just_pressed = false;
+            self.ground_lmb_held = false;
             if self.last_ground_pick.1 {
                 let gxy = [
                     self.last_ground_pick.0[0].max(0.0) as u16,
@@ -135,7 +137,7 @@ impl FieldScene3D {
                 let _ = self.ui.try_drop_dragged_to_ground(gxy, boot, now_ms);
             }
         }
-        if s3.right_just_pressed
+        if s3.right_just_released
             && let Some((aid, _)) = self.hovered_actor
             && (1..1000).contains(&aid.0)
             && (s3.ctrl || self.in_town)
@@ -150,13 +152,15 @@ impl FieldScene3D {
                 in_party: pa.is_party,
             };
             self.ui.hud.chat.open_player_menu(peer, &pa.name, mx, my);
-            s3.right_just_pressed = false;
+            s3.right_just_released = false;
         }
         if s3.left_just_pressed {
             if let (Some(gi), Some(w)) = (self.hovered_gate_idx, self.world_objects.as_mut()) {
                 if w.set_gate_state(gi, GATE_STATE_OPENING, now_ms) == Some(true) {
                     let _ = audio.play_sfx(57, 0.0, 0, u64::from(now_ms));
                 }
+                self.ground_lmb_held = false;
+                self.desired_walk_target = None;
                 s3.left_just_pressed = false;
             } else if let Some((aid, _)) = self.hovered_actor
                 && self
@@ -168,11 +172,28 @@ impl FieldScene3D {
                     .hud
                     .panels
                     .request_npc_shop(aid.0, &mut self.ui.hud.outbound_packets);
+                self.ground_lmb_held = false;
+                self.desired_walk_target = None;
                 s3.left_just_pressed = false;
             } else if self.hovered_actor.is_none() && self.hovered_drop_id.is_none() && self.last_ground_pick.1 {
-                self.emit_local_ground_move(now_ms);
+                let target = [self.last_ground_pick.0[0] as i32, self.last_ground_pick.0[2] as i32];
+                self.ground_lmb_held = true;
+                self.ground_lmb_down_ms = now_ms;
+                self.desired_walk_target = Some(target);
+                let _ = self.trigger_local_get_route(target, 0, now_ms);
                 s3.left_just_pressed = false;
+            } else {
+                self.ground_lmb_held = false;
+                self.desired_walk_target = None;
             }
+        } else if self.ground_lmb_held && raw_snap.left_down && !cap.qol_pointer && !cap.hud_or_grid_mouse {
+            self.step_held_ground_walk(now_ms);
+        }
+
+        if self.ground_lmb_held && (!raw_snap.left_down || raw_snap.left_just_released) {
+            self.finish_held_ground_walk(now_ms);
+        } else if !self.ground_lmb_held {
+            self.step_move_continuation(now_ms);
         }
 
         let grid = self.height_grid();
@@ -204,7 +225,12 @@ impl FieldScene3D {
 
         let my_id = self.entered.client_id;
         for pkt in self.ui.take_outbound_packets() {
-            if pkt.len() >= 52 && u16::from_le_bytes([pkt[4], pkt[5]]) == OPCODE_ACTION_MOVE {
+            if pkt.len() >= 52
+                && matches!(
+                    u16::from_le_bytes([pkt[4], pkt[5]]),
+                    OPCODE_ACTION_MOVE | OPCODE_ACTION_STOP
+                )
+            {
                 let px = f32::from(i16::from_le_bytes([pkt[12], pkt[13]]));
                 let py = f32::from(i16::from_le_bytes([pkt[14], pkt[15]]));
                 let ctx = FieldPacketCtx {
@@ -217,6 +243,7 @@ impl FieldScene3D {
                 };
                 if u16::from_le_bytes([pkt[6], pkt[7]]) == my_id {
                     let _ = self.actors.on_packet(&pkt, &ctx);
+                    let _ = self.actors.take_local_action_sync();
                 }
             }
             self.out_pkts.push(pkt);
@@ -244,26 +271,352 @@ impl FieldScene3D {
         let _ = self.ui.hud.chat.dispatch_player_menu(PLAYER_MENU_ACTIONS[row], &mut self.ui.hud.panels.trade, &ctx, &boot.strdef, &mut self.ui.hud.outbound_packets);
     }
 
-    fn emit_local_ground_move(&mut self, now_ms: u32) {
-        let Some(me) = self.actors.local_actor() else { return };
-        let (px, py) = (me.world_pos[0] as i16, me.world_pos[2] as i16);
-        let (tx, ty) = (self.last_ground_pick.0[0] as i16, self.last_ground_pick.0[2] as i16);
-        let mut pkt = new_wire_pkt(52, OPCODE_ACTION_MOVE, me.id.0, now_ms);
-        pkt[12..14].copy_from_slice(&px.to_le_bytes());
-        pkt[14..16].copy_from_slice(&py.to_le_bytes());
-        pkt[16..20].copy_from_slice(&(me.move_state.max_speed as i32).max(3).to_le_bytes());
-        pkt[48..50].copy_from_slice(&tx.to_le_bytes());
-        pkt[50..52].copy_from_slice(&ty.to_le_bytes());
+    /// Drives WYD camera orbit (`MMB`, `Alt+RMB`, and plain `RMB` drag `>= 5px`) and wheel zoom via
+    /// `tmclient_ui::key_tracker::step_camera_orbit_and_zoom`. Returns `true` when `right_just_released`
+    /// should be suppressed from casting a skill or opening the player menu (dragged or started over UI).
+    fn step_camera_controls(
+        &mut self,
+        raw_snap: &UiInputSnapshot,
+        s3: &UiInputSnapshot,
+        cap: GameplayUiCapture,
+        now_ms: u32,
+    ) -> bool {
+        let over_ui = cap.qol_pointer || cap.hud_or_grid_mouse;
+        if !over_ui {
+            if raw_snap.right_just_pressed {
+                self.cam_orbit_origin = Some([raw_snap.cursor_x, raw_snap.cursor_y]);
+                self.cam_orbit_rmb_dragged = false;
+                self.cam_orbit_active_in_world = true;
+            }
+            if raw_snap.middle_down && !self.cam_orbit_active_in_world {
+                self.cam_orbit_active_in_world = true;
+            }
+        }
+        if raw_snap.right_down
+            && let Some([ox, oy]) = self.cam_orbit_origin
+            && ((raw_snap.cursor_x - ox).abs().max((raw_snap.cursor_y - oy).abs()) >= 5 || raw_snap.alt)
+        {
+            self.cam_orbit_rmb_dragged = true;
+        }
+        let orbit_drag = self.cam_orbit_active_in_world
+            && (raw_snap.middle_down
+                || (raw_snap.alt && raw_snap.right_down)
+                || (raw_snap.right_down && self.cam_orbit_rmb_dragged));
+        let wheel = if !over_ui && (s3.wheel_delta != 0 || (raw_snap.alt && !raw_snap.right_down)) {
+            if raw_snap.mouse_sample.wheel != 0 {
+                raw_snap.mouse_sample.wheel
+            } else {
+                s3.wheel_delta
+            }
+        } else {
+            0
+        };
+        if orbit_drag || wheel != 0 {
+            let (dx, dy) = if raw_snap.mouse_sample.dx != 0 || raw_snap.mouse_sample.dy != 0 {
+                (raw_snap.mouse_sample.dx, raw_snap.mouse_sample.dy)
+            } else {
+                (raw_snap.mouse_dx, raw_snap.mouse_dy)
+            };
+            let local = self.actors.local_actor();
+            let (has_me, mount, con_stat, mount_smt, mount_idx) = match local {
+                Some(a) => (
+                    1_u8,
+                    a.resolved_equip.mount.mounted,
+                    i32::from(a.score.con_stat),
+                    a.resolved_equip.mount.skin_mesh_type,
+                    a.resolved_equip.mount.mount_index,
+                ),
+                None => (0, 0, 0, 0, 0),
+            };
+            let inp = CameraStepInput {
+                scene_type: ESCENE_FIELD,
+                play_demo: -1,
+                mount,
+                has_my_human: has_me,
+                has_ground: u8::from(self.terrain.center.is_some()),
+                alt_down: u8::from(raw_snap.alt),
+                btn1_down: u8::from(raw_snap.right_down && orbit_drag),
+                btn2_down: u8::from(orbit_drag),
+                con_stat,
+                mount_skin_mesh_type: mount_smt,
+                mount_index: mount_idx,
+                pad: 0,
+                quater_view: i32::from(self.camera.quarter_view),
+                earth_level: 0,
+                dx,
+                dy,
+                wheel,
+                server_time: now_ms,
+                set_time: 0,
+                vertical_angle: self.camera.vertical_angle,
+                horizon_angle: self.camera.horizon_angle,
+                back_vertical_angle: self.cam_back_angles[1],
+                back_horizon_angle: self.cam_back_angles[0],
+                sight_length: self.camera.sight_length,
+                want_length: self.cam_want_length,
+                max_cam_len: self.camera.max_cam_len,
+            };
+            let out = step_camera_orbit_and_zoom(&inp);
+            self.camera.vertical_angle = out.vertical_angle;
+            self.camera.horizon_angle = out.horizon_angle;
+            self.camera.sight_length = out.sight_length;
+            self.camera.min_close = out.min_close;
+            self.cam_back_angles = [out.back_horizon_angle, out.back_vertical_angle];
+            self.cam_want_length = out.want_length;
+        }
+        let mut suppress_rmb_action = false;
+        if raw_snap.right_just_released {
+            suppress_rmb_action = self.cam_orbit_rmb_dragged || self.cam_orbit_origin.is_none();
+            self.cam_orbit_origin = None;
+            self.cam_orbit_rmb_dragged = false;
+            if !raw_snap.middle_down {
+                self.cam_orbit_active_in_world = false;
+            }
+        } else if !raw_snap.right_down && !raw_snap.middle_down {
+            self.cam_orbit_origin = None;
+            self.cam_orbit_rmb_dragged = false;
+            self.cam_orbit_active_in_world = false;
+        }
+        suppress_rmb_action
+    }
+
+    /// Ray-picks across `terrain.center` AND all loaded `terrain.neighbors`, returning the hit
+    /// closest to the camera eye (`TMScene_Ground.cpp:229-309`).
+    fn pick_ground_across_terrain(&self, mx: f32, my: f32, vw: f32, vh: f32, auto_run: bool) -> ([f32; 3], bool) {
+        let eye = self.camera.eye_pos();
+        let mut best: Option<([f32; 3], f32)> = None;
+        for ch in core::iter::once(&self.terrain.center)
+            .chain(&self.terrain.neighbors)
+            .flatten()
+        {
+            let (pos, ok) = self
+                .camera
+                .pick_ground_tile(ch, mx, my, vw, vh, auto_run, self.last_ground_pick.0);
+            if ok {
+                let d2 = (pos[0] - eye[0]).powi(2) + (pos[1] - eye[1]).powi(2) + (pos[2] - eye[2]).powi(2);
+                if best.is_none_or(|(_, bd2)| d2 < bd2) {
+                    best = Some((pos, d2));
+                }
+            }
+        }
+        best.map_or((self.last_ground_pick.0, false), |(p, _)| (p, true))
+    }
+
+    /// Runs `TMHuman::GetRoute` (`plan_get_route`) to synthesize a server-valid 52-byte `MSG_Action`
+    /// (`effect = 0`, real `speed = get_speed(&score)`, valid 24-byte `route`, <= 12 tiles inside `VIEWGRID`).
+    pub(crate) fn trigger_local_get_route(&mut self, target: [i32; 2], b_stop: i32, now_ms: u32) -> bool {
+        let Some(me_id) = self.actors.local_actor_id else {
+            return false;
+        };
+        let occupied_tiles: Vec<OccupiedTile> = self
+            .actors
+            .iter()
+            .filter(|a| a.id != me_id && !a.move_state.is_dead && a.death_state.0 == 0)
+            .map(|a| {
+                let end = a.move_state.route_table[47];
+                OccupiedTile {
+                    x: end.x as i32,
+                    y: end.y as i32,
+                    alive: true,
+                }
+            })
+            .collect();
+        let grid = self.height_grid();
+        let (speed, pos, max_speed, progress_rate, last_route_index, cur_target_pos, mut route_bytes, mut route_table) = {
+            let Some(me) = self.actors.local_actor() else {
+                return false;
+            };
+            if me.move_state.is_dead || me.death_state.0 != 0 {
+                return false;
+            }
+            let mut rt = me.move_state.route_table;
+            let mut lri = me.move_state.last_route_index;
+            if me.move_state.max_route_index == 0 {
+                rt[0] = Vec2f {
+                    x: me.world_pos[0],
+                    y: me.world_pos[2],
+                };
+                lri = 0;
+            }
+            (
+                get_speed(&me.score),
+                Vec2f {
+                    x: me.world_pos[0],
+                    y: me.world_pos[2],
+                },
+                me.move_state.max_speed.max(1.0),
+                me.move_state.progress_rate,
+                lri,
+                me.move_state.target_pos,
+                me.move_state.route_bytes,
+                rt,
+            )
+        };
+        let mut last_send_target_pos = IVec2 {
+            x: self.ui.combat.caster.last_send_target_pos[0],
+            y: self.ui.combat.caster.last_send_target_pos[1],
+        };
+        let mut last_move_stop = self.ui.combat.caster.last_move_stop;
+        let mut old_move_packet_time = self.ui.combat.caster.old_move_packet_time;
+        let mut vec_my_next = IVec2 {
+            x: self.ui.combat.scene.vec_my_next[0],
+            y: self.ui.combat.scene.vec_my_next[1],
+        };
+        let mut move_stop = self.ui.combat.scene.move_stop;
+        let mut last_stop_opcode = self.ui.combat.scene.last_stop_opcode;
+
+        let outcome = {
+            let mut st = GetRouteState {
+                entity_id: me_id.0,
+                is_my_human: true,
+                scene_type: 3,
+                pos,
+                max_speed,
+                my_human_speed: speed,
+                progress_rate,
+                last_route_index,
+                route_bytes: &mut route_bytes,
+                route_table: &mut route_table,
+                cur_target_pos,
+                last_send_target_pos: &mut last_send_target_pos,
+                last_move_stop: &mut last_move_stop,
+                old_move_packet_time: &mut old_move_packet_time,
+                vec_my_next: &mut vec_my_next,
+                move_stop: &mut move_stop,
+                last_stop_opcode: &mut last_stop_opcode,
+            };
+            plan_get_route(
+                &mut st,
+                IVec2 {
+                    x: target[0],
+                    y: target[1],
+                },
+                b_stop,
+                now_ms,
+                false,
+                grid,
+                &self.height_buf,
+                &occupied_tiles,
+                |x, y| self.sample_terrain_mask(x, y),
+                false,
+            )
+        };
+
+        self.ui.combat.caster.last_send_target_pos = [last_send_target_pos.x, last_send_target_pos.y];
+        self.ui.combat.caster.last_move_stop = last_move_stop;
+        self.ui.combat.caster.old_move_packet_time = old_move_packet_time;
+        self.ui.combat.scene.vec_my_next = [vec_my_next.x, vec_my_next.y];
+        self.ui.combat.scene.move_stop = move_stop;
+        self.ui.combat.scene.last_stop_opcode = last_stop_opcode;
+
+        let Some(pkt52) = outcome.wire_packet else {
+            return false;
+        };
+        let px = f32::from(i16::from_le_bytes([pkt52[12], pkt52[13]]));
+        let py = f32::from(i16::from_le_bytes([pkt52[14], pkt52[15]]));
         let ctx = FieldPacketCtx {
             look: LookTableView::Soa(&self.look_soa, &self.item_soa),
             ani: &self.ani_sound,
-            grid: self.height_grid(),
+            grid,
             height_buf: &self.height_buf,
             now_ms,
-            ground_h: sample_h(&self.terrain, f32::from(px), f32::from(py)),
+            ground_h: sample_h(&self.terrain, px, py),
         };
-        let _ = self.actors.on_packet(&pkt, &ctx);
-        self.out_pkts.push(pkt);
+        let _ = self.actors.on_packet(&pkt52, &ctx);
+        let _ = self.actors.take_local_action_sync();
+        self.out_pkts.push(pkt52.to_vec());
+        true
+    }
+
+    fn sync_local_caster_for_movement(&mut self) {
+        if let Some(me) = self.actors.local_actor() {
+            self.ui.combat.caster.id = u32::from(me.id.0);
+            self.ui.combat.caster.pos = [me.world_pos[0], me.world_pos[2]];
+            self.ui.combat.caster.sliding = me.move_state.sliding != 0;
+            self.ui.combat.caster.progress_rate = me.move_state.progress_rate;
+            self.ui.combat.scene.human_speed = get_speed(&me.score);
+            self.ui.combat.scene.has_ground = self.terrain.center.is_some();
+            self.ui.combat.scene.app_active = true;
+            self.ui.combat.scene.cargo_visible = self.ui.hud.panels.is_visible(PNL_CARGO);
+        }
+    }
+
+    fn step_held_ground_walk(&mut self, now_ms: u32) {
+        if !self.last_ground_pick.1 {
+            return;
+        }
+        self.sync_local_caster_for_movement();
+        let (_, should_route) = mob_move(
+            &mut self.ui.combat.caster,
+            &mut self.ui.combat.scene,
+            self.last_ground_pick.0,
+            now_ms,
+        );
+        let next = self.ui.combat.scene.vec_my_next;
+        self.desired_walk_target = Some(next);
+        if should_route {
+            let _ = self.trigger_local_get_route(next, 0, now_ms);
+        }
+    }
+
+    fn finish_held_ground_walk(&mut self, now_ms: u32) {
+        let held_ms = now_ms.wrapping_sub(self.ground_lmb_down_ms);
+        self.ground_lmb_held = false;
+        if held_ms <= 1_000 {
+            return;
+        }
+        self.desired_walk_target = None;
+        self.sync_local_caster_for_movement();
+        let grid = self.height_grid();
+        let aim = [self.last_ground_pick.0[0], self.last_ground_pick.0[2]];
+        let terrain = &self.terrain;
+        mob_stop(
+            &mut self.ui.combat.caster,
+            &mut self.ui.combat.scene,
+            aim,
+            now_ms,
+            grid,
+            &self.height_buf,
+            |p| {
+                let (wx, wz) = (p[0] as i32, p[1] as i32);
+                for ch in core::iter::once(&terrain.center).chain(&terrain.neighbors).flatten() {
+                    let (lx, ly) = (wx - ch.offset[0] as i32, wz - ch.offset[1] as i32);
+                    if (0..128).contains(&lx) && (0..128).contains(&ly) {
+                        return i32::from(ch.mask_data[ly as usize][lx as usize]);
+                    }
+                }
+                0
+            },
+        );
+    }
+
+    fn step_move_continuation(&mut self, now_ms: u32) {
+        let Some(dest) = self.desired_walk_target else {
+            return;
+        };
+        let Some((cx, cy, max_idx, last_idx, prog)) = self.actors.local_actor().map(|a| {
+            (
+                a.world_pos[0] as i32,
+                a.world_pos[2] as i32,
+                a.move_state.max_route_index,
+                a.move_state.last_route_index,
+                a.move_state.progress_rate,
+            )
+        }) else {
+            self.desired_walk_target = None;
+            return;
+        };
+        if cx == dest[0] && cy == dest[1] && max_idx == 0 {
+            self.desired_walk_target = None;
+            return;
+        }
+        let near_end = max_idx == 0 || (last_idx + 1 >= max_idx && prog >= 0.5);
+        if near_end {
+            let sent = self.trigger_local_get_route(dest, 0, now_ms);
+            if !sent && max_idx == 0 && now_ms.wrapping_sub(self.ui.combat.caster.old_move_packet_time) > 1_100 {
+                self.desired_walk_target = None;
+            }
+        }
     }
 
     /// Routes [`CombatVfxEvent`]s from [`crate::hud::FieldCombatController`] into [`crate::vfx_render::VfxSceneManager`].

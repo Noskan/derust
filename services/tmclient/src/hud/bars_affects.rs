@@ -44,10 +44,11 @@ const SEPHIRA_SKILL_CELL_IDS: [i32; 12] = [
     94_208, 94_209, 94_210, 94_211, 94_212, 94_213, 94_214, 94_215, 94_216, 94_217, 94_218, 94_219,
 ];
 
+/// Non-selectable / pass-through HUD panel IDs (`SControl.cpp:260-335`, `TMFieldScene_Init.cpp`).
 #[rustfmt::skip]
-const NON_SELECTABLE_IDS: [i32; 20] = [
+pub(crate) const NON_SELECTABLE_IDS: [i32; 22] = [
     65_566, 625, 65_565, 258, 65_770, 65_695, 65_691, 577, 65_609, 1_912, 1_910, 1_911, 65_600, 65_601, 880,
-    289, 291, 65_944, 5_695, 65_667,
+    289, 291, 65_944, 5_695, 65_667, 65_943, 65_947,
 ];
 
 /// Primary `.rc.bin` HUD bar, money, `C.C`, and chat edit control IDs.

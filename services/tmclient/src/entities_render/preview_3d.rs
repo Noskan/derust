@@ -3,7 +3,7 @@
 
 #![forbid(unsafe_code)]
 
-use core::f32::consts::{FRAC_PI_4, TAU};
+use core::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use tmclient_assets::skin_resolver::{SkinFrameParams, compute_skin_frame_tick};
 use tmclient_common::world::define_skin_mesh_type;
 use tmclient_entities::anisound_table::AniSoundTable;
@@ -219,13 +219,50 @@ pub(crate) fn apply_actor_motion(a: &mut FieldActor, m: [i32; 2], t: bool, ani: 
     rem.resolved_motion
 }
 
+/// Computes `[want_angle, move_to_angle, turn_delta_angle]` facing `(dx, dz)` with WYD's `+90°`
+/// skin-root convention (`TMHuman_Combat.cpp:69-80`) and shortest-arc `[-PI, PI]` delta wrapping.
+#[must_use]
+pub(crate) fn compute_turn_target(current_yaw: f32, dx: f32, dz: f32) -> [f32; 3] {
+    let want = dx.atan2(dz) + FRAC_PI_2;
+    let mut delta = want - current_yaw;
+    while delta > PI {
+        delta -= TAU;
+    }
+    while delta < -PI {
+        delta += TAU;
+    }
+    [current_yaw + delta, current_yaw, delta]
+}
+
 pub(crate) fn step_actor_kinematics<F>(a: &mut FieldActor, now: u32, t: bool, ani: &AniSoundTable, sh: &mut F) -> bool
 where
     F: FnMut(f32, f32) -> f32,
 {
+    // Resolve the current `(route_index, next_route_index)` BEFORE reading `route_table` so step
+    // transitions never interpolate the previous segment at `progress ~= 0.0` (1-tile snapback).
+    let (ri, ni, seg_moving) = if a.move_state.max_route_index > 0 {
+        let unit_ms = if a.move_state.max_speed.is_finite() && a.move_state.max_speed > 0.0 {
+            ((1000.0 / a.move_state.max_speed) as u32).max(1)
+        } else {
+            1000
+        };
+        let raw_idx = (now.wrapping_sub(a.timers_ms[0]) / unit_ms) as i32;
+        clamp_route_pair(raw_idx, a.move_state.max_route_index)
+    } else {
+        (0, 0, false)
+    };
+    let (rc, rn) = (
+        a.move_state.route_table[ri as usize],
+        a.move_state.route_table[ni as usize],
+    );
+    if a.move_state.max_route_index > 0 && seg_moving && ri != a.move_state.last_route_index {
+        let (dx, dz) = (rn.x - rc.x, rn.y - rc.y);
+        if dx.abs() > 1e-4 || dz.abs() > 1e-4 {
+            a.yaw_interp = compute_turn_target(a.yaw_rad, dx, dz);
+            a.timers_ms[1] = now;
+        }
+    }
     let (ms, eq, smt) = (&a.move_state, &a.resolved_equip, a.resolved_equip.mount.skin_mesh_type);
-    let (ri, ni, _) = clamp_route_pair(ms.last_route_index, ms.max_route_index);
-    let (rc, rn) = (ms.route_table[ri as usize], ms.route_table[ni as usize]);
     let (mut fi, gh0, gh1) = (HumanFrameStepInput::default(), sh(rc.x, rc.y), sh(rn.x, rn.y));
     (fi.server_time_ms, fi.start_move_time_ms, fi.move_to_time_ms) = (now, a.timers_ms[0], a.timers_ms[1]);
     (fi.dead_time_ms, fi.char_id, fi.class_id) = (a.timers_ms[2], u32::from(a.id.0), a.class_id);
@@ -245,8 +282,21 @@ where
     if a.move_state.max_route_index > 0 {
         (a.world_pos, a.yaw_rad) = ([step.pos_xz[0], step.smoothed_height, step.pos_xz[1]], step.new_angle);
         (a.move_state.last_route_index, a.move_state.progress_rate) = (step.route_index, step.progress_rate);
-        if step.is_moving == 0 && matches!(a.motion, MOTION_RUN | MOTION_WALK) {
+        if a.move_state.same_height == 1 && step.clear_same_height != 0 {
+            a.move_state.same_height = 0;
             a.move_state.max_route_index = 0;
+            let (txf, tyf) = (
+                a.move_state.target_pos.x as f32 + 0.5,
+                a.move_state.target_pos.y as f32 + 0.5,
+            );
+            (a.world_pos[0], a.world_pos[2]) = (txf, tyf);
+            a.move_state
+                .route_table
+                .fill(tmclient_scene::human_route::Vec2f { x: txf, y: tyf });
+            apply_actor_motion(a, [MOTION_STAND01, 1], t, ani, now);
+        } else if step.is_moving == 0 && matches!(a.motion, MOTION_RUN | MOTION_WALK) {
+            a.move_state.max_route_index = 0;
+            a.move_state.sliding = 0;
             apply_actor_motion(a, [MOTION_STAND01, 1], t, ani, now);
         }
     } else {

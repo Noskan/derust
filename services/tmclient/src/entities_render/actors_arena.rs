@@ -4,7 +4,8 @@
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
-use tmclient_common::route::get_route;
+use tmclient_combat::packets::MoveStopState;
+use tmclient_common::combat::get_speed;
 use tmclient_common::types::{HeightGridInfo, MAX_EQUIP, Score};
 use tmclient_entities::anisound_table::AniSoundTable;
 use tmclient_entities::motion_fsm::{MOTION_DIE, MOTION_RUN, MOTION_STAND01, MOTION_WALK, compute_race_scale};
@@ -12,7 +13,7 @@ use tmclient_net::header::PacketHeader;
 use tmclient_scene::item_look_soa::LookTableView;
 use tmclient_scene::{human_look::*, human_look_wire::*, human_mount::*, human_move::*, human_route::*, pkt_wire::*};
 
-use super::preview_3d::{apply_actor_motion, poll_actor_frame_sfx, step_actor_kinematics};
+use super::preview_3d::{apply_actor_motion, compute_turn_target, poll_actor_frame_sfx, step_actor_kinematics};
 use super::{ActorId, ActorOverheadHud, BoneAuraAttachment, FieldActor, Ray3D, pick_hovered_actor};
 use crate::scenes::{EnteredFieldState, decode_score_48};
 
@@ -53,6 +54,8 @@ pub struct FieldActorsArena {
     pub local_exp: i64,
     pub local_req_hp: i32,
     pub local_req_mp: i32,
+    last_local_teleport: Option<(u16, [i32; 2])>,
+    last_local_action_sync: Option<([i32; 2], [i32; 2])>,
 }
 
 impl FieldActorsArena {
@@ -91,6 +94,22 @@ impl FieldActorsArena {
     #[must_use]
     pub fn local_actor(&self) -> Option<&FieldActor> {
         self.local_actor_id.and_then(|id| self.get(id))
+    }
+
+    /// Returns a mutable reference to the local player actor, if spawned.
+    pub fn local_actor_mut(&mut self) -> Option<&mut FieldActor> {
+        let id = self.local_actor_id?;
+        self.get_mut(id)
+    }
+
+    /// Consumes the latest local teleport/illusion/snapback `(opcode, [target_x, target_y])`, if any.
+    pub fn take_local_teleport(&mut self) -> Option<(u16, [i32; 2])> {
+        self.last_local_teleport.take()
+    }
+
+    /// Consumes the latest local server-driven move/stop sync `([pos_x, pos_y], [target_x, target_y])`, if any.
+    pub fn take_local_action_sync(&mut self) -> Option<([i32; 2], [i32; 2])> {
+        self.last_local_action_sync.take()
     }
 
     /// Iterates over all active [`FieldActor`] instances in arena order.
@@ -213,41 +232,121 @@ impl FieldActorsArena {
     }
 
     fn on_action(&mut self, id: ActorId, op: u16, act: &ActionMovePacket, ctx: &FieldPacketCtx<'_>) -> bool {
+        let is_local = self.local_actor_id == Some(id);
         let Some(a) = self.get_mut(id) else { return false };
+
+        // `TMHuman_Packets.cpp:89`: Chaos Cube vertical/linear 2-second glide (`effect == 7`).
+        if act.effect == 7 {
+            let (sxf, syf) = (act.pos_x as f32 + 0.5, act.pos_y as f32 + 0.5);
+            let (txf, tyf) = (act.target_x as f32 + 0.5, act.target_y as f32 + 0.5);
+            a.move_state.same_height = 1;
+            a.move_state.sliding = 0;
+            a.move_state.target_pos = IVec2 {
+                x: act.target_x,
+                y: act.target_y,
+            };
+            a.move_state.max_route_index = 1;
+            a.move_state.last_route_index = 0;
+            a.move_state.progress_rate = 0.0;
+            a.move_state.route_table.fill(Vec2f { x: txf, y: tyf });
+            a.move_state.route_table[0] = Vec2f { x: sxf, y: syf };
+            (a.timers_ms[0], a.world_pos[0], a.world_pos[2]) = (ctx.now_ms, sxf, syf);
+            return true;
+        }
+
+        // `TMHuman_Packets.cpp:84-91, 252-519`: Teleport (`0x036C` `effect >= 1 && effect != 2`),
+        // snapback (`0x0368` `effect = 1, speed = 6`), and Illusion (`0x0368` `effect >= 1`)
+        // run even while dead (recall/revive) and MUST NOT clobber `max_speed`.
+        let is_teleport_or_snapback = (act.effect >= 1 && act.effect != 2) || (op == 0x0368 && act.effect != 0);
+        if is_teleport_or_snapback {
+            let (txf, tyf) = (act.target_x as f32 + 0.5, act.target_y as f32 + 0.5);
+            (a.move_state.is_dead, a.death_state) = (false, (0, 0));
+            (a.world_pos[0], a.world_pos[2]) = (txf, tyf);
+            a.move_state.max_speed = get_speed(&a.score) as f32;
+            a.move_state.target_pos = IVec2 {
+                x: act.target_x,
+                y: act.target_y,
+            };
+            a.move_state.max_route_index = 0;
+            a.move_state.last_route_index = 0;
+            a.move_state.progress_rate = 0.0;
+            a.move_state.sliding = 0;
+            a.move_state.same_height = 0;
+            a.move_state.only_move = 0;
+            a.move_state.route_bytes = [0; 48];
+            a.move_state.route_table.fill(Vec2f { x: txf, y: tyf });
+            a.timers_ms[0] = ctx.now_ms;
+            apply_actor_motion(a, [MOTION_STAND01, 1], false, ctx.ani, ctx.now_ms);
+            if is_local || a.is_local_player {
+                self.last_local_teleport = Some((op, [act.target_x, act.target_y]));
+            }
+            return true;
+        }
+
         if a.move_state.is_dead || a.death_state.0 != 0 {
             return false;
         }
-        let (st, px, py) = (&mut a.move_state, act.pos_x, act.pos_y);
-        st.sliding = st.sliding.max(i32::from(act.effect == 2));
-        (st.max_speed, st.target_pos.x, st.target_pos.y) = (act.speed.max(1) as f32, act.target_x, act.target_y);
-        let (has_r, moved) = (c_strlen(&act.route) > 0, px != act.target_x || py != act.target_y);
+        let (has_r, moved) = (
+            c_strlen(&act.route) > 0,
+            act.pos_x != act.target_x || act.pos_y != act.target_y,
+        );
         let stop = op == OPCODE_ACTION_STOP || (!has_r && !moved);
-        if !stop {
-            let (mut r24, g, hb) = (act.route, ctx.grid, ctx.height_buf);
-            if !has_r {
-                let (mut tx, mut ty) = (act.target_x, act.target_y);
-                get_route(px, py, &mut tx, &mut ty, &mut r24, 12, g, hb, 8);
-            }
-            st.route_bytes = [0; 48];
-            st.route_bytes[..24].copy_from_slice(&r24);
-            st.max_route_index = generate_route_table(px, py, &r24, &mut st.route_table, false);
-            if !has_r {
-                let _ = change_route_buffer(px, py, &mut st.route_table, g, hb, false);
-            }
-        } else {
+        if stop {
             let (txf, tyf) = (act.target_x as f32 + 0.5, act.target_y as f32 + 0.5);
-            (a.world_pos[0], a.world_pos[2], st.max_route_index) = (txf, tyf, 0);
-            st.route_table.fill(Vec2f { x: txf, y: tyf });
+            (a.world_pos[0], a.world_pos[2]) = (txf, tyf);
+            a.move_state.max_speed = if act.speed > 0 {
+                act.speed.clamp(1, 7) as f32
+            } else {
+                get_speed(&a.score) as f32
+            };
+            a.move_state.target_pos = IVec2 {
+                x: act.target_x,
+                y: act.target_y,
+            };
+            a.move_state.max_route_index = 0;
+            a.move_state.last_route_index = 0;
+            a.move_state.progress_rate = 0.0;
+            a.move_state.sliding = 0;
+            a.move_state.same_height = 0;
+            a.move_state.only_move = 0;
+            a.move_state.route_bytes = [0; 48];
+            a.move_state.route_table.fill(Vec2f { x: txf, y: tyf });
+            a.timers_ms[0] = ctx.now_ms;
+            apply_actor_motion(a, [MOTION_STAND01, 1], false, ctx.ani, ctx.now_ms);
+            if is_local || a.is_local_player {
+                self.last_local_action_sync = Some(([act.pos_x, act.pos_y], [act.target_x, act.target_y]));
+            }
+            return true;
         }
-        (a.timers_ms[0], st.last_route_index, st.progress_rate) = (ctx.now_ms, 0, 0.0);
-        let r1 = st.route_table[1];
+
+        a.move_state.only_move = 0;
+        a.move_state.sliding = i32::from(act.effect == 2);
+        let mut tmp_stop = MoveStopState::default();
+        let Some(r1) = apply_packet_move(&mut a.move_state, act, ctx.grid, ctx.height_buf, &mut tmp_stop, false) else {
+            return false;
+        };
+        if a.move_state.max_route_index <= 0 {
+            return false;
+        }
+        (
+            a.timers_ms[0],
+            a.move_state.last_route_index,
+            a.move_state.progress_rate,
+        ) = (ctx.now_ms, 0, 0.0);
         let (dx, dz) = (r1.x - a.world_pos[0], r1.y - a.world_pos[2]);
         if dx.abs() > 1e-4 || dz.abs() > 1e-4 {
-            let want = dx.atan2(dz);
-            (a.yaw_interp, a.timers_ms[1]) = ([want, a.yaw_rad, want - a.yaw_rad], ctx.now_ms);
+            a.yaw_interp = compute_turn_target(a.yaw_rad, dx, dz);
+            a.timers_ms[1] = ctx.now_ms;
         }
-        let m = [if act.speed <= 2 { MOTION_WALK } else { MOTION_RUN }, MOTION_STAND01][usize::from(stop)];
+        let m = if a.move_state.max_speed <= 2.0 {
+            MOTION_WALK
+        } else {
+            MOTION_RUN
+        };
         apply_actor_motion(a, [m, 1], false, ctx.ani, ctx.now_ms);
+        if is_local || a.is_local_player {
+            self.last_local_action_sync = Some(([act.pos_x, act.pos_y], [act.target_x, act.target_y]));
+        }
         true
     }
 
@@ -272,6 +371,7 @@ impl FieldActorsArena {
     fn on_update_score(&mut self, id: ActorId, pkt: &[u8], look: LookTableView<'_>) -> bool {
         let Some(a) = self.target_mut(id) else { return false };
         a.score = decode_score_48(&pkt[12..60]);
+        a.move_state.max_speed = get_speed(&a.score) as f32;
         a.affect = core::array::from_fn(|i| u16_at(pkt, 62 + i * 2));
         (a.guild, a.guild_level) = (u16_at(pkt, 126), pkt[128]);
         if a.score.chaos_rate != 0 {
@@ -330,7 +430,7 @@ fn init_actor(args: SpawnArgs, mut eq: ResolvedHumanEquip, c: &FieldPacketCtx<'_
     let (bs, cls, skin) =
         compute_char_height_and_race(c.look, u32::from(id.0), false, sc.level, sc.con_stat, hd, sp3, !loc);
     let mut mv = HumanMoveState::default();
-    (mv.is_my_human, mv.max_speed) = (loc, f32::from((sc.attack_run & 0x0F).max(2)));
+    (mv.is_my_human, mv.is_field_scene, mv.max_speed) = (loc, true, get_speed(&sc) as f32);
     (mv.target_pos.x, mv.target_pos.y) = (i32::from(tx), i32::from(ty));
     mv.route_table.fill(Vec2f { x: wx, y: wz });
     let mut a = FieldActor::default();

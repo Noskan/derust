@@ -50,3 +50,4 @@ winit = { version = "0.30.13", default-features = false, features = [
 
 [dev-dependencies]
 epaint_default_fonts = "0.36.2"
+tmsrv-core = { path = "../tmsrv-core" }

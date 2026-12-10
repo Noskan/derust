@@ -230,7 +230,7 @@ fn wave17_18_real_assets_e2e_login_preview3d_to_armia_field3d_and_headless_wgpu(
     for (off, val) in [(12, 2104), (14, 2103), (48, 2102), (50, 2101)] {
         put_i16(&mut act_pkt, off, val);
     }
-    put_i32(&mut act_pkt, 16, 4);
+    put_i32(&mut act_pkt, 20, 4);
     eng.inject_server_packet(&act_pkt, now_ms);
 
     let mut drop_pkt = new_wire_pkt(32, OPCODE_CREATE_ITEM, 0, now_ms);

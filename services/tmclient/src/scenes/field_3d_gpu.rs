@@ -65,6 +65,7 @@ pub struct WorldRenderer3D {
     pub pregame_stage: PregameStage3D,
     fallback_font: Cp1252FontAtlas,
     preview_ready: bool,
+    pub scale_factor: f32,
     pub last_stats: FrameRenderStats3D,
 }
 
@@ -84,8 +85,30 @@ impl WorldRenderer3D {
             pregame_stage: PregameStage3D::new(),
             fallback_font: Cp1252FontAtlas::new_bitmap_fallback(),
             preview_ready: false,
+            scale_factor: 1.0,
             last_stats: FrameRenderStats3D::default(),
         }
+    }
+
+    /// Updates the display DPI scale factor used to map logical 2D UI coordinates onto physical swapchain pixels.
+    pub fn set_scale_factor(&mut self, scale_factor: f32) {
+        if scale_factor.is_finite() && scale_factor > 0.0 {
+            self.scale_factor = scale_factor.clamp(0.5, 4.0);
+        }
+    }
+
+    /// Converts physical swapchain dimensions `(w, h)` into logical UI dimensions `[lw, lh]`.
+    #[must_use]
+    pub fn logical_viewport(&self, (w, h): (u32, u32)) -> [u32; 2] {
+        let sf = if self.scale_factor.is_finite() && self.scale_factor > 0.0 {
+            self.scale_factor
+        } else {
+            1.0
+        };
+        [
+            ((w as f32) / sf).round().max(1.0) as u32,
+            ((h as f32) / sf).round().max(1.0) as u32,
+        ]
     }
 
     pub(crate) fn ensure_preview_assets(&mut self, vfs: &AssetVfs) {
@@ -113,6 +136,7 @@ impl WorldRenderer3D {
         color_view: &wgpu::TextureView,
     ) -> FrameRenderStats3D {
         let ((w, h), dev, q) = (ctx.dimensions(), ctx.device(), ctx.queue());
+        let [lw, lh] = self.logical_viewport((w, h));
         if batcher.finalize_batches().1.is_empty() {
             let mut scratch = Vec::new();
             let mut rc = BatchRenderCtx {
@@ -122,9 +146,9 @@ impl WorldRenderer3D {
                 gpu: Some((dev, q, pipe_2d)),
                 now_ms,
             };
-            field.emit_and_batch_field_2d([w, h], &mut scratch, batcher, &mut rc);
+            field.emit_and_batch_field_2d([lw, lh], &mut scratch, batcher, &mut rc);
         }
-        push_minimap_hud_quad(w, tc, batcher, field);
+        push_minimap_hud_quad(lw, tc, batcher, field);
         let mut stats = FrameRenderStats3D {
             ui_2d_commands: batcher.finalize_batches().1.len(),
             ..Default::default()
@@ -251,7 +275,7 @@ impl WorldRenderer3D {
             if let Some(vp_fx) = &vfx_pass {
                 record_vfx_draws(&self.vfx_pipe, vp_fx, &mut rp);
             }
-            batcher.render_in_pass(dev, q, pipe_2d, tc, [w as f32, h as f32], &mut rp);
+            batcher.render_in_pass(dev, q, pipe_2d, tc, [lw as f32, lh as f32], &mut rp);
         }
         let mut cmds = encode_qol_egui_overlay(&mut self.egui_pass, ctx, &mut enc, color_view, field, &mut stats);
         cmds.push(enc.finish());

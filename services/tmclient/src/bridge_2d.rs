@@ -261,6 +261,11 @@ impl SceneBridge2D {
         Ok(())
     }
 
+    /// Drains any outbound wire packets queued by scenes while no live TCP socket is attached.
+    pub fn drain_unsent_outbound(&mut self) -> Vec<Vec<u8>> {
+        core::mem::take(&mut self.unsent_outbound)
+    }
+
     /// Processes an inbound server packet directly across `SelectServer -> SelectChar -> EnterField`.
     pub fn inject_inbound_packet(&mut self, pkt: &[u8], now_ms: u32, env: &mut SceneStepEnv<'_>) {
         match &mut self.active {
@@ -309,7 +314,8 @@ impl SceneBridge2D {
                 }
             }
             ActiveSceneState::EnterField(field) => {
-                let handled = field.on_packet(pkt, env.vfs, env.boot, now_ms, env.audio);
+                let handled =
+                    field.on_packet_with_gpu(pkt, env.vfs, env.boot, env.tex_cache, env.gpu_2d, now_ms, env.audio);
                 if let Ok(hdr) = PacketHeader::decode(pkt) {
                     let e = self.packet_audit.entry(hdr.msg_type).or_insert((0, 0, 0));
                     e.0 += 1;

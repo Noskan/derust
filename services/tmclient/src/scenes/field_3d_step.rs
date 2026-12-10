@@ -8,7 +8,7 @@ use tmclient_assets::tex_set_atlas::UiTextureAtlas;
 use tmclient_scene::item_look_soa::LookTableView;
 use tmclient_world::{ATTR_ROOF_MASK, SCENE_TYPE_FIELD, dungeon_zone_for_pos, is_in_water};
 
-use super::field_3d::{FieldScene3D, resolve_field_bgm_track, sample_h};
+use super::field_3d::{FieldScene3D, HEIGHT_BUF_DIM, resolve_field_bgm_track, sample_h};
 use crate::{
     audio::AudioEngine,
     bootstrap::ClientBootstrapData,
@@ -52,17 +52,12 @@ pub(crate) fn push_minimap_hud_quad(
 }
 
 impl FieldScene3D {
-    pub(crate) fn stream_chunk_if_needed(
-        &mut self,
-        wx: f32,
-        wz: f32,
-        vfs: &AssetVfs,
-        tc: &mut GpuTextureCache,
-        gpu: GpuUploadCtx<'_>,
-    ) {
+    /// Streams center + 4 adjacent `.trn` chunks, world `.dat` objects, and rebuilds the stitched
+    /// `384x384` `height_buf` with `Env/AttributeMap.dat` (`bit 0x02 => 127`) stamped onto it.
+    pub(crate) fn stream_chunk_terrain_and_world(&mut self, wx: f32, wz: f32, vfs: &AssetVfs) -> bool {
         let [cx, cy] = TerrainChunkManager::chunk_coords_for_world_pos(wx, wz);
         if [cx, cy] == self.active_chunk_xy {
-            return;
+            return false;
         }
         self.active_chunk_xy = [cx, cy];
         if self.terrain.load_center_chunk(vfs, cx, cy, true).is_err() {
@@ -73,20 +68,92 @@ impl FieldScene3D {
                 let _ = self.terrain.attach_neighbor_chunk(vfs, cx + dx, cy + dy, false);
             }
         }
-        let _ = self.terrain.compose_minimap_3x3(vfs, tc, gpu);
         self.world_objects = FieldWorldObjects::load_chunk(vfs, self.cdata.as_ref(), cx, cy)
             .or_else(|_| FieldWorldObjects::load_chunk(vfs, None, cx, cy))
             .ok();
-        if let Some(ch) = &self.terrain.center {
-            for (dst_row, src_row) in self
-                .height_buf
-                .as_chunks_mut::<128>()
-                .0
-                .iter_mut()
-                .zip(ch.mask_data.iter())
-            {
-                dst_row.copy_from_slice(src_row);
+        self.camera.max_cam_len = if cy > 25 { 11.0 } else { 15.0 };
+        self.camera.sight_length = self
+            .camera
+            .sight_length
+            .clamp(self.camera.min_close, self.camera.max_cam_len);
+        self.rebuild_height_buf();
+        true
+    }
+
+    /// Rebuilds the stitched `384x384` `height_buf` across center + loaded neighbor chunks and
+    /// applies `Env/AttributeMap.dat` impassable bit `0x02` (`127`, `BASE_ApplyAttribute`).
+    pub(crate) fn rebuild_height_buf(&mut self) {
+        let needed = HEIGHT_BUF_DIM * HEIGHT_BUF_DIM;
+        if self.height_buf.len() != needed {
+            self.height_buf.resize(needed, 127);
+        }
+        self.height_buf.fill(127);
+        let grid = self.height_grid();
+        for ch in core::iter::once(&self.terrain.center)
+            .chain(&self.terrain.neighbors)
+            .flatten()
+        {
+            let ox = ch.offset[0] as i32 - grid.pos_x;
+            let oy = ch.offset[1] as i32 - grid.pos_y;
+            if ox < 0 || oy < 0 {
+                continue;
             }
+            let (ox, oy) = (ox as usize, oy as usize);
+            if ox + 128 > HEIGHT_BUF_DIM || oy + 128 > HEIGHT_BUF_DIM {
+                continue;
+            }
+            for (r, src_row) in ch.mask_data.iter().enumerate() {
+                let start = (oy + r) * HEIGHT_BUF_DIM + ox;
+                self.height_buf[start..start + 128].copy_from_slice(src_row);
+            }
+        }
+        // Apply `AttributeMap.dat` bit `0x02` (unwalkable walls/buildings/closed gates) matching
+        // `tmclient_common::world::apply_attribute`.
+        if self.attr_map.len() >= 1024 * 1024 {
+            for dy in 0..HEIGHT_BUF_DIM {
+                let y = grid.pos_y + dy as i32;
+                let attr_row_base = (((y >> 2) & 0x3FF) as usize) * 1024;
+                let row_start = dy * HEIGHT_BUF_DIM;
+                let dst_row = &mut self.height_buf[row_start..row_start + HEIGHT_BUF_DIM];
+                let mut dx = 0_usize;
+                while dx < HEIGHT_BUF_DIM {
+                    let x = grid.pos_x + dx as i32;
+                    let step = (4 - ((x & 3) as usize)).min(HEIGHT_BUF_DIM - dx);
+                    if (self.attr_map[attr_row_base + (((x >> 2) & 0x3FF) as usize)] & 2) != 0 {
+                        dst_row[dx..dx + step].fill(127);
+                    }
+                    dx += step;
+                }
+            }
+        }
+    }
+
+    /// Reads raw `.trn` `mask_data` height (decimeters) across center + neighbor chunks (`TMGround::GetMask`).
+    #[must_use]
+    pub(crate) fn sample_terrain_mask(&self, wx: i32, wz: i32) -> i32 {
+        for ch in core::iter::once(&self.terrain.center)
+            .chain(&self.terrain.neighbors)
+            .flatten()
+        {
+            let lx = wx - ch.offset[0] as i32;
+            let ly = wz - ch.offset[1] as i32;
+            if (0..128).contains(&lx) && (0..128).contains(&ly) {
+                return i32::from(ch.mask_data[ly as usize][lx as usize]);
+            }
+        }
+        0
+    }
+
+    pub(crate) fn stream_chunk_if_needed(
+        &mut self,
+        wx: f32,
+        wz: f32,
+        vfs: &AssetVfs,
+        tc: &mut GpuTextureCache,
+        gpu: GpuUploadCtx<'_>,
+    ) {
+        if self.stream_chunk_terrain_and_world(wx, wz, vfs) {
+            let _ = self.terrain.compose_minimap_3x3(vfs, tc, gpu);
         }
     }
 
@@ -193,6 +260,9 @@ impl FieldScene3D {
         self.last_actor_report = rep;
         let focus = self.actors.local_actor().map_or([lx, ly, lz], |a| a.world_pos);
         self.camera.set_focus_pos(focus);
+        let trn_cam = &self.terrain;
+        self.camera
+            .clamp_eye_above_ground(self.cam_want_length, |x, z| sample_h(trn_cam, x, z));
         let cell = (focus[2] as usize / 4)
             .saturating_mul(1024)
             .saturating_add(focus[0] as usize / 4);
