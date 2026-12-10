@@ -7,6 +7,7 @@
 use tmclient_assets::tex_policy::TextureCategory;
 
 use super::field_3d::FieldScene3D;
+use super::field_3d_gpu_pool::WorldGpuFramePool;
 use super::field_3d_prep::{prep_shadows_and_weather, prep_world_and_drop_msas, record_msa_draws};
 use super::field_3d_skin_prep::{prep_field_actor, record_skin_draws};
 use super::field_3d_step::push_minimap_hud_quad;
@@ -19,7 +20,6 @@ pub use crate::world_render::{
 use crate::{
     bridge_2d::BatchRenderCtx,
     camera::{Camera3D, mat4_identity},
-    entities_render::FieldActor,
     gpu::{GpuContext, GpuTextureCache, Pipeline2D, TextureHandle},
     hud::EguiWgpuPass,
     skin_render::{HumanVisualAssembler, SkeletonAnimCache, SkinMeshGpuCache, SkinSceneUniform, SkinnedMshPipeline},
@@ -49,6 +49,8 @@ pub struct FrameRenderStats3D {
     pub preview_3d_draws: usize,
     pub ui_2d_commands: usize,
     pub egui_primitives: usize,
+    pub gpu_buffers_created: usize,
+    pub gpu_bind_groups_created: usize,
 }
 
 /// Compiled 3D + VFX + 2D + `egui` `wgpu` renderer owning all 5 WGSL pipelines, `PregameStage3D`, and `EguiWgpuPass`.
@@ -63,6 +65,7 @@ pub struct WorldRenderer3D {
     pub preview_skels: SkeletonAnimCache,
     pub preview_assembler: HumanVisualAssembler,
     pub pregame_stage: PregameStage3D,
+    pub(crate) gpu_pool: WorldGpuFramePool,
     fallback_font: Cp1252FontAtlas,
     preview_ready: bool,
     pub scale_factor: f32,
@@ -83,6 +86,7 @@ impl WorldRenderer3D {
             preview_skels: SkeletonAnimCache::default(),
             preview_assembler: HumanVisualAssembler::new(),
             pregame_stage: PregameStage3D::new(),
+            gpu_pool: WorldGpuFramePool::new(),
             fallback_font: Cp1252FontAtlas::new_bitmap_fallback(),
             preview_ready: false,
             scale_factor: 1.0,
@@ -137,7 +141,7 @@ impl WorldRenderer3D {
     ) -> FrameRenderStats3D {
         let ((w, h), dev, q) = (ctx.dimensions(), ctx.device(), ctx.queue());
         let [lw, lh] = self.logical_viewport((w, h));
-        if batcher.finalize_batches().1.is_empty() {
+        if batcher.is_empty() {
             let mut scratch = Vec::new();
             let mut rc = BatchRenderCtx {
                 font: &self.fallback_font,
@@ -149,10 +153,8 @@ impl WorldRenderer3D {
             field.emit_and_batch_field_2d([lw, lh], &mut scratch, batcher, &mut rc);
         }
         push_minimap_hud_quad(lw, tc, batcher, field);
-        let mut stats = FrameRenderStats3D {
-            ui_2d_commands: batcher.finalize_batches().1.len(),
-            ..Default::default()
-        };
+        self.gpu_pool.begin_frame(tc.view_generation());
+        let mut stats = FrameRenderStats3D::default();
         let clear = field
             .last_weather
             .as_ref()
@@ -202,6 +204,7 @@ impl WorldRenderer3D {
             (ctx, pipe_2d, tc, vfs, now_ms),
             &base_msa_u,
             &mut msa_draws,
+            (&mut self.gpu_pool, &mut stats),
         );
         stats.msa_draws = msa_draws.len();
 
@@ -215,19 +218,30 @@ impl WorldRenderer3D {
         };
         self.skin_pipe.update_scene(q, &skin_scene);
         let (mut skin_draws, mut weapon_draws) = (Vec::new(), Vec::new());
-        let actors_snap: Vec<FieldActor> = field.actors.iter().filter(|a| !a.hide).cloned().collect();
-        for actor in &actors_snap {
-            let hov = field.hovered_actor.filter(|&(id, _)| id == actor.id).map(|(_, c)| c);
-            let (mut w_u, pipes) = (base_msa_u, (&mut self.skin_meshes, &self.skin_pipe, &self.msa_pipe));
-            prep_field_actor(
-                pipes,
-                field,
-                (ctx, pipe_2d, tc, vfs, now_ms),
-                actor,
-                hov,
-                &mut w_u,
-                (&mut skin_draws, &mut weapon_draws),
-            );
+        {
+            let FieldScene3D {
+                actors,
+                assembler,
+                skel_cache,
+                ani_sound,
+                msa_cache,
+                hovered_actor,
+                ..
+            } = field;
+            for actor in actors.iter().filter(|a| !a.hide) {
+                let hov = (*hovered_actor).filter(|&(id, _)| id == actor.id).map(|(_, c)| c);
+                let (mut w_u, pipes) = (base_msa_u, (&mut self.skin_meshes, &self.skin_pipe, &self.msa_pipe));
+                prep_field_actor(
+                    pipes,
+                    (assembler, skel_cache, ani_sound, msa_cache),
+                    (ctx, pipe_2d, tc, vfs, now_ms),
+                    actor,
+                    hov,
+                    &mut w_u,
+                    (&mut skin_draws, &mut weapon_draws),
+                    (&mut self.gpu_pool, &mut stats),
+                );
+            }
         }
         stats.skin_part_draws = skin_draws.len();
         stats.skin_highlight_draws = skin_draws.iter().filter(|d| d.highlight_bg.is_some()).count();
@@ -240,12 +254,14 @@ impl WorldRenderer3D {
             (ctx, pipe_2d, tc, vfs, now_ms),
             &base_msa_u,
             &mut fx_draws,
+            (&mut self.gpu_pool, &mut stats),
         );
         let vfx_pass = prepare_vfx_pass(
             &self.vfx_pipe,
             (ctx, pipe_2d, tc, vfs, now_ms),
             field,
             ([clear[0], clear[1], clear[2]], fog_s, fog_e, fog_on),
+            &mut self.gpu_pool,
             &mut stats,
         );
 
@@ -276,6 +292,7 @@ impl WorldRenderer3D {
                 record_vfx_draws(&self.vfx_pipe, vp_fx, &mut rp);
             }
             batcher.render_in_pass(dev, q, pipe_2d, tc, [lw as f32, lh as f32], &mut rp);
+            stats.ui_2d_commands = batcher.command_count();
         }
         let mut cmds = encode_qol_egui_overlay(&mut self.egui_pass, ctx, &mut enc, color_view, field, &mut stats);
         cmds.push(enc.finish());
@@ -285,7 +302,7 @@ impl WorldRenderer3D {
     }
 
     pub(crate) fn prepare_terrain_mesh(
-        &self,
+        &mut self,
         (ctx, pipe_2d, tc, vfs, now_ms): (&GpuContext, &Pipeline2D, &mut GpuTextureCache, &AssetVfs, u32),
         cam: &Camera3D,
         mesh: &TerrainFrameMesh,
@@ -298,7 +315,14 @@ impl WorldRenderer3D {
             ([clear[0], clear[1], clear[2], fog_s], fog_e, fog_on);
         trn_u.light_dir_weight = [sun_dir[0], sun_dir[1], sun_dir[2], 0.65];
         self.terrain_pipe.update_uniforms(q, &trn_u);
-        let (vb, ib) = self.terrain_pipe.create_mesh_buffers(dev, q, mesh);
+        let vb = self
+            .gpu_pool
+            .terrain_vb
+            .write_bytes(dev, q, bytemuck::cast_slice(&mesh.vertices), stats);
+        let ib = self
+            .gpu_pool
+            .terrain_ib
+            .write_bytes(dev, q, bytemuck::cast_slice(&mesh.indices), stats);
         let mut bgs = Vec::with_capacity(mesh.batches.len());
         for b in &mesh.batches {
             let h0 = ensure_tex(
@@ -311,15 +335,23 @@ impl WorldRenderer3D {
                 TextureCategory::Env,
                 Some(b.tex1_env_idx as usize),
             );
-            let fb = tc.get(TextureHandle::DYNAMIC_MINIMAP).and_then(|e| e.view());
-            let v0 = h0.and_then(|h| tc.get(h)?.view()).or(fb);
-            let v1 = h1.and_then(|h| tc.get(h)?.view()).or(v0);
-            if let (Some(s0), Some(s1)) = (v0, v1) {
+            let h0_eff = h0
+                .filter(|h| tc.get(*h).and_then(|e| e.view()).is_some())
+                .unwrap_or(TextureHandle::DYNAMIC_MINIMAP);
+            let h1_eff = h1
+                .filter(|h| tc.get(*h).and_then(|e| e.view()).is_some())
+                .unwrap_or(h0_eff);
+            if let Some(tex_bg) = self
+                .gpu_pool
+                .terrain_tex_bg(dev, &self.terrain_pipe, tc, h0_eff, h1_eff, stats)
+            {
                 let mut bu = trn_u;
                 (bu.stage1_mode, bu.scroll_uv01) = (b.stage1_mode, b.scroll_uv01);
-                let (_, u_bg) = self.terrain_pipe.create_draw_binding(dev, q, &bu);
+                let u_bg = self
+                    .gpu_pool
+                    .write_terrain_uniform(dev, q, &self.terrain_pipe, &bu, stats);
                 let r = b.index_start..b.index_start + b.index_count;
-                bgs.push((r, u_bg, self.terrain_pipe.create_stage_bind_group(dev, s0, s1)));
+                bgs.push((r, u_bg, tex_bg));
                 (stats.terrain_batches, stats.terrain_indices) =
                     (stats.terrain_batches + 1, stats.terrain_indices + b.index_count);
             }

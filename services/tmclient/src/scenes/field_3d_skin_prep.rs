@@ -6,7 +6,8 @@
 use tmclient_assets::{legend_stage::evaluate_legend_multitex_stage, tex_policy::TextureCategory};
 use tmclient_entities::anisound_table::AniSoundTable;
 
-use super::field_3d::FieldScene3D;
+use super::field_3d_gpu::FrameRenderStats3D;
+use super::field_3d_gpu_pool::WorldGpuFramePool;
 use super::field_3d_prep::{PreparedMsaDraw, UploadEnv, prep_weapons};
 use crate::{
     camera::Camera3D,
@@ -41,6 +42,7 @@ pub(crate) fn prep_preview_slot(
     ani: &AniSoundTable,
     slot: &SlotPreview3DDescriptor,
     stage_cam: Option<(&Camera3D, &MsaDrawUniforms, &SkinSceneUniform)>,
+    (pool, stats): (&mut WorldGpuFramePool, &mut FrameRenderStats3D),
 ) -> Option<PreviewSlotBatch> {
     let ((w, h), b_idx) = (ctx.dimensions(), slot.bone_ani_index.max(0) as usize);
     ensure_skeleton_slot(skels, vfs, b_idx);
@@ -90,7 +92,7 @@ pub(crate) fn prep_preview_slot(
         let vp = slot.viewport;
         (su, mu, [vp.x.clamp(0.0, (w - 1) as f32), vp.y.clamp(0.0, (h - 1) as f32), vp.width.max(1.0).min(w as f32), vp.height.max(1.0).min(h as f32)])
     };
-    let (_, s_bg) = skin_pipe.create_scene_binding(ctx.device(), &scene_u);
+    let s_bg = pool.write_skin_scene_uniform(ctx.device(), ctx.queue(), skin_pipe, &scene_u, stats);
     let (mut p_skins, mut p_msas) = (Vec::new(), Vec::new());
     prep_pose_parts(
         (skin_meshes, skin_pipe, skels),
@@ -99,6 +101,7 @@ pub(crate) fn prep_preview_slot(
         &pose,
         slot.hovered.then_some(0x8899_DDFF),
         &mut p_skins,
+        (pool, stats),
     );
     prep_weapons(
         msa_cache,
@@ -108,6 +111,7 @@ pub(crate) fn prep_preview_slot(
         &pose,
         &mut w_u,
         &mut p_msas,
+        (pool, stats),
     );
     Some((rect, s_bg, p_skins, p_msas))
 }
@@ -115,15 +119,21 @@ pub(crate) fn prep_preview_slot(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn prep_field_actor(
     (skin_meshes, skin_pipe, msa_pipe): (&mut SkinMeshGpuCache, &SkinnedMshPipeline, &StaticMsaPipeline),
-    field: &mut FieldScene3D,
+    (assembler, skel_cache, ani_sound, msa_cache): (
+        &HumanVisualAssembler,
+        &SkeletonAnimCache,
+        &AniSoundTable,
+        &mut MsaMeshCache,
+    ),
     (ctx, p2d, tc, vfs, now_ms): UploadEnv<'_>,
     actor: &FieldActor,
     hover_argb: Option<u32>,
     w_u: &mut MsaDrawUniforms,
     (skin_out, wpn_out): (&mut Vec<PreparedSkinDraw>, &mut Vec<PreparedMsaDraw>),
+    (pool, stats): (&mut WorldGpuFramePool, &mut FrameRenderStats3D),
 ) {
     let b_idx = actor.skin_mesh_type.max(0) as usize;
-    let parts = field.assembler.assemble(&ActorVisualRequest {
+    let parts = assembler.assemble(&ActorVisualRequest {
         bone_ani_index: b_idx,
         class_id: actor.class_id,
         actor_scale: actor.scale,
@@ -146,8 +156,8 @@ pub(crate) fn prep_field_actor(
             actor.anim_timing.0[1],
         );
         let m_clip = resolve_clip_index(
-            &field.skel_cache,
-            &field.ani_sound,
+            skel_cache,
+            ani_sound,
             mnt.skin_mesh_type,
             actor.anim_timing.0[1],
             0,
@@ -163,7 +173,7 @@ pub(crate) fn prep_field_actor(
             look_mesh0: actor.resolved_equip.mount.look.mesh0,
             ..Default::default()
         };
-        if let Some(m_pose) = field.skel_cache.evaluate_pose(&m_req) {
+        if let Some(m_pose) = skel_cache.evaluate_pose(&m_req) {
             for mp in &mnt.parts {
                 push_one_skin_part(
                     skin_meshes,
@@ -173,6 +183,7 @@ pub(crate) fn prep_field_actor(
                     &m_pose,
                     hover_argb,
                     skin_out,
+                    (pool, stats),
                 );
             }
             actor_root = mnt.compose_rider_root_matrix(&m_pose.out_matrix);
@@ -189,8 +200,8 @@ pub(crate) fn prep_field_actor(
         (has_sh, eq.look.face_mesh),
     );
     let clip = resolve_clip_index(
-        &field.skel_cache,
-        &field.ani_sound,
+        skel_cache,
+        ani_sound,
         b_idx,
         actor.anim_timing.0[0],
         w_idx,
@@ -206,27 +217,30 @@ pub(crate) fn prep_field_actor(
         left_weapon_mesh: actor.resolved_equip.look.left_mesh,
         ..Default::default()
     };
-    if let Some(pose) = field.skel_cache.evaluate_pose(&req) {
+    if let Some(pose) = skel_cache.evaluate_pose(&req) {
         prep_pose_parts(
-            (skin_meshes, skin_pipe, &field.skel_cache),
+            (skin_meshes, skin_pipe, skel_cache),
             (ctx, p2d, tc, vfs, now_ms),
             &parts,
             &pose,
             hover_argb,
             skin_out,
+            (pool, stats),
         );
         prep_weapons(
-            &mut field.msa_cache,
+            msa_cache,
             msa_pipe,
             (ctx, p2d, tc, vfs, now_ms),
             &parts,
             &pose,
             w_u,
             wpn_out,
+            (pool, stats),
         );
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn prep_pose_parts(
     (skin_meshes, skin_pipe, skels): (&mut SkinMeshGpuCache, &SkinnedMshPipeline, &SkeletonAnimCache),
     (ctx, p2d, tc, vfs, now_ms): UploadEnv<'_>,
@@ -234,6 +248,7 @@ pub(crate) fn prep_pose_parts(
     pose: &EvaluatedSkeletonPose,
     hover_argb: Option<u32>,
     out: &mut Vec<PreparedSkinDraw>,
+    (pool, stats): (&mut WorldGpuFramePool, &mut FrameRenderStats3D),
 ) {
     let cape_pose = parts.compose_mantua_root_matrix(&pose.out_matrix).and_then(|c_root| {
         skels.evaluate_pose(&AnimEvalRequest {
@@ -258,10 +273,12 @@ pub(crate) fn prep_pose_parts(
             use_pose,
             hover_argb,
             out,
+            (pool, stats),
         );
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_one_skin_part(
     skin_meshes: &mut SkinMeshGpuCache,
     skin_pipe: &SkinnedMshPipeline,
@@ -270,6 +287,7 @@ fn push_one_skin_part(
     pose: &EvaluatedSkeletonPose,
     hover_argb: Option<u32>,
     out: &mut Vec<PreparedSkinDraw>,
+    (pool, stats): (&mut WorldGpuFramePool, &mut FrameRenderStats3D),
 ) {
     let (dev, q, gpu2) = (ctx.device(), ctx.queue(), Some((ctx.device(), ctx.queue(), p2d)));
     let Ok(entry) = skin_meshes.get_or_load_from_vfs(vfs, Some((dev, q)), &part.msh_path) else {
@@ -294,22 +312,17 @@ fn push_one_skin_part(
     sheen.disable_alpha_test |= matches!(a_tag, b'C' | b'N');
     let pal = pose.build_gpu_palette(&entry.palette_bone_names, &entry.inv_bind_matrices);
     let draw_u = SkinDrawUniform::from_palette_and_sheen(pal, part.bone_ani_index as u32, sheen, part.is_dye);
-    let (_, draw_bg) = skin_pipe.create_draw_binding(dev, &draw_u);
+    let draw_bg = pool.write_skin_uniform(dev, q, skin_pipe, &draw_u, stats);
     let highlight_bg = hover_argb.map(|c| {
-        skin_pipe
-            .create_draw_binding(dev, &draw_u.as_highlight_pass(argb_to_rgba_f32(c), 0.025, [0.0; 3]))
-            .1
+        let hl_u = draw_u.as_highlight_pass(argb_to_rgba_f32(c), 0.025, [0.0; 3]);
+        pool.write_skin_uniform(dev, q, skin_pipe, &hl_u, stats)
     });
     let s_idx = (sheen.enabled && sheen.effect_texture_index >= 0).then_some(sheen.effect_texture_index as usize);
     if let Some(si) = s_idx {
         let _ = try_upload_vfs_categorized_tex(tc, Some(vfs), gpu2, TextureCategory::Effect, si, now_ms);
     }
-    let pv = p_handle.and_then(|h| tc.get(h)?.view());
-    let sv = s_idx.and_then(|si| {
-        tc.get(TextureHandle::from_category(TextureCategory::Effect, si as u32))?
-            .view()
-    });
-    let tex_bg = (pv.is_some() || sv.is_some()).then(|| skin_pipe.create_texture_bind_group(dev, pv, sv));
+    let s_handle = s_idx.map(|si| TextureHandle::from_category(TextureCategory::Effect, si as u32));
+    let tex_bg = pool.skin_tex_bg(dev, skin_pipe, tc, p_handle, s_handle, stats);
     out.push(PreparedSkinDraw {
         stem,
         draw_bg,

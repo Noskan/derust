@@ -3,11 +3,12 @@
 #![forbid(unsafe_code)]
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
     event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
-    event_loop::ActiveEventLoop,
+    event_loop::{ActiveEventLoop, ControlFlow},
     window::{Fullscreen, Window, WindowAttributes, WindowId},
 };
 
@@ -19,11 +20,29 @@ use crate::{
     map_winit_key_to_vk,
 };
 
+/// Active foreground target frame interval (`~60 Hz`, `16_667 us`).
+pub const ACTIVE_FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
+/// Background/minimized/occluded tick interval (`~15 Hz`, `66 ms`) keeping network/audio alive without spinning CPU.
+pub const IDLE_FRAME_INTERVAL: Duration = Duration::from_millis(66);
+
+/// Selects the frame pacing interval for `ControlFlow::WaitUntil` based on window visibility.
+#[must_use]
+#[inline]
+pub const fn frame_pacing_interval(minimized: bool, occluded: bool) -> Duration {
+    if minimized || occluded {
+        IDLE_FRAME_INTERVAL
+    } else {
+        ACTIVE_FRAME_INTERVAL
+    }
+}
+
 /// `winit 0.30` [`ApplicationHandler`] driving [`TmClientEngine`] inside an interactive desktop window.
 pub struct WinitClientApp {
     engine: TmClientEngine,
     window: Option<Arc<Window>>,
     init_error: Option<ClientAppError>,
+    occluded: bool,
+    next_frame_at: Option<Instant>,
 }
 
 impl WinitClientApp {
@@ -34,6 +53,8 @@ impl WinitClientApp {
             engine,
             window: None,
             init_error: None,
+            occluded: false,
+            next_frame_at: None,
         }
     }
 
@@ -81,6 +102,7 @@ impl ApplicationHandler for WinitClientApp {
         }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Occluded(occ) => self.occluded = occ,
             WindowEvent::Resized(sz) => self.engine.resize_viewport(sz.width, sz.height),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.engine.set_scale_factor(scale_factor);
@@ -91,9 +113,8 @@ impl ApplicationHandler for WinitClientApp {
             }
             WindowEvent::RedrawRequested => {
                 let _ = self.engine.step_tick(None);
-                if !self.engine.is_minimized()
-                    && matches!(self.engine.render_window_frame(), Err(GpuError::SurfaceLost(_)))
-                {
+                let skip_gpu = self.engine.is_minimized() || self.occluded;
+                if !skip_gpu && matches!(self.engine.render_window_frame(), Err(GpuError::SurfaceLost(_))) {
                     event_loop.exit();
                 }
             }
@@ -104,12 +125,22 @@ impl ApplicationHandler for WinitClientApp {
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(win) = &self.window
-            && !self.engine.is_minimized()
-        {
-            win.request_redraw();
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let now = Instant::now();
+        let interval = frame_pacing_interval(self.engine.is_minimized(), self.occluded);
+        let due = self.next_frame_at.get_or_insert(now);
+        if now >= *due {
+            *due = now + interval;
+            if let Some(win) = &self.window {
+                if self.engine.is_minimized() || self.occluded {
+                    // Keep network keepalives/audio advancing at ~15 Hz without touching a 0x0 or occluded swapchain.
+                    let _ = self.engine.step_tick(None);
+                } else {
+                    win.request_redraw();
+                }
+            }
         }
+        event_loop.set_control_flow(ControlFlow::WaitUntil(*due));
     }
 }
 

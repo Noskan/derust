@@ -362,7 +362,6 @@ impl SceneBridge2D {
                 f.emit_and_batch_field_2d(vp_wh, &mut self.frame_primitives, batcher, rc)
             }
         }
-        let _ = batcher.finalize_batches();
         self.frame_primitives.len()
     }
 }

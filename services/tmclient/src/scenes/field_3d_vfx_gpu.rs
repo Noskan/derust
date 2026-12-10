@@ -9,6 +9,7 @@ use tmclient_assets::tex_policy::TextureCategory;
 
 use super::field_3d::FieldScene3D;
 use super::field_3d_gpu::FrameRenderStats3D;
+use super::field_3d_gpu_pool::WorldGpuFramePool;
 use super::field_3d_prep::{PreparedMsaDraw, UploadEnv};
 use crate::{
     gpu::{GpuContext, GpuTextureCache, Pipeline2D},
@@ -20,7 +21,7 @@ use crate::{
     },
     world_render::{
         MsaBlendVariant, MsaVertexGpu, RAIN_EFFECT_TEXTURE_INDEX, SNOW_EFFECT_TEXTURE_INDEX, StaticMsaPipeline,
-        WeatherBatches3D, alloc_vbuf, ensure_tex,
+        WeatherBatches3D, ensure_tex,
     },
 };
 
@@ -30,6 +31,7 @@ pub(crate) fn prep_weather_draws(
     (ctx, p2d, tc, vfs, now_ms): UploadEnv<'_>,
     fx_bg: &wgpu::BindGroup,
     out: &mut Vec<PreparedMsaDraw>,
+    (pool, stats): (&mut WorldGpuFramePool, &mut FrameRenderStats3D),
 ) -> usize {
     let (dev, q) = (ctx.device(), ctx.queue());
     let (r_i, s_i) = (
@@ -37,22 +39,23 @@ pub(crate) fn prep_weather_draws(
         Some(SNOW_EFFECT_TEXTURE_INDEX as usize),
     );
     let mut w_verts = 0_usize;
-    for (verts, eff_idx, variant) in [
+    for (layer_idx, (verts, eff_idx, variant)) in [
         (&wb.sea_vertices, None, MsaBlendVariant::AlphaBlend),
         (&wb.star_vertices, Some(56), MsaBlendVariant::AdditiveBright),
         (&wb.rain_vertices, r_i, MsaBlendVariant::AlphaBlend),
         (&wb.snow_vertices, s_i, MsaBlendVariant::AlphaBlend),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         if verts.is_empty() {
             continue;
         }
         w_verts += verts.len();
         let mv: Vec<MsaVertexGpu> = verts.iter().copied().map(|v| v.to_msa_vertex_gpu()).collect();
-        let vb = alloc_vbuf(dev, q, wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(&mv));
+        let vb = pool.weather_vbs[layer_idx].write_bytes(dev, q, bytemuck::cast_slice(&mv), stats);
         let h = ensure_tex((ctx, p2d, tc, vfs, now_ms), TextureCategory::Effect, eff_idx);
-        let tex_bg = h
-            .and_then(|th| tc.get(th)?.view())
-            .map(|v| msa_pipe.create_texture_bind_group(dev, v, None));
+        let tex_bg = h.and_then(|th| pool.msa_tex_bg(dev, msa_pipe, tc, th, None, false, stats));
         out.push(PreparedMsaDraw {
             variant,
             draw_bg: fx_bg.clone(),
@@ -78,6 +81,7 @@ pub(crate) fn prepare_vfx_pass(
     (ctx, pipe_2d, tc, vfs, now_ms): (&GpuContext, &Pipeline2D, &mut GpuTextureCache, &AssetVfs, u32),
     field: &FieldScene3D,
     (fog_rgb, fog_s, fog_e, fog_on): ([f32; 3], f32, f32, u32),
+    pool: &mut WorldGpuFramePool,
     stats: &mut FrameRenderStats3D,
 ) -> Option<PreparedVfxPass> {
     let vis = &field.ui.visual_audio.visual;
@@ -89,7 +93,9 @@ pub(crate) fn prepare_vfx_pass(
         return None;
     }
     let (dev, q) = (ctx.device(), ctx.queue());
-    let vb = vfx_pipe.create_vertex_buffer(dev, q, &frame.vertices);
+    let vb = pool
+        .vfx_vb
+        .write_bytes(dev, q, bytemuck::cast_slice(&frame.vertices), stats);
     let mut u_alpha = VfxUniforms::from_camera(&field.camera, fog_rgb, [fog_s, fog_e], VfxBlendMode::AlphaDefault);
     u_alpha.flags_vec[0] = if fog_on != 0 {
         VFX_FLAG_FOG | VFX_FLAG_ALPHA_DISCARD
@@ -97,8 +103,8 @@ pub(crate) fn prepare_vfx_pass(
         VFX_FLAG_ALPHA_DISCARD
     };
     let u_add = u_alpha.with_blend(VfxBlendMode::AdditiveBright);
-    let (_, alpha_u_bg) = vfx_pipe.create_draw_binding(dev, q, &u_alpha);
-    let (_, add_u_bg) = vfx_pipe.create_draw_binding(dev, q, &u_add);
+    let alpha_u_bg = pool.write_vfx_uniform(dev, q, vfx_pipe, &u_alpha, stats);
+    let add_u_bg = pool.write_vfx_uniform(dev, q, vfx_pipe, &u_add, stats);
 
     let mut draws = Vec::with_capacity(frame.batches.len());
     for batch in &frame.batches {
@@ -108,8 +114,7 @@ pub(crate) fn prepare_vfx_pass(
         let tex_bg = batch
             .effect_tex_idx
             .and_then(|idx| ensure_effect_tex_resident(tc, Some(vfs), Some((dev, q, pipe_2d)), idx, now_ms))
-            .and_then(|h| tc.get(h)?.view())
-            .map(|view| vfx_pipe.create_tex_bind_group(dev, view));
+            .and_then(|h| pool.vfx_tex_bg(dev, vfx_pipe, tc, h, stats));
         stats.vfx_batches += 1;
         stats.vfx_vertices += batch.vertex_range.len();
         draws.push((batch.blend, tex_bg, batch.vertex_range.clone()));

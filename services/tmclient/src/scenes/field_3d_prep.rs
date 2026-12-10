@@ -8,6 +8,8 @@ use tmclient_assets::{
 };
 
 use super::field_3d::FieldScene3D;
+use super::field_3d_gpu::FrameRenderStats3D;
+use super::field_3d_gpu_pool::WorldGpuFramePool;
 use super::field_3d_vfx_gpu::prep_weather_draws;
 use crate::{
     camera::mat4_identity,
@@ -16,8 +18,7 @@ use crate::{
     vfs::AssetVfs,
     world_render::{
         MSA_FLAG_FOG, MsaBlendVariant, MsaCombinerMode, MsaDrawUniforms, MsaInstanceDraw, MsaMeshCache, MsaVertexGpu,
-        StaticMsaPipeline, alloc_vbuf, build_msa_model_matrix, compute_msa_uv_scroll_uniform, ensure_tex,
-        pack_msa_draw_flags,
+        StaticMsaPipeline, build_msa_model_matrix, compute_msa_uv_scroll_uniform, ensure_tex, pack_msa_draw_flags,
     },
 };
 
@@ -59,6 +60,7 @@ fn attr_ranges(
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn prep_msa_instance_draws(
     msa_cache: &mut MsaMeshCache,
     instances: &[MsaInstanceDraw],
@@ -66,6 +68,7 @@ pub(crate) fn prep_msa_instance_draws(
     (ctx, p2d, tc, vfs, now_ms): UploadEnv<'_>,
     base_u: &MsaDrawUniforms,
     out: &mut Vec<PreparedMsaDraw>,
+    (pool, stats): (&mut WorldGpuFramePool, &mut FrameRenderStats3D),
 ) {
     let (dev, q) = (ctx.device(), ctx.queue());
     for inst in instances {
@@ -81,7 +84,7 @@ pub(crate) fn prep_msa_instance_draws(
         (u.tint_rgba, u.ambient_rgb_alpha_ref[3]) = (inst.tint_rgba, inst.alpha_ref);
         (u.uv_scroll, u.combiner_mode) = (uv_sc, inst.combiner_mode as u32);
         u.flags = pack_msa_draw_flags(m.dst_fvf != 322, true, uv_t);
-        let (_, draw_bg) = msa_pipe.create_draw_binding(dev, q, &u);
+        let draw_bg = pool.write_msa_uniform(dev, q, msa_pipe, &u, stats);
         let cat = if m.is_effect_namespace {
             TextureCategory::Effect
         } else {
@@ -95,9 +98,7 @@ pub(crate) fn prep_msa_instance_draws(
                 .flatten()
                 .map(|i| (i as i32 + inst.texture_offset).max(0) as usize);
             let h = ensure_tex((ctx, p2d, tc, vfs, now_ms), cat, ti);
-            let tex_bg = h
-                .and_then(|th| tc.get(th)?.view())
-                .map(|v| msa_pipe.create_texture_bind_group(dev, v, None));
+            let tex_bg = h.and_then(|th| pool.msa_tex_bg(dev, msa_pipe, tc, th, None, false, stats));
             let ib_r = Some((
                 ib.clone(),
                 attr.face_start.saturating_mul(3),
@@ -121,6 +122,7 @@ pub(crate) fn prep_world_and_drop_msas(
     (ctx, p2d, tc, vfs, now_ms): UploadEnv<'_>,
     base_u: &MsaDrawUniforms,
     out: &mut Vec<PreparedMsaDraw>,
+    (pool, stats): (&mut WorldGpuFramePool, &mut FrameRenderStats3D),
 ) {
     prep_msa_instance_draws(
         &mut field.msa_cache,
@@ -129,6 +131,7 @@ pub(crate) fn prep_world_and_drop_msas(
         (ctx, p2d, tc, vfs, now_ms),
         base_u,
         out,
+        (pool, stats),
     );
     let (dev, q) = (ctx.device(), ctx.queue());
     for d in &field.env_entities.ground_drops {
@@ -155,16 +158,13 @@ pub(crate) fn prep_world_and_drop_msas(
         let mut u = *base_u;
         u.model = build_msa_model_matrix(d.world_pos, [d.spin_yaw_rad, d.render.axis_angle_rad, 0.0], [1.0; 2]);
         (u.light_dir_scale0[3], u.combiner_mode, u.ambient_rgb_alpha_ref[3]) = (s0_sc, mode as u32, 0.2);
-        let (_, draw_bg) = msa_pipe.create_draw_binding(dev, q, &u);
+        let draw_bg = pool.write_msa_uniform(dev, q, msa_pipe, &u, stats);
         if let Some((c, i)) = sh_h.category_and_index() {
             let _ = ensure_tex((ctx, p2d, tc, vfs, now_ms), c, Some(i));
         }
         for (start, count, ti) in ranges {
             let h0 = ensure_tex((ctx, p2d, tc, vfs, now_ms), cat, ti);
-            let s1 = (!sh_h.is_none()).then(|| tc.get(sh_h)?.view()).flatten();
-            let tex_bg = h0
-                .and_then(|th| tc.get(th)?.view())
-                .map(|p| msa_pipe.create_texture_bind_group(dev, p, s1));
+            let tex_bg = h0.and_then(|th| pool.msa_tex_bg(dev, msa_pipe, tc, th, Some(sh_h), false, stats));
             out.push(PreparedMsaDraw {
                 variant: MsaBlendVariant::OpaqueAlphaTest,
                 draw_bg: draw_bg.clone(),
@@ -177,6 +177,7 @@ pub(crate) fn prep_world_and_drop_msas(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn prep_weapons(
     msa_cache: &mut MsaMeshCache,
     msa_pipe: &StaticMsaPipeline,
@@ -185,6 +186,7 @@ pub(crate) fn prep_weapons(
     pose: &EvaluatedSkeletonPose,
     base_u: &mut MsaDrawUniforms,
     out: &mut Vec<PreparedMsaDraw>,
+    (pool, stats): (&mut WorldGpuFramePool, &mut FrameRenderStats3D),
 ) {
     let (dev, q) = (ctx.device(), ctx.queue());
     let items: [(Option<&AssembledWeaponMsa>, &[f32; 16]); 2] = [
@@ -225,7 +227,7 @@ pub(crate) fn prep_weapons(
         } else {
             0.5
         };
-        let (_, draw_bg) = msa_pipe.create_draw_binding(dev, q, &u);
+        let draw_bg = pool.write_msa_uniform(dev, q, msa_pipe, &u, stats);
         let s1_i = (w_sh.enabled && w_sh.effect_texture_index >= 0).then_some(w_sh.effect_texture_index as usize);
         let h1 = ensure_tex((ctx, p2d, tc, vfs, now_ms), TextureCategory::Effect, s1_i);
         let variant = if is_eff {
@@ -235,10 +237,7 @@ pub(crate) fn prep_weapons(
         };
         for (start, count, ti) in ranges {
             let h0 = ensure_tex((ctx, p2d, tc, vfs, now_ms), cat, ti);
-            let v1 = h1.and_then(|th| tc.get(th)?.view());
-            let tex_bg = h0
-                .and_then(|th| tc.get(th)?.view())
-                .map(|p| msa_pipe.create_texture_bind_group(dev, p, v1));
+            let tex_bg = h0.and_then(|th| pool.msa_tex_bg(dev, msa_pipe, tc, th, h1, false, stats));
             out.push(PreparedMsaDraw {
                 variant,
                 draw_bg: draw_bg.clone(),
@@ -257,11 +256,12 @@ pub(crate) fn prep_shadows_and_weather(
     (ctx, p2d, tc, vfs, now_ms): UploadEnv<'_>,
     base_u: &MsaDrawUniforms,
     out: &mut Vec<PreparedMsaDraw>,
+    (pool, stats): (&mut WorldGpuFramePool, &mut FrameRenderStats3D),
 ) -> (usize, usize) {
     let (dev, q) = (ctx.device(), ctx.queue());
     let mut u = *base_u;
     (u.model, u.ambient_rgb_alpha_ref[3], u.flags) = (mat4_identity(), 0.0, pack_msa_draw_flags(false, true, 0));
-    let (_, fx_bg) = msa_pipe.create_draw_binding(dev, q, &u);
+    let fx_bg = pool.write_msa_uniform(dev, q, msa_pipe, &u, stats);
     let mut sh_draws = 0_usize;
     if !field.env_entities.shade_vertices.is_empty() && !field.env_entities.shade_indices.is_empty() {
         let sh_v: Vec<MsaVertexGpu> = field
@@ -276,19 +276,14 @@ pub(crate) fn prep_shadows_and_weather(
                 color_rgba: argb_to_rgba_f32(s.color_argb),
             })
             .collect();
-        let vb = alloc_vbuf(dev, q, wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(&sh_v));
-        let ib = alloc_vbuf(
-            dev,
-            q,
-            wgpu::BufferUsages::INDEX,
-            bytemuck::cast_slice(&field.env_entities.shade_indices),
-        );
+        let vb = pool.shadow_vb.write_bytes(dev, q, bytemuck::cast_slice(&sh_v), stats);
+        let ib = pool
+            .shadow_ib
+            .write_bytes(dev, q, bytemuck::cast_slice(&field.env_entities.shade_indices), stats);
         for quad in &field.env_entities.shadow_quads {
             let ti = (quad.texture_index >= 0).then_some(quad.texture_index as usize);
             let h = ensure_tex((ctx, p2d, tc, vfs, now_ms), TextureCategory::Effect, ti);
-            let tex_bg = h
-                .and_then(|th| tc.get(th)?.view())
-                .map(|v| msa_pipe.create_clamped_texture_bind_group(dev, v, None));
+            let tex_bg = h.and_then(|th| pool.msa_tex_bg(dev, msa_pipe, tc, th, None, true, stats));
             if ti.is_some() && tex_bg.is_none() {
                 continue;
             }
@@ -310,7 +305,7 @@ pub(crate) fn prep_shadows_and_weather(
         }
     }
     let w_verts = field.last_weather.as_ref().map_or(0, |wb| {
-        prep_weather_draws(wb, msa_pipe, (ctx, p2d, tc, vfs, now_ms), &fx_bg, out)
+        prep_weather_draws(wb, msa_pipe, (ctx, p2d, tc, vfs, now_ms), &fx_bg, out, (pool, stats))
     });
     (sh_draws, w_verts)
 }

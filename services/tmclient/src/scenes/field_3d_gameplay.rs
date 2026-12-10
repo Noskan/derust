@@ -730,7 +730,7 @@ impl FieldScene3D {
         audio: &mut AudioEngine,
     ) {
         let vp = [viewport_wh[0].max(1) as f32, viewport_wh[1].max(1) as f32];
-        let dt_s = (dt_ms.max(1) as f32) * 0.001;
+        let dt_s = (dt_ms as f32) * 0.001;
         let actors = &self.actors;
         let vfx_out = self
             .vfx

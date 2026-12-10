@@ -36,6 +36,7 @@ pub struct GpuTextureCache {
     failed_skin_stems: BTreeSet<String>,
     supports_bc_compression: bool,
     mip_map_setting: i32,
+    view_generation: u64,
 }
 
 impl GpuTextureCache {
@@ -54,7 +55,15 @@ impl GpuTextureCache {
             failed_skin_stems: BTreeSet::new(),
             supports_bc_compression,
             mip_map_setting,
+            view_generation: 0,
         }
+    }
+
+    /// Monotonic counter incremented whenever resident GPU texture views are evicted or replaced.
+    #[inline]
+    #[must_use]
+    pub const fn view_generation(&self) -> u64 {
+        self.view_generation
     }
 
     /// Replaces the [`TextureTableSoA`] for `category` and clears any stale entries in that table.
@@ -63,6 +72,7 @@ impl GpuTextureCache {
             .retain(|h, _| h.category_and_index().is_none_or(|(cat, _)| cat != category));
         self.dual_bind_groups.clear();
         self.tables[category as usize] = table;
+        self.view_generation = self.view_generation.wrapping_add(1);
     }
 
     /// Immutable access to `category`'s [`TextureTableSoA`].
@@ -255,10 +265,17 @@ impl GpuTextureCache {
         };
         let written = blit_dynamic_subrect_32(src_pixels, sw, &mut self.minimap_rgba_u32, MINIMAP_DIM, params);
         let (dim, rgba8) = (MINIMAP_DIM as u32, bytemuck::cast_slice(&self.minimap_rgba_u32));
+        if let (Some((_, queue, _)), Some(existing)) = (gpu, self.entries.get(&TextureHandle::DYNAMIC_MINIMAP))
+            && let Some((tex, _, _)) = &existing.gpu
+        {
+            write_texture_mip(queue, tex, 0, (dim, dim), (dim * 4, dim), rgba8);
+            return written;
+        }
         let entry = build_uncompressed_entry((dim, dim), wgpu::TextureFormat::Rgba8Unorm, dim * 4, rgba8, false, gpu);
         self.dual_bind_groups
             .retain(|&(p, s), _| p != TextureHandle::DYNAMIC_MINIMAP && s != TextureHandle::DYNAMIC_MINIMAP);
         self.entries.insert(TextureHandle::DYNAMIC_MINIMAP, entry);
+        self.view_generation = self.view_generation.wrapping_add(1);
         written
     }
 
@@ -291,6 +308,7 @@ impl GpuTextureCache {
             self.dual_bind_groups.retain(|&(p, s), _| {
                 (p.is_none() || entries.contains_key(&p)) && (s.is_none() || entries.contains_key(&s))
             });
+            self.view_generation = self.view_generation.wrapping_add(1);
         }
         total
     }

@@ -6,6 +6,7 @@
 pub mod field_3d;
 pub(crate) mod field_3d_gameplay;
 pub mod field_3d_gpu;
+pub(crate) mod field_3d_gpu_pool;
 pub(crate) mod field_3d_prep;
 pub(crate) mod field_3d_skin_prep;
 pub(crate) mod field_3d_step;

@@ -62,6 +62,8 @@ pub struct DrawBatcher2D {
     pending: Vec<PendingSpan>,
     sorted_vertices: Vec<UiVertex2D>,
     commands: Vec<DrawCommand2D>,
+    dirty: bool,
+    finalize_sort_count: u64,
 }
 
 impl DrawBatcher2D {
@@ -77,6 +79,28 @@ impl DrawBatcher2D {
         self.pending.clear();
         self.sorted_vertices.clear();
         self.commands.clear();
+        self.dirty = false;
+    }
+
+    /// Returns `true` when no 2D spans have been queued since the last [`Self::clear`].
+    #[inline]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    /// Returns the number of coalesced [`DrawCommand2D`] batches produced by the last [`Self::finalize_batches`].
+    #[inline]
+    #[must_use]
+    pub fn command_count(&self) -> usize {
+        self.commands.len()
+    }
+
+    /// Cumulative count of actual sort+coalesce passes executed by [`Self::finalize_batches`].
+    #[inline]
+    #[must_use]
+    pub const fn finalize_sort_count(&self) -> u64 {
+        self.finalize_sort_count
     }
 
     /// Sets the painter z-layer applied to subsequent `push_*` calls (`0` by default).
@@ -192,6 +216,11 @@ impl DrawBatcher2D {
     /// Sorts queued spans stably by `(layer, BlendMode2D, primary_tex, secondary_tex)` and
     /// coalesces adjacent identical keys into minimal [`DrawCommand2D`] slices.
     pub fn finalize_batches(&mut self) -> (&[UiVertex2D], &[DrawCommand2D]) {
+        if !self.dirty {
+            return (&self.sorted_vertices, &self.commands);
+        }
+        self.dirty = false;
+        self.finalize_sort_count = self.finalize_sort_count.wrapping_add(1);
         self.sorted_vertices.clear();
         self.commands.clear();
         let mut order: Vec<usize> = (0..self.pending.len()).collect();
@@ -334,6 +363,7 @@ impl DrawBatcher2D {
                 vtx_start,
                 vtx_count,
             });
+            self.dirty = true;
         }
     }
 }

@@ -13,6 +13,7 @@ use tmclient_entities::anisound_table::AniSoundTable;
 use tmclient_world::{GroundChunkSoA, SCENE_TYPE_SELECT_SERVER};
 
 use super::field_3d_gpu::{FrameRenderStats3D, WorldRenderer3D};
+use super::field_3d_gpu_pool::WorldGpuFramePool;
 use super::field_3d_prep::{PreparedMsaDraw, UploadEnv, prep_msa_instance_draws, record_msa_draws};
 use super::field_3d_skin_prep::{PreviewSlotBatch, prep_preview_slot, record_skin_draws};
 use super::field_3d_vfx_gpu::prep_weather_draws;
@@ -27,8 +28,8 @@ use crate::{
     vfs::AssetVfs,
     world_render::{
         FieldSceneStepInput, FieldWorldObjects, MsaBlendVariant, MsaDrawUniforms, MsaMeshCache, SkyAndWeather3D,
-        StaticMsaPipeline, TerrainChunkManager, TerrainCullMode, TerrainFrameMesh, WeatherStepInput, alloc_vbuf,
-        begin_main_pass, ensure_tex, pack_msa_draw_flags,
+        StaticMsaPipeline, TerrainChunkManager, TerrainCullMode, TerrainFrameMesh, WeatherStepInput, begin_main_pass,
+        ensure_tex, pack_msa_draw_flags,
     },
 };
 
@@ -120,6 +121,7 @@ impl PregameStage3D {
         msa_cache: &mut MsaMeshCache,
         msa_pipe: &StaticMsaPipeline,
         (ctx, p2d, tc, vfs, now_ms): UploadEnv<'_>,
+        (pool, stats): (&mut WorldGpuFramePool, &mut FrameRenderStats3D),
     ) -> Option<StagePrepOutput> {
         self.ensure_loaded(vfs);
         if !self.has_stage {
@@ -215,6 +217,7 @@ impl PregameStage3D {
                 (ctx, p2d, tc, vfs, now_ms),
                 &base_msa,
                 &mut msa_draws,
+                (pool, stats),
             );
         }
         let sky_draw = if !is_selchar {
@@ -225,6 +228,7 @@ impl PregameStage3D {
                 &base_msa,
                 eye,
                 wb.sky.mesh_tex0.max(0) as usize,
+                (pool, stats),
             )
         } else {
             None
@@ -232,9 +236,16 @@ impl PregameStage3D {
         let mut fx_u = base_msa;
         (fx_u.model, fx_u.ambient_rgb_alpha_ref[3], fx_u.flags) =
             (mat4_identity(), 0.0, pack_msa_draw_flags(false, true, 0));
-        let (_, fx_bg) = msa_pipe.create_draw_binding(ctx.device(), ctx.queue(), &fx_u);
+        let fx_bg = pool.write_msa_uniform(ctx.device(), ctx.queue(), msa_pipe, &fx_u, stats);
         if !is_selchar {
-            let _ = prep_weather_draws(&wb, msa_pipe, (ctx, p2d, tc, vfs, now_ms), &fx_bg, &mut fx_draws);
+            let _ = prep_weather_draws(
+                &wb,
+                msa_pipe,
+                (ctx, p2d, tc, vfs, now_ms),
+                &fx_bg,
+                &mut fx_draws,
+                (pool, stats),
+            );
         }
         Some((
             cam,
@@ -250,6 +261,7 @@ impl PregameStage3D {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prep_skydome_draw(
     msa_cache: &mut MsaMeshCache,
     msa_pipe: &StaticMsaPipeline,
@@ -257,6 +269,7 @@ fn prep_skydome_draw(
     base_msa: &MsaDrawUniforms,
     eye: [f32; 3],
     sky_eff_tex: usize,
+    (pool, stats): (&mut WorldGpuFramePool, &mut FrameRenderStats3D),
 ) -> Option<PreparedMsaDraw> {
     let (dev, q) = (ctx.device(), ctx.queue());
     let m = msa_cache.ensure_loaded(1, vfs, tc, Some((dev, q))).ok()?;
@@ -271,7 +284,7 @@ fn prep_skydome_draw(
     for v in &mut sky_verts {
         v.color_rgba = [1.0, 1.0, 1.0, 1.0];
     }
-    let vb = alloc_vbuf(dev, q, wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(&sky_verts));
+    let vb = pool.sky_vb.write_bytes(dev, q, bytemuck::cast_slice(&sky_verts), stats);
     // Match `TMSky::Render` (`TMSky.cpp:44-48, 148-157, 173`): `RotYPR(PI, -PI/2, 0) * Scale(0.5, 0.25, 0.5) * Trans`.
     let rot = mat4_rotation_ypr_d3d(PI, -FRAC_PI_2, 0.0);
     let rs = mat4_mul_d3d(&rot, &mat4_scaling_d3d(0.5, 0.25, 0.5));
@@ -281,10 +294,9 @@ fn prep_skydome_draw(
     u.tint_rgba = [1.0, 1.0, 1.0, 1.0];
     u.ambient_rgb_alpha_ref[3] = 0.0;
     u.flags = pack_msa_draw_flags(false, false, 0);
-    let (_, draw_bg) = msa_pipe.create_draw_binding(dev, q, &u);
+    let draw_bg = pool.write_msa_uniform(dev, q, msa_pipe, &u, stats);
     let h = ensure_tex((ctx, p2d, tc, vfs, now_ms), TextureCategory::Effect, Some(sky_eff_tex))?;
-    let view = tc.get(h)?.view()?;
-    let tex_bg = Some(msa_pipe.create_texture_bind_group(dev, view, None));
+    let tex_bg = Some(pool.msa_tex_bg(dev, msa_pipe, tc, h, None, false, stats)?);
     Some(PreparedMsaDraw {
         variant: MsaBlendVariant::AlphaBlend,
         draw_bg,
@@ -343,15 +355,14 @@ impl WorldRenderer3D {
         let [lw, lh] = self.logical_viewport((w, h));
         let sf = self.scale_factor.clamp(0.5, 4.0);
         self.ensure_preview_assets(vfs);
-        let mut stats = FrameRenderStats3D {
-            ui_2d_commands: batcher.finalize_batches().1.len(),
-            ..Default::default()
-        };
+        self.gpu_pool.begin_frame(tc.view_generation());
+        let mut stats = FrameRenderStats3D::default();
         let stage = self.pregame_stage.prepare_frame(
             cam_mode,
             &mut self.msa_preview_cache,
             &self.msa_pipe,
             (ctx, pipe_2d, tc, vfs, now_ms),
+            (&mut self.gpu_pool, &mut stats),
         );
         let (mut clear, mut trn_gpu) = ([0.08, 0.10, 0.14, 1.0], None);
         if let Some((ref cam, cl, trn_env, ref trn_mesh, _, _, ref sky, ref msas, _)) = stage {
@@ -377,7 +388,15 @@ impl WorldRenderer3D {
         {
             let sk = (&mut self.skin_meshes, &self.skin_pipe, &mut self.preview_skels);
             let ms = (&mut self.msa_preview_cache, &self.msa_pipe, &self.preview_assembler);
-            if let Some(b) = prep_preview_slot(sk, ms, (ctx, pipe_2d, tc, vfs, now_ms), ani, slot, stage_cam) {
+            if let Some(b) = prep_preview_slot(
+                sk,
+                ms,
+                (ctx, pipe_2d, tc, vfs, now_ms),
+                ani,
+                slot,
+                stage_cam,
+                (&mut self.gpu_pool, &mut stats),
+            ) {
                 stats.preview_3d_draws += b.2.len() + b.3.len();
                 slot_draws.push(b);
             }
@@ -421,6 +440,7 @@ impl WorldRenderer3D {
             }
             rp.set_viewport(0.0, 0.0, w as f32, h as f32, 0.0, 1.0);
             batcher.render_in_pass(dev, q, pipe_2d, tc, [lw as f32, lh as f32], &mut rp);
+            stats.ui_2d_commands = batcher.command_count();
         }
         q.submit(core::iter::once(enc.finish()));
         self.last_stats = stats;
