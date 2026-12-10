@@ -205,21 +205,38 @@ pub(crate) fn try_upload_vfs_categorized_tex(
         cache.touch(h, now_ms);
         return Some(h);
     }
+    if cache.has_upload_failed(cat, idx) {
+        return None;
+    }
     let v = vfs?;
     let name = core::str::from_utf8(cache.table(cat).name_bytes(idx)).ok()?;
     let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
     if stem.is_empty() {
         return None;
     }
-    for (cand, wys) in [(format!("{stem}.wys"), true), (format!("{stem}.wyt"), false)] {
-        if let Ok(b) = v.read(&cand)
-            && cache
-                .upload_categorized_bytes(gpu, cat, idx, &b, wys, now_ms, 60_000)
-                .is_ok()
-        {
-            return Some(h);
+    let prefer_wyt = name
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("wyt"));
+    let stem = stem.to_owned();
+    let order = if prefer_wyt {
+        [(format!("{stem}.wyt"), false), (format!("{stem}.wys"), true)]
+    } else {
+        [(format!("{stem}.wys"), true), (format!("{stem}.wyt"), false)]
+    };
+    let mut last_err = None;
+    for (cand, wys) in order {
+        if let Ok(b) = v.read(&cand) {
+            match cache.upload_categorized_bytes(gpu, cat, idx, &b, wys, now_ms, 60_000) {
+                Ok(_) => return Some(h),
+                Err(e) => last_err = Some(format!("decode({cand}): {e}")),
+            }
         }
     }
+    cache.record_upload_failure(
+        cat,
+        idx,
+        last_err.unwrap_or_else(|| format!("missing({stem}.wys/.wyt)")),
+    );
     None
 }
 

@@ -8,10 +8,11 @@
 //! keyed by normalized relative paths so asset resolution behaves identically on Linux `ext4` and
 //! Windows `NTFS`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 /// Maximum directory recursion depth permitted while indexing an asset tree.
 const MAX_VFS_WALK_DEPTH: usize = 32;
@@ -55,6 +56,7 @@ pub struct AssetVfs {
     base_dir: PathBuf,
     overlay_dir: Option<PathBuf>,
     entries: HashMap<String, PathBuf>,
+    miss_log: Option<Arc<Mutex<BTreeMap<String, usize>>>>,
 }
 
 impl AssetVfs {
@@ -77,7 +79,24 @@ impl AssetVfs {
             base_dir: base.to_path_buf(),
             overlay_dir: overlay.map(Path::to_path_buf),
             entries,
+            miss_log: None,
         })
+    }
+
+    /// Enables thread-safe recording of relative paths requested via [`Self::read`] that were not found.
+    pub fn enable_miss_tracking(&mut self) {
+        if self.miss_log.is_none() {
+            self.miss_log = Some(Arc::new(Mutex::new(BTreeMap::new())));
+        }
+    }
+
+    /// Snapshot of missed [`Self::read`] paths (`normalized_or_raw -> count`) since tracking was enabled.
+    #[must_use]
+    pub fn missed_paths(&self) -> BTreeMap<String, usize> {
+        self.miss_log
+            .as_ref()
+            .and_then(|m| m.lock().ok())
+            .map_or_else(BTreeMap::new, |g| g.clone())
     }
 
     /// Indexes a single `base` directory without an overlay.
@@ -116,6 +135,12 @@ impl AssetVfs {
     /// forwards any underlying [`fs::read`] I/O error.
     pub fn read(&self, rel: &str) -> io::Result<Vec<u8>> {
         let Some(real_path) = self.resolve(rel) else {
+            if let Some(m) = &self.miss_log
+                && let Ok(mut g) = m.lock()
+            {
+                let key = normalize_rel_path(rel).unwrap_or_else(|| rel.trim_matches('\0').to_owned());
+                *g.entry(key).or_insert(0) += 1;
+            }
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("asset not found in AssetVfs: {rel}"),

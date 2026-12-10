@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::{io, net::ToSocketAddrs, sync::Arc, time::Instant};
+use std::{fs, io, net::ToSocketAddrs, path::Path, sync::Arc, time::Instant};
 use winit::window::Window;
 
 pub use crate::{ClientAppError, ClientLaunchOptions, HeadlessRunReport, app_winit::WinitClientApp};
@@ -11,7 +11,9 @@ use crate::{
     bootstrap::ClientBootstrapData,
     bridge_2d::{ActiveSceneState, BatchRenderCtx, SceneBridge2D, SceneStepEnv},
     clock_input::{ClientClock, InputBridge},
-    gpu::{DEFAULT_HEADLESS_SIZE, GpuContext, GpuError, GpuTextureCache, Pipeline2D},
+    gpu::{
+        DEFAULT_HEADLESS_SIZE, DecodedRgbaImage, GpuContext, GpuError, GpuTextureCache, Pipeline2D, encode_rgba8_to_png,
+    },
     net_pump::NetPump,
     scenes::field_3d_gpu::{FrameRenderStats3D, WorldRenderer3D},
     ui_render::{Cp1252FontAtlas, DrawBatcher2D},
@@ -46,7 +48,10 @@ pub struct TmClientEngine {
 impl TmClientEngine {
     /// Boots the unified client engine from `opts` (initializing headless `wgpu` if `opts.headless`).
     pub fn boot(opts: &ClientLaunchOptions) -> Result<Self, ClientAppError> {
-        let vfs = AssetVfs::from_dirs(&opts.base_dir, opts.overlay_dir.as_deref())?;
+        let mut vfs = AssetVfs::from_dirs(&opts.base_dir, opts.overlay_dir.as_deref())?;
+        if std::env::var_os("DERUST_AUDIT").is_some() {
+            vfs.enable_miss_tracking();
+        }
         let bootstrap = ClientBootstrapData::load(&vfs);
         let mut input = InputBridge::new();
         input.set_mouse_capture_flags(bootstrap.config.camera_rot != 0, false);
@@ -152,6 +157,31 @@ impl TmClientEngine {
     #[must_use]
     pub const fn tick_count(&self) -> u64 {
         self.tick_count
+    }
+
+    /// Enables runtime VFS miss-path tracking for automated asset/UI audits.
+    pub fn enable_audit_diagnostics(&mut self) {
+        self.vfs.enable_miss_tracking();
+    }
+
+    /// Reads back the latest headless `wgpu` offscreen `Rgba8Unorm` framebuffer, if active.
+    pub fn capture_offscreen_rgba8(&self) -> Result<Option<DecodedRgbaImage>, GpuError> {
+        let Some((ctx, ..)) = &self.gpu else {
+            return Ok(None);
+        };
+        ctx.readback_offscreen_rgba8()
+    }
+
+    /// Writes the latest headless `wgpu` offscreen framebuffer to `path` as a PNG image.
+    pub fn save_offscreen_png(&self, path: &Path) -> Result<bool, ClientAppError> {
+        let Some(img) = self.capture_offscreen_rgba8()? else {
+            return Ok(false);
+        };
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, encode_rgba8_to_png(img.width, img.height, &img.rgba8))?;
+        Ok(true)
     }
 
     /// Injects an inbound server packet directly into the active 2D/3D scene (for offline tests & replay).

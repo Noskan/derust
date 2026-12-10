@@ -40,6 +40,9 @@ pub enum GpuError {
     /// Unrecoverable surface swapchain loss or validation failure.
     #[error("wgpu surface acquisition failed: {0}")]
     SurfaceLost(&'static str),
+    /// Offscreen framebuffer staging buffer readback failure.
+    #[error("wgpu offscreen readback failed: {0}")]
+    Readback(String),
 }
 
 /// Initialized `wgpu` rendering context owning the device, queue, depth buffer,

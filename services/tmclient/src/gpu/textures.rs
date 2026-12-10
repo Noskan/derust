@@ -2,7 +2,7 @@
 //! `ItemIcon01..99.wyt` sheets, the `R8Unorm` CP1252 font atlas, and the `512x512`
 //! dynamic minimap composite surface with LRU `evict_expired_soa(now_ms)` residency.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use tmclient_assets::{
     dyn_blitter::{DynamicBlitParams, blit_dynamic_subrect_32},
@@ -31,6 +31,9 @@ pub struct GpuTextureCache {
     entries: BTreeMap<TextureHandle, CachedTextureEntry>,
     dual_bind_groups: BTreeMap<(TextureHandle, TextureHandle), wgpu::BindGroup>,
     minimap_rgba_u32: Vec<u32>,
+    failed_uploads: BTreeMap<(u8, u32), String>,
+    skin_tex_by_stem: BTreeMap<String, TextureHandle>,
+    failed_skin_stems: BTreeSet<String>,
     supports_bc_compression: bool,
     mip_map_setting: i32,
 }
@@ -46,6 +49,9 @@ impl GpuTextureCache {
             entries: BTreeMap::new(),
             dual_bind_groups: BTreeMap::new(),
             minimap_rgba_u32,
+            failed_uploads: BTreeMap::new(),
+            skin_tex_by_stem: BTreeMap::new(),
+            failed_skin_stems: BTreeSet::new(),
             supports_bc_compression,
             mip_map_setting,
         }
@@ -100,6 +106,23 @@ impl GpuTextureCache {
         self.entries.len()
     }
 
+    /// Records a categorized texture load failure (`(category_u8, index)` -> error message) for audit diagnostics.
+    pub fn record_upload_failure(&mut self, category: TextureCategory, index: usize, reason: String) {
+        self.failed_uploads.insert((category as u8, index as u32), reason);
+    }
+
+    /// Returns `true` if `(category, index)` previously failed to load from VFS, preventing redundant disk probes.
+    #[inline]
+    pub fn has_upload_failed(&self, category: TextureCategory, index: usize) -> bool {
+        self.failed_uploads.contains_key(&(category as u8, index as u32))
+    }
+
+    /// Snapshot of categorized texture upload failures observed so far.
+    #[inline]
+    pub fn failed_uploads(&self) -> &BTreeMap<(u8, u32), String> {
+        &self.failed_uploads
+    }
+
     /// Decodes and uploads a categorized `.wyt` or `.wys` asset into `category[index]`,
     /// recording `now_ms` and `ttl_ms` in the underlying [`TextureTableSoA`].
     #[allow(clippy::too_many_arguments)]
@@ -142,6 +165,46 @@ impl GpuTextureCache {
         self.dual_bind_groups.retain(|&(p, s), _| p != handle && s != handle);
         self.entries.insert(handle, entry);
         Ok(handle)
+    }
+
+    /// Decodes and caches a `.msh` skin/armor texture directly from `vfs` (`{stem}.wys` or `{stem}.wyt`)
+    /// when not listed in `MeshTextureList.bin` (`TextureManager::GetModelTexture` filesystem fallback).
+    pub fn get_or_upload_skin_vfs(
+        &mut self,
+        gpu: GpuUploadCtx<'_>,
+        vfs: &crate::vfs::AssetVfs,
+        tex_path: &str,
+    ) -> Option<TextureHandle> {
+        let norm = tex_path.trim().replace('\\', "/").to_ascii_lowercase();
+        let stem = norm
+            .strip_suffix(".wyt")
+            .or_else(|| norm.strip_suffix(".wys"))
+            .unwrap_or(&norm)
+            .to_owned();
+        if stem.is_empty() || self.failed_skin_stems.contains(&stem) {
+            return None;
+        }
+        if let Some(&h) = self.skin_tex_by_stem.get(&stem) {
+            return Some(h);
+        }
+        let seq = (self.skin_tex_by_stem.len() as u32).saturating_add(1);
+        let h = TextureHandle::skin_vfs(seq);
+        for (cand, wys) in [(format!("{stem}.wys"), true), (format!("{stem}.wyt"), false)] {
+            if let Ok(raw) = vfs.read(&cand) {
+                let entry_res = if wys {
+                    parse_wys_dds_chain(&raw, 0).and_then(|ch| build_dds_entry(ch, self.supports_bc_compression, gpu))
+                } else {
+                    decode_wyt_to_rgba8(&raw, 0xFF00_0000).map(|img| build_rgba_entry(&img, false, gpu))
+                };
+                if let Ok(entry) = entry_res {
+                    self.entries.insert(h, entry);
+                    self.skin_tex_by_stem.insert(stem, h);
+                    return Some(h);
+                }
+            }
+        }
+        self.failed_skin_stems.insert(stem);
+        None
     }
 
     /// Decodes and caches a 1-based `ItemIcon` `.wyt` sheet (`1..100`) with `0xFF00_0000` color-keying.

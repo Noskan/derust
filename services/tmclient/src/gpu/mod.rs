@@ -6,6 +6,7 @@ use tmclient_assets::tex_policy::TextureCategory;
 
 pub mod context;
 pub mod pipeline_2d;
+pub mod readback;
 pub mod textures;
 pub mod tga_dds;
 
@@ -13,6 +14,7 @@ pub use context::{
     DEFAULT_GPU_BACKENDS, DEFAULT_HEADLESS_SIZE, DEPTH_FORMAT, GpuContext, GpuError, OFFSCREEN_COLOR_FORMAT,
 };
 pub use pipeline_2d::{Pipeline2D, UI_2D_WGSL, build_progress_fan_vertices};
+pub use readback::encode_rgba8_to_png;
 pub use textures::{GpuTextureCache, MINIMAP_DIM};
 pub use tga_dds::{
     DecodedDdsChain, decode_tga_to_rgba8, decode_wyt_to_rgba8, decompress_bc1_to_rgba8, decompress_bc2_to_rgba8,
@@ -36,6 +38,7 @@ const TAG_EFFECT: u32 = 2;
 const TAG_MODEL: u32 = 3;
 const TAG_ENV: u32 = 4;
 const TAG_ITEM_ICON: u32 = 5;
+const TAG_SKIN_VFS: u32 = 6;
 
 /// 2D blend state matching legacy Direct3D9 `EF_DEFAULT` and `EF_BRIGHT` render blocks.
 #[repr(u8)]
@@ -232,6 +235,12 @@ impl TextureHandle {
     #[inline]
     pub const fn item_icon_sheet(sheet: u32) -> Self {
         Self((TAG_ITEM_ICON << TAG_SHIFT) | (sheet & INDEX_MASK))
+    }
+
+    /// Constructs a handle for a stem-cached `.msh` skin/armor texture loaded directly from VFS.
+    #[inline]
+    pub const fn skin_vfs(seq: u32) -> Self {
+        Self((TAG_SKIN_VFS << TAG_SHIFT) | (seq & INDEX_MASK))
     }
 
     /// Decodes `(TextureCategory, slot_index)` if this handle belongs to one of the 4 SoA tables.

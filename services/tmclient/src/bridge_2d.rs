@@ -4,7 +4,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::io;
+use std::{collections::BTreeMap, io};
 use tmclient_common::item_soa::ItemTableSoA;
 use tmclient_entities::anisound_table::AniSoundTable;
 use tmclient_net::header::PacketHeader;
@@ -80,6 +80,7 @@ pub struct SceneBridge2D {
     last_emit_ms: u32,
     frame_primitives: Vec<UiDrawPrimitive>,
     unsent_outbound: Vec<Vec<u8>>,
+    packet_audit: BTreeMap<u16, (usize, usize, usize)>,
 }
 
 impl SceneBridge2D {
@@ -131,6 +132,7 @@ impl SceneBridge2D {
             last_emit_ms: 0,
             frame_primitives: Vec::with_capacity(64),
             unsent_outbound: Vec::new(),
+            packet_audit: BTreeMap::new(),
         }
     }
 
@@ -176,6 +178,12 @@ impl SceneBridge2D {
     #[must_use]
     pub fn last_primitives(&self) -> &[UiDrawPrimitive] {
         &self.frame_primitives
+    }
+
+    /// Inbound `EnterField` packet audit telemetry (`opcode -> (total_count, handled_count, last_len)`).
+    #[must_use]
+    pub const fn field_packet_audit(&self) -> &BTreeMap<u16, (usize, usize, usize)> {
+        &self.packet_audit
     }
 
     #[must_use]
@@ -301,7 +309,13 @@ impl SceneBridge2D {
                 }
             }
             ActiveSceneState::EnterField(field) => {
-                let _ = field.on_packet(pkt, env.vfs, env.boot, now_ms, env.audio);
+                let handled = field.on_packet(pkt, env.vfs, env.boot, now_ms, env.audio);
+                if let Ok(hdr) = PacketHeader::decode(pkt) {
+                    let e = self.packet_audit.entry(hdr.msg_type).or_insert((0, 0, 0));
+                    e.0 += 1;
+                    e.1 += usize::from(handled);
+                    e.2 = pkt.len();
+                }
             }
         }
     }
