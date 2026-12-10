@@ -252,6 +252,13 @@ impl FieldBarsAndAffects {
     pub fn sync_from_entered(&mut self, e: &EnteredFieldState, boot: &ClientBootstrapData) {
         (self.mob_state.mob, self.mob_state.mob_name) = (e.mob, e.mob_name);
         (self.mob_state.coin, self.mob_state.exp, self.cargo_coin) = (e.coin, e.exp, e.cargo_coin);
+        (
+            self.mob_state.score_bonus,
+            self.mob_state.special_bonus,
+            self.mob_state.skill_bonus,
+        ) = (e.score_bonus, e.special_bonus, e.skill_bonus);
+        self.mob_state.resist = e.resist;
+        self.fake_exp = e.fake_exp;
         (self.weather, self.pos_xy) = (i32::from(e.weather), [i32::from(e.world_x), i32::from(e.world_y)]);
         self.short_skills = core::array::from_fn(|i| e.short_skill[i] as i8);
         let _ = self.refresh_score(boot);

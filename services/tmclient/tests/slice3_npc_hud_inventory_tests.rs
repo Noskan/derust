@@ -30,7 +30,7 @@ use tmclient::{
     widgets::ScreenRect,
 };
 use tmclient_assets::rc_bin_parser::RcControlKind;
-use tmclient_common::{effects::EF_VOLATILE, item_ability::get_item_ability, types::Item};
+use tmclient_common::{effects::EF_VOLATILE, item_ability::get_item_ability, item_sanc::set_item_amount, types::Item};
 use tmclient_net::header::PacketHeader;
 use tmclient_scene::pkt_wire::OPCODE_CREATE_MOB;
 use tmclient_ui::{
@@ -529,14 +529,16 @@ fn slice3_skillmaster_msgbox4_skillbelt_select_dot_delete_and_use_item_wire() {
         let f = eng.scene_bridge.field_scene_mut().unwrap();
         let _ = f.ui.hud.panels.toggle_inventory(&mut f.ui.hud.outbound_packets);
         let mh = f.ui.tooltips.help.mix_help();
-        let pot = Item {
+        let mut pot = Item {
             index: hp_pot_idx,
             ..Item::empty()
         };
-        let feed = Item {
+        set_item_amount(&mut pot, 5);
+        let mut feed = Item {
             index: feed_idx,
             ..Item::empty()
         };
+        set_item_amount(&mut feed, 5);
         f.ui.hud.bars.mob_state.mob.carry[0] = pot;
         f.ui.hud.bars.mob_state.mob.carry[1] = feed;
         assert!(

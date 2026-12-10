@@ -60,6 +60,7 @@ fn real_derust_ui_bins_preselect_reconnect_create_3d_classes_and_sync_0x0114_clo
     let srv_addr = listener.local_addr().unwrap();
     let secret = *b"LIVE_UX_KEY_7662";
 
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
     let mock_srv = thread::spawn(move || {
         // First connection simulates an idle/wrong-password EOF close so client must auto-reconnect!
         let (sock1, _) = listener.accept().unwrap();
@@ -127,6 +128,7 @@ fn real_derust_ui_bins_preselect_reconnect_create_3d_classes_and_sync_0x0114_clo
         tx.add_message(&mut cnf_chr, None, 900_000, &mut rng).unwrap();
         std::io::Write::write_all(&mut sock, tx.pending_send_bytes()).unwrap();
         tx.advance_sent(tx.pending_send_bytes().len());
+        let _ = done_rx.recv_timeout(Duration::from_secs(5));
     });
 
     let opts = ClientLaunchOptions {
@@ -216,6 +218,7 @@ fn real_derust_ui_bins_preselect_reconnect_create_3d_classes_and_sync_0x0114_clo
         eng.clock.now_ms() >= 900_000,
         "0x0114 must sync ClientClock to server tick"
     );
+    let _ = done_tx.send(());
     mock_srv.join().unwrap();
 }
 

@@ -100,12 +100,13 @@ impl FieldCombatController {
     #[rustfmt::skip]
     pub fn attr_map(&self) -> &[[u8; 1024]; 1024] { self.attr_rows.as_slice().try_into().unwrap_or(&[[0; 1024]; 1024]) }
 
-    /// Configures a skill belt slot (`0..20`) and marks its belt occupancy flag.
+    /// Configures a skill belt slot (`0..20`) and marks its belt occupancy flag (unsigned `< 248` so Sephira `128..152` stay occupied).
     #[rustfmt::skip]
     pub fn set_belt_skill(&mut self, slot: usize, skill_id: i8) {
         if slot < 20 {
+            let occupied = (skill_id as u8) < 248;
             self.scene.short_skills[slot] = skill_id;
-            if slot < 10 { self.scene.belt2_has_item[slot] = skill_id >= 0; } else { self.scene.belt3_has_item[slot - 10] = skill_id >= 0; }
+            if slot < 10 { self.scene.belt2_has_item[slot] = occupied; } else { self.scene.belt3_has_item[slot - 10] = occupied; }
         }
     }
 
@@ -157,15 +158,23 @@ impl FieldCombatController {
     pub fn belt_cooldown_fractions(&self, belt_page: usize, spells: &[SpellEntry], now_ms: u32) -> [f32; 10] {
         let base = usize::from(belt_page != 0) * 10;
         core::array::from_fn(|col| {
-            let sk = self.scene.short_skills[base + col];
-            if !(0..104).contains(&sk) {
+            let raw_u = self.scene.short_skills[base + col] as u8;
+            if raw_u >= 248 {
                 return 0.0;
             }
-            let last = self.scene.skill_last_time[sk as usize];
+            let sk = if raw_u > 104 {
+                raw_u.wrapping_add(95) as usize
+            } else {
+                raw_u as usize
+            };
+            if sk >= self.scene.skill_last_time.len() {
+                return 0.0;
+            }
+            let last = self.scene.skill_last_time[sk];
             if last == 0 {
                 return 0.0;
             }
-            let delay_s = spells.get(sk as usize).map_or(0, |sp| sp.delay);
+            let delay_s = spells.get(sk).map_or(0, |sp| sp.delay);
             if delay_s <= 0 {
                 return 0.0;
             }

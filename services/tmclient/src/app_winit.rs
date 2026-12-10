@@ -113,6 +113,10 @@ impl ApplicationHandler for WinitClientApp {
             }
             WindowEvent::RedrawRequested => {
                 let _ = self.engine.step_tick(None);
+                if self.engine.quit_requested() {
+                    event_loop.exit();
+                    return;
+                }
                 let skip_gpu = self.engine.is_minimized() || self.occluded;
                 if !skip_gpu && matches!(self.engine.render_window_frame(), Err(GpuError::SurfaceLost(_))) {
                     event_loop.exit();
@@ -135,6 +139,10 @@ impl ApplicationHandler for WinitClientApp {
                 if self.engine.is_minimized() || self.occluded {
                     // Keep network keepalives/audio advancing at ~15 Hz without touching a 0x0 or occluded swapchain.
                     let _ = self.engine.step_tick(None);
+                    if self.engine.quit_requested() {
+                        event_loop.exit();
+                        return;
+                    }
                 } else {
                     win.request_redraw();
                 }

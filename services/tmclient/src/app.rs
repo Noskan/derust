@@ -210,6 +210,12 @@ impl TmClientEngine {
         self.tick_count
     }
 
+    /// Returns `true` when the active scene requested clean application shutdown.
+    #[must_use]
+    pub const fn quit_requested(&self) -> bool {
+        self.scene_bridge.quit_requested()
+    }
+
     /// Enables runtime VFS miss-path tracking for automated asset/UI audits.
     pub fn enable_audit_diagnostics(&mut self) {
         self.vfs.enable_miss_tracking();

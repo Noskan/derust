@@ -321,13 +321,6 @@ impl ClientNetSession {
         let size = usize::from(u16::from_le_bytes([hdr_slice[0], hdr_slice[1]]));
         let header_keyword = hdr_slice[2];
 
-        if !verify_recv_queue_keyword(&self.recv_queue, &mut self.recv_count, encode_bytes, header_keyword) {
-            return Err(ReadReject {
-                error_code: ReadErrorCode::KeywordMismatch,
-                error_type: size as i32,
-            });
-        }
-
         if !(HEADER_SIZE..RECV_BUFFER_SIZE).contains(&size) {
             self.recv_pos = 0;
             self.proc_pos = 0;
@@ -339,6 +332,13 @@ impl ClientNetSession {
 
         if size > avail {
             return Ok(None);
+        }
+
+        if !verify_recv_queue_keyword(&self.recv_queue, &mut self.recv_count, encode_bytes, header_keyword) {
+            return Err(ReadReject {
+                error_code: ReadErrorCode::KeywordMismatch,
+                error_type: size as i32,
+            });
         }
 
         let wire_pkt = &self.recv_buf[self.proc_pos..self.proc_pos + size];

@@ -23,6 +23,12 @@ use tmclient_net::session::{ClientNetSession, ReadErrorCode};
 pub type DecodedPacket = (u16, u16, Vec<u8>);
 
 const SOCKET_READ_CHUNK: usize = 8192;
+/// Bounded TCP connect timeout preventing 60-120s OS SYN freezes on the `winit` UI thread.
+pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Idle keepalive interval matching `TMFieldScene.cpp:79-85` & `TMSelectCharScene.cpp:1599-1606` (`250 s`).
+pub const KEEPALIVE_INTERVAL_MS: u32 = 250_000;
+/// `MSG_Ping` (`0x03A0`, 12B) keepalive opcode preventing `TMSrv` AFK disconnect.
+pub const MSG_PING_OPCODE: u16 = 0x03A0;
 
 /// Non-blocking TCP client pump backed by [`ClientNetSession`].
 pub struct NetPump {
@@ -38,9 +44,17 @@ pub struct NetPump {
 }
 
 impl NetPump {
-    /// Connects to `addr`, enables non-blocking `TCP_NODELAY`, and flushes the 4-byte [`INIT_CODE`].
+    /// Connects to `addr` with [`DEFAULT_CONNECT_TIMEOUT`], enables non-blocking `TCP_NODELAY`,
+    /// and flushes the 4-byte [`INIT_CODE`].
     pub fn connect<A: ToSocketAddrs>(addr: A) -> io::Result<Self> {
-        Self::from_stream(TcpStream::connect(addr)?)
+        let mut last_err = None;
+        for sa in addr.to_socket_addrs()? {
+            match TcpStream::connect_timeout(&sa, DEFAULT_CONNECT_TIMEOUT) {
+                Ok(stream) => return Self::from_stream(stream),
+                Err(e) => last_err = Some(e),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "could not resolve server address")))
     }
 
     /// Connects to `addr` with `timeout`, then initializes non-blocking [`INIT_CODE`] I/O.

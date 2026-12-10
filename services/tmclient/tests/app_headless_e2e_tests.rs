@@ -150,6 +150,7 @@ fn unified_headless_engine_e2e_login_keypad_char_select_enter_field_and_2d_batch
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback mock TMSrv");
     let (srv_addr, secret_codes) = (listener.local_addr().unwrap(), *b"DERUST_KEY_7662!");
 
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
     let mock_tmsrv = thread::spawn(move || {
         let (mut sock, _) = listener.accept().expect("accept client");
         sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -196,6 +197,7 @@ fn unified_headless_engine_e2e_login_keypad_char_select_enter_field_and_2d_batch
         (cnf_chr[36], cnf_chr[16 + 796]) = (3, 2);
         cnf_chr[1042..1044].copy_from_slice(&101_u16.to_le_bytes());
         send_server_pkt(&mut sock, &mut tx, &mut rng, cnf_chr, 77_200);
+        let _ = done_rx.recv_timeout(Duration::from_secs(5));
     });
 
     let opts = ClientLaunchOptions {
@@ -303,6 +305,7 @@ fn unified_headless_engine_e2e_login_keypad_char_select_enter_field_and_2d_batch
         (101, 2112, 2100, 3, 74)
     );
     assert_eq!((trim_nul_bytes(&ef.mob_name), ef.cargo_coin), (&b"Aragorn"[..], 50_000));
+    let _ = done_tx.send(());
     mock_tmsrv.join().expect("mock TMSrv thread cleanly finished");
 }
 

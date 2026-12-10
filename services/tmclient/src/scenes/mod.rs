@@ -33,6 +33,7 @@ pub const MSG_CNF_ACCOUNT_LOGIN_OPCODE: u16 = 0x010A;
 pub const MSG_CNF_NEW_CHARACTER_OPCODE: u16 = 0x0110;
 pub const MSG_CNF_DELETE_CHARACTER_OPCODE: u16 = 0x0112;
 pub const MSG_CNF_CHARACTER_LOGIN_OPCODE: u16 = 0x0114;
+pub const MSG_CNF_CHARACTER_LOGOUT_OPCODE: u16 = 0x0116;
 pub const MSG_CHAR_LOGIN_FAIL_OPCODE: u16 = 0x0119;
 pub const MSG_NEW_CHAR_FAIL_OPCODE: u16 = 0x011A;
 pub const MSG_DEL_CHAR_FAIL_OPCODE: u16 = 0x011B;
@@ -42,6 +43,8 @@ pub const MSG_ACCOUNT_LOGIN_OPCODE: u16 = 0x020D;
 pub const MSG_CREATE_CHARACTER_OPCODE: u16 = 0x020F;
 pub const MSG_DELETE_CHARACTER_OPCODE: u16 = 0x0211;
 pub const MSG_CHARACTER_LOGIN_OPCODE: u16 = 0x0213;
+pub const MSG_SET_HP_MODE_OPCODE: u16 = 0x0292;
+pub const MSG_SYS_QUIT_OPCODE: u16 = 0x03AE;
 pub const MSG_NUMERIC_TOKEN_OPCODE: u16 = 0x0FDE;
 pub const MSG_NUMERIC_TOKEN_FAIL_OPCODE: u16 = 0x0FDF;
 
@@ -134,7 +137,7 @@ pub struct AccountLoginPayload {
 }
 
 /// Complete character and world bootstrap state emitted upon `MSG_CNFCharacterLogin` (`0x0114`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EnteredFieldState {
     pub account_name: [u8; 16],
     pub secret_code: [u8; 16],
@@ -148,6 +151,17 @@ pub struct EnteredFieldState {
     pub coin: i32,
     pub exp: i64,
     pub guild: u16,
+    pub guild_level: i16,
+    pub clan: u8,
+    pub merchant: u8,
+    pub base_score: Score,
+    pub score_bonus: i16,
+    pub special_bonus: i16,
+    pub skill_bonus: i16,
+    pub resist: [i16; 4],
+    pub fake_exp: i32,
+    pub current_kill: u16,
+    pub total_kill: u16,
     pub mob: Mob,
     pub cargo: Vec<Item>,
     pub cargo_coin: i32,
@@ -328,9 +342,15 @@ pub fn decode_cnf_character_login(pkt: &[u8], account: &AccountLoginPayload) -> 
     let mut short_skill = [0_u8; 20];
     short_skill[..4].copy_from_slice(&mob_buf[796..800]);
     short_skill[4..20].copy_from_slice(&pkt[1046..1062]);
-    for sk in short_skill.iter_mut().filter(|s| **s < 24) {
-        *sk = sk.wrapping_add(24_u8.wrapping_mul(mob.class));
+    for sk in &mut short_skill {
+        if *sk < 24 {
+            *sk = sk.wrapping_add(24_u8.wrapping_mul(mob.class));
+        } else if (105..117).contains(sk) {
+            *sk = sk.wrapping_add(12_u8.wrapping_mul(mob.class));
+        }
     }
+    let resist = core::array::from_fn(|i| i16::from(mob_buf[804 + i]));
+    let fake_exp = if pkt.len() >= 1068 { rd_i32(pkt, 1064) } else { 0 };
     Some(EnteredFieldState {
         account_name: account.account_name,
         secret_code: account.secret_code,
@@ -344,6 +364,17 @@ pub fn decode_cnf_character_login(pkt: &[u8], account: &AccountLoginPayload) -> 
         coin: rd_i32(mob_buf, 24),
         exp: rd_i64(mob_buf, 32),
         guild: rd_i16(mob_buf, 18) as u16,
+        guild_level: i16::from(mob_buf[800]),
+        clan: mob_buf[16],
+        merchant: mob_buf[17],
+        base_score: decode_score_48(&mob_buf[44..92]),
+        score_bonus: rd_i16(mob_buf, 788),
+        special_bonus: rd_i16(mob_buf, 790),
+        skill_bonus: rd_i16(mob_buf, 792),
+        resist,
+        fake_exp,
+        current_kill: rd_i16(mob_buf, 1020) as u16,
+        total_kill: rd_i16(mob_buf, 1022) as u16,
         mob,
         cargo: account.cargo.clone(),
         cargo_coin: account.cargo_coin,

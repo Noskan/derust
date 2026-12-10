@@ -262,7 +262,11 @@ pub fn eval_party_list_click(
     if !right_button || !(0..20).contains(&select_short_skill) {
         return (None, None, None, None);
     }
-    let skill_id = i32::from(short_skills[select_short_skill as usize]);
+    let raw_u = short_skills[select_short_skill as usize] as u8;
+    if raw_u >= 248 {
+        return (None, None, None, None);
+    }
+    let skill_id = i32::from(if raw_u > 104 { raw_u.wrapping_add(95) } else { raw_u });
     if !(0..248).contains(&skill_id) {
         return (None, None, None, None);
     }

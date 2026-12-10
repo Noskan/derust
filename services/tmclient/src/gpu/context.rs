@@ -192,7 +192,10 @@ impl GpuContext {
                 }
             }
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => Ok(None),
-            wgpu::CurrentSurfaceTexture::Lost => Err(GpuError::SurfaceLost("surface lost")),
+            wgpu::CurrentSurfaceTexture::Lost => {
+                surface.configure(&self.device, cfg);
+                Ok(None)
+            }
             wgpu::CurrentSurfaceTexture::Validation => Err(GpuError::SurfaceLost("surface validation error")),
         }
     }

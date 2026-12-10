@@ -118,6 +118,7 @@ fn entered_huntress(id: u16, [wx, wy]: [i16; 2], equip: [Item; MAX_EQUIP], score
         mob,
         cargo: Vec::new(),
         cargo_coin: 0,
+        ..EnteredFieldState::default()
     }
 }
 

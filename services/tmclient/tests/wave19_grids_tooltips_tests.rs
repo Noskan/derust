@@ -141,6 +141,7 @@ fn grid_bitboard64_carry_equip_cargo_shop_sync_and_inbound_packets() {
     let entered = EnteredFieldState {
         account_name: copy_cstr_fixed(b"ACC"), secret_code: [0; 16], client_id: 10, slot: 0, world_x: 2100, world_y: 2100, weather: 0,
         short_skill, mob_name: copy_cstr_fixed(b"Hero"), coin: 90_000, exp: 5_000_000, guild: 0, mob, cargo: cargo.clone(), cargo_coin: 12_345,
+        ..EnteredFieldState::default()
     };
     grids.sync_from_entered_field(&entered, &boot.items, mh);
     assert_eq!(grids.bitboard(GridContainerId::CarryPage(0)).unwrap().bits, 0x63);

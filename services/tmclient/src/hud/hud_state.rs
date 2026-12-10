@@ -25,7 +25,7 @@ use tmclient_ui::{
     wire_packets::{
         B_CHAT_SELECT_CITY, B_CHAT_SELECT_GUILD, B_CHAT_SELECT_GUILD2, B_CHAT_SELECT_KINGDOM, B_CHAT_SELECT_NOMAL,
         B_CHAT_SELECT_PARTY, B_CHAT_SELECT_SHOUT, B_CHAT_SELECT_WHISPER, MSG_SET_PK_MODE_OPCODE, encode_cnf_party2,
-        encode_message_chat, encode_message_whisper, encode_recall, encode_std_parm,
+        encode_message_whisper, encode_recall, encode_std_parm,
     },
 };
 
@@ -84,6 +84,7 @@ pub struct FieldHudController {
     pub run_mode: bool,
     pub guild_on_off: i8,
     pub start_quit_time: u32,
+    pub quit_requested: bool,
     pub last_key_action_ms: u32,
     pub pending_quickslot_use: Option<u8>,
     pub pending_feed_mount: bool,
@@ -93,6 +94,7 @@ pub struct FieldHudController {
     pub camera_cycle_requested: bool,
     pub pending_numpad_emote: Option<u32>,
     pub pending_use_item_cell: Option<(i32, i32)>,
+    pub pending_trash_delete_slot: Option<usize>,
     pub viewport_wh: [u32; 2],
     pub mix_msgs: Vec<[u8; 128]>,
     pub outbound_packets: Vec<Vec<u8>>,
@@ -109,17 +111,17 @@ impl FieldHudController {
             party_count: 0, party_members: Vec::new(), pending_party_leader_name: [0; 16],
             dead_since_ms: None, recall_at_ms: None, last_pickup_sfx: None,
             pk_enabled: false, name_labels_visible: true, auto_target_enabled: false, run_mode: true,
-            guild_on_off: 1, start_quit_time: 0, last_key_action_ms: 0, pending_quickslot_use: None,
+            guild_on_off: 1, start_quit_time: 0, quit_requested: false, last_key_action_ms: 0, pending_quickslot_use: None,
             pending_feed_mount: false, pending_f11_teleport: false, pending_delete_short_skill: false,
             pending_assign_skill_slot: None, camera_cycle_requested: false, pending_numpad_emote: None,
-            pending_use_item_cell: None, viewport_wh: [800, 600],
+            pending_use_item_cell: None, pending_trash_delete_slot: None, viewport_wh: [800, 600],
             mix_msgs: build_mix_message_table(&boot.strdef), outbound_packets: Vec::new(),
         }
     }
 
     /// Synchronizes local character HUD bars, carry inventory, and cargo vault upon `MSG_CNFCharacterLogin`.
     pub fn enter_field(&mut self, entered: &EnteredFieldState, boot: &ClientBootstrapData) {
-        (self.client_id, self.guild) = (entered.client_id, entered.guild);
+        (self.client_id, self.guild, self.guild_level) = (entered.client_id, entered.guild, entered.guild_level);
         self.bars.sync_from_entered(entered, boot);
         self.panels
             .sync_carry_and_cargo(&entered.mob.carry, &entered.cargo, entered.client_id);
@@ -208,14 +210,9 @@ impl FieldHudController {
                     .on_inbound_chat_packet_with_sender(hdr.msg_type, pkt, &my_name, sender_name, now_ms)
             }
             OPCODE_UPDATE_SCORE if pkt.len() >= 148 && (hdr.id == 0 || hdr.id == self.client_id) => {
-                let mut sc = decode_score_48(&pkt[12..60]);
-                let (rhp, rmp) = (rd_i32(pkt, 136), rd_i32(pkt, 140));
-                if rhp != 0 || sc.hp == 0 {
-                    sc.hp = rhp;
-                }
-                if rmp != 0 || sc.mp == 0 {
-                    sc.mp = rmp;
-                }
+                // `TMHuman_Packets.cpp:1076-1137`: keep real `STRUCT_SCORE.Hp/Mp` (`12..60`);
+                // offsets `136`/`140` are potion-delay `ReqHp`/`ReqMp`, NOT current HP/MP!
+                let sc = decode_score_48(&pkt[12..60]);
                 let us: [u16; 32] = core::array::from_fn(|i| u16::from_le_bytes([pkt[62 + i * 2], pkt[63 + i * 2]]));
                 self.bars.mob_state.resist = core::array::from_fn(|i| i16::from(pkt[130 + i]));
                 let magic = u16::from_le_bytes([pkt[144], pkt[145]]).min(255) as u8;
@@ -267,7 +264,7 @@ impl FieldHudController {
                 let Some(mk) = decode_cnf_mob_kill_wire(pkt) else {
                     return false;
                 };
-                if mk.killer == self.client_id {
+                if mk.killer == self.client_id || self.party_members.contains(&mk.killer) {
                     self.bars.fake_exp = mk.fake_exp;
                     if mk.exp > 0 {
                         self.bars.mob_state.exp = mk.exp;
@@ -281,9 +278,42 @@ impl FieldHudController {
                 }
                 true
             }
-            OPCODE_UPDATE_CARGO_COIN | 0x0387 | 0x0388 if pkt.len() >= 16 => {
+            OPCODE_UPDATE_CARGO_COIN if pkt.len() >= 16 => {
                 self.bars.cargo_coin = rd_i32(pkt, 12);
                 let _ = self.bars.refresh_score(boot);
+                true
+            }
+            // `0x0387` (`MSG_Withdraw`, 16B) & `0x0388` (`MSG_Deposit`, 16B): `Parm = delta`
+            // (`TMFieldScene_PacketItems.cpp:733-751`; server does not send `0x0337` for carry coin).
+            0x0387 if pkt.len() >= 16 => {
+                let delta = rd_i32(pkt, 12);
+                self.bars.cargo_coin = self.bars.cargo_coin.saturating_sub(delta);
+                self.bars.mob_state.coin = self.bars.mob_state.coin.saturating_add(delta);
+                let _ = self.bars.refresh_score(boot);
+                true
+            }
+            0x0388 if pkt.len() >= 16 => {
+                let delta = rd_i32(pkt, 12);
+                self.bars.cargo_coin = self.bars.cargo_coin.saturating_add(delta);
+                self.bars.mob_state.coin = self.bars.mob_state.coin.saturating_sub(delta);
+                let _ = self.bars.refresh_score(boot);
+                true
+            }
+            // `0x037A` (`MSG_Sell`, 20B): credit local resale gold before `grids_view` clears the sold item.
+            0x037A if pkt.len() >= 18 => {
+                let my_type = i32::from(i16::from_le_bytes([pkt[14], pkt[15]]));
+                let my_pos = i32::from(i16::from_le_bytes([pkt[16], pkt[17]]));
+                let sold_idx = match (my_type, my_pos) {
+                    (0, p) if (1..16).contains(&p) => Some(self.bars.mob_state.mob.equip[p as usize].index),
+                    (1, p) if (0..60).contains(&p) => Some(self.bars.mob_state.mob.carry[p as usize].index),
+                    _ => None,
+                };
+                if let Some(idx) = sold_idx.filter(|&i| i > 0) {
+                    let base_price = boot.items.get(idx as usize).map_or(0, |e| e.price);
+                    let gained = tmclient_scene::pkt_items::compute_resale_price(base_price);
+                    self.bars.mob_state.coin = self.bars.mob_state.coin.wrapping_add(gained);
+                    let _ = self.bars.refresh_score(boot);
+                }
                 true
             }
             // Split `0x0181` (HP+MP), `0x018A` (HP+Dam), and `0x0292` (HP+Mode) so `Mode`/`Dam` NEVER overwrite MP!
@@ -330,8 +360,17 @@ impl FieldHudController {
                 true
             }
             OPCODE_SET_SHORT_SKILL if pkt.len() >= 32 => {
+                // `TMFieldScene_Packets.cpp:1562-1580`: expand class-local (`< 24`) and Sephira (`105..117`) skill IDs.
+                let cls = self.bars.mob_state.mob.class;
                 for (i, &b) in pkt[12..32].iter().enumerate() {
-                    self.bars.short_skills[i] = b as i8;
+                    let dec = if b < 24 {
+                        b.wrapping_add(24_u8.wrapping_mul(cls))
+                    } else if (105..117).contains(&b) {
+                        b.wrapping_add(12_u8.wrapping_mul(cls))
+                    } else {
+                        b
+                    };
+                    self.bars.short_skills[i] = dec as i8;
                 }
                 let sel = self.bars.select_short_skill;
                 self.bars.skill_grids.update_belts(&self.bars.short_skills, sel);
@@ -715,6 +754,19 @@ impl FieldHudController {
                 .panels
                 .execute_mix_combine(coin, boot, &self.mix_msgs, &mut self.outbound_packets);
         }
+        if res.detach_and_free_sell_item
+            && let Some(sell) = sell_item
+        {
+            let pos = if sell.check_pos >= 0 {
+                i32::from(sell.check_pos)
+            } else {
+                let page = sell.grid_control_id.saturating_sub(67_072).min(3) as i32;
+                page * 15 + sell.cell_x + 5 * sell.cell_y
+            };
+            if (0..60).contains(&pos) {
+                self.pending_trash_delete_slot = Some(pos as usize);
+            }
+        }
         if let Some(xy) = res.trigger_use_item {
             self.pending_use_item_cell = Some(xy);
         }
@@ -848,7 +900,7 @@ impl FieldHudController {
         let vis_triple = (
             self.panels.is_visible(PNL_CARGO),
             self.panels.is_visible(PNL_TRADE),
-            self.panels.is_visible(PNL_INVEN),
+            self.panels.is_visible(PNL_AUTOTRADE),
         );
         match id {
             // 1. Stat bonus distribution (`+STR/+INT/+DEX/+CON` -> `0x0277` `MSG_ApplyBonus`).
@@ -941,14 +993,22 @@ impl FieldHudController {
             67_332..=67_334 => self.select_cargo_page_and_sync_tex((id - 67_332) as usize),
             // 7. Gold / Cargo Gold buttons (`65563`, `65688`) and `InputCoin` OK/Cancel (`65886`, `65887`).
             65_563 => {
-                let _ =
-                    self.chat
-                        .open_coin_from_button(false, is_dead, vis_triple, self.bars.mob_state.coin, &boot.strdef);
+                let _ = self.chat.open_coin_from_button(
+                    false,
+                    is_dead,
+                    vis_triple,
+                    self.panels.trade.trade_money,
+                    &boot.strdef,
+                );
             }
             65_688 => {
-                let _ =
-                    self.chat
-                        .open_coin_from_button(true, is_dead, vis_triple, self.bars.mob_state.coin, &boot.strdef);
+                let _ = self.chat.open_coin_from_button(
+                    true,
+                    is_dead,
+                    vis_triple,
+                    self.panels.trade.trade_money,
+                    &boot.strdef,
+                );
             }
             65_886 => self.confirm_active_input_coin(now_ms),
             65_887 => self.chat.input_coin.visible = false,
@@ -986,8 +1046,8 @@ impl FieldHudController {
             // 9. System menu (`65880..=65883`).
             65_880 => {
                 self.panels.visible_mask &= !PNL_SYSTEM;
-                let mut pkt = encode_message_chat(self.client_id, b"srv");
-                pkt[0..2].copy_from_slice(&140_u16.to_le_bytes());
+                let mut pkt = encode_message_whisper(self.client_id, b"srv", b"", 0);
+                pkt[0..2].copy_from_slice(&160_u16.to_le_bytes());
                 self.outbound_packets.push(pkt.to_vec());
             }
             65_881 => {
@@ -1003,6 +1063,8 @@ impl FieldHudController {
                 if let Some(mut pkt) = eval_sys_quit(self.client_id, &mut self.start_quit_time, now_ms) {
                     pkt[0..2].copy_from_slice(&16_u16.to_le_bytes());
                     self.outbound_packets.push(pkt.to_vec());
+                } else {
+                    self.quit_requested = true;
                 }
             }
             65_883 => self.panels.visible_mask &= !PNL_SYSTEM,

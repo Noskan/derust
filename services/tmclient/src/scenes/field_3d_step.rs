@@ -71,6 +71,10 @@ impl FieldScene3D {
         self.world_objects = FieldWorldObjects::load_chunk(vfs, self.cdata.as_ref(), cx, cy)
             .or_else(|_| FieldWorldObjects::load_chunk(vfs, None, cx, cy))
             .ok();
+        // `TMFieldScene_FrameMove.cpp:90-106`: Noatun Castle War zone auto-detection.
+        if (8..=9).contains(&cx) && (15..=16).contains(&cy) {
+            self.castle_war = true;
+        }
         self.camera.max_cam_len = if cy > 25 { 11.0 } else { 15.0 };
         self.camera.sight_length = self
             .camera

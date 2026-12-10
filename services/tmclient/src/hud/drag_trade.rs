@@ -147,6 +147,7 @@ pub struct DragTradeController {
     pub pending_trade_bind: Option<(usize, Item, i8)>,
     pub pending_autotrade_bind: Option<(usize, Item, i8)>,
     pub pending_combine_bind: Option<(bool, usize, Item, i8)>,
+    pub consumed_carry_slots: Vec<usize>,
     pub short_skills: [i8; 20],
     pub last_use_item_ms: Option<u32>,
     pub last_buy_ms: Option<u32>,
@@ -278,7 +279,7 @@ impl DragTradeController {
                     cell_y: d.origin_cell[1],
                     grid_control_id: d.origin_control_id,
                     check_type: st,
-                    check_pos: -1,
+                    check_pos: if st == 0 { sp } else { -1 },
                 });
             }
             self.cancel_drag();
@@ -331,6 +332,9 @@ impl DragTradeController {
             let Some(dst) = tg.get_item(cx, cy).copied() else { return false };
             let (dt, dp) = grid_slot_coords(tg, dst.cell_x, dst.cell_y);
             self.outbound_packets.push(encode_msg_use_item(env.char_id, i32::from(st), i32::from(sp), i32::from(dt), i32::from(dp), 0, 0, 0).to_vec());
+            if st == 1 && (0..60).contains(&sp) {
+                self.consumed_carry_slots.push(sp as usize);
+            }
             self.last_use_item_ms = Some(env.now_ms);
             self.cancel_drag();
             return true;
@@ -353,22 +357,25 @@ impl DragTradeController {
         true
     }
 
-    /// Plans and queues an NPC shop purchase (`MSG_Buy` `0x0379`) with 500ms repeat guard.
+    /// Plans and queues an NPC shop purchase (`MSG_Buy` `0x0379`) with 500ms repeat guard,
+    /// masking locked Bags 3–4 so purchases never target locked carry pages (`>= 30`).
     #[rustfmt::skip]
     pub fn buy_from_shop(&mut self, grids: &FieldGridsManager, (cx, cy): (i32, i32), env: &DragTradeEnv<'_>) -> BuyAction {
         if self.last_buy_ms.is_some_and(|t| env.now_ms.wrapping_sub(t) < 500) { return BuyAction::NoOp; }
-        let act = plan_buy_item(&grids.shop_grid, cx, cy, grids.active_carry_page, &grids.carry_pages, env.my_human_id, env.is_undo_shoplist, env.shop_target, env.items, false);
+        let pages = unlocked_carry_pages(grids);
+        let act = plan_buy_item(&grids.shop_grid, cx, cy, grids.active_carry_page, &pages, env.my_human_id, env.is_undo_shoplist, env.shop_target, env.items, false);
         if let BuyAction::SendPacket(ref pkt) = act { (self.last_buy_ms, _) = (Some(env.now_ms), self.outbound_packets.push(pkt.clone())); }
         act
     }
 
-    /// Handles right-click (`Ctrl+Right-Click` auto-equip/unequip across all 4 pages, or `MSG_UseItem`).
+    /// Handles right-click (`Ctrl+Right-Click` auto-equip/unequip across unlocked pages, or `MSG_UseItem`).
     #[rustfmt::skip]
     pub fn on_right_click(&mut self, grids: &FieldGridsManager, cid: GridContainerId, (cx, cy): (i32, i32), ctrl_held: bool, env: &DragTradeEnv<'_>) -> bool {
         if matches!(cid, GridContainerId::CarryPage(p) if !grids.is_carry_page_unlocked(p)) { return false; }
         let Some(sg) = grids.grid(cid) else { return false };
         if ctrl_held {
-            let pkt = plan_ctrl_right_click_equip(sg, cx, cy, grids.active_carry_page, &grids.carry_pages, env.mob, env.original_face, env.mob.equip[6].index, env.mob.equip[7].index, env.char_id, env.cargo_id, env.items, false);
+            let pages = unlocked_carry_pages(grids);
+            let pkt = plan_ctrl_right_click_equip(sg, cx, cy, grids.active_carry_page, &pages, env.mob, env.original_face, env.mob.equip[6].index, env.mob.equip[7].index, env.char_id, env.cargo_id, env.items, false);
             return pkt.inspect(|p| self.outbound_packets.push(p.to_vec())).is_some();
         }
         if check_type(sg.item_type, sg.grid_kind) != 1 || self.last_use_item_ms.is_some_and(|t| env.now_ms.wrapping_sub(t) < 200) { return false; }
@@ -379,7 +386,7 @@ impl DragTradeController {
 
     /// Emits a wire-exact `MSG_UseItem` (`0x0373`, `36B`) for carry slot `carry_pos`, setting
     /// `(dest_type = 0, dest_pos = 14)` for mount feed (`EF_VOLATILE == 15`) and `(0, 0)` otherwise
-    /// (`TMFieldScene_Input.cpp:1347-1365`).
+    /// (`TMFieldScene_Input.cpp:1347-1365`), and queues optimistic local consumption.
     pub fn use_carry_item_at(&mut self, carry_pos: i32, item: &Item, env: &DragTradeEnv<'_>) -> bool {
         if !(0..60).contains(&carry_pos) || self.last_use_item_ms.is_some_and(|t| env.now_ms.wrapping_sub(t) < 200) {
             return false;
@@ -399,6 +406,7 @@ impl DragTradeController {
             )
             .to_vec(),
         );
+        self.consumed_carry_slots.push(carry_pos as usize);
         self.last_use_item_ms = Some(env.now_ms);
         true
     }
@@ -441,11 +449,13 @@ impl DragTradeController {
         true
     }
 
-    /// Handles `Ctrl+Left-Click` transfer between Carry and Cargo (`plan_automove` -> `0x0376`).
+    /// Handles `Ctrl+Left-Click` transfer between Carry and Cargo (`plan_automove` -> `0x0376`),
+    /// masking locked Bags 3–4 so transfers never target locked pages (`>= 30`).
     #[rustfmt::skip]
     pub fn on_ctrl_left_click_automove(&mut self, grids: &FieldGridsManager, cid: GridContainerId, (cx, cy): (i32, i32), env: &DragTradeEnv<'_>) -> bool {
         let Some(sg) = grids.grid(cid) else { return false };
-        plan_automove(sg, cx, cy, grids.active_carry_page, &grids.carry_pages, grids.active_cargo_page, &grids.cargo_pages, env.char_id, env.cargo_id, env.items, false).1.inspect(|p| self.outbound_packets.push(p.to_vec())).is_some()
+        let pages = unlocked_carry_pages(grids);
+        plan_automove(sg, cx, cy, grids.active_carry_page, &pages, grids.active_cargo_page, &grids.cargo_pages, env.char_id, env.cargo_id, env.items, false).1.inspect(|p| self.outbound_packets.push(p.to_vec())).is_some()
     }
 
     /// Initiates a `Shift+Left-Click` stack split request (`0xFFFF_00FF` highlight) on Carry items.
@@ -479,4 +489,15 @@ impl DragTradeController {
         let pkt = delete_selected_short_skill(belt, belt3, &mut self.short_skills, env.my_human_id, env.mob.class);
         self.outbound_packets.push(pkt.to_vec());
     }
+}
+
+fn unlocked_carry_pages(grids: &FieldGridsManager) -> [InventoryGrid; 4] {
+    core::array::from_fn(|p| {
+        let mut g = grids.carry_pages[p].clone();
+        if !grids.is_carry_page_unlocked(p) {
+            g.bitboard.bits = u64::MAX;
+            g.filled_scalar.fill(1);
+        }
+        g
+    })
 }

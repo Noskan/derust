@@ -18,7 +18,7 @@ use crate::{
     entities_render::{CharSelectPreview3D, SlotPreview3DDescriptor},
     gpu::{GpuTextureCache, textures},
     load_scene_strdef, load_ui_strings,
-    net_pump::NetPump,
+    net_pump::{KEEPALIVE_INTERVAL_MS, MSG_PING_OPCODE, NetPump},
     pump_widget_arena,
     scenes::{
         field_3d::{FieldScene3D, load_ani_sound_table},
@@ -27,7 +27,7 @@ use crate::{
             selchar_cam_mode, step_select_char_input,
         },
         select_char::default_select_char_rc_records,
-        select_server::BTN_SERVER_SEL_OK,
+        select_server::{BTN_LOGIN_CANCEL, BTN_SERVER_SEL_EXIT},
         select_server_layout::{ensure_server_tcp, pump_scene_network},
         *,
     },
@@ -78,6 +78,9 @@ pub struct SceneBridge2D {
     hovered_char_slot: Option<usize>,
     scene_enter_ms: Option<u32>,
     last_emit_ms: u32,
+    last_net_activity_ms: Option<u32>,
+    last_account_handoff: Option<AccountLoginPayload>,
+    quit_requested: bool,
     frame_primitives: Vec<UiDrawPrimitive>,
     unsent_outbound: Vec<Vec<u8>>,
     packet_audit: BTreeMap<u16, (usize, usize, usize)>,
@@ -130,10 +133,19 @@ impl SceneBridge2D {
             hovered_char_slot: None,
             scene_enter_ms: None,
             last_emit_ms: 0,
+            last_net_activity_ms: None,
+            last_account_handoff: None,
+            quit_requested: false,
             frame_primitives: Vec::with_capacity(64),
             unsent_outbound: Vec::new(),
             packet_audit: BTreeMap::new(),
         }
+    }
+
+    /// Returns `true` when the user clicked Exit / Quit Game or the server confirmed `MSG_SysQuit` (`0x03AE`).
+    #[must_use]
+    pub const fn quit_requested(&self) -> bool {
+        self.quit_requested
     }
 
     #[must_use]
@@ -199,12 +211,18 @@ impl SceneBridge2D {
     pub fn step_frame(&mut self, snap: &UiInputSnapshot, now_ms: u32, env: &mut SceneStepEnv<'_>) -> io::Result<()> {
         let _ = *self.scene_enter_ms.get_or_insert(now_ms);
         let strdef = &self.strdef;
-        let (mut connect_trigger, mut back_to_srv) = (false, false);
+        let mut connect_trigger = false;
+        let mut back_to_srv = false;
+        let mut drop_login_socket = false;
         match &mut self.active {
             ActiveSceneState::SelectServer(srv) => {
                 srv.layout_for_viewport(env.viewport_wh);
                 for ev in pump_widget_arena(&mut srv.widgets, snap, now_ms, env.audio) {
-                    connect_trigger |= ev == WidgetEvent::ButtonClicked(BTN_SERVER_SEL_OK);
+                    if ev == WidgetEvent::ButtonClicked(BTN_LOGIN_CANCEL) {
+                        drop_login_socket = true;
+                    } else if ev == WidgetEvent::ButtonClicked(BTN_SERVER_SEL_EXIT) {
+                        self.quit_requested = true;
+                    }
                     srv.handle_widget_event(ev, now_ms, strdef);
                 }
                 srv.tick(now_ms);
@@ -237,28 +255,90 @@ impl SceneBridge2D {
                 );
                 field.step_frame(snap, vp, vfs, boot, tc, g2, now_ms, aud);
                 self.unsent_outbound.extend(field.take_outbound_packets());
+                if field.ui.hud.quit_requested {
+                    self.quit_requested = true;
+                }
             }
         }
-        if back_to_srv {
+        if drop_login_socket {
             *env.net = None;
-            let (rc_b, ui_b) = (self.sel_srv_rc_bytes.as_deref(), self.ui_strings.as_deref());
-            let srv = build_fresh_server_scene(env.vfs, env.boot, rc_b, ui_b);
-            (self.scene_enter_ms, self.hovered_char_slot) = (Some(now_ms), None);
-            self.active = ActiveSceneState::SelectServer(Box::new(srv));
+            self.unsent_outbound.clear();
+            self.last_net_activity_ms = None;
+        }
+        if back_to_srv {
+            self.transition_to_select_server(None, now_ms, env);
             return Ok(());
         }
         if connect_trigger && let ActiveSceneState::SelectServer(srv) = &mut self.active {
             ensure_server_tcp(srv, env.boot, env.connect_addr, env.net, strdef);
+            if env.net.is_some() {
+                self.last_net_activity_ms = Some(now_ms);
+            }
+        }
+        // Keepalive heartbeat (`MSG_Ping` 0x03A0, 12B every 250s) in SelectChar / EnterField (`TMFieldScene.cpp:79-85`).
+        if !matches!(self.active, ActiveSceneState::SelectServer(_)) && env.net.is_some() {
+            if !self.unsent_outbound.is_empty() {
+                self.last_net_activity_ms = Some(now_ms);
+            } else {
+                let last_ms = *self.last_net_activity_ms.get_or_insert(now_ms);
+                if now_ms.wrapping_sub(last_ms) >= KEEPALIVE_INTERVAL_MS {
+                    let cid = match &self.active {
+                        ActiveSceneState::EnterField(f) => f.entered.client_id,
+                        _ => 0,
+                    };
+                    self.unsent_outbound
+                        .push(new_wire_pkt(12, MSG_PING_OPCODE, cid, now_ms));
+                    self.last_net_activity_ms = Some(now_ms);
+                }
+            }
         }
         let srv_mut = match &mut self.active {
             ActiveSceneState::SelectServer(s) => Some(s.as_mut()),
             _ => None,
         };
         let out_q = &mut self.unsent_outbound;
-        for pkt in pump_scene_network(srv_mut, env.boot, env.connect_addr, env.net, out_q, now_ms, strdef)? {
+        let outcome = pump_scene_network(srv_mut, env.boot, env.connect_addr, env.net, out_q, now_ms, strdef);
+        for pkt in outcome.inbound {
             self.inject_inbound_packet(&pkt, now_ms, env);
         }
+        if outcome.disconnected && !matches!(self.active, ActiveSceneState::SelectServer(_)) {
+            let msg = self.strdef.get_bytes(13).to_vec();
+            let notice = if msg.is_empty() {
+                b"Conexao perdida com o servidor.".as_slice()
+            } else {
+                msg.as_slice()
+            };
+            self.transition_to_select_server(Some(notice), now_ms, env);
+        }
         Ok(())
+    }
+
+    fn transition_to_select_server(&mut self, status_msg: Option<&[u8]>, now_ms: u32, env: &mut SceneStepEnv<'_>) {
+        *env.net = None;
+        self.unsent_outbound.clear();
+        self.last_net_activity_ms = None;
+        let (rc_b, ui_b) = (self.sel_srv_rc_bytes.as_deref(), self.ui_strings.as_deref());
+        let mut srv = build_fresh_server_scene(env.vfs, env.boot, rc_b, ui_b);
+        if let Some(msg) = status_msg {
+            srv.set_status(msg);
+        }
+        let _ = env.audio.play_music(0);
+        (self.scene_enter_ms, self.hovered_char_slot) = (Some(now_ms), None);
+        self.active = ActiveSceneState::SelectServer(Box::new(srv));
+    }
+
+    fn transition_to_select_char(&mut self, account: AccountLoginPayload, now_ms: u32, env: &mut SceneStepEnv<'_>) {
+        let ui_ref = self.ui_strings.as_deref();
+        let arena = WidgetArena::from_rc_bin(&self.sel_char_rc_bytes, ui_ref)
+            .unwrap_or_else(|_| WidgetArena::from_records(&default_select_char_rc_records(), ui_ref));
+        let _ = env.audio.play_music(0);
+        (self.char_preview_3d, self.hovered_char_slot, self.scene_enter_ms) =
+            (CharSelectPreview3D::new(), None, Some(now_ms));
+        self.last_account_handoff = Some(account.clone());
+        let mut chr = SelectCharScene::new(arena, account);
+        chr.attach_vfs_class_assets(env.vfs);
+        chr.layout_for_viewport(env.viewport_wh);
+        self.active = ActiveSceneState::SelectChar(Box::new(chr));
     }
 
     /// Drains any outbound wire packets queued by scenes while no live TCP socket is attached.
@@ -279,20 +359,13 @@ impl SceneBridge2D {
                     if let Some(pump) = env.net.as_mut() {
                         pump.set_send_keyword_queue(&h.secret_code);
                     }
-                    let ui_ref = self.ui_strings.as_deref();
-                    let arena = WidgetArena::from_rc_bin(&self.sel_char_rc_bytes, ui_ref)
-                        .unwrap_or_else(|_| WidgetArena::from_records(&default_select_char_rc_records(), ui_ref));
-                    let _ = env.audio.play_music(0);
-                    (self.char_preview_3d, self.hovered_char_slot, self.scene_enter_ms) =
-                        (CharSelectPreview3D::new(), None, Some(now_ms));
-                    let mut chr = SelectCharScene::new(arena, h);
-                    chr.attach_vfs_class_assets(env.vfs);
-                    chr.layout_for_viewport(env.viewport_wh);
-                    self.active = ActiveSceneState::SelectChar(Box::new(chr));
+                    self.last_net_activity_ms = Some(now_ms);
+                    self.transition_to_select_char(h, now_ms, env);
                 }
             }
             ActiveSceneState::SelectChar(chr) => {
                 if let ScenePhase::EnterField(ef) = chr.on_packet(pkt, &self.strdef) {
+                    self.last_account_handoff = Some(chr.account.clone());
                     let mut enter_ms = now_ms;
                     if let Ok(hdr) = PacketHeader::decode(pkt)
                         && hdr.tick != 0
@@ -314,6 +387,36 @@ impl SceneBridge2D {
                 }
             }
             ActiveSceneState::EnterField(field) => {
+                if let Ok(hdr) = PacketHeader::decode(pkt) {
+                    if hdr.msg_type == MSG_CNF_CHARACTER_LOGOUT_OPCODE {
+                        let account = build_updated_account_from_field(self.last_account_handoff.as_ref(), field);
+                        self.transition_to_select_char(account, now_ms, env);
+                        return;
+                    }
+                    if hdr.msg_type == MSG_SET_HP_MODE_OPCODE && pkt.len() >= 20 {
+                        let mode = i32::from_le_bytes([pkt[16], pkt[17], pkt[18], pkt[19]]);
+                        if mode != 22 {
+                            if mode / 10 == 1 {
+                                let account =
+                                    build_updated_account_from_field(self.last_account_handoff.as_ref(), field);
+                                self.transition_to_select_char(account, now_ms, env);
+                            } else {
+                                let msg = self.strdef.get_bytes(13).to_vec();
+                                let notice = if msg.is_empty() {
+                                    b"Desconectado do servidor.".as_slice()
+                                } else {
+                                    msg.as_slice()
+                                };
+                                self.transition_to_select_server(Some(notice), now_ms, env);
+                            }
+                            return;
+                        }
+                    }
+                    if hdr.msg_type == MSG_SYS_QUIT_OPCODE {
+                        self.quit_requested = true;
+                        return;
+                    }
+                }
                 let handled =
                     field.on_packet_with_gpu(pkt, env.vfs, env.boot, env.tex_cache, env.gpu_2d, now_ms, env.audio);
                 if let Ok(hdr) = PacketHeader::decode(pkt) {
@@ -364,4 +467,26 @@ impl SceneBridge2D {
         }
         self.frame_primitives.len()
     }
+}
+
+fn build_updated_account_from_field(cached: Option<&AccountLoginPayload>, field: &FieldScene3D) -> AccountLoginPayload {
+    let mut acc = cached.cloned().unwrap_or_else(|| AccountLoginPayload {
+        secret_code: field.entered.secret_code,
+        account_name: field.entered.account_name,
+        cargo: field.entered.cargo.clone(),
+        cargo_coin: field.ui.hud.bars.cargo_coin,
+        ..AccountLoginPayload::default()
+    });
+    acc.cargo_coin = field.ui.hud.bars.cargo_coin;
+    let slot_idx = usize::from(field.entered.slot);
+    if let Some(slot) = acc.slots.get_mut(slot_idx) {
+        slot.occupied = true;
+        slot.name = field.entered.mob_name;
+        slot.score = field.ui.hud.bars.mob_state.mob.current_score;
+        slot.equip = field.ui.hud.bars.mob_state.mob.equip;
+        slot.guild = field.ui.hud.guild;
+        slot.coin = field.ui.hud.bars.mob_state.coin;
+        slot.exp = field.ui.hud.bars.mob_state.exp;
+    }
+    acc
 }

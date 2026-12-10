@@ -207,7 +207,12 @@ pub fn evaluate_hud_score(
     };
 
     let selected_skill = if (0..20).contains(&inp.select_short_skill) {
-        i32::from(inp.short_skills[inp.select_short_skill as usize])
+        let u = inp.short_skills[inp.select_short_skill as usize] as u8;
+        if u < 248 {
+            i32::from(if u > 104 { u.wrapping_add(95) } else { u })
+        } else {
+            -1
+        }
     } else {
         -1
     };

@@ -52,6 +52,7 @@ fn mk_entered() -> EnteredFieldState {
         account_name: copy_cstr_fixed(b"noskan"), secret_code: [0; 16], client_id: 101, slot: 0, world_x: 2100, world_y: 2100,
         weather: 0, short_skill: core::array::from_fn(|i| (72 + (i % 12)) as u8), mob_name: copy_cstr_fixed(b"Tester"),
         coin: 987_654_321, exp: 3_850_000_000, guild: 12, mob, cargo: vec![Item::empty(); MAX_CARGO], cargo_coin: 123_456_789,
+        ..EnteredFieldState::default()
     }
 }
 

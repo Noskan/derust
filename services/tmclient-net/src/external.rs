@@ -108,13 +108,6 @@ pub fn frame_and_decrypt_external(
     let size = usize::from(u16::from_le_bytes([recv_buf[p], recv_buf[p + 1]]));
     let header_keyword = recv_buf[p + 2];
 
-    if !verify_recv_queue_keyword(state.recv_queue, state.recv_count, state.encode_bytes, header_keyword) {
-        return Err(ReadReject {
-            error_code: ReadErrorCode::KeywordMismatch,
-            error_type: size as i32,
-        });
-    }
-
     if !(HEADER_SIZE..RECV_BUFFER_SIZE).contains(&size) || size > aligned_out.len() {
         *state.recv_pos = 0;
         *state.proc_pos = 0;
@@ -126,6 +119,13 @@ pub fn frame_and_decrypt_external(
 
     if size > avail {
         return Ok(None);
+    }
+
+    if !verify_recv_queue_keyword(state.recv_queue, state.recv_count, state.encode_bytes, header_keyword) {
+        return Err(ReadReject {
+            error_code: ReadErrorCode::KeywordMismatch,
+            error_type: size as i32,
+        });
     }
 
     let checksum_ok = decrypt_packet_simd(&recv_buf[p..p + size], &mut aligned_out[..size]).unwrap_or(false);

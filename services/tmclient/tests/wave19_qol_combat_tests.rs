@@ -81,7 +81,7 @@ fn spawn_local(arena: &mut FieldActorsArena, class: u8, [wx, wy]: [i16; 2], hp: 
     let st = EnteredFieldState {
         account_name: copy_cstr_fixed(b"QOL19"), secret_code: [0; 16], client_id: 12, slot: 0, world_x: wx, world_y: wy,
         weather: 0, short_skill: [u8::MAX; 20], mob_name: copy_cstr_fixed(b"Arcanista"), coin: 250_000, exp: 5_000_000,
-        guild: 0, mob, cargo: Vec::new(), cargo_coin: 0,
+        guild: 0, mob, cargo: Vec::new(), cargo_coin: 0, ..EnteredFieldState::default()
     };
     arena.spawn_from_entered_field(&st, ctx);
     if let Some(local) = arena.get_mut(ActorId(12)) { local.class_id = i32::from(class); }

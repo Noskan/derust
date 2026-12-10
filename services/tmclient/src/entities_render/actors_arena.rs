@@ -73,6 +73,7 @@ pub struct FieldActorsArena {
     last_local_death: bool,
     last_offscreen_req_mob: Option<u16>,
     last_attack_local_sync: Option<(i32, i32, i64)>,
+    last_local_damaged_hp: Option<i32>,
 }
 
 impl FieldActorsArena {
@@ -122,6 +123,11 @@ impl FieldActorsArena {
     /// Consumes the latest local teleport/illusion/snapback `(opcode, [target_x, target_y])`, if any.
     pub fn take_local_teleport(&mut self) -> Option<(u16, [i32; 2])> {
         self.last_local_teleport.take()
+    }
+
+    /// Consumes the latest local player HP updated by an inbound attack packet (`0x0367`/`0x039D`/`0x039E`).
+    pub fn take_local_damaged_hp(&mut self) -> Option<i32> {
+        self.last_local_damaged_hp.take()
     }
 
     /// Consumes the latest local server-driven move/stop sync `([pos_x, pos_y], [target_x, target_y])`, if any.
@@ -225,6 +231,18 @@ impl FieldActorsArena {
         (self.local_actor_id, self.local_coin, self.local_exp) = (Some(id), st.coin, st.exp);
         (self.local_req_hp, self.local_req_mp) = (sc.hp, sc.mp);
         self.upsert(a)
+    }
+
+    /// Refreshes the local player's 3D equipment visuals from `mob.equip` (after `0x0376`/`0x0182`/`0x037A`).
+    pub fn sync_local_equip(&mut self, equip: &[tmclient_common::types::Item; MAX_EQUIP], look: LookTableView<'_>) {
+        let Some(a) = self.local_actor_mut() else {
+            return;
+        };
+        let eq = resolve_packet_mob_item(look, equip, 0, 0, 0, 0, 0, 0, true, false);
+        let s_eq = core::array::from_fn(|i| (equip[i].index.max(0) as u16) & 0x0FFF);
+        a.s_equip = s_eq;
+        a.resolved_equip = eq;
+        a.weapon_types = [7, 6].map(|k| look.weapon_type(i32::from(s_eq[k] & 0xFFF)));
     }
 
     /// Transitions an actor to `m[0]` (`ECHAR_MOTION`), resolving `SkinMeshType == 31` remaps and dynamic FPS.
@@ -380,6 +398,7 @@ impl FieldActorsArena {
             let is_me = tid.0 == local_id && local_id != 0;
             let (mut req_hp_i32, mut req_mp_i32) = (self.local_req_hp, self.local_req_mp);
             let mut update_local_req = false;
+            let mut local_damaged_hp: Option<i32> = None;
             {
                 let Some(t) = self.get_mut(tid) else { continue };
                 let heal = is_heal_skill || d.damage <= -6;
@@ -415,8 +434,11 @@ impl FieldActorsArena {
                     if t.big_hp.1 > 0 {
                         t.big_hp.0 = st.big_hp;
                     }
-                    if is_me && !flag_local {
-                        (req_hp_i32, req_mp_i32, update_local_req) = (i32::from(req_hp), req_mp as i32, true);
+                    if is_me {
+                        local_damaged_hp = Some(t.score.hp);
+                        if !flag_local {
+                            (req_hp_i32, req_mp_i32, update_local_req) = (i32::from(req_hp), req_mp as i32, true);
+                        }
                     }
                 } else if !flag_local {
                     // High-HP (> 32767) characters/bosses without BigHp: saturating 32-bit HP update.
@@ -428,6 +450,7 @@ impl FieldActorsArena {
                         t.score.hp = t.score.hp.saturating_sub(delta).max(0);
                     }
                     if is_me {
+                        local_damaged_hp = Some(t.score.hp);
                         (req_hp_i32, update_local_req) = (t.score.hp, true);
                     }
                 }
@@ -439,6 +462,9 @@ impl FieldActorsArena {
                 {
                     apply_actor_motion(t, [MOTION_STRIKE, 0], false, ctx.ani, ctx.now_ms);
                 }
+            }
+            if let Some(hp) = local_damaged_hp {
+                self.last_local_damaged_hp = Some(hp);
             }
             if update_local_req {
                 (self.local_req_hp, self.local_req_mp) = (req_hp_i32, req_mp_i32);
@@ -532,7 +558,12 @@ impl FieldActorsArena {
 
     fn on_action(&mut self, id: ActorId, op: u16, act: &ActionMovePacket, ctx: &FieldPacketCtx<'_>) -> bool {
         let is_local = self.local_actor_id == Some(id);
-        let Some(a) = self.get_mut(id) else { return false };
+        let Some(a) = self.get_mut(id) else {
+            if id.0 != 0 {
+                self.last_offscreen_req_mob = Some(id.0);
+            }
+            return false;
+        };
 
         // `TMHuman_Packets.cpp:89`: Chaos Cube vertical/linear 2-second glide (`effect == 7`).
         if act.effect == 7 {

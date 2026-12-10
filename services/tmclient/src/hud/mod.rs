@@ -174,7 +174,7 @@ impl FieldGameplayUi {
         let base = if bp == 0 { 5_i8 } else { 15_i8 };
         if self.hud.bars.cc_macro.game_auto == 2
             && !(base..base + 5).contains(&self.hud.bars.select_short_skill)
-            && (base..base + 5).any(|k| self.hud.bars.short_skills[k as usize] >= 0)
+            && (base..base + 5).any(|k| (self.hud.bars.short_skills[k as usize] as u8) < 248)
         {
             self.hud.bars.select_short_skill = base;
         }
@@ -209,8 +209,12 @@ impl FieldGameplayUi {
         let (h_qol, h_hud) = (self.qol.on_packet(pkt), self.hud.on_packet_with_sender(pkt, boot, sender_name, now_ms));
         let mh = self.tooltips.help.mix_help();
         let h_grd = self.grids.on_inbound_packet(pkt, &mut self.hud.bars.mob_state.mob, &mut self.cargo_items, &boot.items, mh);
-        if h_grd { self.hud.panels.sync_carry_and_cargo(&self.hud.bars.mob_state.mob.carry, &self.cargo_items, self.hud.client_id); }
+        if h_grd {
+            self.hud.panels.sync_carry_and_cargo(&self.hud.bars.mob_state.mob.carry, &self.cargo_items, self.hud.client_id);
+            let _ = self.hud.bars.refresh_score(boot);
+        }
         if h_hud {
+            self.grids.cargo_coin = self.hud.bars.cargo_coin;
             self.combat.party_ids = self.hud.party_members.iter().map(|&id| u32::from(id)).collect();
             if pkt.len() >= 12 {
                 let op = u16::from_le_bytes([pkt[4], pkt[5]]);
@@ -574,6 +578,7 @@ impl FieldGameplayUi {
                 let _ = self.drag_trade.on_right_click(&self.grids, cid, (cx, cy), s.ctrl, &dt);
             }
         }
+        self.flush_pending_carry_mutations(boot);
         true
     }
 
@@ -771,6 +776,30 @@ impl FieldGameplayUi {
             pkt[6..8].copy_from_slice(&self.hud.client_id.to_le_bytes());
             pkt[12..14].copy_from_slice(&motion.to_le_bytes());
             self.hud.outbound_packets.push(pkt.to_vec());
+        }
+        self.flush_pending_carry_mutations(boot);
+    }
+
+    fn flush_pending_carry_mutations(&mut self, boot: &ClientBootstrapData) {
+        let mut carry_changed = false;
+        let mh = self.tooltips.help.mix_help();
+        for pos in core::mem::take(&mut self.drag_trade.consumed_carry_slots) {
+            carry_changed |=
+                self.grids
+                    .consume_carry_slot(pos, false, &mut self.hud.bars.mob_state.mob.carry, &boot.items, mh);
+        }
+        if let Some(pos) = self.hud.pending_trash_delete_slot.take() {
+            carry_changed |=
+                self.grids
+                    .consume_carry_slot(pos, true, &mut self.hud.bars.mob_state.mob.carry, &boot.items, mh);
+        }
+        if carry_changed {
+            self.hud.panels.sync_carry_and_cargo(
+                &self.hud.bars.mob_state.mob.carry,
+                &self.cargo_items,
+                self.hud.client_id,
+            );
+            let _ = self.hud.bars.refresh_score(boot);
         }
     }
 

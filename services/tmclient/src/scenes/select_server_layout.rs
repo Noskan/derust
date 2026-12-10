@@ -3,7 +3,6 @@
 
 #![forbid(unsafe_code)]
 
-use std::io;
 use tmclient_assets::rc_bin_parser::RcControlRecord;
 use tmclient_scene::select_server_fsm::{
     CHANNEL_FULL_CAP, ChannelEntryView, ChannelLoadBand, GroupChannelQuery, parse_and_classify_group_channels,
@@ -104,6 +103,12 @@ pub(crate) fn emit_server_status_overlay(scene: &SelectServerScene, vw_px: u32, 
     });
 }
 
+/// Result of one non-blocking network pump cycle.
+pub(crate) struct NetworkPumpOutcome {
+    pub inbound: Vec<Vec<u8>>,
+    pub disconnected: bool,
+}
+
 /// Ensures `net` has an active TCP connection to `connect_override` or the selected channel IP.
 pub(crate) fn ensure_server_tcp(
     srv: &mut SelectServerScene,
@@ -142,7 +147,7 @@ pub(crate) fn ensure_server_tcp(
         Err(_) => {
             *net = None;
             srv.set_login_enabled(true);
-            let msg = strdef.get_bytes(10);
+            let msg = strdef.get_bytes(8);
             srv.set_status(if msg.is_empty() {
                 b"Falha ao conectar ao servidor."
             } else {
@@ -152,7 +157,8 @@ pub(crate) fn ensure_server_tcp(
     }
 }
 
-/// Flushes `unsent` packets and drains inbound frames, auto-reconnecting dead sockets during `SelectServer`.
+/// Flushes `unsent` packets and drains inbound frames, auto-reconnecting dead sockets during `SelectServer`
+/// and reporting clean disconnects in `SelectChar`/`EnterField` instead of aborting the UI loop.
 pub(crate) fn pump_scene_network(
     srv_opt: Option<&mut SelectServerScene>,
     boot: &ClientBootstrapData,
@@ -161,49 +167,78 @@ pub(crate) fn pump_scene_network(
     unsent: &mut Vec<Vec<u8>>,
     now_ms: u32,
     strdef: &StrDefTable,
-) -> io::Result<Vec<Vec<u8>>> {
+) -> NetworkPumpOutcome {
     let mut inbound = Vec::new();
     let mut retry_login_sock = false;
+    let mut disconnected = false;
     if let Some(pump) = net.as_mut() {
-        for mut pkt in core::mem::take(unsent) {
-            if let Err(err) = pump.queue_packet(&mut pkt, now_ms) {
-                if srv_opt.is_some() {
-                    unsent.insert(0, pkt);
-                    retry_login_sock = true;
-                    break;
-                }
-                return Err(err);
+        let mut pending = core::mem::take(unsent);
+        let mut failed_idx = None;
+        for (idx, pkt) in pending.iter_mut().enumerate() {
+            if pump.queue_packet(pkt, now_ms).is_err() {
+                failed_idx = Some(idx);
+                break;
             }
         }
-        if !retry_login_sock {
-            if let Err(err) = pump.poll() {
-                if srv_opt.is_some() {
-                    retry_login_sock = true;
-                } else {
-                    return Err(err);
-                }
+        if let Some(idx) = failed_idx {
+            unsent.extend(pending.drain(idx..));
+            if srv_opt.is_some() {
+                retry_login_sock = true;
+            } else {
+                disconnected = true;
             }
+        }
+        if !retry_login_sock && !disconnected {
+            let poll_err = pump.poll().is_err();
             while let Some((_op, _cid, pkt)) = pump.read_next_packet() {
                 inbound.push(pkt);
             }
+            if poll_err || pump.is_peer_closed() {
+                if srv_opt.is_some() {
+                    retry_login_sock = true;
+                } else {
+                    disconnected = true;
+                }
+            }
         }
+    }
+    if disconnected {
+        *net = None;
+        return NetworkPumpOutcome {
+            inbound,
+            disconnected: true,
+        };
     }
     if retry_login_sock && let Some(srv) = srv_opt {
         *net = None;
         ensure_server_tcp(srv, boot, connect_override, net, strdef);
         if let Some(pump) = net.as_mut() {
-            for mut pkt in core::mem::take(unsent) {
-                let _ = pump.queue_packet(&mut pkt, now_ms);
+            let mut pending = core::mem::take(unsent);
+            let mut retry_failed = None;
+            for (idx, pkt) in pending.iter_mut().enumerate() {
+                if pump.queue_packet(pkt, now_ms).is_err() {
+                    retry_failed = Some(idx);
+                    break;
+                }
             }
-            let _ = pump.poll();
-            while let Some((_op, _cid, pkt)) = pump.read_next_packet() {
-                inbound.push(pkt);
+            if let Some(idx) = retry_failed {
+                unsent.extend(pending.drain(idx..));
+                *net = None;
+                srv.set_login_enabled(true);
+            } else {
+                let _ = pump.poll();
+                while let Some((_op, _cid, pkt)) = pump.read_next_packet() {
+                    inbound.push(pkt);
+                }
             }
         } else {
             srv.set_login_enabled(true);
         }
     }
-    Ok(inbound)
+    NetworkPumpOutcome {
+        inbound,
+        disconnected: false,
+    }
 }
 
 pub(crate) fn populate_group_channel_rows(

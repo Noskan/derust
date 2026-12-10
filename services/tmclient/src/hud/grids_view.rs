@@ -7,21 +7,24 @@
 use std::{array::from_fn, collections::BTreeMap};
 use tmclient_assets::rc_bin_parser::RcControlKind;
 #[rustfmt::skip]
-use tmclient_common::{basedef_help::RawMixHelpView, codecs::item_icon_sheet_coord, effects::EF_CLASS, item_ability::get_item_ability, types::{Item, ItemListEntry, MAX_CARGO, MAX_ITEMLIST, Mob}};
+use tmclient_common::{basedef_help::RawMixHelpView, codecs::item_icon_sheet_coord, effects::EF_CLASS, item_ability::get_item_ability, item_sanc::{get_item_amount, set_item_amount}, types::{Item, ItemListEntry, MAX_CARGO, MAX_CARRY, MAX_ITEMLIST, Mob}};
 #[rustfmt::skip]
 use tmclient_inventory::{grid_bits::{GridBitboard64, GridItemType, GridKind, InventoryGrid}, item_visual::{GridItemVisual, resolve_grid_item_visual}};
 use tmclient_net::header::PacketHeader;
 use tmclient_scene::pkt_items::{
-    GetItemOutcome, SlotBank, apply_cnf_drop_item_backing, apply_cnf_get_item_backing, normalize_shop_skill_5027_order,
-    paginated_grid_coords, skill_master_grid_cell, validate_slot_bank,
+    GetItemOutcome, SlotBank, apply_cnf_drop_item_backing, apply_cnf_get_item_backing, apply_swap_item_backing,
+    normalize_shop_skill_5027_order, paginated_grid_coords, skill_master_grid_cell, validate_slot_bank,
 };
 #[rustfmt::skip]
 use crate::{bridge_2d::{BatchRenderCtx, translate_primitives_to_batcher}, gpu::{BlendMode2D, GpuTextureCache, TextureHandle, textures::GpuUploadCtx}, scenes::EnteredFieldState, ui_render::{DrawBatcher2D, TexturedQuad2D}, vfs::AssetVfs, widgets::{ScreenRect, TextAlign, UiDrawPrimitive, resolve_atlas_quad}};
 
-/// Server-to-client `MSG_ShopList` (`0x017C`), `MSG_SendItem` (`0x0182`), `MSG_SendCargo` (`0x0339`), and visibility bitmasks.
+/// Server-to-client `MSG_ShopList` (`0x017C`), `MSG_SendItem` (`0x0182`), `MSG_SendCargo` (`0x0339`),
+/// `MSG_SwapItem` (`0x0376`), `MSG_Sell` (`0x037A`), and visibility bitmasks.
 pub const OPCODE_SHOP_LIST: u16 = 0x017C;
 pub const OPCODE_SEND_ITEM: u16 = 0x0182;
 pub const OPCODE_SEND_CARGO: u16 = 0x0339;
+pub const OPCODE_SWAP_ITEM: u16 = 0x0376;
+pub const OPCODE_SELL: u16 = 0x037A;
 pub const GOLD_BAG_ITEM_ID: i16 = 3467;
 pub const EQUIP_SLOT_COUNT: usize = 18;
 pub const OPEN_CARRY: u16 = 1 << 0;
@@ -389,7 +392,81 @@ impl FieldGridsManager {
         }
     }
 
-    /// Applies inbound `MSG_SendItem` (`0x0182`), `MSG_ShopList` (`0x017C`), and `MSG_SendCargo` (`0x0339`).
+    fn refresh_slot_visual(
+        &mut self,
+        bank: SlotBank,
+        pos: usize,
+        mob: &Mob,
+        cargo: &[Item],
+        items: &[ItemListEntry],
+        mh: RawMixHelpView<'_>,
+    ) {
+        let (p, cx, cy) = paginated_grid_coords(bank, pos);
+        match bank {
+            SlotBank::Equip if pos > 0 && pos < self.equip_slots.len() => {
+                self.equip_slots[pos].empty();
+                let _ = self.place_resolved_item(GridContainerId::EquipSlot(pos), mob.equip[pos], (0, 0), items, mh);
+            }
+            SlotBank::Carry => {
+                let _ = self.carry_pages[p].pickup_item(cx as i32, cy as i32);
+                let _ = self.place_resolved_item(
+                    GridContainerId::CarryPage(p),
+                    mob.carry[pos],
+                    (cx as i32, cy as i32),
+                    items,
+                    mh,
+                );
+            }
+            SlotBank::Cargo => {
+                let it = cargo.get(pos).copied().unwrap_or_else(Item::empty);
+                let _ = self.cargo_pages[p].pickup_item(cx as i32, cy as i32);
+                let _ = self.place_resolved_item(GridContainerId::CargoPage(p), it, (cx as i32, cy as i32), items, mh);
+            }
+            SlotBank::Equip => {}
+        }
+    }
+
+    /// Optimistically decrements (`delete_all = false`, `0x0373` `MSG_UseItem`) or removes
+    /// (`delete_all = true`, `0x02E4` `MSG_DeleteItem`) a Carry slot (`0..60`) and refreshes its grid cell.
+    pub fn consume_carry_slot(
+        &mut self,
+        carry_pos: usize,
+        delete_all: bool,
+        carry: &mut [Item; MAX_CARRY],
+        items: &[ItemListEntry],
+        mh: RawMixHelpView<'_>,
+    ) -> bool {
+        if carry_pos >= 60 || carry[carry_pos].index <= 0 {
+            return false;
+        }
+        let mut it = carry[carry_pos];
+        if delete_all {
+            carry[carry_pos] = Item::empty();
+        } else {
+            let amt = get_item_amount(&it);
+            if amt > 1 {
+                set_item_amount(&mut it, amt - 1);
+                carry[carry_pos] = it;
+            } else {
+                carry[carry_pos] = Item::empty();
+            }
+        }
+        let (p, cx, cy) = paginated_grid_coords(SlotBank::Carry, carry_pos);
+        let _ = self.carry_pages[p].pickup_item(cx as i32, cy as i32);
+        if carry[carry_pos].index > 0 {
+            let _ = self.place_resolved_item(
+                GridContainerId::CarryPage(p),
+                carry[carry_pos],
+                (cx as i32, cy as i32),
+                items,
+                mh,
+            );
+        }
+        true
+    }
+
+    /// Applies inbound `MSG_SendItem` (`0x0182`), `MSG_ShopList` (`0x017C`), `MSG_SendCargo` (`0x0339`),
+    /// `MSG_SwapItem` (`0x0376`), `MSG_Sell` (`0x037A`), `0x0171`, `0x0175`, and `0x0185`.
     #[rustfmt::skip]
     pub fn on_inbound_packet(&mut self, pkt: &[u8], mob: &mut Mob, cargo: &mut Vec<Item>, items: &[ItemListEntry], mh: RawMixHelpView<'_>) -> bool {
         let Ok(hdr) = PacketHeader::decode(pkt) else { return false };
@@ -467,6 +544,45 @@ impl FieldGridsManager {
                     true
                 } else {
                     false
+                }
+            }
+            // `0x0376` (`MSG_SwapItem`, 20B): server echo for Equip/Carry/Cargo moves (`TMFieldScene_PacketItems.cpp:374-464`).
+            OPCODE_SWAP_ITEM if pkt.len() >= 20 => {
+                let (dt, dp) = (i32::from(pkt[12] as i8), i32::from(pkt[13] as i8));
+                let (st, sp) = (i32::from(pkt[14] as i8), i32::from(pkt[15] as i8));
+                if cargo.len() < MAX_CARGO { cargo.resize(MAX_CARGO, Item::empty()); }
+                let mut cargo_arr = [Item::empty(); MAX_CARGO];
+                cargo_arr.copy_from_slice(&cargo[..MAX_CARGO]);
+                if apply_swap_item_backing(st, sp, dt, dp, &mut mob.equip, &mut mob.carry, &mut cargo_arr) {
+                    cargo[..MAX_CARGO].copy_from_slice(&cargo_arr);
+                    if let Some((sb, spos)) = validate_slot_bank(st, sp) {
+                        self.refresh_slot_visual(sb, spos, mob, cargo, items, mh);
+                    }
+                    if let Some((db, dpos)) = validate_slot_bank(dt, dp) {
+                        self.refresh_slot_visual(db, dpos, mob, cargo, items, mh);
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            // `0x037A` (`MSG_Sell`, 20B): server echo removing sold Equip/Carry item (`TMFieldScene_PacketItems.cpp:679-731`).
+            OPCODE_SELL if pkt.len() >= 18 => {
+                let my_type = i32::from(i16::from_le_bytes([pkt[14], pkt[15]]));
+                let my_pos = i32::from(i16::from_le_bytes([pkt[16], pkt[17]]));
+                let Some((bank, pos)) = validate_slot_bank(my_type, my_pos) else { return false };
+                match bank {
+                    SlotBank::Equip if pos > 0 => {
+                        mob.equip[pos] = Item::empty();
+                        self.refresh_slot_visual(bank, pos, mob, cargo, items, mh);
+                        true
+                    }
+                    SlotBank::Carry => {
+                        mob.carry[pos] = Item::empty();
+                        self.refresh_slot_visual(bank, pos, mob, cargo, items, mh);
+                        true
+                    }
+                    _ => false,
                 }
             }
             // `0x0185` (`MSG_UpdateCarry`, 528B): full 64-slot carry inventory sync.
