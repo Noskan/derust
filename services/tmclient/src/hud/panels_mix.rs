@@ -59,8 +59,9 @@ pub fn load_mix_table_soa(boot: &ClientBootstrapData) -> MixTableSoA {
 #[rustfmt::skip]
 pub struct FieldPanelsAndMix {
     pub char_id: u16, pub visible_mask: u32, pub present_mask: u32, pub inv_grid_mode: i32,
-    pub inv_page: usize, pub cargo_page: usize, pub shop_type: i32, pub merchant_id: u16, pub shop_tax: i32,
-    pub shop_items: [Item; 27], pub cargo_items: Vec<Item>, pub trade: TradePacketState,
+    pub inv_page: usize, pub cargo_page: usize, pub shop_type: i32, pub merchant_id: u16,
+    pub cargo_id: u16, pub skill_master_id: u16, pub challenge_tid: u32, pub last_npc_click_ms: u32,
+    pub shop_tax: i32, pub shop_items: [Item; 27], pub cargo_items: Vec<Item>, pub trade: TradePacketState,
     pub peer_trade_items: [Item; 15], pub peer_trade_money: i32, pub peer_trade_check: bool, pub my_trade_check: bool,
     pub last_trade_check_ms: u32, pub autotrade: AutoTradePacketState, pub mix_soa: MixTableSoA,
     pub mix_inv: MixCarryGrid, pub mix_session: MixSession, pub active_station: CombineNpcStation,
@@ -74,7 +75,8 @@ impl FieldPanelsAndMix {
     pub fn from_bootstrap(boot: &ClientBootstrapData, char_id: u16) -> Self {
         Self {
             char_id, visible_mask: 0, present_mask: 0x1FFF_FFFF, inv_grid_mode: GRID_MODE_DEFAULT, inv_page: 0, cargo_page: 0,
-            shop_type: 0, merchant_id: 0, shop_tax: 0, shop_items: [Item::empty(); 27], cargo_items: vec![Item::empty(); MAX_CARGO],
+            shop_type: 0, merchant_id: 0, cargo_id: 0, skill_master_id: 0, challenge_tid: 0, last_npc_click_ms: 0,
+            shop_tax: 0, shop_items: [Item::empty(); 27], cargo_items: vec![Item::empty(); MAX_CARGO],
             trade: mk_empty_trade(char_id), peer_trade_items: [Item::empty(); 15], peer_trade_money: 0,
             peer_trade_check: false, my_trade_check: false, last_trade_check_ms: 0, autotrade: mk_empty_autotrade(char_id),
             mix_soa: load_mix_table_soa(boot), mix_inv: MixCarryGrid::new(), mix_session: MixSession::new(char_id),

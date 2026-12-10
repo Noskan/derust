@@ -11,6 +11,7 @@ use tmclient_common::{basedef_help::RawMixHelpView, combat::is_skill, effects::{
 pub use tmclient_inventory::wire_packets::{OPCODE_BUY, OPCODE_SELL, OPCODE_SET_SHORT_SKILL, OPCODE_SWAP_ITEM, OPCODE_USE_ITEM, encode_msg_buy, encode_msg_sell, encode_msg_set_short_skill, encode_msg_swap_item, encode_msg_use_item, write_msg_header};
 #[rustfmt::skip]
 use tmclient_inventory::{grid_bits::{GridItemType, GridKind, InventoryGrid, check_pos, check_type}, item_visual::{GridItemVisual, resolve_grid_item_visual}, trade_packets::{BuyAction, delete_selected_short_skill, plan_automove, plan_buy_item, plan_ctrl_right_click_equip}, volatile_rules::{ENABLE_COLOR_BLUE, ENABLE_COLOR_GREEN, can_change_item_check, check_item_right_click, evaluate_pickup_hover, is_quickslot_eligible, is_shift_splittable}};
+use tmclient_ui::msgbox_dispatch::SellItemSlot;
 
 use super::grids_view::{DraggedCursorOverlay, FieldGridsManager, GridContainerId};
 
@@ -72,6 +73,8 @@ pub struct DraggedGridItem {
     pub item: Item,
     pub visual: GridItemVisual,
     pub origin: GridContainerId,
+    pub origin_cell: [i32; 2],
+    pub origin_control_id: u32,
     pub src_coords: (i16, i16),
     pub src_grid_kind: GridKind,
 }
@@ -139,6 +142,11 @@ pub struct DragTradeController {
     pub dragged: Option<DraggedGridItem>,
     pub hover: Option<(GridContainerId, i32, i32, HoverHighlight)>,
     pub pending_split: Option<PendingSplitRequest>,
+    pub pending_sell_msgbox: Option<SellItemSlot>,
+    pub pending_trash_msgbox: Option<SellItemSlot>,
+    pub pending_trade_bind: Option<(usize, Item, i8)>,
+    pub pending_autotrade_bind: Option<(usize, Item, i8)>,
+    pub pending_combine_bind: Option<(bool, usize, Item, i8)>,
     pub short_skills: [i8; 20],
     pub last_use_item_ms: Option<u32>,
     pub last_buy_ms: Option<u32>,
@@ -182,9 +190,20 @@ impl DragTradeController {
     #[rustfmt::skip]
     pub fn begin_drag(&mut self, grids: &FieldGridsManager, cid: GridContainerId, (cx, cy): (i32, i32)) -> bool {
         if matches!(cid, GridContainerId::CarryPage(p) if !grids.is_carry_page_unlocked(p)) { return false; }
-        let Some(g) = grids.grid(cid).filter(|g| !matches!(g.grid_kind, GridKind::Shop | GridKind::TradeOp | GridKind::TradeNone)) else { return false };
+        let Some(g) = grids.grid(cid).filter(|g| !matches!(
+            g.grid_kind,
+            GridKind::Shop | GridKind::SkillMaster | GridKind::TradeOp | GridKind::TradeNone | GridKind::Delete | GridKind::ItemMixResult
+        )) else { return false };
         let Some(pl) = g.get_item(cx, cy).filter(|p| p.dw_color != 0xFFFF_0000) else { return false };
-        self.dragged = Some(DraggedGridItem { item: pl.item, visual: pl.visual, origin: cid, src_coords: grid_slot_coords(g, pl.cell_x, pl.cell_y), src_grid_kind: g.grid_kind });
+        self.dragged = Some(DraggedGridItem {
+            item: pl.item,
+            visual: pl.visual,
+            origin: cid,
+            origin_cell: [pl.cell_x, pl.cell_y],
+            origin_control_id: g.control_id,
+            src_coords: grid_slot_coords(g, pl.cell_x, pl.cell_y),
+            src_grid_kind: g.grid_kind,
+        });
         true
     }
 
@@ -208,6 +227,7 @@ impl DragTradeController {
         let hl = if cx < 0 || cy < 0 || cx >= g.cols || cy >= g.rows { HoverHighlight::BlockedRed }
             else if g.grid_kind == GridKind::SkillBelt { if is_skill(i32::from(d.item.index)) == 1 { HoverHighlight::ValidGreen } else { HoverHighlight::BlockedRed } }
             else if is_quickslot_kind(g.grid_kind) { if is_quickslot_eligible(d.item.index, get_item_ability(env.items, &d.item, EF_GRID)) { HoverHighlight::ValidGreen } else { HoverHighlight::BlockedRed } }
+            else if matches!(g.grid_kind, GridKind::Delete | GridKind::TradeMy | GridKind::TradeMy2 | GridKind::ItemMix | GridKind::ItemMix4) { if st == 1 { HoverHighlight::ValidGreen } else { HoverHighlight::BlockedRed } }
             else if d.src_grid_kind != GridKind::Cargo && is_volatile_use_drop(g, (cx, cy), &d.item, env.items) { g.enable_color = ENABLE_COLOR_GREEN; HoverHighlight::VolatileYellow }
             else if g.enable_color == ENABLE_COLOR_GREEN { HoverHighlight::VolatileYellow }
             else if g.enable_color == ENABLE_COLOR_BLUE && fits { HoverHighlight::ValidGreen }
@@ -227,7 +247,16 @@ impl DragTradeController {
             let seg = if tg.control_id == 65645 { 10 } else { 0 };
             let _ = tg.pickup_item(cx, 0);
             tg.add_item(d.item, resolve_grid_item_visual(&d.item, env.items, &icons, env.mix_help), cx, 0);
-            self.short_skills[seg + (cx as usize)] = env.items.get(d.item.index as usize).map_or(-1, |e| e.index_texture as i8);
+            let sk_byte = env.items.get(d.item.index as usize).map_or(-1, |e| {
+                if e.index_texture > 0 || d.item.index == 5000 {
+                    e.index_texture as i8
+                } else if d.item.index >= 5400 {
+                    (d.item.index - 5295) as i8
+                } else {
+                    (d.item.index - 5000) as i8
+                }
+            });
+            self.short_skills[seg + (cx as usize)] = sk_byte;
             self.outbound_packets.push(encode_msg_set_short_skill(env.my_human_id, env.mob.class, &self.short_skills).to_vec());
             self.cancel_drag();
             return true;
@@ -240,9 +269,62 @@ impl DragTradeController {
             return true;
         }
         if tg.grid_kind == GridKind::Shop {
-            if ctrl_held { self.outbound_packets.push(encode_msg_sell(env.my_human_id, (tg.merchant_id & 0xFFFF) as u16, st, sp).to_vec()); }
+            if ctrl_held {
+                self.outbound_packets.push(encode_msg_sell(env.my_human_id, (tg.merchant_id & 0xFFFF) as u16, st, sp).to_vec());
+            } else {
+                self.pending_sell_msgbox = Some(SellItemSlot {
+                    item_s_index: d.item.index,
+                    cell_x: d.origin_cell[0],
+                    cell_y: d.origin_cell[1],
+                    grid_control_id: d.origin_control_id,
+                    check_type: st,
+                    check_pos: -1,
+                });
+            }
             self.cancel_drag();
-            return ctrl_held;
+            return true;
+        }
+        if tg.grid_kind == GridKind::Delete {
+            if st == 1 {
+                self.pending_trash_msgbox = Some(SellItemSlot {
+                    item_s_index: d.item.index,
+                    cell_x: d.origin_cell[0],
+                    cell_y: d.origin_cell[1],
+                    grid_control_id: d.origin_control_id,
+                    check_type: st,
+                    check_pos: sp,
+                });
+            }
+            self.cancel_drag();
+            return st == 1;
+        }
+        if let GridContainerId::TradeMy(slot) = target_id && st == 1 && (0..60).contains(&sp) {
+            tg.empty();
+            tg.add_item(d.item, d.visual, 0, 0);
+            self.pending_trade_bind = Some((slot, d.item, sp as i8));
+            self.cancel_drag();
+            return true;
+        }
+        if let GridContainerId::AutoTrade(slot) = target_id && st == 1 && (0..60).contains(&sp) {
+            tg.empty();
+            tg.add_item(d.item, d.visual, 0, 0);
+            self.pending_autotrade_bind = Some((slot, d.item, sp as i8));
+            self.cancel_drag();
+            return true;
+        }
+        if let GridContainerId::CombineSlot(slot) = target_id && st == 1 && (0..60).contains(&sp) {
+            tg.empty();
+            tg.add_item(d.item, d.visual, 0, 0);
+            self.pending_combine_bind = Some((false, slot, d.item, sp as i8));
+            self.cancel_drag();
+            return true;
+        }
+        if let GridContainerId::Combine4(slot) = target_id && st == 1 && (0..60).contains(&sp) {
+            tg.empty();
+            tg.add_item(d.item, d.visual, 0, 0);
+            self.pending_combine_bind = Some((true, slot, d.item, sp as i8));
+            self.cancel_drag();
+            return true;
         }
         if hl == HoverHighlight::VolatileYellow {
             if self.last_use_item_ms.is_some_and(|t| env.now_ms.wrapping_sub(t) < 200) { return false; }
@@ -292,8 +374,70 @@ impl DragTradeController {
         if check_type(sg.item_type, sg.grid_kind) != 1 || self.last_use_item_ms.is_some_and(|t| env.now_ms.wrapping_sub(t) < 200) { return false; }
         let Some(pl) = sg.get_item(cx, cy).filter(|p| check_item_right_click(get_item_ability(env.items, &p.item, EF_VOLATILE), p.item.index) == 1) else { return false };
         let pos32 = i32::from(grid_slot_coords(sg, pl.cell_x, pl.cell_y).1);
-        self.outbound_packets.push(encode_msg_use_item(env.char_id, 1, pos32, 1, pos32, env.world_xy[0], env.world_xy[1], 0).to_vec());
+        self.use_carry_item_at(pos32, &pl.item, env)
+    }
+
+    /// Emits a wire-exact `MSG_UseItem` (`0x0373`, `36B`) for carry slot `carry_pos`, setting
+    /// `(dest_type = 0, dest_pos = 14)` for mount feed (`EF_VOLATILE == 15`) and `(0, 0)` otherwise
+    /// (`TMFieldScene_Input.cpp:1347-1365`).
+    pub fn use_carry_item_at(&mut self, carry_pos: i32, item: &Item, env: &DragTradeEnv<'_>) -> bool {
+        if !(0..60).contains(&carry_pos) || self.last_use_item_ms.is_some_and(|t| env.now_ms.wrapping_sub(t) < 200) {
+            return false;
+        }
+        let vol = get_item_ability(env.items, item, EF_VOLATILE);
+        let (dest_type, dest_pos) = if vol == 15 { (0, 14) } else { (0, 0) };
+        self.outbound_packets.push(
+            encode_msg_use_item(
+                env.char_id,
+                1,
+                carry_pos,
+                dest_type,
+                dest_pos,
+                env.world_xy[0],
+                env.world_xy[1],
+                0,
+            )
+            .to_vec(),
+        );
         self.last_use_item_ms = Some(env.now_ms);
+        true
+    }
+
+    /// Assigns `skill_item` directly to belt slot `local_slot` (`0..10`) on the active belt page
+    /// (`Shift+1..0` while hovering a learned skill in `PNL_SKILL`) and emits `0x0378`.
+    pub fn assign_skill_to_belt_slot(
+        &mut self,
+        grids: &mut FieldGridsManager,
+        local_slot: usize,
+        skill_item: Item,
+        env: &DragTradeEnv<'_>,
+    ) -> bool {
+        if local_slot >= 10 || is_skill(i32::from(skill_item.index)) != 1 {
+            return false;
+        }
+        let page = grids.active_belt_page.min(1);
+        let seg = page * 10;
+        let icons = grids.item_icons.clone();
+        let belt = &mut grids.skill_belts[page];
+        let _ = belt.pickup_item(local_slot as i32, 0);
+        belt.add_item(
+            skill_item,
+            resolve_grid_item_visual(&skill_item, env.items, &icons, env.mix_help),
+            local_slot as i32,
+            0,
+        );
+        let sk_byte = env.items.get(skill_item.index as usize).map_or(-1, |e| {
+            if e.index_texture > 0 || skill_item.index == 5000 {
+                e.index_texture as i8
+            } else if skill_item.index >= 5400 {
+                (skill_item.index - 5295) as i8
+            } else {
+                (skill_item.index - 5000) as i8
+            }
+        });
+        self.short_skills[seg + local_slot] = sk_byte;
+        self.outbound_packets
+            .push(encode_msg_set_short_skill(env.my_human_id, env.mob.class, &self.short_skills).to_vec());
         true
     }
 

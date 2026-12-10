@@ -34,16 +34,31 @@ impl WidgetArena {
             .iter()
             .filter_map(|r| build_widget_node(r, ui_strings))
             .collect();
-        let ids: Vec<_> = nodes.iter().map(|n| (n.id, n.parent_id)).collect();
+        let meta: Vec<_> = nodes.iter().map(|n| (n.id, n.parent_id, n.kind)).collect();
         let mut roots = Vec::new();
-        for (idx, &(id, pid)) in ids.iter().enumerate() {
+        for (idx, &(id, pid, _)) in meta.iter().enumerate() {
+            // Prefer a preceding Panel node on duplicate `.rc.bin` IDs (e.g. `65686`, `73729`)
+            // so panel children never attach to a sibling Button sharing the same numeric ID.
+            let p_prev_panel = (pid != 0)
+                .then(|| {
+                    meta[..idx]
+                        .iter()
+                        .rposition(|x| x.0 == pid && x.2 == RcControlKind::Panel)
+                })
+                .flatten();
             let p_prev = (pid != 0)
-                .then(|| ids[..idx].iter().rposition(|x| x.0 == pid))
+                .then(|| meta[..idx].iter().rposition(|x| x.0 == pid))
+                .flatten();
+            let p_any_panel = (pid != 0)
+                .then(|| {
+                    meta.iter()
+                        .position(|x| x.0 == pid && x.0 != id && x.2 == RcControlKind::Panel)
+                })
                 .flatten();
             let p_any = (pid != 0)
-                .then(|| ids.iter().position(|x| x.0 == pid && x.0 != id))
+                .then(|| meta.iter().position(|x| x.0 == pid && x.0 != id))
                 .flatten();
-            if let Some(pidx) = p_prev.or(p_any) {
+            if let Some(pidx) = p_prev_panel.or(p_prev).or(p_any_panel).or(p_any) {
                 nodes[idx].parent_idx = Some(pidx);
                 nodes[pidx].children.push(idx);
             } else {
@@ -75,15 +90,39 @@ impl WidgetArena {
         self.nodes.iter().position(|n| n.id == id)
     }
 
+    /// Finds the arena index of the first control matching both `id` and `kind`
+    /// (resolving `.rc.bin` duplicate IDs such as `65686`, `65687`, `73729`).
+    #[must_use]
+    pub fn find_idx_by_kind(&self, id: i32, kind: RcControlKind) -> Option<usize> {
+        self.nodes.iter().position(|n| n.id == id && n.kind == kind)
+    }
+
     /// Borrows the control with `id`, if present.
     #[must_use]
     pub fn get(&self, id: i32) -> Option<&WidgetNode> {
         self.find_idx(id).map(|i| &self.nodes[i])
     }
 
+    /// Borrows the control matching both `id` and `kind`, if present.
+    #[must_use]
+    pub fn get_by_kind(&self, id: i32, kind: RcControlKind) -> Option<&WidgetNode> {
+        self.find_idx_by_kind(id, kind).map(|i| &self.nodes[i])
+    }
+
     /// Mutably borrows the control with `id`, if present.
     pub fn get_mut(&mut self, id: i32) -> Option<&mut WidgetNode> {
         self.find_idx(id).map(|i| &mut self.nodes[i])
+    }
+
+    /// Mutably borrows the control matching both `id` and `kind`, if present.
+    pub fn get_mut_by_kind(&mut self, id: i32, kind: RcControlKind) -> Option<&mut WidgetNode> {
+        self.find_idx_by_kind(id, kind).map(|i| &mut self.nodes[i])
+    }
+
+    /// Resolves the absolute screen-space rectangle of the control matching `id` and `kind`.
+    #[must_use]
+    pub fn screen_rect_by_id_and_kind(&self, id: i32, kind: RcControlKind) -> Option<ScreenRect> {
+        self.find_idx_by_kind(id, kind).map(|i| self.screen_rect(i))
     }
 
     /// Resolves the absolute screen-space rectangle of `idx` by summing ancestor offsets.

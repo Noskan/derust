@@ -413,6 +413,7 @@ impl FieldScene3D {
         // `0x0166` (`MSG_PK_INFO`, 16 B): updates `pk_enabled` flag.
         if hdr.msg_type == 0x0166 && pkt.len() >= 16 {
             self.pk_enabled = i32::from_le_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]) != 0;
+            self.ui.hud.pk_enabled = self.pk_enabled;
             return true;
         }
         // `0x019A` (`MSG_SoundEffect`, 16 B): triggers server SFX ID.

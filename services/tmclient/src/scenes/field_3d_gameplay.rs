@@ -13,9 +13,15 @@ use tmclient_scene::human_get_route::{GetRouteState, OccupiedTile, plan_get_rout
 use tmclient_scene::human_route::{IVec2, Vec2f};
 use tmclient_scene::item_look_soa::LookTableView;
 use tmclient_ui::cc_macro::CHAT_BACKDROP_COLORS;
+use tmclient_ui::field_input_router::NPC_CLICK_LOCK_MS;
 use tmclient_ui::key_tracker::{CameraStepInput, ESCENE_FIELD, step_camera_orbit_and_zoom};
-use tmclient_ui::panel_coordinator::PNL_CARGO;
+use tmclient_ui::panel_coordinator::{
+    PNL_AUTOTRADE, PNL_CARGO, PNL_MISSION, PNL_MRMIX, PNL_SHOP, PNL_TRADE, StationPanelKind,
+};
 use tmclient_ui::player_menu::{PeerSnapshot, PlayerMenuContext};
+use tmclient_ui::wire_packets::{
+    MSG_CHALLENGE_OPCODE, MSG_QUEST_OPCODE, MSG_REQ_TRADE_LIST_OPCODE, encode_std_parm, encode_std_parm2,
+};
 use tmclient_world::GATE_STATE_OPENING;
 
 use super::field_3d::{FieldScene3D, sample_h};
@@ -25,11 +31,14 @@ use crate::{
     bridge_2d::{BatchRenderCtx, translate_primitives_to_batcher},
     clock_input::UiInputSnapshot,
     entities_render::{
-        ActorId, FieldPacketCtx, Ray3D,
+        ActorId, FieldActor, FieldPacketCtx, Ray3D,
         actors_arena::{OPCODE_ACTION_MOVE, OPCODE_ACTION_STOP},
     },
     gpu::{GpuTextureCache, textures::GpuUploadCtx},
-    hud::{CombatStepEnv, CombatVfxEvent, GameplayUiCapture, chat_modals::ChatTab},
+    hud::{
+        CombatStepEnv, CombatVfxEvent, GameplayUiCapture, GridContainerId, chat_modals::ChatTab,
+        panels_mix::CombineNpcStation,
+    },
     try_upload_vfs_categorized_tex,
     ui_render::DrawBatcher2D,
     vfs::AssetVfs,
@@ -102,12 +111,13 @@ impl FieldScene3D {
         if !cap.qol_pointer && self.ui.hud.chat.player_menu.visible && raw_snap.left_just_pressed {
             self.handle_player_menu_click(mx, my, boot);
         }
-        if !cap.qol_keyboard && !cap.hud_keyboard && s3.keys_pressed.contains(&0x09) {
+        if !cap.qol_keyboard && !cap.hud_keyboard && core::mem::take(&mut self.ui.hud.camera_cycle_requested) {
             // `TMFieldScene_Input.cpp`: `Tab` (`0x09`) cycles camera view presets (`V`/`R` stay free for Mount/QuickSlot).
             self.ui.visual_audio.visual.camera_mode = self.camera.cycle_preset(self.dungeon_zone != 0).new_mode;
             self.cam_back_angles = [self.camera.horizon_angle, self.camera.vertical_angle];
             self.cam_want_length = self.camera.sight_length;
         }
+        self.pk_enabled = self.ui.hud.pk_enabled;
         let suppress_rmb_action = self.step_camera_controls(raw_snap, &s3, cap, now_ms);
         if suppress_rmb_action {
             s3.right_just_released = false;
@@ -184,15 +194,9 @@ impl FieldScene3D {
                 self.ui.combat.clear_manual_targets();
                 s3.left_just_pressed = false;
             } else if let Some((aid, _)) = self.hovered_actor
-                && self
-                    .actors
-                    .get(aid)
-                    .is_some_and(|a| aid.0 >= 1000 && (a.score.merchant & 0x0F) != 0)
+                && self.actors.get(aid).is_some_and(|a| self.is_interactive_npc(a))
             {
-                self.ui
-                    .hud
-                    .panels
-                    .request_npc_shop(aid.0, &mut self.ui.hud.outbound_packets);
+                let _ = self.dispatch_npc_click(aid, boot, now_ms);
                 self.ground_lmb_held = false;
                 self.desired_walk_target = None;
                 self.ui.combat.clear_manual_targets();
@@ -309,9 +313,10 @@ impl FieldScene3D {
     #[rustfmt::skip]
     fn handle_player_menu_click(&mut self, mx: f32, my: f32, boot: &ClientBootstrapData) {
         let [px, py] = self.ui.hud.chat.player_menu.anchor_xy;
-        let rect = ScreenRect::new(px, py, 112.0, 100.0);
+        let rect = ScreenRect::new(px, py, 112.0, 120.0);
         if !rect.contains(mx, my) { self.ui.hud.chat.player_menu.visible = false; return; }
-        let row = (((my - py) / 20.0).floor() as usize).min(PLAYER_MENU_ACTIONS.len() - 1);
+        if my < py + 20.0 { return; }
+        let row = (((my - (py + 20.0)) / 20.0).floor() as usize).min(PLAYER_MENU_ACTIONS.len() - 1);
         let Some(peer) = self.ui.hud.chat.player_menu.peer else { return };
         let my_name = self.ui.hud.bars.mob_state.mob_name;
         let sc = &self.ui.hud.bars.mob_state.mob.current_score;
@@ -321,7 +326,7 @@ impl FieldScene3D {
             my_dead: sc.hp <= 0, my_skin_mesh_type: 0, my_level: sc.level, my_hp: hp_u16, my_max_hp: mhp_u16,
             my_name: &my_name, my_guild: self.ui.hud.guild, my_guild_level: self.ui.hud.guild_level,
             my_coin: self.ui.hud.bars.mob_state.coin, op_id: peer.id, max_cam_len: self.camera.max_cam_len,
-            party_slot0_pending: false, trade_panel_visible: self.ui.hud.panels.visible_mask != 0,
+            party_slot0_pending: false, trade_panel_visible: self.ui.hud.panels.is_visible(PNL_TRADE),
             msgbox_visible: self.ui.hud.chat.msgbox.visible, peer: Some(peer), op_human: Some(peer),
         };
         let _ = self.ui.hud.chat.dispatch_player_menu(PLAYER_MENU_ACTIONS[row], &mut self.ui.hud.panels.trade, &ctx, &boot.strdef, &mut self.ui.hud.outbound_packets);
@@ -741,6 +746,355 @@ impl FieldScene3D {
             }
         }
         self.last_vfx_frame = vfx_out;
+    }
+
+    /// Returns `true` when `a` is an interactive NPC or player AutoTrade mannequin (`CheckMerchant`,
+    /// `TMFieldScene_Input.cpp:1070-1150`) that should open UI/dialogs instead of triggering combat.
+    #[must_use]
+    pub fn is_interactive_npc(&self, a: &FieldActor) -> bool {
+        if a.is_trade_mannequin || a.trade_desc[0] != 0 {
+            return true;
+        }
+        if a.id.0 < 1000 {
+            return false;
+        }
+        let m = a.score.merchant & 0x0F;
+        let head = a.resolved_equip.head_index;
+        let [cx, cy] = self.active_chunk_xy;
+        matches!(m, 1..=4 | 6..=15)
+            || matches!(head, 54..=57 | 68)
+            || (head == 67 && matches!((cx, cy), (16, 16) | (13, 13) | (28, 24)))
+            || (head == 66 && (cx, cy) == (25, 13))
+            || (head == 51 && (cx, cy) == (16, 16))
+    }
+
+    /// Full WYD 7662 NPC click dispatcher (`TMFieldScene_Input.cpp:902-1068, 2035-2282`):
+    /// handles AutoTrade mannequins (`0x0398`), Shops (`0x027B`), local Cargo (`PNL_CARGO`),
+    /// SkillMaster (`0x027B` / Sephirot MsgBox `1742`), Mission/Mix/Combine stations (`head 54..=68`),
+    /// Quest/Trainer/King/Teleport NPCs (`0x028B` + confirmation modals), and Challenge NPCs (`0x028E`).
+    pub fn dispatch_npc_click(&mut self, aid: ActorId, boot: &ClientBootstrapData, now_ms: u32) -> bool {
+        if self.ui.hud.panels.is_visible(PNL_AUTOTRADE) {
+            return true;
+        }
+        let last = self.ui.hud.panels.last_npc_click_ms;
+        if last != 0 && now_ms.wrapping_sub(last) < NPC_CLICK_LOCK_MS {
+            return true;
+        }
+        let Some(a) = self.actors.get(aid) else {
+            return false;
+        };
+        let (is_mannequin, trade_desc0, m_raw, head, npc_wx, npc_wy, npc_mantua) = (
+            a.is_trade_mannequin,
+            a.trade_desc[0],
+            a.score.merchant,
+            a.resolved_equip.head_index,
+            a.world_pos[0] as i32,
+            a.world_pos[2] as i32,
+            a.resolved_equip.mantua,
+        );
+        let m = m_raw & 0x0F;
+        let my_id = self.ui.hud.client_id;
+        let [cx, cy] = self.active_chunk_xy;
+
+        // 0. Player AutoTrade storefront mannequin (`0x0398` `MSG_ReqTradeList`).
+        if is_mannequin || trade_desc0 != 0 {
+            let mut pkt = encode_std_parm(MSG_REQ_TRADE_LIST_OPCODE, my_id, i32::from(aid.0));
+            pkt[0..2].copy_from_slice(&16_u16.to_le_bytes());
+            self.ui.hud.outbound_packets.push(pkt.to_vec());
+            self.ui.hud.panels.last_npc_click_ms = now_ms;
+            return true;
+        }
+        if aid.0 < 1000 {
+            return false;
+        }
+
+        // 1. Standard NPC Shop (`merchant & 0xF == 1` -> `0x027B` `MSG_REQShopList`).
+        if m == 1 {
+            if !self.ui.hud.panels.is_visible(PNL_SHOP) {
+                self.ui.hud.panels.merchant_id = aid.0;
+                self.ui.grids.shop_grid.merchant_id = u32::from(aid.0);
+                self.ui
+                    .hud
+                    .panels
+                    .request_npc_shop(aid.0, &mut self.ui.hud.outbound_packets);
+                self.ui.hud.panels.last_npc_click_ms = now_ms;
+            }
+            return true;
+        }
+
+        // 2. Cargo / Bank Keeper (`merchant & 0xF == 2`, `head != 51` -> open `PNL_CARGO` locally, NO `0x027B`).
+        if m == 2 && head != 51 {
+            if !self.ui.hud.panels.is_visible(PNL_CARGO) {
+                let _ = self
+                    .ui
+                    .hud
+                    .panels
+                    .set_commerce_panel(PNL_CARGO, true, &mut self.ui.hud.outbound_packets);
+                self.ui.hud.panels.cargo_id = aid.0;
+                self.ui.hud.panels.last_npc_click_ms = now_ms;
+                self.ui.sync_panels_and_belt(boot, true);
+                self.ui.hud.sync_panel_widgets();
+            }
+            return true;
+        }
+
+        // 3. Skill Master (`merchant & 0xF == 3`, e.g. server `Merchant == 19`).
+        if m == 3 {
+            if self.ui.hud.bars.mob_state.mob.equip[10].index == 1742 && !self.ui.hud.chat.msgbox.visible {
+                let prompt = boot.strdef.get_bytes(152);
+                self.ui.hud.chat.open_msgbox(
+                    1742,
+                    u32::from(aid.0),
+                    if prompt.is_empty() {
+                        b"Confirm Sephirot?".as_slice()
+                    } else {
+                        prompt
+                    },
+                    None,
+                );
+                let mut pkt = encode_std_parm2(MSG_QUEST_OPCODE, my_id, i32::from(aid.0), 0);
+                pkt[0..2].copy_from_slice(&20_u16.to_le_bytes());
+                self.ui.hud.outbound_packets.push(pkt.to_vec());
+                self.ui.hud.panels.last_npc_click_ms = now_ms;
+                return true;
+            }
+            if !self.ui.hud.panels.is_visible(PNL_SHOP) {
+                self.ui.hud.panels.skill_master_id = aid.0;
+                self.ui.hud.panels.merchant_id = aid.0;
+                self.ui.grids.skill_master_grid.merchant_id = u32::from(aid.0);
+                self.ui
+                    .hud
+                    .panels
+                    .request_npc_shop(aid.0, &mut self.ui.hud.outbound_packets);
+                self.ui.hud.panels.last_npc_click_ms = now_ms;
+            }
+            return true;
+        }
+
+        // 4. Armia Guild/Castle Keeper (`head == 51` at `(2148..=2156, 2067..=2076)` in chunk `(16, 16)`).
+        if head == 51 && cx == 16 && cy == 16 && (2148..=2156).contains(&npc_wx) && (2067..=2076).contains(&npc_wy) {
+            if !self.ui.hud.chat.msgbox.visible {
+                let prompt = boot.strdef.get_bytes(437);
+                self.ui.hud.chat.open_msgbox(
+                    51,
+                    u32::from(aid.0),
+                    if prompt.is_empty() {
+                        b"Enter?".as_slice()
+                    } else {
+                        prompt
+                    },
+                    None,
+                );
+            }
+            self.ui.hud.panels.last_npc_click_ms = now_ms;
+            return true;
+        }
+
+        // 5. Mission NPC (`head == 67` in Armia chunk `(16, 16)`).
+        if head == 67 && cx == 16 && cy == 16 {
+            let next = !self.ui.hud.panels.is_visible(PNL_MISSION);
+            let _ = self.ui.hud.panels.set_station_panel(
+                StationPanelKind::MissionCombine,
+                next,
+                &mut self.ui.hud.outbound_packets,
+            );
+            self.ui.hud.panels.last_npc_click_ms = now_ms;
+            self.ui.sync_panels_and_belt(boot, true);
+            self.ui.hud.sync_panel_widgets();
+            return true;
+        }
+
+        // 6. Mix / Combine NPCs (`MouseClick_MixNPC`, `TMFieldScene_Input.cpp:2035-2115`).
+        if self.try_dispatch_mix_npc(aid.0, head, m, cx, cy, boot, now_ms) {
+            return true;
+        }
+
+        // 7. Quest / Trainer / King / Teleport NPCs (`merchant & 0xF == 4 || 8..=15`).
+        if m == 4 || (8..=15).contains(&m) {
+            self.dispatch_quest_npc(aid.0, m_raw, head, npc_mantua, cx, cy, boot, now_ms);
+            return true;
+        }
+
+        // 8. Challenge / Event NPCs (`merchant & 0xF in 6..=7` -> `0x028E` `MSG_Challange`).
+        if matches!(m, 6 | 7) {
+            self.ui.hud.panels.challenge_tid = u32::from(aid.0);
+            let mut pkt = encode_std_parm(MSG_CHALLENGE_OPCODE, my_id, i32::from(aid.0));
+            pkt[0..2].copy_from_slice(&16_u16.to_le_bytes());
+            self.ui.hud.outbound_packets.push(pkt.to_vec());
+            self.ui.hud.panels.last_npc_click_ms = now_ms;
+            return true;
+        }
+
+        false
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_dispatch_mix_npc(
+        &mut self,
+        npc_id: u16,
+        head: i16,
+        m_nibble: u8,
+        cx: i32,
+        cy: i32,
+        boot: &ClientBootstrapData,
+        now_ms: u32,
+    ) -> bool {
+        let sk87 = (self.ui.hud.bars.mob_state.mob.learned_skill[0] & (1_u32 << 15)) != 0;
+        let mix_key: Option<(u32, i32, i32)> = match (head, cx, cy) {
+            (67, 13, 13) => Some((67, 13, 13)),
+            (67, 28, 24) if npc_id != 1033 => Some((67, 28, 24)),
+            (54, 19, 13) => Some((54, 19, 13)),
+            (55, _, _) => Some((55, 19, 13)),
+            (56, _, _) => Some((56, 19, 13)),
+            (66, 25, 13) => Some((66, 25, 13)),
+            (68, 19, 15) => {
+                self.ui.hud.panels.combine_mode = 1;
+                Some((68, 19, 15))
+            }
+            (67, 25, 13) if m_nibble == 8 => Some((67, 25, 13)),
+            _ => None,
+        };
+        if let Some(key) = mix_key {
+            let show = !self.ui.hud.panels.is_visible(PNL_MRMIX);
+            if show {
+                let carry = self.ui.hud.bars.mob_state.mob.carry;
+                self.ui
+                    .hud
+                    .panels
+                    .sync_carry_and_cargo(&carry, &self.ui.cargo_items, self.ui.hud.client_id);
+                let _ = self
+                    .ui
+                    .hud
+                    .panels
+                    .open_mix_npc(key, sk87, &mut self.ui.hud.outbound_packets);
+                let mh = self.ui.tooltips.help.mix_help();
+                for (slot, maybe_it) in self.ui.hud.panels.mix_session.result_slot_items.iter().enumerate() {
+                    if let Some(g) = self.ui.grids.mrmix_results.get_mut(slot) {
+                        g.empty();
+                    }
+                    if let Some(it) = maybe_it {
+                        let _ = self.ui.grids.place_resolved_item(
+                            GridContainerId::MrMixResult(slot),
+                            *it,
+                            (0, 0),
+                            &boot.items,
+                            mh,
+                        );
+                    }
+                }
+            } else {
+                let _ = self.ui.hud.panels.set_station_panel(
+                    StationPanelKind::MrItemMix,
+                    false,
+                    &mut self.ui.hud.outbound_packets,
+                );
+            }
+            self.ui.hud.panels.last_npc_click_ms = now_ms;
+            self.ui.sync_panels_and_belt(boot, true);
+            self.ui.hud.sync_panel_widgets();
+            return true;
+        }
+        if head == 54 && cx == 25 && cy == 13 {
+            self.ui
+                .hud
+                .panels
+                .open_combine_station(CombineNpcStation::Aylin, 1, &mut self.ui.hud.outbound_packets);
+            self.ui.hud.panels.last_npc_click_ms = now_ms;
+            self.ui.sync_panels_and_belt(boot, true);
+            self.ui.hud.sync_panel_widgets();
+            return true;
+        }
+        if head == 68 {
+            self.ui.hud.panels.open_combine_station(
+                CombineNpcStation::TinyCombine4,
+                0,
+                &mut self.ui.hud.outbound_packets,
+            );
+            self.ui.hud.panels.last_npc_click_ms = now_ms;
+            self.ui.sync_panels_and_belt(boot, true);
+            self.ui.hud.sync_panel_widgets();
+            return true;
+        }
+        false
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_quest_npc(
+        &mut self,
+        npc_id: u16,
+        m_raw: u8,
+        head: i16,
+        npc_mantua: i8,
+        cx: i32,
+        cy: i32,
+        boot: &ClientBootstrapData,
+        now_ms: u32,
+    ) {
+        let m = m_raw & 0x0F;
+        let my_id = self.ui.hud.client_id;
+        let my_mantua = self.actors.local_actor().map_or(0, |a| a.resolved_equip.mantua);
+        if m == 15 && !self.in_town {
+            if npc_mantua > 0 && my_mantua > 0 && npc_mantua != my_mantua && my_mantua != 3 {
+                return;
+            }
+            let eq10 = self.ui.hud.bars.mob_state.mob.equip[10].index;
+            let eq11 = self.ui.hud.bars.mob_state.mob.equip[11].index;
+            if eq10 == 1742 && !(1760..=1763).contains(&eq11) {
+                let t = boot.strdef.get_bytes(241);
+                if !t.is_empty() {
+                    self.ui.hud.chat.panel_notice = Some((t.to_vec(), now_ms.wrapping_add(4_000)));
+                }
+                return;
+            }
+        }
+        let open_confirm = |hud: &mut crate::hud::FieldHudController, code: u32, str_idx: usize| {
+            if !hud.chat.msgbox.visible {
+                let p = boot.strdef.get_bytes(str_idx);
+                hud.chat.open_msgbox(
+                    code,
+                    u32::from(npc_id),
+                    if p.is_empty() { b"Confirm?".as_slice() } else { p },
+                    None,
+                );
+            }
+        };
+        if m == 13 {
+            open_confirm(&mut self.ui.hud, 13, 131);
+            self.ui.hud.panels.last_npc_click_ms = now_ms;
+            return;
+        }
+        if m == 14 {
+            let carry = &self.ui.hud.bars.mob_state.mob.carry;
+            let has_lifestone = carry.windows(2).any(|w| w[0].index == 1740 && w[1].index == 1741);
+            let sapphires = carry.iter().filter(|it| it.index == 697).count();
+            if has_lifestone && sapphires >= 20 && self.ui.hud.bars.mob_state.mob.current_score.level >= 299 {
+                open_confirm(&mut self.ui.hud, 233, 233);
+                self.ui.hud.panels.last_npc_click_ms = now_ms;
+                return;
+            }
+        }
+        if matches!(m, 10 | 15) {
+            let str_idx = if head == 51 && cx == 16 && cy == 16 { 404 } else { 152 };
+            open_confirm(&mut self.ui.hud, u32::from(m), str_idx);
+            self.ui.hud.panels.last_npc_click_ms = now_ms;
+            return;
+        }
+        if m == 4 && head == 271 {
+            open_confirm(&mut self.ui.hud, 271, 348);
+            self.ui.hud.panels.last_npc_click_ms = now_ms;
+            return;
+        }
+        if m == 9 && head == 51 {
+            self.ui.hud.chat.open_input_coin(7, boot.strdef.get_bytes(136), None);
+        } else if head == 58 && (m == 11 || m_raw == 76) {
+            open_confirm(&mut self.ui.hud, 58, 152);
+            self.ui.hud.panels.last_npc_click_ms = now_ms;
+            return;
+        }
+        let mut pkt = encode_std_parm2(MSG_QUEST_OPCODE, my_id, i32::from(npc_id), 0);
+        pkt[0..2].copy_from_slice(&20_u16.to_le_bytes());
+        self.ui.hud.outbound_packets.push(pkt.to_vec());
+        self.ui.hud.panels.last_npc_click_ms = now_ms;
     }
 
     /// Emits all 3D-projected nameplates, drop tags, `TMFont3` damage numbers, HUD bars/chat/panels,

@@ -34,15 +34,32 @@ pub const OPEN_AUTO_TRADE: u16 = 1 << 6;
 pub const OPEN_COMBINE: u16 = 1 << 7;
 pub const OPEN_COMBINE4: u16 = 1 << 8;
 pub const OPEN_BELT: u16 = 1 << 9;
+pub const OPEN_SKILL: u16 = 1 << 10;
+pub const OPEN_MRMIX: u16 = 1 << 11;
 #[rustfmt::skip]
 const EQUIP_CTRL_IDS: [u32; EQUIP_SLOT_COUNT] = [65545, 65555, 65558, 65559, 65560, 65561, 65557, 65556, 65550, 65551, 65552, 65553, 65548, 65549, 65546, 65547, 1048976, 1048977];
+
+/// Converts a raw WYD `ShortSkill` byte (`0..105` mortal/class, `105..248` Sephira, `>= 248` / `255` empty)
+/// to its `ItemList.bin` skill icon item index (`5000 + sk` or `5295 + sk` for Sephira).
+#[must_use]
+#[inline]
+pub const fn short_skill_to_item_index(raw_sk: u8) -> Option<i16> {
+    if raw_sk >= 248 {
+        None
+    } else if raw_sk < 105 {
+        Some(5000 + raw_sk as i16)
+    } else {
+        Some(5295 + raw_sk as i16)
+    }
+}
 
 /// Logical identifier addressing any live [`InventoryGrid`] owned by [`FieldGridsManager`].
 #[rustfmt::skip]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum GridContainerId {
     CarryPage(usize), EquipSlot(usize), CargoPage(usize), Shop, SkillMaster, TradeMy(usize),
-    TradeOp(usize), AutoTrade(usize), Combine, Combine4(usize), SkillBelt(usize), QuickSlot(usize),
+    TradeOp(usize), AutoTrade(usize), Combine, CombineSlot(usize), Combine4(usize), MrMixResult(usize),
+    Trash, SkillMortal(usize), SkillSephira(usize), SkillPanelBelt, SkillBelt(usize), QuickSlot(usize),
 }
 
 /// Resolved `ItemIcon01..99.wyt` quad ready for GPU 2D batch submission.
@@ -101,17 +118,21 @@ pub fn resolve_item_icon_quad(vis: &GridItemVisual, dst_rect: ScreenRect, (color
 #[rustfmt::skip]
 pub struct FieldGridsManager {
     pub carry_pages: [InventoryGrid; 4], pub active_carry_page: usize, pub gold_bags: [Item; 2],
-    pub equip_slots: [InventoryGrid; EQUIP_SLOT_COUNT],
+    pub equip_slots: [InventoryGrid; EQUIP_SLOT_COUNT], pub trash_slot: InventoryGrid,
     pub cargo_pages: [InventoryGrid; 3], pub active_cargo_page: usize, pub cargo_coin: i32,
     pub shop_grid: InventoryGrid, pub skill_master_grid: InventoryGrid, pub shop_tax: i32,
     pub trade_my: [InventoryGrid; 15], pub trade_op: [InventoryGrid; 15], pub auto_trade: [InventoryGrid; 12],
-    pub combine_grid: InventoryGrid, pub combine4_slots: [InventoryGrid; 3],
-    pub skill_belts: [InventoryGrid; 2], pub active_belt_page: usize, pub belt_cooldown_frac: [f32; 10], pub quick_slots: [InventoryGrid; 5],
+    pub combine_grid: InventoryGrid, pub combine_slots: [InventoryGrid; 8], pub combine4_slots: [InventoryGrid; 3],
+    pub mrmix_results: [InventoryGrid; 24],
+    pub skill_mortal: [InventoryGrid; 24], pub skill_sephira: [InventoryGrid; 12], pub skill_panel_belt: InventoryGrid,
+    pub skill_belts: [InventoryGrid; 2], pub active_belt_page: usize, pub selected_belt_slot: Option<usize>,
+    pub belt_cooldown_frac: [f32; 10], pub quick_slots: [InventoryGrid; 5],
     pub item_icons: Vec<i32>, pub open_mask: u16, pub rc_rects: BTreeMap<u32, ScreenRect>,
 }
 
 impl FieldGridsManager {
-    /// Initializes all field inventory, paperdoll, cargo, shop, trade, mix, and belt grids.
+    /// Initializes all field inventory, paperdoll, cargo, shop, trade, mix, skill, and belt grids
+    /// bound to their exact `FieldScene2.bin` `.rc.bin` control IDs.
     #[must_use]
     #[rustfmt::skip]
     pub fn new(vfs: Option<&AssetVfs>) -> Self {
@@ -121,12 +142,22 @@ impl FieldGridsManager {
         Self {
             carry_pages: from_fn(|i| mk(67072 + i as u32, 3, 5, GridKind::Default)), active_carry_page: 0,
             gold_bags: [Item::empty(); 2], equip_slots: from_fn(|i| InventoryGrid::new(EQUIP_CTRL_IDS[i], 1, 1, eq_ty(i), if matches!(i, 0 | 15..=17) { GridKind::TradeNone } else { GridKind::Default })),
+            trash_slot: mk(67080, 1, 1, GridKind::Delete),
             cargo_pages: from_fn(|i| mk(67328 + i as u32, 8, 5, GridKind::Cargo)), active_cargo_page: 0, cargo_coin: 0,
             shop_grid: mk(65694, 8, 5, GridKind::Shop), skill_master_grid: mk(65607, 8, 4, GridKind::SkillMaster), shop_tax: 0,
-            trade_my: from_fn(|i| mk(8448 + i as u32, 1, 1, GridKind::TradeMy)), trade_op: from_fn(|i| mk(8464 + i as u32, 1, 1, GridKind::TradeOp)),
-            auto_trade: from_fn(|i| mk(8500 + i as u32, 1, 1, GridKind::TradeMy2)), combine_grid: mk(65700, 2, 4, GridKind::ItemMix),
-            combine4_slots: from_fn(|i| mk(6436 + i as u32, 1, 1, GridKind::ItemMix4)), skill_belts: from_fn(|i| mk(65644 + i as u32, 1, 10, GridKind::SkillBelt)),
-            active_belt_page: 0, belt_cooldown_frac: [0.0; 10], quick_slots: from_fn(|i| mk(66560 + i as u32, 1, 1, qk[i])),
+            trade_my: from_fn(|i| mk(8448 + i as u32, 1, 1, GridKind::TradeMy)),
+            trade_op: from_fn(|i| mk(8192 + i as u32, 1, 1, GridKind::TradeOp)),
+            auto_trade: from_fn(|i| mk(653 + i as u32, 1, 1, GridKind::TradeMy2)),
+            combine_grid: mk(65700, 2, 4, GridKind::ItemMix),
+            combine_slots: from_fn(|i| mk(65861 + i as u32, 1, 1, GridKind::ItemMix)),
+            combine4_slots: from_fn(|i| mk(6436 + i as u32, 1, 1, GridKind::ItemMix4)),
+            mrmix_results: from_fn(|i| mk(81924 + i as u32, 1, 1, GridKind::ItemMixResult)),
+            skill_mortal: from_fn(|i| mk(65574 + i as u32, 1, 1, GridKind::Default)),
+            skill_sephira: from_fn(|i| mk(94208 + i as u32, 1, 1, GridKind::Default)),
+            skill_panel_belt: mk(65598, 1, 10, GridKind::SkillBelt),
+            skill_belts: from_fn(|i| mk(65644 + i as u32, 1, 10, GridKind::SkillBelt)),
+            active_belt_page: 0, selected_belt_slot: Some(0), belt_cooldown_frac: [0.0; 10],
+            quick_slots: from_fn(|i| mk(66560 + i as u32, 1, 1, qk[i])),
             item_icons: load_item_icons(vfs), open_mask: OPEN_CARRY | OPEN_EQUIP | OPEN_BELT, rc_rects: BTreeMap::new(),
         }
     }
@@ -164,9 +195,13 @@ impl FieldGridsManager {
     pub fn grid(&self, id: GridContainerId) -> Option<&InventoryGrid> {
         use GridContainerId::*;
         match id {
-            CarryPage(i) => self.carry_pages.get(i), EquipSlot(i) => self.equip_slots.get(i), CargoPage(i) => self.cargo_pages.get(i), Shop => Some(&self.shop_grid),
-            SkillMaster => Some(&self.skill_master_grid), TradeMy(i) => self.trade_my.get(i), TradeOp(i) => self.trade_op.get(i), AutoTrade(i) => self.auto_trade.get(i),
-            Combine => Some(&self.combine_grid), Combine4(i) => self.combine4_slots.get(i), SkillBelt(i) => self.skill_belts.get(i), QuickSlot(i) => self.quick_slots.get(i),
+            CarryPage(i) => self.carry_pages.get(i), EquipSlot(i) => self.equip_slots.get(i), Trash => Some(&self.trash_slot),
+            CargoPage(i) => self.cargo_pages.get(i), Shop => Some(&self.shop_grid), SkillMaster => Some(&self.skill_master_grid),
+            TradeMy(i) => self.trade_my.get(i), TradeOp(i) => self.trade_op.get(i), AutoTrade(i) => self.auto_trade.get(i),
+            Combine => Some(&self.combine_grid), CombineSlot(i) => self.combine_slots.get(i), Combine4(i) => self.combine4_slots.get(i),
+            MrMixResult(i) => self.mrmix_results.get(i), SkillMortal(i) => self.skill_mortal.get(i),
+            SkillSephira(i) => self.skill_sephira.get(i), SkillPanelBelt => Some(&self.skill_panel_belt),
+            SkillBelt(i) => self.skill_belts.get(i), QuickSlot(i) => self.quick_slots.get(i),
         }
     }
 
@@ -175,9 +210,13 @@ impl FieldGridsManager {
     pub fn grid_mut(&mut self, id: GridContainerId) -> Option<&mut InventoryGrid> {
         use GridContainerId::*;
         match id {
-            CarryPage(i) => self.carry_pages.get_mut(i), EquipSlot(i) => self.equip_slots.get_mut(i), CargoPage(i) => self.cargo_pages.get_mut(i), Shop => Some(&mut self.shop_grid),
-            SkillMaster => Some(&mut self.skill_master_grid), TradeMy(i) => self.trade_my.get_mut(i), TradeOp(i) => self.trade_op.get_mut(i), AutoTrade(i) => self.auto_trade.get_mut(i),
-            Combine => Some(&mut self.combine_grid), Combine4(i) => self.combine4_slots.get_mut(i), SkillBelt(i) => self.skill_belts.get_mut(i), QuickSlot(i) => self.quick_slots.get_mut(i),
+            CarryPage(i) => self.carry_pages.get_mut(i), EquipSlot(i) => self.equip_slots.get_mut(i), Trash => Some(&mut self.trash_slot),
+            CargoPage(i) => self.cargo_pages.get_mut(i), Shop => Some(&mut self.shop_grid), SkillMaster => Some(&mut self.skill_master_grid),
+            TradeMy(i) => self.trade_my.get_mut(i), TradeOp(i) => self.trade_op.get_mut(i), AutoTrade(i) => self.auto_trade.get_mut(i),
+            Combine => Some(&mut self.combine_grid), CombineSlot(i) => self.combine_slots.get_mut(i), Combine4(i) => self.combine4_slots.get_mut(i),
+            MrMixResult(i) => self.mrmix_results.get_mut(i), SkillMortal(i) => self.skill_mortal.get_mut(i),
+            SkillSephira(i) => self.skill_sephira.get_mut(i), SkillPanelBelt => Some(&mut self.skill_panel_belt),
+            SkillBelt(i) => self.skill_belts.get_mut(i), QuickSlot(i) => self.quick_slots.get_mut(i),
         }
     }
 
@@ -191,10 +230,14 @@ impl FieldGridsManager {
         use GridContainerId::*;
         let sg = |x0: f32, y0: f32, c: usize, i: usize| ScreenRect::new(x0 + ((i % c) as f32) * 36.0, y0 + ((i / c) as f32) * 36.0, 34.0, 34.0);
         match id {
-            CarryPage(_) => ScreenRect::new(580.0, 320.0, 180.0, 108.0), EquipSlot(i) => sg(580.0, 180.0, 6, i), CargoPage(_) => ScreenRect::new(280.0, 120.0, 180.0, 288.0),
+            CarryPage(_) => ScreenRect::new(580.0, 320.0, 180.0, 108.0), EquipSlot(i) => sg(580.0, 180.0, 6, i),
+            Trash => ScreenRect::new(724.0, 434.0, 32.0, 32.0), CargoPage(_) => ScreenRect::new(280.0, 120.0, 180.0, 288.0),
             Shop => ScreenRect::new(60.0, 120.0, 180.0, 288.0), SkillMaster => ScreenRect::new(60.0, 120.0, 144.0, 288.0), TradeMy(i) => sg(280.0, 260.0, 5, i),
             TradeOp(i) => sg(280.0, 120.0, 5, i), AutoTrade(i) => sg(80.0, 160.0, 4, i), Combine => ScreenRect::new(300.0, 180.0, 144.0, 72.0),
-            Combine4(i) => ScreenRect::new(300.0 + (i as f32) * 44.0, 268.0, 36.0, 36.0), SkillBelt(_) => ScreenRect::new(220.0, 556.0, 280.0, 28.0), QuickSlot(i) => ScreenRect::new(60.0 + (i as f32) * 30.0, 556.0, 28.0, 28.0),
+            CombineSlot(i) => sg(300.0, 180.0, 4, i), Combine4(i) => ScreenRect::new(300.0 + (i as f32) * 44.0, 268.0, 36.0, 36.0),
+            MrMixResult(i) => sg(170.0, 60.0, 6, i), SkillMortal(i) => sg(530.0, 100.0, 8, i),
+            SkillSephira(i) => sg(530.0, 230.0, 6, i), SkillPanelBelt => ScreenRect::new(530.0, 320.0, 220.0, 24.0),
+            SkillBelt(_) => ScreenRect::new(220.0, 556.0, 280.0, 28.0), QuickSlot(i) => ScreenRect::new(60.0 + (i as f32) * 30.0, 556.0, 28.0, 28.0),
         }
     }
 
@@ -203,14 +246,26 @@ impl FieldGridsManager {
     #[rustfmt::skip]
     pub fn visible_containers(&self) -> Vec<GridContainerId> {
         use GridContainerId::*;
-        let (m, mut out) = (self.open_mask, Vec::with_capacity(48));
+        let (m, mut out) = (self.open_mask, Vec::with_capacity(96));
         if (m & OPEN_BELT) != 0 { out.extend([SkillBelt(self.active_belt_page.min(1))].into_iter().chain((0..5).map(QuickSlot))); }
-        for (f, id) in [(OPEN_CARRY, CarryPage(self.active_carry_page.min(3))), (OPEN_CARGO, CargoPage(self.active_cargo_page.min(2))), (OPEN_SHOP, Shop), (OPEN_SKILL_MASTER, SkillMaster), (OPEN_COMBINE, Combine)] {
+        for (f, id) in [(OPEN_CARRY, CarryPage(self.active_carry_page.min(3))), (OPEN_CARGO, CargoPage(self.active_cargo_page.min(2))), (OPEN_SHOP, Shop), (OPEN_SKILL_MASTER, SkillMaster)] {
             if (m & f) != 0 { out.push(id); }
         }
-        for (f, r, mk) in [(OPEN_EQUIP, 1..EQUIP_SLOT_COUNT, EquipSlot as fn(usize) -> GridContainerId), (OPEN_TRADE, 0..15, TradeOp), (OPEN_TRADE, 0..15, TradeMy), (OPEN_AUTO_TRADE, 0..12, AutoTrade), (OPEN_COMBINE4, 0..3, Combine4)] {
+        if (m & OPEN_CARRY) != 0 { out.push(Trash); }
+        for (f, r, mk) in [
+            (OPEN_EQUIP, 1..EQUIP_SLOT_COUNT, EquipSlot as fn(usize) -> GridContainerId),
+            (OPEN_TRADE, 0..15, TradeOp),
+            (OPEN_TRADE, 0..15, TradeMy),
+            (OPEN_AUTO_TRADE, 0..10, AutoTrade),
+            (OPEN_COMBINE, 0..8, CombineSlot),
+            (OPEN_COMBINE4, 0..3, Combine4),
+            (OPEN_MRMIX, 0..24, MrMixResult),
+            (OPEN_SKILL, 0..24, SkillMortal),
+            (OPEN_SKILL, 0..12, SkillSephira),
+        ] {
             if (m & f) != 0 { out.extend(r.map(mk)); }
         }
+        if (m & OPEN_SKILL) != 0 { out.push(SkillPanelBelt); }
         out
     }
 
@@ -251,11 +306,75 @@ impl FieldGridsManager {
             let _ = self.place_resolved_item(GridContainerId::CarryPage(p), it, (cx as i32, cy as i32), items, mh);
         }
         self.sync_cargo_slice(&st.cargo, st.cargo_coin, items, mh);
+        let short_i8: [i8; 20] = core::array::from_fn(|i| st.short_skill[i] as i8);
+        self.sync_short_skills_bar(&short_i8, 0, items, mh);
+        self.sync_skill_panel_grids(st.mob.class, st.mob.learned_skill, items, mh);
+    }
+
+    /// Synchronizes the two 10-slot skill belts (`65644`/`65645`) using the exact Sephira offset
+    /// (`5295 + sk` for `105..248`, `5000 + sk` for `0..105`).
+    pub fn sync_short_skills_bar(
+        &mut self,
+        short_skills: &[i8; 20],
+        selected_slot: i8,
+        items: &[ItemListEntry],
+        mh: RawMixHelpView<'_>,
+    ) {
+        self.selected_belt_slot = (0..20)
+            .contains(&selected_slot)
+            .then_some((selected_slot as usize) % 10);
         for (b, belt) in self.skill_belts.iter_mut().enumerate() {
             belt.empty();
-            for (col, &sk) in st.short_skill[b * 10..(b + 1) * 10].iter().enumerate().filter(|(_, s)| (**s as i8) >= 0) {
-                let mut sk_it = Item::empty(); sk_it.index = 5000 + i16::from(sk);
-                belt.add_item(sk_it, resolve_grid_item_visual(&sk_it, items, &self.item_icons, mh), col as i32, 0);
+            for (col, &raw) in short_skills[b * 10..(b + 1) * 10].iter().enumerate() {
+                let Some(item_idx) = short_skill_to_item_index(raw as u8) else {
+                    continue;
+                };
+                let mut sk_it = Item::empty();
+                sk_it.index = item_idx;
+                let vis = resolve_grid_item_visual(&sk_it, items, &self.item_icons, mh);
+                belt.add_item(sk_it, vis, col as i32, 0);
+            }
+        }
+    }
+
+    /// Populates `PNL_SKILL` learned skill grids (`65574..=65597` mortal class skills,
+    /// `94208..=94219` Sephira skills `12*cls + i + 5400`, and `65598` general/passive `5096..5104`)
+    /// matching `HudSkillGrids::update_learned` 1:1.
+    pub fn sync_skill_panel_grids(
+        &mut self,
+        class_id: u8,
+        learned: [u32; 2],
+        items: &[ItemListEntry],
+        mh: RawMixHelpView<'_>,
+    ) {
+        let cls = i16::from(class_id.min(3));
+        let cls_base = 5000 + 24 * cls;
+        for (i, g) in self.skill_mortal.iter_mut().enumerate() {
+            g.empty();
+            if (learned[0] & (1_u32 << i)) != 0 {
+                let mut sk_it = Item::empty();
+                sk_it.index = cls_base + i as i16;
+                let vis = resolve_grid_item_visual(&sk_it, items, &self.item_icons, mh);
+                g.add_item(sk_it, vis, 0, 0);
+            }
+        }
+        let seph_base = 5400 + 12 * cls;
+        for (i, g) in self.skill_sephira.iter_mut().enumerate() {
+            g.empty();
+            if (learned[1] & (1_u32 << i)) != 0 {
+                let mut sk_it = Item::empty();
+                sk_it.index = seph_base + i as i16;
+                let vis = resolve_grid_item_visual(&sk_it, items, &self.item_icons, mh);
+                g.add_item(sk_it, vis, 0, 0);
+            }
+        }
+        self.skill_panel_belt.empty();
+        for i in 0..8 {
+            if (learned[0] & (1_u32 << (24 + i))) != 0 {
+                let mut sk_it = Item::empty();
+                sk_it.index = 5096 + i as i16;
+                let vis = resolve_grid_item_visual(&sk_it, items, &self.item_icons, mh);
+                self.skill_panel_belt.add_item(sk_it, vis, i, 0);
             }
         }
     }
@@ -382,7 +501,15 @@ impl FieldGridsManager {
                 if pl.visual.texture_set_index == 199 { fg.extend(resolve_atlas_quad(cache.ui_atlas(), 199, pl.visual.texture_index.max(0) as usize, dst, pl.dw_color)); }
                 else { out_icons.extend(resolve_item_icon_quad(&pl.visual, dst, (pl.dw_color, false), cache, vfs, gpu)); }
                 if matches!(id, GridContainerId::SkillBelt(_)) && (0..10).contains(&pl.cell_x) {
-                    let frac = self.belt_cooldown_frac[pl.cell_x as usize].clamp(0.0, 1.0);
+                    let col = pl.cell_x as usize;
+                    if self.selected_belt_slot == Some(col) {
+                        // Active RMB skill highlight (`texture_set_index = 200` equivalent golden frame).
+                        fg.push(solid(ScreenRect::new(dst.x, dst.y, dst.width, 2.0), 0xFFFF_DD33));
+                        fg.push(solid(ScreenRect::new(dst.x, dst.y + dst.height - 2.0, dst.width, 2.0), 0xFFFF_DD33));
+                        fg.push(solid(ScreenRect::new(dst.x, dst.y, 2.0, dst.height), 0xFFFF_DD33));
+                        fg.push(solid(ScreenRect::new(dst.x + dst.width - 2.0, dst.y, 2.0, dst.height), 0xFFFF_DD33));
+                    }
+                    let frac = self.belt_cooldown_frac[col].clamp(0.0, 1.0);
                     if frac > 0.01 {
                         let ch_h = dst.height * frac;
                         fg.push(solid(ScreenRect::new(dst.x, dst.y + (dst.height - ch_h), dst.width, ch_h), 0xAA00_0000));

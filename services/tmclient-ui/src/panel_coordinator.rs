@@ -269,7 +269,7 @@ pub const fn eval_set_commerce_panel(
             vis = (vis | ((PNL_CARGO | PNL_CARGO1 | PNL_INVEN) & present_mask)) & !(PNL_SKILL | PNL_SHOP);
             actions |= ACT_POS_INVEN_RIGHT;
         } else {
-            vis = (vis & !(PNL_CARGO | PNL_CARGO1 | PNL_INVEN)) | ((PNL_SKILL | PNL_SHOP) & present_mask);
+            vis &= !(PNL_CARGO | PNL_CARGO1 | PNL_INVEN);
         }
     } else if target_bit == PNL_TRADE {
         let was_vis = (vis & PNL_TRADE) != 0;

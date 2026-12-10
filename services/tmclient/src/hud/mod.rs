@@ -16,7 +16,11 @@ pub mod panels_mix;
 pub mod qol_egui;
 pub mod tooltips_view;
 
-use tmclient_common::types::{Item, MAX_CARGO};
+use tmclient_common::{
+    effects::EF_VOLATILE,
+    item_ability::get_item_ability,
+    types::{Item, MAX_CARGO},
+};
 use tmclient_gameplay::qol_engine::PlayerSnapshot;
 use tmclient_ui::{cc_macro::CcMacroState, input_coin::SplitItemContext, panel_coordinator::*};
 
@@ -36,8 +40,8 @@ use crate::{
     ui_render::{DrawBatcher2D, TexturedQuad2D}, vfs::AssetVfs, widgets::UiDrawPrimitive,
 };
 use grids_view::{
-    OPEN_AUTO_TRADE, OPEN_BELT, OPEN_CARGO, OPEN_CARRY, OPEN_COMBINE, OPEN_COMBINE4, OPEN_EQUIP, OPEN_SHOP,
-    OPEN_SKILL_MASTER, OPEN_TRADE,
+    OPEN_AUTO_TRADE, OPEN_BELT, OPEN_CARGO, OPEN_CARRY, OPEN_COMBINE, OPEN_COMBINE4, OPEN_EQUIP, OPEN_MRMIX, OPEN_SHOP,
+    OPEN_SKILL, OPEN_SKILL_MASTER, OPEN_TRADE,
 };
 
 /// Maps [`panels_mix::FieldPanelsAndMix::visible_mask`] (`PNL_*`) onto [`FieldGridsManager::open_mask`] (`OPEN_*`).
@@ -51,9 +55,11 @@ pub const fn panel_mask_to_grid_open(pm: u32) -> u16 {
     if (pm & PNL_CARGO) != 0 { m |= OPEN_CARGO; }
     if (pm & PNL_SHOP) != 0 { m |= OPEN_SHOP; }
     if (pm & PNL_SKILLM) != 0 { m |= OPEN_SKILL_MASTER; }
+    if (pm & PNL_SKILL) != 0 { m |= OPEN_SKILL; }
     if (pm & PNL_TRADE) != 0 { m |= OPEN_TRADE; }
     if (pm & PNL_AUTOTRADE) != 0 { m |= OPEN_AUTO_TRADE; }
-    if (pm & (PNL_ITEMMIX | PNL_MRMIX)) != 0 { m |= OPEN_COMBINE; }
+    if (pm & PNL_ITEMMIX) != 0 { m |= OPEN_COMBINE; }
+    if (pm & PNL_MRMIX) != 0 { m |= OPEN_MRMIX; }
     if (pm & PNL_ITEMMIX4) != 0 { m |= OPEN_COMBINE4; }
     m
 }
@@ -173,12 +179,21 @@ impl FieldGameplayUi {
             self.hud.bars.select_short_skill = base;
         }
         self.combat.scene.select_short_skill = self.hud.bars.select_short_skill;
+        self.grids.selected_belt_slot = (0..20)
+            .contains(&self.hud.bars.select_short_skill)
+            .then_some((self.hud.bars.select_short_skill as usize) % 10);
         for (slot, &sk) in self.hud.bars.short_skills.iter().enumerate() {
             self.combat.set_belt_skill(slot, sk);
         }
         if force_open_mask || self.hud.panels.visible_mask != self.last_panel_mask {
             self.last_panel_mask = self.hud.panels.visible_mask;
             self.grids.open_mask = panel_mask_to_grid_open(self.last_panel_mask);
+            if (self.last_panel_mask & PNL_SKILL) != 0 {
+                let mob = &self.hud.bars.mob_state.mob;
+                let mh = self.tooltips.help.mix_help();
+                self.grids
+                    .sync_skill_panel_grids(mob.class, mob.learned_skill, &boot.items, mh);
+            }
         }
         let _ = self.hud.bars.refresh_score(boot);
     }
@@ -197,6 +212,22 @@ impl FieldGameplayUi {
         if h_grd { self.hud.panels.sync_carry_and_cargo(&self.hud.bars.mob_state.mob.carry, &self.cargo_items, self.hud.client_id); }
         if h_hud {
             self.combat.party_ids = self.hud.party_members.iter().map(|&id| u32::from(id)).collect();
+            if pkt.len() >= 12 {
+                let op = u16::from_le_bytes([pkt[4], pkt[5]]);
+                if op == hud_state::OPCODE_SET_SHORT_SKILL {
+                    self.drag_trade.short_skills = self.hud.bars.short_skills;
+                    self.grids.sync_short_skills_bar(
+                        &self.hud.bars.short_skills,
+                        self.hud.bars.select_short_skill,
+                        &boot.items,
+                        mh,
+                    );
+                } else if op == hud_state::OPCODE_UPDATE_ETC {
+                    let mob = &self.hud.bars.mob_state.mob;
+                    self.grids
+                        .sync_skill_panel_grids(mob.class, mob.learned_skill, &boot.items, mh);
+                }
+            }
             if self.hud.panels.is_visible(PNL_TRADE) {
                 for (slot, &it) in self.hud.panels.peer_trade_items.iter().enumerate() {
                     if let Some(g) = self.grids.trade_op.get_mut(slot) { g.empty(); }
@@ -331,58 +362,423 @@ impl FieldGameplayUi {
         self.hud.wants_mouse_at(x, y)
     }
 
-    #[rustfmt::skip]
-    fn step_grids_and_tooltips(&mut self, s: &UiInputSnapshot, pos_xy: [i32; 2], boot: &ClientBootstrapData, now_ms: u32) -> bool {
-        let ([mx, my], hit) = (self.last_cursor_xy, self.grids.hit_test_cell(self.last_cursor_xy[0], self.last_cursor_xy[1]));
+    fn step_grids_and_tooltips(
+        &mut self,
+        s: &UiInputSnapshot,
+        pos_xy: [i32; 2],
+        boot: &ClientBootstrapData,
+        now_ms: u32,
+    ) -> bool {
+        let ([mx, my], hit) = (
+            self.last_cursor_xy,
+            self.grids.hit_test_cell(self.last_cursor_xy[0], self.last_cursor_xy[1]),
+        );
         let wxy = [pos_xy[0].max(0) as u16, pos_xy[1].max(0) as u16];
+        self.process_pending_hud_grid_actions(hit, wxy, boot, now_ms);
         if self.drag_trade.dragged.is_some() {
             let mob = &self.hud.bars.mob_state.mob;
-            let dt = DragTradeEnv { mob, original_face: i32::from(mob.equip[0].index), char_id: self.hud.client_id, my_human_id: self.hud.client_id, cargo_id: self.hud.panels.merchant_id, shop_target: self.hud.panels.merchant_id, is_undo_shoplist: false, world_xy: wxy, now_ms, items: &boot.items, mix_help: self.tooltips.help.mix_help() };
-            let _ = self.drag_trade.update_hover(&mut self.grids, hit.map(|(id, cx, cy, _)| (id, cx, cy)), &dt);
+            let dt = DragTradeEnv {
+                mob,
+                original_face: i32::from(mob.equip[0].index),
+                char_id: self.hud.client_id,
+                my_human_id: self.hud.client_id,
+                cargo_id: self.hud.panels.cargo_id,
+                shop_target: self.hud.panels.merchant_id,
+                is_undo_shoplist: false,
+                world_xy: wxy,
+                now_ms,
+                items: &boot.items,
+                mix_help: self.tooltips.help.mix_help(),
+            };
+            let _ = self
+                .drag_trade
+                .update_hover(&mut self.grids, hit.map(|(id, cx, cy, _)| (id, cx, cy)), &dt);
             self.tooltips.clear();
         } else {
             let mob = &self.hud.bars.mob_state.mob;
             let mut tt = TooltipEvalEnv::for_boot(mob, boot, self.grids.shop_tax, now_ms);
-            (tt.skill_bonus, tt.weather, tt.human_pos, tt.my_human_id, tt.char_id) = (self.hud.bars.mob_state.skill_bonus, self.hud.bars.weather, [pos_xy[0] as f32, pos_xy[1] as f32], self.hud.client_id, self.hud.client_id);
-            let _ = self.tooltips.evaluate_cursor(&mut self.grids, [mx, my], false, &tt, &mut self.hud.outbound_packets);
+            (tt.skill_bonus, tt.weather, tt.human_pos, tt.my_human_id, tt.char_id) = (
+                self.hud.bars.mob_state.skill_bonus,
+                self.hud.bars.weather,
+                [pos_xy[0] as f32, pos_xy[1] as f32],
+                self.hud.client_id,
+                self.hud.client_id,
+            );
+            let _ =
+                self.tooltips
+                    .evaluate_cursor(&mut self.grids, [mx, my], false, &tt, &mut self.hud.outbound_packets);
         }
         let Some((cid, cx, cy, _)) = hit else { return false };
         if s.left_just_pressed {
             let mut sync_belt = false;
             let mut split_open = None;
+            let mut skill_master_pick: Option<Item> = None;
+            let mut belt_click_col: Option<u8> = None;
+            let mut mrmix_slot_pick: Option<usize> = None;
             {
                 let mob = &self.hud.bars.mob_state.mob;
-                let dt = DragTradeEnv { mob, original_face: i32::from(mob.equip[0].index), char_id: self.hud.client_id, my_human_id: self.hud.client_id, cargo_id: self.hud.panels.merchant_id, shop_target: self.hud.panels.merchant_id, is_undo_shoplist: false, world_xy: wxy, now_ms, items: &boot.items, mix_help: self.tooltips.help.mix_help() };
+                let dt = DragTradeEnv {
+                    mob,
+                    original_face: i32::from(mob.equip[0].index),
+                    char_id: self.hud.client_id,
+                    my_human_id: self.hud.client_id,
+                    cargo_id: self.hud.panels.cargo_id,
+                    shop_target: self.hud.panels.merchant_id,
+                    is_undo_shoplist: false,
+                    world_xy: wxy,
+                    now_ms,
+                    items: &boot.items,
+                    mix_help: self.tooltips.help.mix_help(),
+                };
                 if self.drag_trade.dragged.is_some() {
-                    sync_belt = self.drag_trade.drop_on_grid(&mut self.grids, cid, (cx, cy), s.ctrl, &dt) && matches!(cid, GridContainerId::SkillBelt(_));
-                } else if cid == GridContainerId::Shop { let _ = self.drag_trade.buy_from_shop(&self.grids, (cx, cy), &dt); }
-                else if s.ctrl { let _ = self.drag_trade.on_ctrl_left_click_automove(&self.grids, cid, (cx, cy), &dt); }
-                else if s.shift { split_open = self.drag_trade.on_shift_left_click_split(&mut self.grids, cid, (cx, cy)); }
-                else { let _ = self.drag_trade.begin_drag(&self.grids, cid, (cx, cy)); }
+                    sync_belt = self
+                        .drag_trade
+                        .drop_on_grid(&mut self.grids, cid, (cx, cy), s.ctrl, &dt)
+                        && matches!(cid, GridContainerId::SkillBelt(_));
+                } else if cid == GridContainerId::SkillMaster {
+                    skill_master_pick = self.grids.skill_master_grid.get_item(cx, cy).map(|p| p.item);
+                } else if matches!(cid, GridContainerId::SkillBelt(_)) && (0..10).contains(&cx) {
+                    belt_click_col = Some(cx as u8);
+                } else if let GridContainerId::MrMixResult(slot) = cid {
+                    mrmix_slot_pick = Some(slot);
+                } else if cid == GridContainerId::Shop {
+                    let _ = self.drag_trade.buy_from_shop(&self.grids, (cx, cy), &dt);
+                } else if s.ctrl {
+                    let _ = self
+                        .drag_trade
+                        .on_ctrl_left_click_automove(&self.grids, cid, (cx, cy), &dt);
+                } else if s.shift {
+                    split_open = self
+                        .drag_trade
+                        .on_shift_left_click_split(&mut self.grids, cid, (cx, cy));
+                } else {
+                    let _ = self.drag_trade.begin_drag(&self.grids, cid, (cx, cy));
+                }
             }
-            if sync_belt { self.hud.bars.short_skills = self.drag_trade.short_skills; self.sync_panels_and_belt(boot, false); }
+            if let Some(sk_it) = skill_master_pick
+                && sk_it.index > 0
+            {
+                // `SGrid_Trade.cpp:142-153`: SkillMaster click opens `MsgBox 4` (`arg = merchant_id | (sIndex << 16)`).
+                let npc = u32::from(if self.hud.panels.skill_master_id != 0 {
+                    self.hud.panels.skill_master_id
+                } else {
+                    (self.grids.skill_master_grid.merchant_id & 0xFFFF) as u16
+                });
+                let arg = npc | ((sk_it.index as u32) << 16);
+                let nm = boot
+                    .items
+                    .get(sk_it.index as usize)
+                    .map_or(b"Skill".as_slice(), |e| crate::widgets::trim_nul_bytes(&e.name));
+                let mut prompt = b"Learn ".to_vec();
+                prompt.extend_from_slice(nm);
+                prompt.push(b'?');
+                self.hud.chat.open_msgbox(4, arg, &prompt, None);
+            }
+            if let Some(col) = belt_click_col {
+                let _ = self.hud.bars.select_belt_slot(col);
+                self.sync_panels_and_belt(boot, false);
+            }
+            if let Some(slot) = mrmix_slot_pick {
+                let sk87 = (self.hud.bars.mob_state.mob.learned_skill[0] & (1_u32 << 15)) != 0;
+                self.hud
+                    .panels
+                    .select_and_scan_mix_recipe(slot, sk87, boot, &self.hud.mix_msgs);
+            }
+            if let Some(sell) = self.drag_trade.pending_sell_msgbox.take() {
+                let nm = boot
+                    .items
+                    .get(sell.item_s_index.max(0) as usize)
+                    .map_or(b"Item".as_slice(), |e| crate::widgets::trim_nul_bytes(&e.name));
+                let mut prompt = b"Sell ".to_vec();
+                prompt.extend_from_slice(nm);
+                prompt.push(b'?');
+                self.hud.chat.open_msgbox(890, 0, &prompt, Some(sell));
+            }
+            if let Some(del) = self.drag_trade.pending_trash_msgbox.take() {
+                let nm = boot
+                    .items
+                    .get(del.item_s_index.max(0) as usize)
+                    .map_or(b"Item".as_slice(), |e| crate::widgets::trim_nul_bytes(&e.name));
+                let mut prompt = b"Delete ".to_vec();
+                prompt.extend_from_slice(nm);
+                prompt.push(b'?');
+                self.hud.chat.open_msgbox(740, 0, &prompt, Some(del));
+            }
+            if let Some((slot, it, sp)) = self.drag_trade.pending_trade_bind.take()
+                && slot < 15
+            {
+                self.hud.panels.trade.items[slot] = it;
+                self.hud.panels.trade.carry_pos[slot] = sp;
+                self.hud.panels.trade.header_id = self.hud.client_id;
+                let mut pkt = self.hud.panels.trade.to_bytes();
+                let plen = pkt.len() as u16;
+                pkt[0..2].copy_from_slice(&plen.to_le_bytes());
+                self.hud.outbound_packets.push(pkt.to_vec());
+            }
+            if let Some((slot, it, sp)) = self.drag_trade.pending_autotrade_bind.take()
+                && slot < 12
+            {
+                self.hud.panels.autotrade.items[slot] = it;
+                self.hud.panels.autotrade.carry_pos[slot] = sp;
+                self.hud.chat.input_coin.last_autotrade_pos = slot as i32;
+                let prompt = boot.strdef.get_bytes(136);
+                self.hud.chat.open_input_coin(
+                    4,
+                    if prompt.is_empty() {
+                        b"Price:".as_slice()
+                    } else {
+                        prompt
+                    },
+                    None,
+                );
+            }
+            if let Some((_, slot, it, sp)) = self.drag_trade.pending_combine_bind.take() {
+                let _ = self.hud.panels.bind_station_slot(slot, it, sp);
+            }
+            if sync_belt {
+                self.hud.bars.short_skills = self.drag_trade.short_skills;
+                self.sync_panels_and_belt(boot, false);
+            }
             if let Some(req) = split_open {
-                let (it, gcid) = self.grids.grid(cid).map_or((Item::empty(), 67_072), |g| (g.get_item(cx, cy).map_or_else(Item::empty, |p| p.item), g.control_id));
-                let sp = SplitItemContext { item: it, cell_x: req.cell_xy[0], cell_y: req.cell_xy[1], grid_control_id: gcid, check_type_result: 1 };
+                let (it, gcid) = self.grids.grid(cid).map_or((Item::empty(), 67_072), |g| {
+                    (g.get_item(cx, cy).map_or_else(Item::empty, |p| p.item), g.control_id)
+                });
+                let sp = SplitItemContext {
+                    item: it,
+                    cell_x: req.cell_xy[0],
+                    cell_y: req.cell_xy[1],
+                    grid_control_id: gcid,
+                    check_type_result: 1,
+                };
                 self.hud.chat.open_input_coin(12, boot.strdef.get_bytes(235), Some(sp));
             }
         }
         if s.right_just_pressed {
-            if self.drag_trade.dragged.is_some() { self.drag_trade.cancel_drag(); }
-            else {
+            if self.drag_trade.dragged.is_some() {
+                self.drag_trade.cancel_drag();
+            } else {
                 let mob = &self.hud.bars.mob_state.mob;
-                let dt = DragTradeEnv { mob, original_face: i32::from(mob.equip[0].index), char_id: self.hud.client_id, my_human_id: self.hud.client_id, cargo_id: self.hud.panels.merchant_id, shop_target: self.hud.panels.merchant_id, is_undo_shoplist: false, world_xy: wxy, now_ms, items: &boot.items, mix_help: self.tooltips.help.mix_help() };
+                let dt = DragTradeEnv {
+                    mob,
+                    original_face: i32::from(mob.equip[0].index),
+                    char_id: self.hud.client_id,
+                    my_human_id: self.hud.client_id,
+                    cargo_id: self.hud.panels.cargo_id,
+                    shop_target: self.hud.panels.merchant_id,
+                    is_undo_shoplist: false,
+                    world_xy: wxy,
+                    now_ms,
+                    items: &boot.items,
+                    mix_help: self.tooltips.help.mix_help(),
+                };
                 let _ = self.drag_trade.on_right_click(&self.grids, cid, (cx, cy), s.ctrl, &dt);
             }
         }
         true
     }
 
+    fn process_pending_hud_grid_actions(
+        &mut self,
+        hit: Option<(GridContainerId, i32, i32, crate::widgets::ScreenRect)>,
+        wxy: [u16; 2],
+        boot: &ClientBootstrapData,
+        now_ms: u32,
+    ) {
+        if self.hud.pending_delete_short_skill {
+            self.hud.pending_delete_short_skill = false;
+            let mob = self.hud.bars.mob_state.mob;
+            {
+                let mh = self.tooltips.help.mix_help();
+                let dt = DragTradeEnv {
+                    mob: &mob,
+                    original_face: i32::from(mob.equip[0].index),
+                    char_id: self.hud.client_id,
+                    my_human_id: self.hud.client_id,
+                    cargo_id: self.hud.panels.cargo_id,
+                    shop_target: self.hud.panels.merchant_id,
+                    is_undo_shoplist: false,
+                    world_xy: wxy,
+                    now_ms,
+                    items: &boot.items,
+                    mix_help: mh,
+                };
+                self.drag_trade.short_skills = self.hud.bars.short_skills;
+                if let Some(col) = self.grids.selected_belt_slot {
+                    let page = self.grids.active_belt_page.min(1);
+                    for it in &mut self.grids.skill_belts[page].items {
+                        it.visual.texture_set_index = if it.cell_x == col as i32 { 200 } else { 526 };
+                    }
+                }
+                self.drag_trade.delete_highlighted_short_skill(&mut self.grids, &dt);
+                self.hud.bars.short_skills = self.drag_trade.short_skills;
+                self.grids.sync_short_skills_bar(
+                    &self.hud.bars.short_skills,
+                    self.hud.bars.select_short_skill,
+                    &boot.items,
+                    mh,
+                );
+            }
+            self.sync_panels_and_belt(boot, false);
+        }
+        if let Some(slot) = self.hud.pending_assign_skill_slot.take()
+            && let Some((cid, cx, cy, _)) = hit
+            && matches!(
+                cid,
+                GridContainerId::SkillMortal(_) | GridContainerId::SkillSephira(_) | GridContainerId::SkillPanelBelt
+            )
+            && let Some(sk_it) = self.grids.grid(cid).and_then(|g| g.get_item(cx, cy)).map(|p| p.item)
+        {
+            let mob = self.hud.bars.mob_state.mob;
+            let assigned = {
+                let mh = self.tooltips.help.mix_help();
+                let dt = DragTradeEnv {
+                    mob: &mob,
+                    original_face: i32::from(mob.equip[0].index),
+                    char_id: self.hud.client_id,
+                    my_human_id: self.hud.client_id,
+                    cargo_id: self.hud.panels.cargo_id,
+                    shop_target: self.hud.panels.merchant_id,
+                    is_undo_shoplist: false,
+                    world_xy: wxy,
+                    now_ms,
+                    items: &boot.items,
+                    mix_help: mh,
+                };
+                self.drag_trade.short_skills = self.hud.bars.short_skills;
+                self.drag_trade
+                    .assign_skill_to_belt_slot(&mut self.grids, usize::from(slot), sk_it, &dt)
+            };
+            if assigned {
+                self.hud.bars.short_skills = self.drag_trade.short_skills;
+                self.sync_panels_and_belt(boot, false);
+            }
+        }
+        if let Some(qslot) = self.hud.pending_quickslot_use.take()
+            && let Some(q_it) = self
+                .grids
+                .quick_slots
+                .get(usize::from(qslot))
+                .and_then(|g| g.get_item(0, 0))
+                .map(|p| p.item)
+        {
+            let mob = self.hud.bars.mob_state.mob;
+            if let Some((pos, &it)) = mob
+                .carry
+                .iter()
+                .take(60)
+                .enumerate()
+                .find(|(_, c)| c.index == q_it.index)
+            {
+                let mh = self.tooltips.help.mix_help();
+                let dt = DragTradeEnv {
+                    mob: &mob,
+                    original_face: i32::from(mob.equip[0].index),
+                    char_id: self.hud.client_id,
+                    my_human_id: self.hud.client_id,
+                    cargo_id: self.hud.panels.cargo_id,
+                    shop_target: self.hud.panels.merchant_id,
+                    is_undo_shoplist: false,
+                    world_xy: wxy,
+                    now_ms,
+                    items: &boot.items,
+                    mix_help: mh,
+                };
+                let _ = self.drag_trade.use_carry_item_at(pos as i32, &it, &dt);
+            }
+        }
+        if self.hud.pending_feed_mount {
+            self.hud.pending_feed_mount = false;
+            let mob = self.hud.bars.mob_state.mob;
+            if let Some((pos, &it)) = mob
+                .carry
+                .iter()
+                .take(60)
+                .enumerate()
+                .find(|(_, c)| c.index > 0 && get_item_ability(&boot.items, c, EF_VOLATILE) == 15)
+            {
+                let mh = self.tooltips.help.mix_help();
+                let dt = DragTradeEnv {
+                    mob: &mob,
+                    original_face: i32::from(mob.equip[0].index),
+                    char_id: self.hud.client_id,
+                    my_human_id: self.hud.client_id,
+                    cargo_id: self.hud.panels.cargo_id,
+                    shop_target: self.hud.panels.merchant_id,
+                    is_undo_shoplist: false,
+                    world_xy: wxy,
+                    now_ms,
+                    items: &boot.items,
+                    mix_help: mh,
+                };
+                let _ = self.drag_trade.use_carry_item_at(pos as i32, &it, &dt);
+            }
+        }
+        if self.hud.pending_f11_teleport {
+            self.hud.pending_f11_teleport = false;
+            let mob = self.hud.bars.mob_state.mob;
+            if let Some((pos, &it)) = mob
+                .carry
+                .iter()
+                .take(60)
+                .enumerate()
+                .find(|(_, c)| c.index == 699 || get_item_ability(&boot.items, c, EF_VOLATILE) == 14)
+            {
+                let mh = self.tooltips.help.mix_help();
+                let dt = DragTradeEnv {
+                    mob: &mob,
+                    original_face: i32::from(mob.equip[0].index),
+                    char_id: self.hud.client_id,
+                    my_human_id: self.hud.client_id,
+                    cargo_id: self.hud.panels.cargo_id,
+                    shop_target: self.hud.panels.merchant_id,
+                    is_undo_shoplist: false,
+                    world_xy: wxy,
+                    now_ms,
+                    items: &boot.items,
+                    mix_help: mh,
+                };
+                let _ = self.drag_trade.use_carry_item_at(pos as i32, &it, &dt);
+            }
+        }
+        if let Some((cx, cy)) = self.hud.pending_use_item_cell.take() {
+            let page = self.grids.active_carry_page.min(3);
+            let pos = (page as i32) * 15 + cx + 5 * cy;
+            let mob = self.hud.bars.mob_state.mob;
+            if let Some(&it) = mob.carry.get(pos.max(0) as usize).filter(|c| c.index > 0) {
+                let mh = self.tooltips.help.mix_help();
+                let dt = DragTradeEnv {
+                    mob: &mob,
+                    original_face: i32::from(mob.equip[0].index),
+                    char_id: self.hud.client_id,
+                    my_human_id: self.hud.client_id,
+                    cargo_id: self.hud.panels.cargo_id,
+                    shop_target: self.hud.panels.merchant_id,
+                    is_undo_shoplist: false,
+                    world_xy: wxy,
+                    now_ms,
+                    items: &boot.items,
+                    mix_help: mh,
+                };
+                let _ = self.drag_trade.use_carry_item_at(pos, &it, &dt);
+            }
+        }
+        if let Some(evk) = self.hud.pending_numpad_emote.take() {
+            // `TMFieldScene_Input.cpp`: Numpad 0..9 emits `20B` `MSG_Motion` (`0x036A`).
+            let motion = (20 + (evk.saturating_sub(0x60))) as i16;
+            let mut pkt = [0_u8; 20];
+            pkt[0..2].copy_from_slice(&20_u16.to_le_bytes());
+            pkt[4..6].copy_from_slice(&0x036A_u16.to_le_bytes());
+            pkt[6..8].copy_from_slice(&self.hud.client_id.to_le_bytes());
+            pkt[12..14].copy_from_slice(&motion.to_le_bytes());
+            self.hud.outbound_packets.push(pkt.to_vec());
+        }
+    }
+
     /// Drops any cursor-held item onto 3D ground tile `grid_xy` (`0x0272` `MSG_DropItem`).
     #[rustfmt::skip]
     pub fn try_drop_dragged_to_ground(&mut self, grid_xy: [u16; 2], boot: &ClientBootstrapData, now_ms: u32) -> bool {
         let mob = &self.hud.bars.mob_state.mob;
-        let dt = DragTradeEnv { mob, original_face: i32::from(mob.equip[0].index), char_id: self.hud.client_id, my_human_id: self.hud.client_id, cargo_id: self.hud.panels.merchant_id, shop_target: self.hud.panels.merchant_id, is_undo_shoplist: false, world_xy: grid_xy, now_ms, items: &boot.items, mix_help: self.tooltips.help.mix_help() };
+        let dt = DragTradeEnv { mob, original_face: i32::from(mob.equip[0].index), char_id: self.hud.client_id, my_human_id: self.hud.client_id, cargo_id: self.hud.panels.cargo_id, shop_target: self.hud.panels.merchant_id, is_undo_shoplist: false, world_xy: grid_xy, now_ms, items: &boot.items, mix_help: self.tooltips.help.mix_help() };
         self.drag_trade.drop_to_ground(&self.grids, grid_xy, 0, &dt)
     }
 

@@ -115,7 +115,7 @@ pub fn chat_layout_rects(vp_wh: [u32; 2], loaded_rc_bin: bool) -> ChatLayoutRect
     }
 }
 
-/// Computes the `(ok_rect, cancel_rect)` clickable button bounds inside the centered `MsgBox` modal.
+/// Computes the `(ok_rect, cancel_rect)` clickable button bounds inside the centered `MsgBox` / `InputCoin` modal.
 #[must_use]
 pub fn msgbox_button_rects(vp_wh: [u32; 2]) -> (ScreenRect, ScreenRect) {
     let cx = (vp_wh[0].max(320) as f32) * 0.5 - 120.0;
@@ -123,6 +123,17 @@ pub fn msgbox_button_rects(vp_wh: [u32; 2]) -> (ScreenRect, ScreenRect) {
     (
         ScreenRect::new(cx + 26.0, cy + 58.0, 84.0, 24.0),
         ScreenRect::new(cx + 130.0, cy + 58.0, 84.0, 24.0),
+    )
+}
+
+/// Computes the `(ok_rect, cancel_rect)` clickable button bounds inside the centered `InputCoin` modal.
+#[must_use]
+pub fn input_coin_button_rects(vp_wh: [u32; 2]) -> (ScreenRect, ScreenRect) {
+    let cx = (vp_wh[0].max(320) as f32) * 0.5 - 120.0;
+    let cy = (vp_wh[1].max(240) as f32) * 0.5 - 50.0;
+    (
+        ScreenRect::new(cx + 26.0, cy + 66.0, 84.0, 24.0),
+        ScreenRect::new(cx + 130.0, cy + 66.0, 84.0, 24.0),
     )
 }
 
@@ -362,11 +373,17 @@ impl FieldChatAndModals {
         let [cx, cy] = [(vp_wh[0].max(320) as f32) * 0.5 - 120.0, (vp_wh[1].max(240) as f32) * 0.5 - 50.0];
         if self.input_coin.visible {
             push_box_lbl(out, ScreenRect::new(cx, cy, 240.0, 96.0), 0xEE18_1C28, self.input_coin.prompt_cp1252.clone(), 0xFFFF_FFFF, TextAlign::Center);
-            push_lbl(out, ScreenRect::new(cx + 16.0, cy + 40.0, 208.0, 20.0), self.input_coin.edit_cp1252.clone(), 0xFFFF_DD66, TextAlign::Right);
+            push_lbl(out, ScreenRect::new(cx + 16.0, cy + 36.0, 208.0, 20.0), self.input_coin.edit_cp1252.clone(), 0xFFFF_DD66, TextAlign::Right);
+            let (ok_r, cancel_r) = input_coin_button_rects(vp_wh);
+            push_box_lbl(out, ok_r, 0xEE2B_5A8E, b"OK".to_vec(), 0xFFFF_FFFF, TextAlign::Center);
+            push_box_lbl(out, cancel_r, 0xEE5A_2B2B, b"Cancel".to_vec(), 0xFFFF_FFFF, TextAlign::Center);
         }
         if self.player_menu.visible {
             let [px, py] = self.player_menu.anchor_xy;
-            push_box_lbl(out, ScreenRect::new(px, py, 112.0, 100.0), 0xEE1A_202C, cstr_slice(&self.player_menu.peer_name).to_vec(), 0xFF88_DDFF, TextAlign::Center);
+            push_box_lbl(out, ScreenRect::new(px, py, 112.0, 20.0), 0xEE14_1A24, cstr_slice(&self.player_menu.peer_name).to_vec(), 0xFF88_DDFF, TextAlign::Center);
+            for (idx, lbl) in [b"Party".as_slice(), b"Trade", b"Whisper", b"Duel", b"Guild"].into_iter().enumerate() {
+                push_box_lbl(out, ScreenRect::new(px, py + 20.0 + (idx as f32) * 20.0, 112.0, 19.0), 0xEE1E_2634, lbl.to_vec(), 0xFFFF_FFFF, TextAlign::Center);
+            }
         }
         if self.msgbox.visible {
             push_box_lbl(out, ScreenRect::new(cx, cy, 240.0, 92.0), 0xEE20_1824, self.msgbox.prompt_cp1252.clone(), 0xFFFF_FFFF, TextAlign::Center);

@@ -6,21 +6,33 @@
 #![forbid(unsafe_code)]
 
 use crate::vfx_render::decode_cnf_mob_kill_wire;
+use tmclient_assets::rc_bin_parser::RcControlKind;
 use tmclient_assets::tex_set_atlas::UiTextureAtlas;
 use tmclient_common::types::Item;
 use tmclient_net::header::PacketHeader;
 use tmclient_scene::pkt_items::{GetItemOutcome, apply_cnf_get_item_backing};
 use tmclient_ui::{
+    cc_macro::CHAT_BACKDROP_COLORS,
     chat_router::ChatOutcome,
+    controls_dispatch::{eval_guild_onoff, eval_sys_quit},
+    field_input_router::{
+        FieldHotkeyAction, FieldKeyDownAction, KEY_ACTION_COOLDOWN_MS, route_char_hotkey, route_keydown_hotkey,
+    },
     msgbox_dispatch::MsgBoxContext,
     panel_coordinator::*,
     text_format::cstr_slice,
     ui_types::AffectEntry,
-    wire_packets::{encode_cnf_party2, encode_recall},
+    wire_packets::{
+        B_CHAT_SELECT_CITY, B_CHAT_SELECT_GUILD, B_CHAT_SELECT_GUILD2, B_CHAT_SELECT_KINGDOM, B_CHAT_SELECT_NOMAL,
+        B_CHAT_SELECT_PARTY, B_CHAT_SELECT_SHOUT, B_CHAT_SELECT_WHISPER, MSG_SET_PK_MODE_OPCODE, encode_cnf_party2,
+        encode_message_chat, encode_message_whisper, encode_recall, encode_std_parm,
+    },
 };
 
 use super::bars_affects::{FieldBarsAndAffects, ID_CC_MAIN_BTN, ID_CC_SYSTEM_BTN, ID_CHAT_EDIT, NON_SELECTABLE_IDS};
-use super::chat_modals::{ChatSubmitEnv, ChatTab, FieldChatAndModals, chat_layout_rects, msgbox_button_rects};
+use super::chat_modals::{
+    ChatSubmitEnv, ChatTab, FieldChatAndModals, chat_layout_rects, input_coin_button_rects, msgbox_button_rects,
+};
 use super::panels_mix::{FieldPanelsAndMix, OPCODE_CLOSE_TRADE, build_mix_message_table};
 use crate::scenes::{EnteredFieldState, decode_score_48};
 use crate::widgets::{ScreenRect, TextAlign, UiDrawPrimitive, WidgetEvent};
@@ -66,6 +78,21 @@ pub struct FieldHudController {
     pub dead_since_ms: Option<u32>,
     pub recall_at_ms: Option<u32>,
     pub last_pickup_sfx: Option<i32>,
+    pub pk_enabled: bool,
+    pub name_labels_visible: bool,
+    pub auto_target_enabled: bool,
+    pub run_mode: bool,
+    pub guild_on_off: i8,
+    pub start_quit_time: u32,
+    pub last_key_action_ms: u32,
+    pub pending_quickslot_use: Option<u8>,
+    pub pending_feed_mount: bool,
+    pub pending_f11_teleport: bool,
+    pub pending_delete_short_skill: bool,
+    pub pending_assign_skill_slot: Option<u8>,
+    pub camera_cycle_requested: bool,
+    pub pending_numpad_emote: Option<u32>,
+    pub pending_use_item_cell: Option<(i32, i32)>,
     pub viewport_wh: [u32; 2],
     pub mix_msgs: Vec<[u8; 128]>,
     pub outbound_packets: Vec<Vec<u8>>,
@@ -81,7 +108,12 @@ impl FieldHudController {
             panels: FieldPanelsAndMix::from_bootstrap(boot, 0), client_id: 0, guild: 0, guild_level: 0,
             party_count: 0, party_members: Vec::new(), pending_party_leader_name: [0; 16],
             dead_since_ms: None, recall_at_ms: None, last_pickup_sfx: None,
-            viewport_wh: [800, 600], mix_msgs: build_mix_message_table(&boot.strdef), outbound_packets: Vec::new(),
+            pk_enabled: false, name_labels_visible: true, auto_target_enabled: false, run_mode: true,
+            guild_on_off: 1, start_quit_time: 0, last_key_action_ms: 0, pending_quickslot_use: None,
+            pending_feed_mount: false, pending_f11_teleport: false, pending_delete_short_skill: false,
+            pending_assign_skill_slot: None, camera_cycle_requested: false, pending_numpad_emote: None,
+            pending_use_item_cell: None, viewport_wh: [800, 600],
+            mix_msgs: build_mix_message_table(&boot.strdef), outbound_packets: Vec::new(),
         }
     }
 
@@ -105,6 +137,9 @@ impl FieldHudController {
         self.bars.layout_for_viewport(self.viewport_wh);
         let mut scratch = Vec::new();
         self.panels.sync_and_emit(&mut self.bars.widgets, &mut scratch);
+        // Mirror chat typing state onto `.rc.bin` chat edit panel (`65670`) and edit box (`65671`).
+        super::bars_affects::set_panel_visible(&mut self.bars.widgets, 65_670, self.chat.typing_active);
+        super::bars_affects::set_all_visible(&mut self.bars.widgets, ID_CHAT_EDIT, self.chat.typing_active);
     }
 
     /// Returns `true` when `(x, y)` hits an active modal, minimap, chat overlay, or visible `.rc.bin` panel/widget.
@@ -115,7 +150,7 @@ impl FieldHudController {
             return true;
         }
         let [px, py] = self.chat.player_menu.anchor_xy;
-        if self.chat.player_menu.visible && ScreenRect::new(px, py, 112.0, 100.0).contains(x, y) {
+        if self.chat.player_menu.visible && ScreenRect::new(px, py, 112.0, 120.0).contains(x, y) {
             return true;
         }
         let vw = self.viewport_wh[0].max(320) as f32;
@@ -350,30 +385,30 @@ impl FieldHudController {
         }
     }
 
-    /// Processes a virtual-key press (`I`, `C`, `S`, `Enter`, `Esc`, `F1..F10` `0x70..=0x79`, `1..0`, `Z`).
-    #[rustfmt::skip]
+    /// Processes a virtual-key press (`route_keydown_hotkey` + `route_char_hotkey` from `field_input_router.rs`,
+    /// plus modal `InputCoin` / `MsgBox` / chat editing and `.` skill-belt removal).
     pub fn handle_key_press(&mut self, vk: u8, boot: &ClientBootstrapData, now_ms: u32) -> bool {
         if self.chat.input_coin.visible {
             match vk {
                 0x08 => _ = self.chat.input_coin.edit_cp1252.pop(),
                 0x1B => self.chat.input_coin.visible = false,
-                0x0D => {
-                    let (my_name, coins) = (self.bars.mob_state.mob_name, (self.bars.mob_state.coin, self.bars.cargo_coin));
-                    let _ = self.chat.confirm_input_coin(self.client_id, &my_name, coins, None, now_ms, &mut self.panels.trade, &mut self.panels.autotrade, &mut self.outbound_packets);
-                }
+                0x0D => self.confirm_active_input_coin(now_ms),
                 _ => return false,
             }
             return true;
         }
         if self.chat.typing_active {
             match vk {
-                0x08 => _ = self.chat.edit_line.pop(), 0x09 => _ = self.chat.recall_whisper_target(),
-                0x26 => _ = self.chat.recall_chat_history(true), 0x28 => _ = self.chat.recall_chat_history(false),
+                0x08 => _ = self.chat.edit_line.pop(),
+                0x09 => _ = self.chat.recall_whisper_target(),
+                0x26 => _ = self.chat.recall_chat_history(true),
+                0x28 => _ = self.chat.recall_chat_history(false),
                 0x1B => (self.chat.typing_active, self.chat.edit_line) = (false, Vec::new()),
                 0x0D if self.chat.edit_line.is_empty() => self.chat.typing_active = false,
                 0x0D => _ = self.submit_chat_line(&self.chat.edit_line.clone(), boot, now_ms),
                 _ => return false,
             }
+            self.sync_panel_widgets();
             return true;
         }
         if self.chat.msgbox.visible {
@@ -384,18 +419,238 @@ impl FieldHudController {
             }
             return true;
         }
-        match vk {
-            0x0D => self.chat.typing_active = true,
-            0x1B if self.chat.player_menu.visible => self.chat.player_menu.visible = false,
-            0x1B => _ = self.panels.handle_esc(&mut self.outbound_packets),
-            b'I' => _ = self.panels.toggle_inventory(&mut self.outbound_packets),
-            b'C' => _ = self.panels.toggle_panel_bit(PNL_CHAR), b'S' => _ = self.panels.toggle_panel_bit(PNL_SKILL),
-            b'Z' => _ = self.bars.toggle_belt_page(), 0x70..=0x79 => _ = self.bars.select_belt_slot(vk - 0x70),
-            b'1'..=b'9' => _ = self.bars.select_belt_slot(vk - b'1'), b'0' => _ = self.bars.select_belt_slot(9),
-            _ => return false,
+        // `'.'` (`VK_OEM_PERIOD = 0xBE` or `b'.'`): remove highlighted skill from active SkillBelt.
+        if vk == 0xBE || vk == b'.' {
+            self.pending_delete_short_skill = true;
+            return true;
         }
-        self.sync_panel_widgets();
+        // `F1..=F10` (`0x70..=0x79`): when inventory is open, `F1..=F4` switches inventory pages (`route_keydown_hotkey`),
+        // otherwise `F1..=F10` selects skill belt slot `0..10` for backward compatibility with WYD quick-bar usage.
+        match route_keydown_hotkey(u32::from(vk), self.chat.typing_active) {
+            FieldKeyDownAction::SelectInventoryTab(tab) if self.panels.is_visible(PNL_INVEN) => {
+                self.select_inv_page_and_sync_tex(usize::from(tab));
+                self.sync_panel_widgets();
+                return true;
+            }
+            FieldKeyDownAction::SendWhisperTime => {
+                let pkt = encode_message_whisper(self.client_id, b"time", b"", 0);
+                let mut v = pkt.to_vec();
+                v[0..2].copy_from_slice(&160_u16.to_le_bytes());
+                self.outbound_packets.push(v);
+                return true;
+            }
+            FieldKeyDownAction::UseTeleportScrollF11 => {
+                if now_ms.wrapping_sub(self.last_key_action_ms) >= KEY_ACTION_COOLDOWN_MS {
+                    self.last_key_action_ms = now_ms;
+                    self.pending_f11_teleport = true;
+                }
+                return true;
+            }
+            FieldKeyDownAction::NumpadEmote(evk) => {
+                if now_ms.wrapping_sub(self.last_key_action_ms) >= KEY_ACTION_COOLDOWN_MS {
+                    self.last_key_action_ms = now_ms;
+                    self.pending_numpad_emote = Some(evk);
+                }
+                return true;
+            }
+            FieldKeyDownAction::ScrollChatUp => {
+                let lb = &mut self.chat.tabs[self.chat.active_tab as usize];
+                lb.start_item_index = (lb.start_item_index - 1).max(0);
+                return true;
+            }
+            FieldKeyDownAction::ScrollChatDown => {
+                let lb = &mut self.chat.tabs[self.chat.active_tab as usize];
+                let max_start = (lb.items.len() as i32 - lb.visible_count).max(0);
+                lb.start_item_index = (lb.start_item_index + 1).min(max_start);
+                return true;
+            }
+            FieldKeyDownAction::ToggleQolHub | FieldKeyDownAction::None | FieldKeyDownAction::SelectInventoryTab(_) => {
+            }
+        }
+        if (0x70..=0x79).contains(&vk) {
+            let _ = self.bars.select_belt_slot(vk - 0x70);
+            self.sync_panel_widgets();
+            return true;
+        }
+        if vk == 0x1B && self.chat.player_menu.visible {
+            self.chat.player_menu.visible = false;
+            return true;
+        }
+        let hp_alive = self.bars.mob_state.mob.current_score.hp > 0;
+        let ch = match vk {
+            0xBD => b'-',
+            0xBB => b'=',
+            0xDD => b']',
+            0xDE => b'\'',
+            other => other,
+        };
+        let act = route_char_hotkey(ch, 0, hp_alive, self.panels.is_visible(PNL_SKILL), false);
+        if self.apply_hotkey_action(act, boot, now_ms) {
+            self.sync_panel_widgets();
+            return true;
+        }
+        false
+    }
+
+    /// Executes a [`FieldHotkeyAction`] produced by `route_char_hotkey` or `route_accel_command`.
+    pub fn apply_hotkey_action(&mut self, act: FieldHotkeyAction, boot: &ClientBootstrapData, now_ms: u32) -> bool {
+        let pos = (self.bars.pos_xy[0], self.bars.pos_xy[1]);
+        match act {
+            FieldHotkeyAction::None | FieldHotkeyAction::BlockedByModalEnter => return false,
+            FieldHotkeyAction::TriggerEsc => {
+                let _ = self.panels.handle_esc(&mut self.outbound_packets);
+            }
+            FieldHotkeyAction::ToggleCameraView => {
+                self.camera_cycle_requested = true;
+            }
+            FieldHotkeyAction::QuickSlot(slot) => {
+                self.pending_quickslot_use = Some(slot);
+            }
+            FieldHotkeyAction::AssignSkillShortcut(slot) => {
+                self.pending_assign_skill_slot = Some(slot);
+            }
+            FieldHotkeyAction::SelectShortSkill(slot) => {
+                let _ = self.bars.select_belt_slot(slot % 10);
+            }
+            FieldHotkeyAction::CycleAutoSkill => {
+                let _ = self.bars.cc_macro.cycle_game_auto(Some(pos), true);
+            }
+            FieldHotkeyAction::CycleChatSize => {
+                self.cycle_chat_size();
+            }
+            FieldHotkeyAction::TogglePk => {
+                self.toggle_pk_mode();
+            }
+            FieldHotkeyAction::ToggleNameLabel => {
+                self.name_labels_visible = !self.name_labels_visible;
+            }
+            FieldHotkeyAction::ToggleAutoTarget => {
+                self.auto_target_enabled = !self.auto_target_enabled;
+            }
+            FieldHotkeyAction::ToggleHelp => {
+                let _ = self.panels.toggle_panel_bit(PNL_HELP);
+            }
+            FieldHotkeyAction::ToggleRunMode | FieldHotkeyAction::ToggleAutoRun => {
+                self.run_mode = !self.run_mode;
+            }
+            FieldHotkeyAction::FeedMount => {
+                self.pending_feed_mount = true;
+            }
+            FieldHotkeyAction::UseHPotion => self.pending_quickslot_use = Some(0),
+            FieldHotkeyAction::UseMPotion => self.pending_quickslot_use = Some(1),
+            FieldHotkeyAction::UsePPotion => self.pending_quickslot_use = Some(2),
+            FieldHotkeyAction::ToggleSkillPage => {
+                let _ = self.bars.toggle_belt_page();
+            }
+            FieldHotkeyAction::ToggleQuestLog => {
+                let _ = self.panels.toggle_panel_bit(PNL_QUEST);
+            }
+            FieldHotkeyAction::ToggleGuildOnOff => {
+                let mut pkt = eval_guild_onoff(self.client_id, None, &mut self.guild_on_off);
+                pkt[0..2].copy_from_slice(&140_u16.to_le_bytes());
+                self.outbound_packets.push(pkt.to_vec());
+            }
+            FieldHotkeyAction::ToggleSkillPanel => {
+                let _ = self.panels.toggle_panel_bit(PNL_SKILL);
+            }
+            FieldHotkeyAction::ToggleInventory => {
+                let _ = self.panels.toggle_inventory(&mut self.outbound_packets);
+            }
+            FieldHotkeyAction::ToggleCharInfo => {
+                let _ = self.panels.toggle_panel_bit(PNL_CHAR);
+            }
+            FieldHotkeyAction::ToggleMiniMap => {
+                let cur = self
+                    .bars
+                    .widgets
+                    .get_by_kind(65_788, RcControlKind::Panel)
+                    .is_some_and(|n| n.visible);
+                super::bars_affects::set_panel_visible(&mut self.bars.widgets, 65_788, !cur);
+            }
+            FieldHotkeyAction::ToggleParty => {
+                let _ = self.panels.toggle_panel_bit(PNL_PARTY);
+            }
+            FieldHotkeyAction::ToggleChatFocus => {
+                self.chat.typing_active = true;
+            }
+            FieldHotkeyAction::NumpadEmote(vk) => {
+                if now_ms.wrapping_sub(self.last_key_action_ms) >= KEY_ACTION_COOLDOWN_MS {
+                    self.last_key_action_ms = now_ms;
+                    self.pending_numpad_emote = Some(vk);
+                }
+            }
+        }
+        let _ = boot;
         true
+    }
+
+    /// Confirms the active `InputCoin` modal (`Enter` or OK button `65886`).
+    pub fn confirm_active_input_coin(&mut self, now_ms: u32) {
+        if !self.chat.input_coin.visible {
+            return;
+        }
+        let (my_name, coins) = (
+            self.bars.mob_state.mob_name,
+            (self.bars.mob_state.coin, self.bars.cargo_coin),
+        );
+        let _ = self.chat.confirm_input_coin(
+            self.client_id,
+            &my_name,
+            coins,
+            None,
+            now_ms,
+            &mut self.panels.trade,
+            &mut self.panels.autotrade,
+            &mut self.outbound_packets,
+        );
+    }
+
+    /// Toggles PK mode and transmits `0x0399` (`MSG_SetPKMode`, 16B) matching `TMFieldScene::SetPK`.
+    pub fn toggle_pk_mode(&mut self) {
+        self.pk_enabled = !self.pk_enabled;
+        let mut pkt = encode_std_parm(MSG_SET_PK_MODE_OPCODE, self.client_id, i32::from(self.pk_enabled));
+        pkt[0..2].copy_from_slice(&16_u16.to_le_bytes());
+        self.outbound_packets.push(pkt.to_vec());
+    }
+
+    /// Cycles chat window visible line count (`6 -> 10 -> 14 -> 6`).
+    pub fn cycle_chat_size(&mut self) {
+        let next = match self.chat.tabs[0].visible_count {
+            ..=6 => 10,
+            7..=10 => 14,
+            _ => 6,
+        };
+        for lb in &mut self.chat.tabs {
+            lb.visible_count = next;
+        }
+    }
+
+    /// Cycles chat backdrop transparency across `CHAT_BACKDROP_COLORS`.
+    pub fn cycle_chat_backdrop(&mut self) {
+        let next_step = (self.chat.visual_opts.chat_backdrop_step % (CHAT_BACKDROP_COLORS.len() as u8)) + 1;
+        self.chat.visual_opts.chat_backdrop_step = next_step;
+        self.chat.backdrop_color_argb = CHAT_BACKDROP_COLORS[(next_step - 1) as usize];
+    }
+
+    fn select_inv_page_and_sync_tex(&mut self, page: usize) {
+        let c = &self.bars.mob_state.mob.carry;
+        let tex = self
+            .panels
+            .select_inv_or_cargo_page(false, page, c[60].index, c[61].index);
+        for (i, &t) in tex.iter().enumerate() {
+            if let Some(n) = self.bars.widgets.get_mut(67_076 + i as i32) {
+                n.texture_set = t;
+            }
+        }
+    }
+
+    fn select_cargo_page_and_sync_tex(&mut self, page: usize) {
+        let tex = self.panels.select_inv_or_cargo_page(true, page, 0, 0);
+        for (i, &t) in tex.iter().take(3).enumerate() {
+            if let Some(n) = self.bars.widgets.get_mut(67_332 + i as i32) {
+                n.texture_set = t;
+            }
+        }
     }
 
     /// Confirms the active modal `MsgBox` via [`FieldChatAndModals::confirm_msgbox`] (or party invite `0x03AB`).
@@ -425,7 +680,7 @@ impl FieldHudController {
             timer_server_time: now_ms,
             my_id: self.client_id,
             char_id: self.client_id,
-            tid: 0,
+            tid: self.panels.challenge_tid,
             my_guild: self.guild,
             my_name: &my_name,
             peer_name,
@@ -450,6 +705,18 @@ impl FieldHudController {
         if let Some(t0) = res.set_town_timer {
             // `TMFieldScene_FrameMove.cpp:1771-1794`: emit `0x0289` (`MSG_Recall_Opcode`) 5 seconds after confirm.
             self.recall_at_ms = Some(t0.wrapping_add(5_000));
+        }
+        if res.trigger_combine || res.trigger_combine4 {
+            let _ = self.panels.execute_station_combine(&mut self.outbound_packets);
+        }
+        if res.trigger_item_mix {
+            let coin = self.bars.mob_state.coin;
+            let _ = self
+                .panels
+                .execute_mix_combine(coin, boot, &self.mix_msgs, &mut self.outbound_packets);
+        }
+        if let Some(xy) = res.trigger_use_item {
+            self.pending_use_item_cell = Some(xy);
         }
         if let Some((idx, dur)) = res.panel_notice_idx {
             let t = boot.strdef.get_bytes(idx);
@@ -483,6 +750,21 @@ impl FieldHudController {
         } else {
             (self.dead_since_ms, self.recall_at_ms) = (None, None);
         }
+        // `TMFieldScene_FrameMove.cpp`: 5-second delayed `/relo <player>` and `/king` dispatch timers.
+        if self.chat.router.last_relo_state != 0 && now_ms.wrapping_sub(self.chat.router.last_relo_time) >= 5_000 {
+            self.chat.router.last_relo_state = 0;
+            let target = cstr_slice(&self.chat.router.summoner2).to_vec();
+            let mut pkt = encode_message_whisper(self.client_id, b"relo", &target, 0);
+            pkt[0..2].copy_from_slice(&160_u16.to_le_bytes());
+            self.outbound_packets.push(pkt.to_vec());
+        }
+        if self.chat.router.last_whisper_state != 0 && now_ms.wrapping_sub(self.chat.router.last_whisper_time) >= 5_000
+        {
+            self.chat.router.last_whisper_state = 0;
+            let mut pkt = self.chat.router.last_whisper_pkt;
+            pkt[0..2].copy_from_slice(&160_u16.to_le_bytes());
+            self.outbound_packets.push(pkt.to_vec());
+        }
         if self
             .chat
             .panel_notice
@@ -495,12 +777,30 @@ impl FieldHudController {
             push_printable(&mut self.chat.input_coin.edit_cp1252, &snap.typed_cp1252, 16);
         } else if self.chat.typing_active {
             push_printable(&mut self.chat.edit_line, &snap.typed_cp1252, 120);
+        } else if self.panels.is_visible(PNL_SKILL) {
+            // `Shift + 1..0` while `PNL_SKILL` is visible assigns hovered skill to belt slot `0..10`.
+            for &ch in &snap.typed_cp1252 {
+                if let Some(slot) = tmclient_ui::field_input_router::shifted_digit_slot(ch, true) {
+                    self.pending_assign_skill_slot = Some(slot);
+                }
+            }
         }
         for &vk in &snap.keys_pressed {
             let _ = self.handle_key_press(vk, boot, now_ms);
         }
         let (mx, my) = (snap.cursor_x as f32, snap.cursor_y as f32);
         self.sync_panel_widgets();
+        if self.chat.input_coin.visible {
+            if snap.left_just_released {
+                let (ok_r, cancel_r) = input_coin_button_rects(self.viewport_wh);
+                if ok_r.contains(mx, my) {
+                    self.confirm_active_input_coin(now_ms);
+                } else if cancel_r.contains(mx, my) {
+                    self.chat.input_coin.visible = false;
+                }
+            }
+            return;
+        }
         if self.chat.msgbox.visible {
             if snap.left_just_released {
                 let (ok_r, cancel_r) = msgbox_button_rects(self.viewport_wh);
@@ -534,30 +834,215 @@ impl FieldHudController {
         if snap.left_just_released
             && let Some(WidgetEvent::ButtonClicked(id)) = self.bars.widgets.on_mouse_up(mx, my)
         {
-            let pos = (self.bars.pos_xy[0], self.bars.pos_xy[1]);
-            match id {
-                ID_CC_SYSTEM_BTN => _ = self.bars.cc_macro.toggle_panel(boot.strdef.get_bytes(476)),
-                ID_CC_MAIN_BTN => _ = self.bars.cc_macro.cycle_game_auto(Some(pos), true),
-                66_819 => _ = self.bars.cc_macro.cycle_potion_mode(),
-                66_821 => _ = self.bars.cc_macro.cycle_position_mode(pos),
-                65_562 => _ = self.panels.toggle_inventory(&mut self.outbound_packets),
-                65_769 => _ = self.panels.toggle_panel_bit(PNL_CHAR),
-                65_568 => _ = self.panels.toggle_panel_bit(PNL_SKILL),
-                65_787 => {
-                    let vis = !self.bars.widgets.get(65_788).is_some_and(|n| n.visible);
-                    super::bars_affects::set_panel_visible(&mut self.bars.widgets, 65_788, vis);
-                }
-                67_076..=67_079 => {
-                    let c = &self.bars.mob_state.mob.carry;
-                    let _ =
-                        self.panels
-                            .select_inv_or_cargo_page(false, (id - 67_076) as usize, c[60].index, c[61].index);
-                }
-                _ => {}
-            }
-            self.sync_panel_widgets();
-            let _ = self.bars.refresh_score(boot);
+            let _ = self.handle_button_click(id, boot, now_ms);
         }
+    }
+
+    /// Dispatches all classic WYD 7662 HUD buttons (`TMFieldScene_UI.cpp` / `TMFieldScene_Controls.cpp`):
+    /// `+STR/INT/DEX/CON` & masteries (`0x0277`), inv/cargo pages & textures, money/InputCoin,
+    /// mini-bar & panel toggles, SkillBelt page toggle, PK (`0x0399`), C.C macro & mount threshold,
+    /// Trade/AutoTrade/Combine/Mission, System menu, and Chat channel/size/light controls.
+    pub fn handle_button_click(&mut self, id: i32, boot: &ClientBootstrapData, now_ms: u32) -> bool {
+        let pos = (self.bars.pos_xy[0], self.bars.pos_xy[1]);
+        let is_dead = self.bars.mob_state.mob.current_score.hp <= 0;
+        let vis_triple = (
+            self.panels.is_visible(PNL_CARGO),
+            self.panels.is_visible(PNL_TRADE),
+            self.panels.is_visible(PNL_INVEN),
+        );
+        match id {
+            // 1. Stat bonus distribution (`+STR/+INT/+DEX/+CON` -> `0x0277` `MSG_ApplyBonus`).
+            65_716 | 65_719 | 65_722 | 65_725 => {
+                let slot = ((id - 65_716) / 3) as usize;
+                let mob = self.bars.mob_state.mob;
+                let bonus = self.bars.mob_state.score_bonus;
+                let _ = self
+                    .panels
+                    .apply_bonus_point(false, slot, is_dead, &mob, bonus, &mut self.outbound_packets);
+            }
+            // 2. Mastery bonus distribution (`Special 1..4` -> `0x0277` `MSG_ApplyBonus`).
+            65_754 | 65_757 | 65_760 | 65_763 => {
+                let slot = ((id - 65_754) / 3) as usize;
+                let mob = self.bars.mob_state.mob;
+                let bonus = self.bars.mob_state.special_bonus;
+                let res = self
+                    .panels
+                    .apply_bonus_point(true, slot, is_dead, &mob, bonus, &mut self.outbound_packets);
+                if let Some((idx, dur)) = res.panel_notice_idx {
+                    let t = boot.strdef.get_bytes(idx);
+                    if !t.is_empty() {
+                        self.chat.panel_notice = Some((t.to_vec(), now_ms.wrapping_add(dur)));
+                    }
+                }
+            }
+            // 3. C.C Macro panel & modes (`66570`, `66818..=66821`).
+            ID_CC_SYSTEM_BTN => {
+                if let Some(msg) = self.bars.cc_macro.toggle_panel(boot.strdef.get_bytes(476)) {
+                    let s = cstr_slice(&msg);
+                    if !s.is_empty() {
+                        self.chat.append_chat(ChatTab::All, s, 0xFFFF_DD66, now_ms);
+                    }
+                }
+            }
+            ID_CC_MAIN_BTN => _ = self.bars.cc_macro.cycle_game_auto(Some(pos), true),
+            66_819 => _ = self.bars.cc_macro.cycle_potion_mode(),
+            66_820 => {
+                let sync = self
+                    .bars
+                    .cc_macro
+                    .cycle_mount_threshold(boot.strdef.get_bytes(477), boot.strdef.get_bytes(478));
+                if let Some(msg) = sync.chat_notice {
+                    let s = cstr_slice(&msg);
+                    if !s.is_empty() {
+                        self.chat.append_chat(ChatTab::All, s, 0xFFAA_EEFF, now_ms);
+                    }
+                }
+            }
+            66_821 => {
+                let sync = self.bars.cc_macro.cycle_position_mode(pos);
+                if let Some(msg) = sync.chat_notice {
+                    let s = cstr_slice(&msg);
+                    if !s.is_empty() {
+                        self.chat.append_chat(ChatTab::All, s, 0xFFAA_EEFF, now_ms);
+                    }
+                }
+            }
+            // 4. Primary panel toggles & close buttons + Mini-bar (`65787..=65799`, `5742`, `73729`).
+            65_562 | 65_791 => _ = self.panels.toggle_inventory(&mut self.outbound_packets),
+            65_769 | 65_790 => _ = self.panels.toggle_panel_bit(PNL_CHAR),
+            65_568 | 65_792 => _ = self.panels.toggle_panel_bit(PNL_SKILL),
+            65_793 => _ = self.panels.toggle_panel_bit(PNL_QUEST),
+            65_794 => {
+                if self.panels.is_visible(PNL_AUTOTRADE) {
+                    self.panels.visible_mask &= !PNL_AUTOTRADE;
+                } else {
+                    self.chat.open_input_coin(5, boot.strdef.get_bytes(234), None);
+                }
+            }
+            65_795 => _ = self.panels.toggle_panel_bit(PNL_HELP),
+            65_796 => _ = self.panels.toggle_panel_bit(PNL_SYSTEM),
+            65_799 | 5_742 => _ = self.panels.toggle_panel_bit(PNL_PARTY),
+            65_787 => {
+                let vis = !self
+                    .bars
+                    .widgets
+                    .get_by_kind(65_788, RcControlKind::Panel)
+                    .is_some_and(|n| n.visible);
+                super::bars_affects::set_panel_visible(&mut self.bars.widgets, 65_788, vis);
+            }
+            73_729 => {
+                self.chat.panel_notice = Some((b"Community".to_vec(), now_ms.wrapping_add(2_000)));
+            }
+            // 5. Skill belt page toggle (`65646`/`65647`) and PK toggle (`65785`/`65786`).
+            65_646 | 65_647 => _ = self.bars.toggle_belt_page(),
+            65_785 | 65_786 => self.toggle_pk_mode(),
+            // 6. Inventory & Cargo pages (`67076..=67079`, `67332..=67334`) with live tab textures.
+            67_076..=67_079 => self.select_inv_page_and_sync_tex((id - 67_076) as usize),
+            67_332..=67_334 => self.select_cargo_page_and_sync_tex((id - 67_332) as usize),
+            // 7. Gold / Cargo Gold buttons (`65563`, `65688`) and `InputCoin` OK/Cancel (`65886`, `65887`).
+            65_563 => {
+                let _ =
+                    self.chat
+                        .open_coin_from_button(false, is_dead, vis_triple, self.bars.mob_state.coin, &boot.strdef);
+            }
+            65_688 => {
+                let _ =
+                    self.chat
+                        .open_coin_from_button(true, is_dead, vis_triple, self.bars.mob_state.coin, &boot.strdef);
+            }
+            65_886 => self.confirm_active_input_coin(now_ms),
+            65_887 => self.chat.input_coin.visible = false,
+            // 8. Trade / AutoTrade / Combine / Mission confirm (`617`, `667`, `668`, `65859`, `6434`, `81923`, `86019`).
+            617 => {
+                if let Err(idx) = self.panels.toggle_trade_lock(now_ms, &mut self.outbound_packets) {
+                    let t = boot.strdef.get_bytes(idx);
+                    if !t.is_empty() {
+                        self.chat.panel_notice = Some((t.to_vec(), now_ms.wrapping_add(2_000)));
+                    }
+                }
+            }
+            667 => {
+                if let Err(idx) = self.panels.start_autotrade(&mut self.outbound_packets) {
+                    let t = boot.strdef.get_bytes(idx);
+                    if !t.is_empty() {
+                        self.chat.panel_notice = Some((t.to_vec(), now_ms.wrapping_add(2_000)));
+                    }
+                }
+            }
+            668 => self.panels.visible_mask &= !PNL_AUTOTRADE,
+            65_859 | 6_434 | 81_923 | 86_019 => {
+                let prompt = boot.strdef.get_bytes(319);
+                self.chat.open_msgbox(
+                    id as u32,
+                    0,
+                    if prompt.is_empty() {
+                        b"Confirm combine?".as_slice()
+                    } else {
+                        prompt
+                    },
+                    None,
+                );
+            }
+            // 9. System menu (`65880..=65883`).
+            65_880 => {
+                self.panels.visible_mask &= !PNL_SYSTEM;
+                let mut pkt = encode_message_chat(self.client_id, b"srv");
+                pkt[0..2].copy_from_slice(&140_u16.to_le_bytes());
+                self.outbound_packets.push(pkt.to_vec());
+            }
+            65_881 => {
+                self.panels.visible_mask &= !PNL_SYSTEM;
+                let mut pkt = [0_u8; 12];
+                pkt[0..2].copy_from_slice(&12_u16.to_le_bytes());
+                pkt[4..6].copy_from_slice(&0x0215_u16.to_le_bytes());
+                pkt[6..8].copy_from_slice(&self.client_id.to_le_bytes());
+                self.outbound_packets.push(pkt.to_vec());
+            }
+            65_882 => {
+                self.panels.visible_mask &= !PNL_SYSTEM;
+                if let Some(mut pkt) = eval_sys_quit(self.client_id, &mut self.start_quit_time, now_ms) {
+                    pkt[0..2].copy_from_slice(&16_u16.to_le_bytes());
+                    self.outbound_packets.push(pkt.to_vec());
+                }
+            }
+            65_883 => self.panels.visible_mask &= !PNL_SYSTEM,
+            // 10. Chat controls (`65686` Button sizeup, `65687` Button light, `90114`, `90129..=90136`, tabs).
+            65_686 => self.cycle_chat_size(),
+            65_687 => self.cycle_chat_backdrop(),
+            90_114 => {
+                let vis = !self
+                    .bars
+                    .widgets
+                    .get_by_kind(90_115, RcControlKind::Panel)
+                    .is_some_and(|n| n.visible);
+                super::bars_affects::set_panel_visible(&mut self.bars.widgets, 90_115, vis);
+            }
+            90_129..=90_136 => {
+                let label: &[u8] = match id as u32 {
+                    B_CHAT_SELECT_NOMAL => b"Normal",
+                    B_CHAT_SELECT_WHISPER => b"Whisper",
+                    B_CHAT_SELECT_PARTY => b"Party",
+                    B_CHAT_SELECT_GUILD => b"Guild",
+                    B_CHAT_SELECT_GUILD2 => b"Alliance",
+                    B_CHAT_SELECT_CITY => b"City",
+                    B_CHAT_SELECT_KINGDOM => b"Kingdom",
+                    B_CHAT_SELECT_SHOUT => b"Shout",
+                    _ => b"",
+                };
+                self.chat.select_channel(id as u32, label, &boot.strdef);
+                self.chat.typing_active = true;
+                super::bars_affects::set_panel_visible(&mut self.bars.widgets, 90_115, false);
+            }
+            65_677 => self.chat.active_tab = ChatTab::All,
+            65_678 => self.chat.active_tab = ChatTab::Party,
+            65_679 => self.chat.active_tab = ChatTab::Whisper,
+            65_680 => self.chat.active_tab = ChatTab::Guild,
+            131_074 => self.chat.active_tab = ChatTab::Kingdom,
+            _ => return false,
+        }
+        self.sync_panel_widgets();
+        let _ = self.bars.refresh_score(boot);
+        true
     }
 
     /// Emits all visible HUD bars, affect icons, open panels, chat tabs/rows, and modal popups.
