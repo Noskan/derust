@@ -96,7 +96,7 @@ fn find_walkable_east_pair(eng: &TmClientEngine) -> ([i16; 2], [i16; 2]) {
     };
     for wy in 2070..2130 {
         for wx in 2070..2120 {
-            let ok = (0..=6).all(|dx| {
+            let ok = (0..=12).all(|dx| {
                 let h = h_at(wx + dx, wy);
                 h != 127 && (i32::from(h) - i32::from(h_at(wx, wy))).abs() <= 4
             });

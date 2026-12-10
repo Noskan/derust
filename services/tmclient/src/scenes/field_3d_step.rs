@@ -63,14 +63,77 @@ impl FieldScene3D {
         if self.terrain.load_center_chunk(vfs, cx, cy, true).is_err() {
             let _ = self.terrain.load_center_chunk(vfs, cx, cy, false);
         }
-        for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-            if self.terrain.attach_neighbor_chunk(vfs, cx + dx, cy + dy, true).is_err() {
-                let _ = self.terrain.attach_neighbor_chunk(vfs, cx + dx, cy + dy, false);
-            }
-        }
         self.world_objects = FieldWorldObjects::load_chunk(vfs, self.cdata.as_ref(), cx, cy)
             .or_else(|_| FieldWorldObjects::load_chunk(vfs, None, cx, cy))
             .ok();
+        self.neighbor_world_objects = [None, None, None, None];
+        for (slot, (dx, dy)) in [(-1, 0), (1, 0), (0, -1), (0, 1)].into_iter().enumerate() {
+            // `TMScene_Ground.cpp:40-71`: only attach neighbor chunks permitted by `attach_enable`.
+            if !self.terrain.is_neighbor_attach_enabled(dx, dy) {
+                continue;
+            }
+            let attached = self
+                .terrain
+                .attach_neighbor_chunk(vfs, cx + dx, cy + dy, true)
+                .or_else(|_| self.terrain.attach_neighbor_chunk(vfs, cx + dx, cy + dy, false))
+                .ok()
+                .flatten()
+                .is_some();
+            if attached {
+                self.neighbor_world_objects[slot] =
+                    FieldWorldObjects::load_chunk(vfs, self.cdata.as_ref(), cx + dx, cy + dy)
+                        .or_else(|_| FieldWorldObjects::load_chunk(vfs, None, cx + dx, cy + dy))
+                        .ok();
+            }
+        }
+        // `D3-02` & `D3-06`: stamp `object.bin` masks (`TMObject::RegisterMask`) onto center & neighbor
+        // chunks (bridges, stairs, pillars) and populate `TMSea` water patches + `chunk.seas` rects!
+        self.sky_weather.clear_sea_patches();
+        if let (Some(w), Some(ch)) = (self.world_objects.as_ref(), self.terrain.center.as_mut()) {
+            if let Some(masks) = self.msa_cache.object_masks() {
+                w.stamp_object_masks(masks, ch);
+            }
+            let mut sea_slot = 0_usize;
+            for (origin, gx, gy) in w.collect_sea_patches() {
+                let _ = self.sky_weather.add_sea_patch(origin, gx, gy, 0x8838_78B8);
+                if sea_slot < ch.seas.len() {
+                    ch.seas[sea_slot] = Some(tmclient_world::SeaRect {
+                        left: origin[0] as i32,
+                        top: origin[2] as i32,
+                        right: origin[0] as i32 + gx * 2,
+                        bottom: origin[2] as i32 + gy * 2,
+                        height: origin[1],
+                        wave_delta: 0.0,
+                    });
+                    sea_slot += 1;
+                }
+            }
+        }
+        for slot in 0..4 {
+            if let (Some(w), Some(ch)) = (
+                self.neighbor_world_objects[slot].as_ref(),
+                self.terrain.neighbors[slot].as_mut(),
+            ) {
+                if let Some(masks) = self.msa_cache.object_masks() {
+                    w.stamp_object_masks(masks, ch);
+                }
+                let mut sea_slot = 0_usize;
+                for (origin, gx, gy) in w.collect_sea_patches() {
+                    let _ = self.sky_weather.add_sea_patch(origin, gx, gy, 0x8838_78B8);
+                    if sea_slot < ch.seas.len() {
+                        ch.seas[sea_slot] = Some(tmclient_world::SeaRect {
+                            left: origin[0] as i32,
+                            top: origin[2] as i32,
+                            right: origin[0] as i32 + gx * 2,
+                            bottom: origin[2] as i32 + gy * 2,
+                            height: origin[1],
+                            wave_delta: 0.0,
+                        });
+                        sea_slot += 1;
+                    }
+                }
+            }
+        }
         // `TMFieldScene_FrameMove.cpp:90-106`: Noatun Castle War zone auto-detection.
         if (8..=9).contains(&cx) && (15..=16).contains(&cy) {
             self.castle_war = true;
@@ -123,7 +186,8 @@ impl FieldScene3D {
                 while dx < HEIGHT_BUF_DIM {
                     let x = grid.pos_x + dx as i32;
                     let step = (4 - ((x & 3) as usize)).min(HEIGHT_BUF_DIM - dx);
-                    if (self.attr_map[attr_row_base + (((x >> 2) & 0x3FF) as usize)] & 2) != 0 {
+                    // Bit `0x02` = wall/building obstacle, bit `0x04` = closed/locked `TMGate` (`D3-03`).
+                    if (self.attr_map[attr_row_base + (((x >> 2) & 0x3FF) as usize)] & 0x06) != 0 {
                         dst_row[dx..dx + step].fill(127);
                     }
                     dx += step;
@@ -262,11 +326,16 @@ impl FieldScene3D {
             let _ = audio.play_sfx(s.max(0) as usize, 0.0, 0, u64::from(now_ms));
         }
         self.last_actor_report = rep;
+        let mounted = self
+            .actors
+            .local_actor()
+            .is_some_and(|a| a.resolved_equip.mount.mounted > 0);
+        self.camera.cam_height = if mounted { 0.85 } else { 0.33 };
         let focus = self.actors.local_actor().map_or([lx, ly, lz], |a| a.world_pos);
         self.camera.set_focus_pos(focus);
         let trn_cam = &self.terrain;
         self.camera
-            .clamp_eye_above_ground(self.cam_want_length, |x, z| sample_h(trn_cam, x, z));
+            .clamp_eye_above_ground(self.cam_want_length, |x, z| trn_cam.sample_height(x, z));
         let cell = (focus[2] as usize / 4)
             .saturating_mul(1024)
             .saturating_add(focus[0] as usize / 4);
@@ -274,6 +343,17 @@ impl FieldScene3D {
             self.ui.visual_audio.roof_alpha_fade && self.attr_map.get(cell).is_some_and(|&a| (a & ATTR_ROOF_MASK) != 0);
 
         let (vm, eye) = (self.camera.view_matrix(), self.camera.eye_pos());
+        // `TMCamera.cpp:267` (`D3-06`): check camera submersion using camera eye position across center + neighbors.
+        let cam_in_water = core::iter::once(&self.terrain.center)
+            .chain(&self.terrain.neighbors)
+            .flatten()
+            .any(|c| is_in_water([eye[0], eye[2]], eye[1], &c.seas).is_some());
+        let (vw_f, vh_f) = (viewport_wh[0].max(1) as f32, viewport_wh[1].max(1) as f32);
+        let sun_world = [focus[0] - 45.0, focus[1] + 55.0, focus[2] + 45.0];
+        let sun_screen_proj = self
+            .camera
+            .project_world_to_screen(sun_world, vw_f, vh_f)
+            .unwrap_or([-100.0, -100.0, -1.0]);
         let w_in = WeatherStepInput {
             server_time_ms: now_ms,
             dungeon_zone: self.dungeon_zone,
@@ -286,9 +366,9 @@ impl FieldScene3D {
             camera_up: [vm[0][1], vm[1][1], vm[2][1]],
             cam_vertical_angle: self.camera.vertical_angle,
             cam_sight_length: self.camera.sight_length,
-            cam_in_water: in_w,
+            cam_in_water,
+            sun_screen_proj,
             viewport_wh,
-            ..Default::default()
         };
         let weather = self.sky_weather.step_frame(&w_in, Some(&self.attr_map));
         let light_rgb = [
@@ -296,19 +376,23 @@ impl FieldScene3D {
             weather.sky.light_rgba[1],
             weather.sky.light_rgba[2],
         ];
-        if let Some(w_objs) = self.world_objects.as_mut() {
-            let fs_in = FieldSceneStepInput {
-                server_time_ms: now_ms,
-                focus_pos: [focus[0], focus[2]],
-                camera_pos: eye,
-                open_house: self.open_house,
-                dungeon_zone: self.dungeon_zone,
-                war_clan: 0,
-                spring_tree: false,
-                light_rgb,
-                back_light_rgb: weather.sky.back_light_rgb,
-            };
-            let (cam, msa) = (&self.camera, &self.msa_cache);
+        let mut combined_world = crate::world_render::FieldSceneStepOutput::default();
+        let fs_in = FieldSceneStepInput {
+            server_time_ms: now_ms,
+            focus_pos: [focus[0], focus[2]],
+            camera_pos: eye,
+            open_house: self.open_house,
+            dungeon_zone: self.dungeon_zone,
+            war_clan: self.war_clan as i8,
+            spring_tree: false,
+            light_rgb,
+            back_light_rgb: weather.sky.back_light_rgb,
+        };
+        let (cam, msa) = (&self.camera, &self.msa_cache);
+        for w_objs in core::iter::once(&mut self.world_objects)
+            .chain(&mut self.neighbor_world_objects)
+            .flatten()
+        {
             let so = w_objs.step_and_collect_draws(
                 &fs_in,
                 Some(&mut self.attr_map),
@@ -318,8 +402,13 @@ impl FieldScene3D {
             for &s in &so.triggered_sounds {
                 let _ = audio.play_sfx(s.max(0) as usize, 0.0, 0, u64::from(now_ms));
             }
-            self.last_world_step = so;
+            combined_world.draws.extend(so.draws);
+            combined_world.culled_count += so.culled_count;
+            combined_world.waterfall_spawns += so.waterfall_spawns;
+            combined_world.leaf_spawns += so.leaf_spawns;
+            combined_world.triggered_sounds.extend(so.triggered_sounds);
         }
+        self.last_world_step = combined_world;
         let trn = &self.terrain;
         self.env_entities
             .rebuild_actor_shadows_and_auras(self.actors.iter(), now_ms, self.dungeon_zone, |x, z| {

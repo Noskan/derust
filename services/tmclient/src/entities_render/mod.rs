@@ -265,19 +265,45 @@ pub struct FieldActor {
 }
 
 impl FieldActor {
-    /// Returns `true` when this actor can be targeted by 3D mouse ray picking.
+    /// Returns `true` when this actor has active Stealth/Shadow invisibility (`affect_type == 28`).
     #[must_use]
-    pub const fn is_pickable(&self) -> bool {
-        self.death_state.0 == 0 && self.death_state.1 == 0 && !self.hide
+    pub fn is_stealthed(&self) -> bool {
+        self.hide || self.affect.iter().any(|&w| (w >> 8) == 28)
     }
 
-    /// Computes the world-space `[min_xyz, max_xyz]` picking AABB from `PICK_SIZE_TABLE[100]`.
+    /// Returns `true` when this actor can be targeted by 3D mouse ray picking.
+    #[must_use]
+    pub fn is_pickable(&self) -> bool {
+        self.death_state.0 == 0 && self.death_state.1 == 0 && !self.is_stealthed()
+    }
+
+    /// Context-aware pickability (`TMHuman_Render.cpp:531-606`, `D3-08`): allows Foema Resurrection
+    /// (`active_skill == 31`) to target dead players, while hiding stealthed non-party enemies unless `has_jewel_glasses`.
+    #[must_use]
+    pub fn is_pickable_with_skill(&self, active_skill: i32, has_jewel_glasses: bool) -> bool {
+        let is_dead = self.death_state.0 != 0 || self.death_state.1 != 0 || self.move_state.is_dead;
+        if is_dead {
+            return active_skill == 31 && self.id.is_player();
+        }
+        if self.is_stealthed() && !self.is_local_player && !self.is_party && !has_jewel_glasses {
+            return false;
+        }
+        true
+    }
+
+    /// Computes the world-space `[min_xyz, max_xyz]` picking AABB from `PICK_SIZE_TABLE[100]`,
+    /// expanding hitboxes for giant bosses (`2888`/`2889` / `big_hp`, `D3-08`).
     #[must_use]
     pub fn pick_aabb(&self) -> ([f32; 3], [f32; 3]) {
         let [bw, bh] = human_pick_size(self.skin_mesh_type, false);
         let ok = self.scale.is_finite() && self.scale > 0.0;
         let s = if ok { self.scale } else { 1.0 };
         let (mut hxz, mut hy) = ((bw * s).max(0.35), (bh * s).max(0.8));
+        let face_idx = self.s_equip[0] & 0x0FFF;
+        if matches!(face_idx, 2888 | 2889) || self.big_hp.1 > 0 {
+            hxz = (hxz * 1.6).max(1.2);
+            hy = (hy * 1.4).max(2.6);
+        }
         if self.resolved_equip.mount.mounted > 0 {
             let [mw, mh] = human_pick_size(self.resolved_equip.mount.skin_mesh_type, false);
             let ms = self.resolved_equip.mount.scale.max(0.5);
@@ -424,14 +450,26 @@ pub fn resolve_hover_edge_color(t: &FieldActor, local: Option<&FieldActor>, ally
     if foe { EDGE_COLOR_HOSTILE } else { col }
 }
 
-/// Picks the closest living non-local [`FieldActor`] intersected by `ray`, returning `(ActorId, edge_color_argb)`.
+/// Picks the closest non-local [`FieldActor`] intersected by `ray` with Resurrection (skill 31)
+/// and stealth awareness, returning `(ActorId, edge_color_argb)` (`D3-08`).
 #[must_use]
-pub fn pick_hovered_actor<'a, I>(r: &Ray3D, xs: I, me: Option<&FieldActor>, g: u16, t: bool) -> Option<(ActorId, u32)>
+pub fn pick_hovered_actor_with_skill<'a, I>(
+    r: &Ray3D,
+    xs: I,
+    me: Option<&FieldActor>,
+    g: u16,
+    t: bool,
+    active_skill: i32,
+    has_jewel_glasses: bool,
+) -> Option<(ActorId, u32)>
 where
     I: IntoIterator<Item = &'a FieldActor>,
 {
     let (lid, mut best) = (me.map(|a| a.id), None::<(&FieldActor, f32)>);
-    for a in xs.into_iter().filter(|a| Some(a.id) != lid && a.is_pickable()) {
+    for a in xs
+        .into_iter()
+        .filter(|a| Some(a.id) != lid && a.is_pickable_with_skill(active_skill, has_jewel_glasses))
+    {
         let (lo, hi) = a.pick_aabb();
         if let Some(d) = r.intersect_aabb(lo, hi)
             && best.is_none_or(|(_, bd)| d < bd)
@@ -440,4 +478,13 @@ where
         }
     }
     best.map(|(p, _)| (p.id, resolve_hover_edge_color(p, me, g, t)))
+}
+
+/// Picks the closest living non-local [`FieldActor`] intersected by `ray`, returning `(ActorId, edge_color_argb)`.
+#[must_use]
+pub fn pick_hovered_actor<'a, I>(r: &Ray3D, xs: I, me: Option<&FieldActor>, g: u16, t: bool) -> Option<(ActorId, u32)>
+where
+    I: IntoIterator<Item = &'a FieldActor>,
+{
+    pick_hovered_actor_with_skill(r, xs, me, g, t, -1, false)
 }

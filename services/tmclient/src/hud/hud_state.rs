@@ -82,6 +82,7 @@ pub struct FieldHudController {
     pub name_labels_visible: bool,
     pub auto_target_enabled: bool,
     pub run_mode: bool,
+    pub auto_run_toggle_requested: bool,
     pub guild_on_off: i8,
     pub start_quit_time: u32,
     pub quit_requested: bool,
@@ -110,7 +111,7 @@ impl FieldHudController {
             panels: FieldPanelsAndMix::from_bootstrap(boot, 0), client_id: 0, guild: 0, guild_level: 0,
             party_count: 0, party_members: Vec::new(), pending_party_leader_name: [0; 16],
             dead_since_ms: None, recall_at_ms: None, last_pickup_sfx: None,
-            pk_enabled: false, name_labels_visible: true, auto_target_enabled: false, run_mode: true,
+            pk_enabled: false, name_labels_visible: true, auto_target_enabled: false, run_mode: true, auto_run_toggle_requested: false,
             guild_on_off: 1, start_quit_time: 0, quit_requested: false, last_key_action_ms: 0, pending_quickslot_use: None,
             pending_feed_mount: false, pending_f11_teleport: false, pending_delete_short_skill: false,
             pending_assign_skill_slot: None, camera_cycle_requested: false, pending_numpad_emote: None,
@@ -589,8 +590,11 @@ impl FieldHudController {
             FieldHotkeyAction::ToggleHelp => {
                 let _ = self.panels.toggle_panel_bit(PNL_HELP);
             }
-            FieldHotkeyAction::ToggleRunMode | FieldHotkeyAction::ToggleAutoRun => {
+            FieldHotkeyAction::ToggleRunMode => {
                 self.run_mode = !self.run_mode;
+            }
+            FieldHotkeyAction::ToggleAutoRun => {
+                self.auto_run_toggle_requested = true;
             }
             FieldHotkeyAction::FeedMount => {
                 self.pending_feed_mount = true;

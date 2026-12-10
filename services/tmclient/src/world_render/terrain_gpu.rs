@@ -17,8 +17,10 @@ pub const TERRAIN_STAGE1_DISABLED: u32 = 0;
 pub const TERRAIN_STAGE1_MODULATE: u32 = 1;
 /// Stage-1 combiner `2`: `BackTile` alpha-blend (`D3DTOP_BLENDTEXTUREALPHA`, `m_bBackTile == 2`).
 pub const TERRAIN_STAGE1_ALPHA_BLEND: u32 = 2;
-/// Stage-1 combiner `3`: dungeon water/shore additive caustic (`D3DTOP_ADD`).
+/// Stage-1 combiner `3`: dungeon lava/shore additive (`D3DTOP_ADD`).
 pub const TERRAIN_STAGE1_ADD: u32 = 3;
+/// Stage-1 combiner `4`: dungeon water `MODULATE2X` (`D3DTOP_MODULATE2X`, `TMGround_Render.cpp:272`, `D7-12`).
+pub const TERRAIN_STAGE1_MODULATE2X: u32 = 4;
 /// Edge dimension in pixels (`128x128`) of each `UI/mXXYY.wyt` minimap tile.
 pub const MINIMAP_TILE_DIM: usize = 128;
 
@@ -241,6 +243,23 @@ impl TerrainChunkManager {
         self.load_center_chunk(vfs, cx, cy, verify)
     }
 
+    /// Returns `true` when the loaded center chunk permits attaching the neighbor at offset `(dx, dy)`
+    /// (`TMScene_Ground.cpp:40-71`: `attach_enable` `[left, right, up, down]` must equal `1`).
+    #[must_use]
+    pub fn is_neighbor_attach_enabled(&self, dx: i32, dy: i32) -> bool {
+        let Some(c) = &self.center else {
+            return false;
+        };
+        let slot = match (dx, dy) {
+            (-1, 0) => 0,
+            (1, 0) => 1,
+            (0, -1) => 2,
+            (0, 1) => 3,
+            _ => return false,
+        };
+        c.attach_enable[slot] == 1
+    }
+
     /// Loads an adjacent `Env/FieldXXYY.trn` chunk and stitches its seam against the center chunk.
     pub fn attach_neighbor_chunk(&mut self, vfs: &AssetVfs, cx: i32, cy: i32, verify: bool) -> AttachRes {
         let mut nb = self.read_trn(vfs, cx, cy, verify)?;
@@ -255,6 +274,28 @@ impl TerrainChunkManager {
     #[rustfmt::skip]
     pub fn sample_height(&self, wx: f32, wz: f32) -> f32 {
         core::iter::once(&self.center).chain(&self.neighbors).flatten().map(|c| c.get_height([wx, wz])).find(|&h| h > -9999.0).unwrap_or(-10000.0)
+    }
+
+    /// Queries walkable surface height (`m`) combining `.trn` height and `ObjectMaskBank`-stamped
+    /// bridge/stair `mask_data` elevations (`TMHuman_FrameMove.cpp:481-489`, `D3-02`).
+    #[must_use]
+    pub fn sample_surface_height(&self, wx: f32, wz: f32) -> f32 {
+        let trn_h = self.sample_height(wx, wz);
+        for ch in core::iter::once(&self.center).chain(&self.neighbors).flatten() {
+            let lx = wx as i32 - ch.offset[0] as i32;
+            let ly = wz as i32 - ch.offset[1] as i32;
+            if (0..128).contains(&lx) && (0..128).contains(&ly) {
+                let raw = ch.mask_data[ly as usize][lx as usize];
+                if raw != 127 {
+                    let mh = f32::from(raw) * 0.1;
+                    if mh > trn_h + 0.05 {
+                        return mh;
+                    }
+                }
+                break;
+            }
+        }
+        trn_h
     }
 
     /// Triggers a 2000ms ground earthquake wave (`compute_ground_quake_offset_y`).
@@ -307,13 +348,18 @@ impl TerrainChunkManager {
 
     #[rustfmt::skip]
     fn collect_quads(&self, ch: &GroundChunkSoA, cam: &Camera3D, scene_type: i32, now_ms: u32, grouped: &mut BTreeMap<StageKey, Vec<[TerrainVertex; 4]>>) {
-        let (eye, (q_set, q_h, q_start), dungeon) = (cam.eye_pos(), self.quake, if ch.dungeon == 0 { -1 } else { ch.dungeon });
+        // `D7-02`: pass `ch.dungeon` unmodified (`0` = open field!) so directional yaw culling activates
+        // in Armia/Azran/Erion/Noatun instead of clipping the ground under/in front of the player!
+        let (eye, (q_set, q_h, q_start), dungeon) = (cam.eye_pos(), self.quake, ch.dungeon);
         let vis = compute_tile_vis_window(&TileVisWindowInput { cam_pos_xz: [eye[0], eye[2]], offset_xy: ch.offset, vertical_angle: cam.vertical_angle, horizon_angle: cam.horizon_angle, sight_length: cam.sight_length, dungeon, scene_type });
         let (kefra, open) = ((26..=30).contains(&ch.offset_index[0]) && (8..=12).contains(&ch.offset_index[1]), matches!(ch.dungeon, 0 | 3 | 4));
-        for ny in vis.min_y..vis.quad_max_y {
-            for nx in vis.min_x..vis.quad_max_x {
+        // `D7-01`: iterate through `vis.max_x`/`vis.max_y` (up to `64`, covering tile `63` -> `126..128m`)
+        // so adjacent 128m chunks meet seamlessly with zero 2m seam gap!
+        for ny in vis.min_y..vis.max_y {
+            for nx in vis.min_x..vis.max_x {
                 let Some(([tx, ty], cs)) = compute_tile_lod_ticks(nx, ny, vis.cam_tile_x, vis.cam_tile_y) else { continue };
-                let ((key, uv1_q, uv2_q), pts) = (classify_tile_stage(ch, cs[0], open, kefra, self.back_tile_mode), [[nx, ny], [nx, ny + ty], [nx + tx, ny], [nx + tx, ny + ty]]);
+                let (nx1, ny1) = ((nx + tx).min(64), (ny + ty).min(64));
+                let ((key, uv1_q, uv2_q), pts) = (classify_tile_stage(ch, cs[0], open, kefra, self.back_tile_mode), [[nx, ny], [nx, ny1], [nx1, ny], [nx1, ny1]]);
                 let quad = [0_usize, 1, 2, 3].map(|k| {
                     let (ci, lx, lz) = (cs[k], pts[k][0] as f32, pts[k][1] as f32);
                     let wy = ch.heights.0[ci] + compute_ground_quake_offset_y(lx, lz, q_set, q_h, q_start, now_ms) * 0.1;
@@ -331,10 +377,10 @@ fn classify_tile_stage(ch: &GroundChunkSoA, c: usize, open: bool, kf: bool, bm: 
     let [by_tile, by_back] = ch.tile_uv_coords[c];
     let (uv1_q, buv) = (*get_tile_coord(by_tile), if by_back < 32 { usize::from(by_back) } else { 0 });
     let (base, back) = (i32::from(ch.tile_indices[c]) + TILE_TEXTURE_BASE, (i32::from(ch.back_tile_indices[c]) + BACK_TILE_TEXTURE_BASE).max(0) as u32);
-    let (t_dis, t_add) = (TERRAIN_STAGE1_DISABLED, TERRAIN_STAGE1_ADD);
+    let (t_dis, t_add, t_m2x) = (TERRAIN_STAGE1_DISABLED, TERRAIN_STAGE1_ADD, TERRAIN_STAGE1_MODULATE2X);
     let (m, t0, t1, sk, uv2_q) = if open { (bm, base.max(0) as u32, back, 0_u8, BACK_TILE_COORD_LIST[buv]) }
         else if !kf && matches!(base, 170 | 171) { (t_dis, base as u32, 0, 1, [[0.0; 2]; 4]) }
-        else if !kf && matches!(base, 38 | 39) { (t_add, (base + 92) as u32, 344, 2, WATER_UV) }
+        else if !kf && matches!(base, 38 | 39) { (t_m2x, (base + 92) as u32, 344, 2, WATER_UV) }
         else if !kf && (62..=65).contains(&base) { (t_add, (base % 2 + 130) as u32, (base + 286) as u32, 0, uv1_q) }
         else { (t_dis, base.max(0) as u32, 0, 0, [[0.0; 2]; 4]) };
     ((m, t0, t1, sk), uv1_q, uv2_q)

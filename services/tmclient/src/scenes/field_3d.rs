@@ -90,7 +90,7 @@ pub fn resolve_field_bgm_track(wx: i32, wz: i32, dungeon_zone: i32, castle_war: 
 
 #[inline]
 pub(crate) fn sample_h(t: &TerrainChunkManager, x: f32, z: f32) -> f32 {
-    let h = t.sample_height(x, z);
+    let h = t.sample_surface_height(x, z);
     if h > -9999.0 { h } else { 0.0 }
 }
 
@@ -102,6 +102,7 @@ pub struct FieldScene3D {
     pub terrain: TerrainChunkManager,
     pub msa_cache: MsaMeshCache,
     pub world_objects: Option<FieldWorldObjects>,
+    pub neighbor_world_objects: [Option<FieldWorldObjects>; 4],
     pub sky_weather: SkyAndWeather3D,
     pub skel_cache: SkeletonAnimCache,
     pub assembler: HumanVisualAssembler,
@@ -139,6 +140,8 @@ pub struct FieldScene3D {
     pub(crate) ground_lmb_held: bool,
     pub(crate) ground_lmb_down_ms: u32,
     pub(crate) desired_walk_target: Option<[i32; 2]>,
+    pub(crate) pending_move_stop_pkt: Option<([u8; 52], u32)>,
+    pub auto_run: bool,
     pub(crate) cam_orbit_origin: Option<[i32; 2]>,
     pub(crate) cam_orbit_rmb_dragged: bool,
     pub(crate) cam_orbit_active_in_world: bool,
@@ -178,7 +181,12 @@ impl FieldScene3D {
         let mut terrain = TerrainChunkManager::new();
         let _ = terrain.load_cdata(vfs);
         let mut sky_weather = SkyAndWeather3D::new(0x7662_C0DE);
-        sky_weather.set_precipitation(entered.weather == 1, entered.weather == 2, 1.0);
+        sky_weather.set_weather_state(i32::from(entered.weather), now_ms, 1_000);
+        sky_weather.set_precipitation(
+            entered.weather == 1,
+            matches!(entered.weather, 2 | 3),
+            if entered.weather == 3 { 1.6 } else { 1.0 },
+        );
         let aspect = (viewport_wh[0].max(1) as f32) / (viewport_wh[1].max(1) as f32);
         let (wx, wz) = (f32::from(entered.world_x) + 0.5, f32::from(entered.world_y) + 0.5);
         let mut ui = FieldGameplayUi::boot(vfs, boot, audio);
@@ -202,6 +210,7 @@ impl FieldScene3D {
             terrain,
             msa_cache: MsaMeshCache::from_vfs(vfs).unwrap_or_default(),
             world_objects: None,
+            neighbor_world_objects: [None, None, None, None],
             sky_weather,
             skel_cache: SkeletonAnimCache::from_vfs_slots(vfs, &[0, 1, 85]).unwrap_or_default(),
             assembler: HumanVisualAssembler::from_vfs(vfs),
@@ -239,6 +248,8 @@ impl FieldScene3D {
             ground_lmb_held: false,
             ground_lmb_down_ms: 0,
             desired_walk_target: None,
+            pending_move_stop_pkt: None,
+            auto_run: false,
             cam_orbit_origin: None,
             cam_orbit_rmb_dragged: false,
             cam_orbit_active_in_world: false,
@@ -395,7 +406,9 @@ impl FieldScene3D {
             let w = i32::from_le_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]);
             self.ui.hud.bars.weather = w;
             let eff = if self.ui.visual_audio.weather_enabled { w } else { 0 };
-            self.sky_weather.set_precipitation(eff == 1, eff == 2, 1.0);
+            self.sky_weather.set_weather_state(eff, now_ms, 4_000);
+            self.sky_weather
+                .set_precipitation(eff == 1, matches!(eff, 2 | 3), if eff == 3 { 1.6 } else { 1.0 });
             return true;
         }
         // `0x03A8` (`MSG_SendWarInfo`, 16B / 20B / 24B): `Parm1 = WarGuild` (`0 => 0xFFFF` sentinel so PK-off
@@ -430,6 +443,16 @@ impl FieldScene3D {
             }
             return true;
         }
+        // `0x03A2` (`MSG_EnvEffect`, 32 B): trigger ground EarthQuake wave around `(x1..x2, y1..y2)` (`D3-07`).
+        if hdr.msg_type == 0x03A2 && pkt.len() >= 28 {
+            let x1 = i32::from_le_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]) as f32;
+            let y1 = i32::from_le_bytes([pkt[16], pkt[17], pkt[18], pkt[19]]) as f32;
+            let x2 = i32::from_le_bytes([pkt[20], pkt[21], pkt[22], pkt[23]]) as f32;
+            let y2 = i32::from_le_bytes([pkt[24], pkt[25], pkt[26], pkt[27]]) as f32;
+            self.terrain
+                .trigger_earthquake([(x1 + x2) * 0.5, (y1 + y2) * 0.5], 2.0, now_ms);
+            return true;
+        }
         // `0x03A3` (`MSG_SoundEffect`, 16 B): triggers server SFX ID (`Opcodes.h:96`).
         if hdr.msg_type == 0x03A3 && pkt.len() >= 16 {
             let sfx = i32::from_le_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]);
@@ -445,14 +468,27 @@ impl FieldScene3D {
             let raw_state = i16::from_le_bytes([pkt[16], pkt[17]]);
             let state = i32::from(raw_state).clamp(0, 255) as u8;
             if let Some(w) = self.world_objects.as_mut() {
-                let idx = (raw_id >= 10_000)
-                    .then_some((raw_id - 10_000) as usize)
-                    .filter(|&i| i < w.gates().len())
+                let idx = w
+                    .gates()
+                    .iter()
+                    .position(|g| i32::from(g.gate_id) == raw_id)
+                    .or_else(|| {
+                        (raw_id >= 10_000)
+                            .then_some((raw_id - 10_000) as usize)
+                            .filter(|&i| i < w.gates().len())
+                    })
                     .or_else(|| w.gates().iter().position(|g| i32::from(g.item_index) == raw_id));
                 if let Some(gi) = idx {
                     if w.set_gate_state(gi, state, now_ms) == Some(true) {
                         let _ = audio.play_sfx(57, 0.0, 0, u64::from(now_ms));
                     }
+                    let (gx, gz) = (w.gates()[gi].world_pos[0], w.gates()[gi].world_pos[2]);
+                    crate::world_render::field_scene_3d::stamp_gate_attr_cell(
+                        &mut self.attr_map,
+                        gx,
+                        gz,
+                        state != tmclient_world::GATE_STATE_OPEN,
+                    );
                     self.rebuild_height_buf();
                 }
             }
@@ -501,6 +537,48 @@ impl FieldScene3D {
         };
         for &s in &vfx_out.sfx_ids {
             let _ = audio.play_sfx(s.max(0) as usize, 0.0, 0, u64::from(now_ms));
+        }
+        // `0x026E` (`MSG_CreateItem`) with `ability(34) > 0` spawns a `TMGate` instead of a ground drop (`D3-03`)!
+        if hdr.msg_type == 0x026E && pkt.len() >= 30 {
+            let item = tmclient_common::types::Item::from_le_bytes([
+                pkt[18], pkt[19], pkt[20], pkt[21], pkt[22], pkt[23], pkt[24], pkt[25],
+            ]);
+            if item.index > 0 && tmclient_common::item_ability::get_item_ability(&boot.items, &item, 34) > 0 {
+                let gx = u16::from_le_bytes([pkt[12], pkt[13]]);
+                let gy = u16::from_le_bytes([pkt[14], pkt[15]]);
+                let gate_id = u16::from_le_bytes([pkt[16], pkt[17]]);
+                let rot = pkt[26] as i8;
+                let state = pkt[27];
+                let (wx, wz) = (f32::from(gx) + 0.5, f32::from(gy) + 0.5);
+                let wy = sample_h(&self.terrain, wx, wz);
+                let mesh = boot
+                    .items
+                    .get(item.index as usize)
+                    .map_or(0, |e| i32::from(e.index_mesh));
+                let ang = f32::from(rot) * core::f32::consts::FRAC_PI_2;
+                let w = self.world_objects.get_or_insert_with(FieldWorldObjects::default);
+                if w.upsert_gate(gate_id, item.index, mesh, [wx, wy, wz], ang, state, now_ms)
+                    .is_some()
+                {
+                    crate::world_render::field_scene_3d::stamp_gate_attr_cell(
+                        &mut self.attr_map,
+                        wx,
+                        wz,
+                        state != tmclient_world::GATE_STATE_OPEN,
+                    );
+                    self.rebuild_height_buf();
+                }
+                return true;
+            }
+        }
+        if hdr.msg_type == 0x016F
+            && pkt.len() >= 16
+            && let Some(w) = self.world_objects.as_mut()
+        {
+            let gid = i32::from_le_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]) as u16;
+            if w.remove_gate_by_id(gid) {
+                self.rebuild_height_buf();
+            }
         }
         let tpl = boot.strdef.get_string(230);
         let coin_tpl = if tpl.is_empty() { "%d Gold" } else { tpl.as_str() };

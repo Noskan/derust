@@ -169,9 +169,13 @@ fn pick_impl(
         (b1[0] < b1[2] && b1[1] < b1[3]).then_some([b1[0] as usize, b1[1] as usize, b1[2] as usize, b1[3] as usize])
     };
     if let Some([x0, y0, x1, y1]) = w1 {
+        let mut best: Option<([f32; 3], f32)> = None;
         for (ny, row) in mask.iter().enumerate().take(y1).skip(y0) {
             for (nx, &raw_m) in row.iter().enumerate().take(x1).skip(x0) {
-                let hy = (if raw_m == 127 { 400 } else { i32::from(raw_m) } as f32) * 0.1;
+                if raw_m == 127 {
+                    continue;
+                }
+                let hy = f32::from(raw_m) * 0.1;
                 let (wx, wz) = ((nx as f32) + inp.offset_xy[0], (ny as f32) + inp.offset_xy[1]);
                 let (v0, v1, v2, v3) = (
                     [wx, hy, wz],
@@ -179,13 +183,20 @@ fn pick_impl(
                     [wx + 1.0, hy, wz],
                     [wx + 1.0, hy, wz + 1.0],
                 );
-                if let Some((u, v, _)) = intersect_tri_barycentric(v0, v1, v2, inp.ray_orig, dir) {
-                    return ([v0[0] + v, v0[1], v0[2] + u], true);
+                if let Some((u, v, t)) = intersect_tri_barycentric(v0, v1, v2, inp.ray_orig, dir)
+                    && best.is_none_or(|(_, bt)| t < bt)
+                {
+                    best = Some(([v0[0] + v, v0[1], v0[2] + u], t));
                 }
-                if let Some((u, v, _)) = intersect_tri_barycentric(v3, v2, v1, inp.ray_orig, dir) {
-                    return ([v3[0] - v, v3[1], v3[2] - u], true);
+                if let Some((u, v, t)) = intersect_tri_barycentric(v3, v2, v1, inp.ray_orig, dir)
+                    && best.is_none_or(|(_, bt)| t < bt)
+                {
+                    best = Some(([v3[0] - v, v3[1], v3[2] - u], t));
                 }
             }
+        }
+        if let Some((hit, _)) = best {
+            return (hit, true);
         }
     }
     if inp.vertical_angle <= 0.2 && !inp.auto_run {
@@ -197,6 +208,7 @@ fn pick_impl(
             (mx0 < mx1 && my0 < my1).then_some([mx0, my0, mx1, my1])
         };
         if let Some([kx0, jy0, kx1, jy1]) = w2 {
+            let mut best: Option<([f32; 3], f32)> = None;
             for j in jy0..jy1 {
                 for k in kx0..kx1 {
                     let (y00, y01) = (tile_h(k + (j << 6)), tile_h(k + ((j + 1) << 6)));
@@ -211,13 +223,20 @@ fn pick_impl(
                         [wx + 2.0, y10, wz],
                         [wx + 2.0, y11, wz + 2.0],
                     );
-                    if let Some((u, v, _)) = intersect_tri_barycentric(v0, v1, v2, inp.ray_orig, dir) {
-                        return ([v0[0] + v * 2.0, v0[1], v0[2] + u * 2.0], true);
+                    if let Some((u, v, t)) = intersect_tri_barycentric(v0, v1, v2, inp.ray_orig, dir)
+                        && best.is_none_or(|(_, bt)| t < bt)
+                    {
+                        best = Some(([v0[0] + v * 2.0, v0[1], v0[2] + u * 2.0], t));
                     }
-                    if let Some((u, v, _)) = intersect_tri_barycentric(v3, v2, v1, inp.ray_orig, dir) {
-                        return ([v3[0] - v * 2.0, v3[1], v3[2] - u * 2.0], true);
+                    if let Some((u, v, t)) = intersect_tri_barycentric(v3, v2, v1, inp.ray_orig, dir)
+                        && best.is_none_or(|(_, bt)| t < bt)
+                    {
+                        best = Some(([v3[0] - v * 2.0, v3[1], v3[2] - u * 2.0], t));
                     }
                 }
+            }
+            if let Some((hit, _)) = best {
+                return (hit, true);
             }
         }
         return ([0.0, -10000.0, 0.0], false);

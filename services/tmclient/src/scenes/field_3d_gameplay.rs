@@ -83,7 +83,8 @@ impl FieldScene3D {
         } else {
             0
         };
-        self.sky_weather.set_precipitation(wc == 1, wc == 2, 1.0);
+        self.sky_weather
+            .set_precipitation(wc == 1, matches!(wc, 2 | 3), if wc == 3 { 1.6 } else { 1.0 });
         let mut acfg = *audio.config();
         acfg.sfx_enabled = !self.ui.visual_audio.sfx_muted;
         acfg.bgm_enabled = !self.ui.visual_audio.bgm_muted;
@@ -117,6 +118,9 @@ impl FieldScene3D {
             self.cam_back_angles = [self.camera.horizon_angle, self.camera.vertical_angle];
             self.cam_want_length = self.camera.sight_length;
         }
+        if !cap.qol_keyboard && !cap.hud_keyboard && core::mem::take(&mut self.ui.hud.auto_run_toggle_requested) {
+            self.auto_run = !self.auto_run;
+        }
         self.pk_enabled = self.ui.hud.pk_enabled;
         let suppress_rmb_action = self.step_camera_controls(raw_snap, &s3, cap, now_ms);
         if suppress_rmb_action {
@@ -126,13 +130,18 @@ impl FieldScene3D {
         if !cap.qol_pointer && !cap.hud_or_grid_mouse {
             let (ro, rd) = self.camera.unproject_pick_ray(mx, my, vw, vh);
             let (ray, my_g) = (Ray3D::new(ro, rd), self.actors.local_actor().map_or(0, |a| a.guild));
-            self.hovered_actor = self.actors.pick_hovered_actor(&ray, my_g, self.in_town);
+            let active_sk = self.ui.hud.bars.select_short_skill as u8;
+            let active_skill_id = if active_sk < 248 { i32::from(active_sk) } else { -1 };
+            let has_glasses = self.ui.hud.bars.affect_flags.jewel_glasses != 0;
+            self.hovered_actor =
+                self.actors
+                    .pick_hovered_actor_with_skill(&ray, my_g, self.in_town, active_skill_id, has_glasses);
             self.hovered_drop_id = self.env_entities.pick_ground_drop(&ray);
             self.hovered_gate_idx = self
                 .world_objects
                 .as_ref()
                 .and_then(|w| w.ray_pick_locked_gate(ray.origin, ray.dir));
-            self.last_ground_pick = self.pick_ground_across_terrain(mx, my, vw, vh, false);
+            self.last_ground_pick = self.pick_ground_across_terrain(mx, my, vw, vh, self.auto_run);
         } else {
             (self.hovered_actor, self.hovered_drop_id, self.hovered_gate_idx) = (None, None, None);
         }
@@ -186,8 +195,23 @@ impl FieldScene3D {
         }
         if s3.left_just_pressed {
             if let (Some(gi), Some(w)) = (self.hovered_gate_idx, self.world_objects.as_mut()) {
-                if w.set_gate_state(gi, GATE_STATE_OPENING, now_ms) == Some(true) {
+                let gate = w.gates().get(gi).copied();
+                let next_state = gate.map_or(GATE_STATE_OPENING, |g| {
+                    if g.state == tmclient_world::GATE_STATE_OPEN {
+                        tmclient_world::GATE_STATE_CLOSING
+                    } else {
+                        GATE_STATE_OPENING
+                    }
+                });
+                if w.set_gate_state(gi, next_state, now_ms) == Some(true) {
                     let _ = audio.play_sfx(57, 0.0, 0, u64::from(now_ms));
+                }
+                if let Some(g) = gate {
+                    // `TMFieldScene_Items.cpp:161-166` (`D3-03`): emit `20B 0x0374` (`MSG_UpdateItem`) to server.
+                    let mut pkt = crate::scenes::new_wire_pkt(20, 0x0374, self.entered.client_id, now_ms);
+                    pkt[12..16].copy_from_slice(&i32::from(g.gate_id).to_le_bytes());
+                    pkt[16..18].copy_from_slice(&i16::from(next_state).to_le_bytes());
+                    self.out_pkts.push(pkt);
                 }
                 self.ground_lmb_held = false;
                 self.desired_walk_target = None;
@@ -203,6 +227,13 @@ impl FieldScene3D {
                 s3.left_just_pressed = false;
             } else if self.hovered_actor.is_none() && self.hovered_drop_id.is_none() && self.last_ground_pick.1 {
                 let target = [self.last_ground_pick.0[0] as i32, self.last_ground_pick.0[2] as i32];
+                self.auto_run = false;
+                // `D3-09` (`TMFieldScene_Input.cpp:692-734`): stand up from Sit/Punish motion on ground click!
+                if let Some(me) = self.actors.local_actor_mut()
+                    && matches!(me.motion, 4 | 5 | 41)
+                {
+                    me.motion = 1;
+                }
                 self.ground_lmb_held = true;
                 self.ground_lmb_down_ms = now_ms;
                 self.desired_walk_target = Some(target);
@@ -220,6 +251,15 @@ impl FieldScene3D {
         if self.ground_lmb_held && (!raw_snap.left_down || raw_snap.left_just_released) {
             self.finish_held_ground_walk(now_ms);
         } else if !self.ground_lmb_held {
+            if self.auto_run
+                && !is_local_dead
+                && let Some(me) = self.actors.local_actor()
+            {
+                let ang = self.camera.horizon_angle;
+                let tx = (me.world_pos[0] + ang.cos() * 10.0).round() as i32;
+                let tz = (me.world_pos[2] + ang.sin() * 10.0).round() as i32;
+                self.desired_walk_target = Some([tx, tz]);
+            }
             self.step_move_continuation(now_ms);
         }
 
@@ -441,11 +481,12 @@ impl FieldScene3D {
         suppress_rmb_action
     }
 
-    /// Ray-picks across `terrain.center` AND all loaded `terrain.neighbors`, returning the hit
-    /// closest to the camera eye (`TMScene_Ground.cpp:229-309`).
+    /// Ray-picks across `terrain.center` AND all loaded `terrain.neighbors`, preferring hits within
+    /// `|focus_y - pick_y| < 4.0` (`D3-08`) and returning the hit closest to the camera eye.
     fn pick_ground_across_terrain(&self, mx: f32, my: f32, vw: f32, vh: f32, auto_run: bool) -> ([f32; 3], bool) {
-        let eye = self.camera.eye_pos();
-        let mut best: Option<([f32; 3], f32)> = None;
+        let (eye, fy) = (self.camera.eye_pos(), self.camera.focus_pos[1]);
+        let mut best_near_y: Option<([f32; 3], f32)> = None;
+        let mut best_any: Option<([f32; 3], f32)> = None;
         for ch in core::iter::once(&self.terrain.center)
             .chain(&self.terrain.neighbors)
             .flatten()
@@ -455,17 +496,22 @@ impl FieldScene3D {
                 .pick_ground_tile(ch, mx, my, vw, vh, auto_run, self.last_ground_pick.0);
             if ok {
                 let d2 = (pos[0] - eye[0]).powi(2) + (pos[1] - eye[1]).powi(2) + (pos[2] - eye[2]).powi(2);
-                if best.is_none_or(|(_, bd2)| d2 < bd2) {
-                    best = Some((pos, d2));
+                if (pos[1] - fy).abs() < 4.0 && best_near_y.is_none_or(|(_, bd2)| d2 < bd2) {
+                    best_near_y = Some((pos, d2));
+                }
+                if best_any.is_none_or(|(_, bd2)| d2 < bd2) {
+                    best_any = Some((pos, d2));
                 }
             }
         }
-        best.map_or((self.last_ground_pick.0, false), |(p, _)| (p, true))
+        best_near_y
+            .or(best_any)
+            .map_or((self.last_ground_pick.0, false), |(p, _)| (p, true))
     }
 
     /// Runs `TMHuman::GetRoute` (`plan_get_route`) to synthesize a server-valid 52-byte `MSG_Action`
     /// (`effect = 0`, real `speed = get_speed(&score)`, valid 24-byte `route`, <= 12 tiles inside `VIEWGRID`).
-    pub(crate) fn trigger_local_get_route(&mut self, target: [i32; 2], b_stop: i32, now_ms: u32) -> bool {
+    pub fn trigger_local_get_route(&mut self, target: [i32; 2], b_stop: i32, now_ms: u32) -> bool {
         let Some(me_id) = self.actors.local_actor_id else {
             return false;
         };
@@ -499,13 +545,19 @@ impl FieldScene3D {
                 };
                 lri = 0;
             }
+            let base_spd = get_speed(&me.score);
+            let eff_spd = if self.ui.hud.run_mode {
+                base_spd
+            } else {
+                base_spd.min(2)
+            };
             (
-                get_speed(&me.score),
+                eff_spd,
                 Vec2f {
                     x: me.world_pos[0],
                     y: me.world_pos[2],
                 },
-                me.move_state.max_speed.max(1.0),
+                eff_spd.max(1) as f32,
                 me.move_state.progress_rate,
                 lri,
                 me.move_state.target_pos,
@@ -570,7 +622,37 @@ impl FieldScene3D {
         self.ui.combat.scene.move_stop = move_stop;
         self.ui.combat.scene.last_stop_opcode = last_stop_opcode;
 
-        let Some(pkt52) = outcome.wire_packet else {
+        let pkt52 = if let Some(pkt52) = outcome.wire_packet {
+            self.pending_move_stop_pkt = None;
+            self.out_pkts.push(pkt52.to_vec());
+            pkt52
+        } else if let Some(act) = outcome.self_action_event {
+            // `D3-05` (`TMHuman_Combat.cpp:1122-1345`, `FrameMove_SendMoveStop`): apply rapid click
+            // `< 1000 ms` locally immediately for crisp kiting AND queue deferred wire flush!
+            let eff_speed = if self.ui.hud.run_mode {
+                act.speed
+            } else {
+                act.speed.min(2)
+            };
+            let op = if b_stop != 0 {
+                tmclient_combat::packets::OPCODE_ACTION_STOP
+            } else {
+                tmclient_combat::packets::OPCODE_ACTION
+            };
+            let deferred = tmclient_combat::packets::encode_msg_action(
+                me_id.0,
+                op,
+                act.pos_x as i16,
+                act.pos_y as i16,
+                act.effect,
+                eff_speed,
+                &act.route,
+                act.target_x as u16,
+                act.target_y as u16,
+            );
+            self.pending_move_stop_pkt = Some((deferred, old_move_packet_time.wrapping_add(1_005)));
+            deferred
+        } else {
             return false;
         };
         let px = f32::from(i16::from_le_bytes([pkt52[12], pkt52[13]]));
@@ -585,7 +667,6 @@ impl FieldScene3D {
         };
         let _ = self.actors.on_packet(&pkt52, &ctx);
         let _ = self.actors.take_local_action_sync();
-        self.out_pkts.push(pkt52.to_vec());
         true
     }
 
@@ -595,7 +676,12 @@ impl FieldScene3D {
             self.ui.combat.caster.pos = [me.world_pos[0], me.world_pos[2]];
             self.ui.combat.caster.sliding = me.move_state.sliding != 0;
             self.ui.combat.caster.progress_rate = me.move_state.progress_rate;
-            self.ui.combat.scene.human_speed = get_speed(&me.score);
+            let base_spd = get_speed(&me.score);
+            self.ui.combat.scene.human_speed = if self.ui.hud.run_mode {
+                base_spd
+            } else {
+                base_spd.min(2)
+            };
             self.ui.combat.scene.has_ground = self.terrain.center.is_some();
             self.ui.combat.scene.app_active = true;
             self.ui.combat.scene.cargo_visible = self.ui.hud.panels.is_visible(PNL_CARGO);
@@ -652,6 +738,16 @@ impl FieldScene3D {
     }
 
     fn step_move_continuation(&mut self, now_ms: u32) {
+        if let Some((pkt52, due_ms)) = self.pending_move_stop_pkt
+            && now_ms.wrapping_sub(due_ms) < 0x8000_0000
+        {
+            self.pending_move_stop_pkt = None;
+            self.ui.combat.caster.old_move_packet_time = now_ms;
+            let tx = i32::from(u16::from_le_bytes([pkt52[48], pkt52[49]]));
+            let ty = i32::from(u16::from_le_bytes([pkt52[50], pkt52[51]]));
+            self.ui.combat.caster.last_send_target_pos = [tx, ty];
+            self.out_pkts.push(pkt52.to_vec());
+        }
         let Some(dest) = self.desired_walk_target else {
             return;
         };

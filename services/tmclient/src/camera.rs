@@ -214,8 +214,9 @@ impl Camera3D {
         }
     }
 
-    /// Pulls `sight_length` inward whenever the camera eye dips below `ground_height + 0.27`
-    /// (`TMCamera.cpp:320-355`), and gently eases back toward `want_length` when clear.
+    /// Smoothly clamps `sight_length` inward via binary search whenever the camera eye dips below
+    /// `ground_height + 0.27` (`TMCamera.cpp:320-355`, `D3-07`), eliminating `+0.35 / -0.6` slope
+    /// pumping and cleanly ignoring Kefra void (`<= -9999.0`).
     pub fn clamp_eye_above_ground<F>(&mut self, want_length: f32, mut sample_ground: F)
     where
         F: FnMut(f32, f32) -> f32,
@@ -223,20 +224,38 @@ impl Camera3D {
         if self.explicit_pose.is_some() {
             return;
         }
-        let target = want_length.clamp(self.min_close, self.max_cam_len);
-        if self.sight_length < target {
-            self.sight_length = (self.sight_length + 0.35).min(target);
-        } else if self.sight_length > self.max_cam_len {
-            self.sight_length = self.max_cam_len;
-        }
-        for _ in 0..16 {
-            let eye = self.eye_pos();
-            let min_y = sample_ground(eye[0], eye[2]) + 0.27;
-            if eye[1] >= min_y || self.sight_length <= self.min_close + 0.02 {
-                break;
+        let eye_clear = |cam: &Camera3D, len: f32, sample: &mut F| -> bool {
+            let (cv, arm) = (cam.vertical_angle.cos(), len * 1.2);
+            let ex = cam.focus_pos[0] - (cv * cam.horizon_angle.cos() * arm);
+            let ez = cam.focus_pos[2] - (cv * cam.horizon_angle.sin() * arm);
+            let ey = (-cam.vertical_angle.sin() * len) + DEFAULT_SIGHT_TARGET + cam.focus_pos[1] + cam.cam_height - 2.0;
+            let gh = sample(ex, ez);
+            if gh <= -9_999.0 {
+                return true;
             }
-            self.sight_length = (self.sight_length - 0.6).max(self.min_close);
+            ey >= gh + 0.27
+        };
+        let target = want_length.clamp(self.min_close, self.max_cam_len);
+        let desired = if self.sight_length < target {
+            (self.sight_length + 0.25).min(target)
+        } else {
+            self.sight_length.min(self.max_cam_len)
+        };
+        if eye_clear(self, desired, &mut sample_ground) {
+            self.sight_length = desired;
+            return;
         }
+        // Binary search exact obstacle clearance in `[min_close, desired]` so camera never oscillates.
+        let (mut lo, mut hi) = (self.min_close, desired);
+        for _ in 0..10 {
+            let mid = (lo + hi) * 0.5;
+            if eye_clear(self, mid, &mut sample_ground) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        self.sight_length = lo.clamp(self.min_close, self.max_cam_len);
     }
 
     /// Computes the world-space camera eye position (`TMCamera::GetCameraPos`, `TMCamera.cpp:78-80`).

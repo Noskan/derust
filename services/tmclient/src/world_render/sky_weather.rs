@@ -157,6 +157,11 @@ impl SkyAndWeather3D {
         (self.rain_enabled, self.snow_enabled, self.snow_scale) = (rain, snow, snow_scale.max(0.1));
     }
 
+    /// Clears all registered `TMSea` water patches (called on chunk change before repopulating).
+    pub fn clear_sea_patches(&mut self) {
+        self.sea_patches.clear();
+    }
+
     /// Registers an animated `TMSea` water grid patch, returning its patch index.
     pub fn add_sea_patch(&mut self, origin: [f32; 3], gx: i32, gy: i32, argb: u32) -> usize {
         self.sea_patches.push(SeaSurfacePatch::new(origin, gx, gy, argb));

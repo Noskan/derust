@@ -20,7 +20,7 @@ use tmclient::{
     gpu::{GpuContext, GpuTextureCache, MINIMAP_DIM, Pipeline2D, TextureHandle},
     vfs::AssetVfs,
     world_render::terrain_gpu::{
-        MINIMAP_TILE_DIM, TERRAIN_STAGE1_ADD, TERRAIN_STAGE1_DISABLED, TERRAIN_WGSL, TerrainChunkManager,
+        MINIMAP_TILE_DIM, TERRAIN_STAGE1_DISABLED, TERRAIN_STAGE1_MODULATE2X, TERRAIN_WGSL, TerrainChunkManager,
         TerrainCullMode, TerrainLoadError, TerrainPipeline, TerrainUniforms, TerrainVertex,
     },
 };
@@ -293,9 +293,14 @@ fn real_armia_trn_cdata_checksum_terrain_vb_quake_dungeon_scroll_minimap_and_hea
             .iter()
             .any(|b| b.stage1_mode == TERRAIN_STAGE1_DISABLED && (b.scroll_uv01[0] - 0.25).abs() < 1e-5)
     );
-    assert!(dng_mesh.batches.iter().any(|b| b.stage1_mode == TERRAIN_STAGE1_ADD
-        && b.tex1_env_idx == 344
-        && (b.scroll_uv01[3] - 0.25).abs() < 1e-5));
+    assert!(
+        dng_mesh
+            .batches
+            .iter()
+            .any(|b| b.stage1_mode == TERRAIN_STAGE1_MODULATE2X
+                && b.tex1_env_idx == 344
+                && (b.scroll_uv01[3] - 0.25).abs() < 1e-5)
+    );
 
     if let Some(ctx) = GpuContext::new_headless_if_available() {
         let pipe_2d = Pipeline2D::for_context(&ctx);

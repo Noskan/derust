@@ -98,6 +98,9 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         case 3u: {
             combined_rgb = clamp(stage0_rgb + s1.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
         }
+        case 4u: {
+            combined_rgb = clamp(stage0_rgb * s1.rgb * 2.0, vec3<f32>(0.0), vec3<f32>(1.0));
+        }
         default: {
             combined_rgb = stage0_rgb;
         }

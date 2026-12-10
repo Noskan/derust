@@ -20,7 +20,7 @@ use tmclient_scene::item_look_soa::LookTableView;
 use tmclient_scene::{human_look::*, human_look_wire::*, human_mount::*, human_move::*, human_route::*, pkt_wire::*};
 
 use super::preview_3d::{apply_actor_motion, compute_turn_target, poll_actor_frame_sfx, step_actor_kinematics};
-use super::{ActorId, ActorOverheadHud, BoneAuraAttachment, FieldActor, Ray3D, pick_hovered_actor};
+use super::{ActorId, ActorOverheadHud, BoneAuraAttachment, FieldActor, Ray3D};
 use crate::scenes::{EnteredFieldState, decode_score_48};
 use crate::vfx_render::decode_cnf_mob_kill_wire;
 
@@ -192,10 +192,31 @@ impl FieldActorsArena {
         self.slots.iter().filter_map(Option::as_ref)
     }
 
+    /// Picks the closest hovered non-local actor with Resurrection (skill 31) and stealth awareness (`D3-08`).
+    #[must_use]
+    pub fn pick_hovered_actor_with_skill(
+        &self,
+        ray: &Ray3D,
+        ally_guild: u16,
+        in_town: bool,
+        active_skill: i32,
+        has_jewel_glasses: bool,
+    ) -> Option<(ActorId, u32)> {
+        super::pick_hovered_actor_with_skill(
+            ray,
+            self.iter(),
+            self.local_actor(),
+            ally_guild,
+            in_town,
+            active_skill,
+            has_jewel_glasses,
+        )
+    }
+
     /// Picks the closest hovered non-local actor and its silhouette edge color.
     #[must_use]
     pub fn pick_hovered_actor(&self, ray: &Ray3D, ally_guild: u16, in_town: bool) -> Option<(ActorId, u32)> {
-        pick_hovered_actor(ray, self.iter(), self.local_actor(), ally_guild, in_town)
+        self.pick_hovered_actor_with_skill(ray, ally_guild, in_town, -1, false)
     }
 
     fn upsert(&mut self, a: FieldActor) -> ActorId {
@@ -617,12 +638,14 @@ impl FieldActorsArena {
         if a.move_state.is_dead || a.death_state.0 != 0 {
             return false;
         }
+        // `D3-01` (`TMHuman_Packets.cpp:75,84-85,172-250`): `0x0366` (`MSG_ActionStop`) carries the
+        // final route leg (`Route[24]`) and MUST walk smoothly along it instead of teleporting!
         let (has_r, moved) = (
             c_strlen(&act.route) > 0,
             act.pos_x != act.target_x || act.pos_y != act.target_y,
         );
-        let stop = op == OPCODE_ACTION_STOP || (!has_r && !moved);
-        if stop {
+        let snap_stop = !has_r && !moved;
+        if snap_stop {
             let (txf, tyf) = (act.target_x as f32 + 0.5, act.target_y as f32 + 0.5);
             (a.world_pos[0], a.world_pos[2]) = (txf, tyf);
             a.move_state.max_speed = if act.speed > 0 {
@@ -654,6 +677,14 @@ impl FieldActorsArena {
         a.move_state.sliding = i32::from(act.effect == 2);
         let mut tmp_stop = MoveStopState::default();
         let Some(r1) = apply_packet_move(&mut a.move_state, act, ctx.grid, ctx.height_buf, &mut tmp_stop, false) else {
+            if op == OPCODE_ACTION_STOP {
+                let (txf, tyf) = (act.target_x as f32 + 0.5, act.target_y as f32 + 0.5);
+                (a.world_pos[0], a.world_pos[2]) = (txf, tyf);
+                a.move_state.max_route_index = 0;
+                a.move_state.last_route_index = 0;
+                apply_actor_motion(a, [MOTION_STAND01, 1], false, ctx.ani, ctx.now_ms);
+                return true;
+            }
             return false;
         };
         if a.move_state.max_route_index <= 0 {

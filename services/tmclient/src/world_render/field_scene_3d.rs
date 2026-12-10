@@ -73,7 +73,7 @@ pub struct WorldHouseState {
 #[derive(Debug, Clone, Copy, Default)]
 #[rustfmt::skip]
 pub struct WorldGateInstance {
-    pub profile: GateProfile, pub state: u8, pub last_set_time_ms: u32, pub world_pos: [f32; 3],
+    pub gate_id: u16, pub profile: GateProfile, pub state: u8, pub last_set_time_ms: u32, pub world_pos: [f32; 3],
     pub angle: f32, pub item_index: i16, pub auth: i16, pub last_step: GateStepOut,
 }
 
@@ -192,14 +192,119 @@ impl FieldWorldObjects {
 
     /// Registers a world gate (`item` in `0..6500`), returning its slot index.
     pub fn add_gate(&mut self, item: i16, mesh: i32, pos: [f32; 3], ang: f32, st: u8, now: u32) -> Option<usize> {
+        let gid = (10_000 + self.gates.len()) as u16;
+        self.upsert_gate(gid, item, mesh, pos, ang, st, now)
+    }
+
+    /// Inserts or updates a server-spawned `TMGate` (`0x026E` with `ability(34) > 0`, `D3-03`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_gate(
+        &mut self,
+        gate_id: u16,
+        item: i16,
+        mesh: i32,
+        pos: [f32; 3],
+        ang: f32,
+        st: u8,
+        now: u32,
+    ) -> Option<usize> {
         let profile = resolve_gate_profile(item, mesh)?;
+        if let Some(idx) = self.gates.iter().position(|g| g.gate_id == gate_id) {
+            let g = &mut self.gates[idx];
+            g.profile = profile;
+            g.world_pos = pos;
+            g.angle = ang;
+            g.item_index = item;
+            g.state = st;
+            g.last_set_time_ms = now;
+            g.auth = i16::from(st == GATE_STATE_OPEN);
+            return Some(idx);
+        }
         #[rustfmt::skip]
         let g = WorldGateInstance {
-            profile, state: st, last_set_time_ms: now, world_pos: pos, angle: ang,
+            gate_id, profile, state: st, last_set_time_ms: now, world_pos: pos, angle: ang,
             item_index: item, auth: i16::from(st == GATE_STATE_OPEN), ..Default::default()
         };
         self.gates.push(g);
         Some(self.gates.len() - 1)
+    }
+
+    /// Removes a decayed gate (`0x016F`), returning `true` if one was removed.
+    pub fn remove_gate_by_id(&mut self, gate_id: u16) -> bool {
+        let before = self.gates.len();
+        self.gates.retain(|g| g.gate_id != gate_id);
+        self.gates.len() < before
+    }
+
+    /// Stamps `object.bin` `16x16` rotated footprint masks onto `chunk.mask_data` (`TMObject::RegisterMask`,
+    /// `TMObject.cpp:607-654`), giving bridges/stairs elevated walkable height and pillars/walls impassable `127` (`D3-02`).
+    pub fn stamp_object_masks(
+        &self,
+        masks: &tmclient_assets::object_mask::ObjectMaskBank,
+        chunk: &mut tmclient_world::GroundChunkSoA,
+    ) {
+        for rec in &self.records {
+            if is_null_object(rec.obj_type) || rec.obj_type == 2 || rec.mask_index < 0 {
+                continue;
+            }
+            let mask_idx = rec.mask_index as usize;
+            if masks.cell(mask_idx, 0, 0).is_none() {
+                continue;
+            }
+            let rev_angle = core::f32::consts::PI + rec.angle;
+            let (ca, sa) = (rev_angle.cos(), rev_angle.sin());
+            let mut temp = [[0_u8; 16]; 16];
+            for (y, row) in temp.iter_mut().enumerate() {
+                let fy = (y as f32) + 0.5 - 7.5;
+                for (x, cell) in row.iter_mut().enumerate() {
+                    let fx = (x as f32) + 0.5 - 7.5;
+                    let intx = ((ca * fx - sa * fy) + 7.5) as i32;
+                    let inty = ((sa * fx + ca * fy) + 7.5) as i32;
+                    if (0..16).contains(&intx) && (0..16).contains(&inty) {
+                        *cell = masks.cell(mask_idx, inty as usize, intx as usize).unwrap_or(0);
+                    }
+                }
+            }
+            let base_x = (rec.world_x - chunk.offset[0]) as i32 - 7;
+            let base_y = (rec.world_y - chunk.offset[1]) as i32 - 7;
+            for (y, row) in temp.iter().enumerate() {
+                let gy = base_y + y as i32;
+                if !(0..128).contains(&gy) {
+                    continue;
+                }
+                for (x, &m) in row.iter().enumerate() {
+                    if m == 0 {
+                        continue;
+                    }
+                    let gx = base_x + x as i32;
+                    if !(0..128).contains(&gx) {
+                        continue;
+                    }
+                    let mut n_temp = ((rec.height / 0.1) + (3 * i32::from(m as i8)) as f32) as i32;
+                    if rec.height > 0.0 {
+                        n_temp += 1;
+                    }
+                    let clamped = n_temp.clamp(-127, 127) as i8;
+                    let dst = &mut chunk.mask_data[gy as usize][gx as usize];
+                    if clamped > *dst {
+                        *dst = clamped;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Extracts all `TMSea` (`obj_type == 2`) water patch origins & grid sizes from `Field*.dat` (`TMSea.cpp:180-187`).
+    #[must_use]
+    pub fn collect_sea_patches(&self) -> Vec<([f32; 3], i32, i32)> {
+        self.records
+            .iter()
+            .filter(|r| r.obj_type == 2)
+            .filter_map(|r| {
+                let (gx, gy) = (r.mask_index / 2, r.texture_set_index / 2);
+                (gx > 0 && gy > 0).then_some(([r.world_x, r.height, r.world_y], gx, gy))
+            })
+            .collect()
     }
 
     /// Applies `TMGate::SetState`, returning `Some(play_portcullis_sound_57)`.
@@ -286,11 +391,30 @@ impl FieldWorldObjects {
             if let Some(amap) = attr_map.as_deref_mut() {
                 stamp_gate_attr_cell(amap, gxz[0], gxz[1], g.state != GATE_STATE_OPEN && g.last_step.needs_mask_stamp);
             }
-            let (dy, sw) = if g.profile.gate_type == 2 { (g.last_step.open_angle * 2.0, 0.0) } else { (0.0, g.last_step.open_angle) };
-            let p = [g.world_pos[0], g.world_pos[1] + dy, g.world_pos[2]];
-            emit(opq(g.profile.right_index as u32, p, ga + sw, [1.0, 1.0]));
-            if g.profile.gate_type == 0 && g.profile.left_index != g.profile.right_index {
-                emit(opq(g.profile.left_index as u32, p, ga - sw, [1.0, 1.0]));
+            // `TMGate.cpp:106-271`: type 1 = vertical portcullis descent, type 2 = lift, type 0 = double-leaf pivot.
+            match g.profile.gate_type {
+                1 => {
+                    let p = [g.world_pos[0], g.world_pos[1] - g.last_step.open_angle * 2.0, g.world_pos[2]];
+                    emit(opq(g.profile.right_index as u32, p, ga, [1.0, 1.0]));
+                }
+                2 => {
+                    let p = [g.world_pos[0], g.world_pos[1] + g.last_step.open_angle * 2.0, g.world_pos[2]];
+                    emit(opq(g.profile.right_index as u32, p, ga, [1.0, 1.0]));
+                }
+                _ => {
+                    let sw = g.last_step.open_angle;
+                    let has_dual = g.profile.left_index != g.profile.right_index && g.profile.left_index >= 0;
+                    if has_dual {
+                        let hw = g.profile.width.max(1.0) * 0.5;
+                        let (ox, oz) = (ga.cos() * hw, ga.sin() * hw);
+                        let pr = [g.world_pos[0] + ox, g.world_pos[1], g.world_pos[2] + oz];
+                        let pl = [g.world_pos[0] - ox, g.world_pos[1], g.world_pos[2] - oz];
+                        emit(opq(g.profile.right_index as u32, pr, ga + sw, [1.0, 1.0]));
+                        emit(opq(g.profile.left_index as u32, pl, ga - sw, [1.0, 1.0]));
+                    } else {
+                        emit(opq(g.profile.right_index as u32, g.world_pos, ga + sw, [1.0, 1.0]));
+                    }
+                }
             }
         }
 
@@ -334,7 +458,7 @@ fn emit_house_draws((rec, h): (&FieldObjectRecord, &WorldHouseState), (wm, dng):
     }
 }
 
-fn stamp_gate_attr_cell(attr_map: &mut [u8], world_x: f32, world_z: f32, blocked: bool) {
+pub fn stamp_gate_attr_cell(attr_map: &mut [u8], world_x: f32, world_z: f32, blocked: bool) {
     let (nx, ny, dim) = ((world_x as i32) / 4, (world_z as i32) / 4, ATTR_MAP_DIM as i32);
     if attr_map.len() >= ATTR_MAP_BYTES && (0..dim).contains(&nx) && (0..dim).contains(&ny) {
         let cell = &mut attr_map[(ny as usize) * ATTR_MAP_DIM + (nx as usize)];
