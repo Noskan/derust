@@ -63,9 +63,11 @@ pub struct FieldPanelsAndMix {
     pub cargo_id: u16, pub skill_master_id: u16, pub challenge_tid: u32, pub last_npc_click_ms: u32,
     pub shop_tax: i32, pub shop_items: [Item; 27], pub cargo_items: Vec<Item>, pub trade: TradePacketState,
     pub peer_trade_items: [Item; 15], pub peer_trade_money: i32, pub peer_trade_check: bool, pub my_trade_check: bool,
-    pub last_trade_check_ms: u32, pub autotrade: AutoTradePacketState, pub mix_soa: MixTableSoA,
+    pub last_trade_check_ms: u32, pub autotrade: AutoTradePacketState, pub autotrade_is_buyer: bool,
+    pub autotrade_owner_id: u16, pub trade_my_name: [u8; 64], pub trade_peer_name: [u8; 64], pub mix_soa: MixTableSoA,
     pub mix_inv: MixCarryGrid, pub mix_session: MixSession, pub active_station: CombineNpcStation,
     pub combine_mode: i32, pub combine8_pkt: CombinePacket, pub combine4_pkt: CombinePacket,
+    pub mission_no: i32, pub mission_pkt: CombinePacket,
 }
 
 impl FieldPanelsAndMix {
@@ -79,8 +81,10 @@ impl FieldPanelsAndMix {
             shop_tax: 0, shop_items: [Item::empty(); 27], cargo_items: vec![Item::empty(); MAX_CARGO],
             trade: mk_empty_trade(char_id), peer_trade_items: [Item::empty(); 15], peer_trade_money: 0,
             peer_trade_check: false, my_trade_check: false, last_trade_check_ms: 0, autotrade: mk_empty_autotrade(char_id),
+            autotrade_is_buyer: false, autotrade_owner_id: 0, trade_my_name: [0; 64], trade_peer_name: [0; 64],
             mix_soa: load_mix_table_soa(boot), mix_inv: MixCarryGrid::new(), mix_session: MixSession::new(char_id),
             active_station: CombineNpcStation::GeneralAnct, combine_mode: 0, combine8_pkt: CombinePacket::new(char_id), combine4_pkt: CombinePacket::new(char_id),
+            mission_no: 0, mission_pkt: CombinePacket::new(char_id),
         }
     }
 
@@ -95,7 +99,7 @@ impl FieldPanelsAndMix {
     pub fn sync_carry_and_cargo(&mut self, carry: &[Item], cargo: &[Item], char_id: u16) {
         self.char_id = char_id;
         self.mix_session.take_it_resource(char_id);
-        (self.combine8_pkt.char_id, self.combine4_pkt.char_id, self.trade.header_id) = (char_id, char_id, char_id);
+        (self.combine8_pkt.char_id, self.combine4_pkt.char_id, self.mission_pkt.char_id, self.trade.header_id) = (char_id, char_id, char_id, char_id);
         self.mix_inv.clear();
         for (flat, &it) in carry.iter().take(60).enumerate().filter(|(_, it)| it.index > 0) { self.mix_inv.set_cell(flat / 15, (flat % 15) / 5, (flat % 15) % 5, Some(it)); }
         for (dst, &src) in self.cargo_items.iter_mut().zip(cargo) { *dst = src; }
@@ -208,6 +212,56 @@ impl FieldPanelsAndMix {
     pub fn reset_trade(&mut self) {
         (self.trade, self.peer_trade_items, self.peer_trade_money) = (mk_empty_trade(self.char_id), [Item::empty(); 15], 0);
         (self.peer_trade_check, self.my_trade_check, self.visible_mask) = (false, false, self.visible_mask & !PNL_TRADE);
+        (self.trade_my_name, self.trade_peer_name) = ([0; 64], [0; 64]);
+    }
+
+    /// Closes AutoTrade (`PNL_AUTOTRADE`), emits `12B 0x0384` (`MSG_CloseTrade`), and clears items (`D6-06`).
+    #[rustfmt::skip]
+    pub fn close_autotrade(&mut self, out: &mut Vec<Vec<u8>>) {
+        if self.is_visible(PNL_AUTOTRADE) || !self.autotrade_is_buyer {
+            out.push(new_wire_pkt(12, OPCODE_CLOSE_TRADE, self.char_id, 0));
+        }
+        self.autotrade = mk_empty_autotrade(self.char_id);
+        self.autotrade_is_buyer = false;
+        self.autotrade_owner_id = 0;
+        self.visible_mask &= !PNL_AUTOTRADE;
+    }
+
+    /// Decodes inbound `0x0397` (`MSG_AutoTrade`, `>= 196` bytes) into `autotrade` and opens `PNL_AUTOTRADE` (`D6-06`).
+    #[rustfmt::skip]
+    pub fn on_packet_autotrade(&mut self, pkt: &[u8], owner_id: u16) -> bool {
+        if pkt.len() < 192 { return false; }
+        let mut st = mk_empty_autotrade(owner_id);
+        st.desc.copy_from_slice(&pkt[12..36]);
+        for (dst, chunk) in st.items.iter_mut().zip(pkt[36..132].as_chunks::<8>().0) { *dst = Item::from_le_bytes(*chunk); }
+        for (dst, &b) in st.carry_pos.iter_mut().zip(&pkt[132..144]) { *dst = b as i8; }
+        for (dst, chunk) in st.trade_money.iter_mut().zip(pkt[144..192].as_chunks::<4>().0) { *dst = i32::from_le_bytes(*chunk); }
+        st.target_id = owner_id;
+        self.autotrade = st;
+        self.autotrade_owner_id = owner_id;
+        self.autotrade_is_buyer = owner_id != 0 && owner_id != self.char_id;
+        self.visible_mask |= PNL_AUTOTRADE & self.present_mask;
+        true
+    }
+
+    /// Decodes inbound `0x039B` (`MSG_ItemSold`, `>= 20` bytes: `owner_id@12, pos@16`), clearing the sold slot (`D6-06`).
+    #[rustfmt::skip]
+    pub fn on_packet_item_sold(&mut self, pkt: &[u8]) -> Option<usize> {
+        if pkt.len() < 20 { return None; }
+        let owner = i32::from_le_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]) as u16;
+        let pos = i32::from_le_bytes([pkt[16], pkt[17], pkt[18], pkt[19]]) as usize;
+        if pos >= 12 || (self.autotrade_owner_id != 0 && owner != 0 && owner != self.autotrade_owner_id) {
+            return None;
+        }
+        self.autotrade.items[pos] = Item::empty();
+        self.autotrade.carry_pos[pos] = -1;
+        self.autotrade.trade_money[pos] = 0;
+        Some(pos)
+    }
+
+    /// Marks peer trade confirmation upon inbound `0x0386` (`MSG_CNFCheck`, `D6-05`).
+    pub fn on_packet_trade_check(&mut self) {
+        self.peer_trade_check = true;
     }
 
     /// Toggles local P2P trade confirmation lock (`2000 ms` anti-scam guard).
@@ -261,13 +315,24 @@ impl FieldPanelsAndMix {
         let _ = self.set_station_panel(if st.is_three_slot() { StationPanelKind::TinyCombine4 } else { StationPanelKind::AilynMix }, true, out);
     }
 
-    /// Binds a carry item (`carry_pos` in `0..60`) into `slot` of the active `CombineItem4` (3-slot) or 8-slot station.
+    /// Binds a carry item (`carry_pos` in `0..60`) into `slot` of the active `CombineItem4` (3-slot) or 8-slot station,
+    /// rejecting duplicate `carry_pos` entries (`D4-16`).
     #[rustfmt::skip]
     pub fn bind_station_slot(&mut self, slot: usize, item: Item, carry_pos: i8) -> bool {
         let cap = if self.active_station.is_three_slot() { 3 } else { MIX_NEED_SLOTS };
         if slot >= cap || !(0..60).contains(&carry_pos) || item.index <= 0 { return false; }
         let dst = if self.active_station.is_three_slot() { &mut self.combine4_pkt } else { &mut self.combine8_pkt };
+        if dst.carry_pos.iter().enumerate().any(|(i, &p)| i != slot && p == carry_pos) { return false; }
         (dst.items[slot], dst.carry_pos[slot]) = (item, carry_pos);
+        true
+    }
+
+    /// Binds a carry item (`carry_pos` in `0..60`) into `CMission` slot `0..8` (`D4-08`), rejecting duplicates.
+    #[rustfmt::skip]
+    pub fn bind_mission_slot(&mut self, slot: usize, item: Item, carry_pos: i8) -> bool {
+        if slot >= MISSION_NEED_SLOTS || !(0..60).contains(&carry_pos) || item.index <= 0 { return false; }
+        if self.mission_pkt.carry_pos.iter().enumerate().any(|(i, &p)| i != slot && p == carry_pos) { return false; }
+        (self.mission_pkt.items[slot], self.mission_pkt.carry_pos[slot]) = (item, carry_pos);
         true
     }
 
@@ -296,7 +361,7 @@ impl FieldPanelsAndMix {
     #[rustfmt::skip]
     pub fn on_combine_complete(&mut self) {
         self.visible_mask &= !(PNL_ITEMMIX | PNL_ITEMMIX4 | PNL_MRMIX | PNL_MISSION | PNL_INVEN);
-        (self.combine8_pkt, self.combine4_pkt) = (CombinePacket::new(self.char_id), CombinePacket::new(self.char_id));
+        (self.combine8_pkt, self.combine4_pkt, self.mission_pkt) = (CombinePacket::new(self.char_id), CombinePacket::new(self.char_id), CombinePacket::new(self.char_id));
         self.mix_session.clear_grid_list(); self.mix_session.inv_clear(&mut self.mix_inv);
     }
 
@@ -304,6 +369,17 @@ impl FieldPanelsAndMix {
     #[rustfmt::skip]
     pub fn sync_and_emit(&self, arena: &mut WidgetArena, out: &mut Vec<UiDrawPrimitive>) {
         for (id, bit) in PANEL_WIDGET_MAP { set_panel_visible(arena, id, self.is_visible(bit)); }
+        // `D6-05`: synchronize Trade P2P text widgets (`618` my money, `619` peer money, `602` my name, `603` peer name).
+        if self.is_visible(PNL_TRADE) {
+            let my_m = format!("{}", self.trade.trade_money);
+            let op_m = format!("{}", self.peer_trade_money);
+            let _ = arena.set_text_bytes(618, my_m.as_bytes());
+            let _ = arena.set_text_bytes(619, op_m.as_bytes());
+            let my_n = tmclient_ui::text_format::cstr_slice(&self.trade_my_name);
+            let op_n = tmclient_ui::text_format::cstr_slice(&self.trade_peer_name);
+            if !my_n.is_empty() { let _ = arena.set_text_bytes(602, my_n); }
+            if !op_n.is_empty() { let _ = arena.set_text_bytes(603, op_n); }
+        }
         if self.is_visible(PNL_MRMIX) {
             out.push(UiDrawPrimitive::SolidRect { dst_rect: ScreenRect::new(160.0, 35.0, 260.0, 220.0), color_argb: 0xCC18_202C });
             for (idx, row) in self.mix_session.rows.iter().enumerate().filter(|(_, r)| r.name_len > 0) {

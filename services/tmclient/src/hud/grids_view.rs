@@ -39,6 +39,7 @@ pub const OPEN_COMBINE4: u16 = 1 << 8;
 pub const OPEN_BELT: u16 = 1 << 9;
 pub const OPEN_SKILL: u16 = 1 << 10;
 pub const OPEN_MRMIX: u16 = 1 << 11;
+pub const OPEN_MISSION: u16 = 1 << 12;
 #[rustfmt::skip]
 const EQUIP_CTRL_IDS: [u32; EQUIP_SLOT_COUNT] = [65545, 65555, 65558, 65559, 65560, 65561, 65557, 65556, 65550, 65551, 65552, 65553, 65548, 65549, 65546, 65547, 1048976, 1048977];
 
@@ -62,6 +63,7 @@ pub const fn short_skill_to_item_index(raw_sk: u8) -> Option<i16> {
 pub enum GridContainerId {
     CarryPage(usize), EquipSlot(usize), CargoPage(usize), Shop, SkillMaster, TradeMy(usize),
     TradeOp(usize), AutoTrade(usize), Combine, CombineSlot(usize), Combine4(usize), MrMixResult(usize),
+    MrMixNeed(usize), MissionSlot(usize),
     Trash, SkillMortal(usize), SkillSephira(usize), SkillPanelBelt, SkillBelt(usize), QuickSlot(usize),
 }
 
@@ -126,7 +128,7 @@ pub struct FieldGridsManager {
     pub shop_grid: InventoryGrid, pub skill_master_grid: InventoryGrid, pub shop_tax: i32,
     pub trade_my: [InventoryGrid; 15], pub trade_op: [InventoryGrid; 15], pub auto_trade: [InventoryGrid; 12],
     pub combine_grid: InventoryGrid, pub combine_slots: [InventoryGrid; 8], pub combine4_slots: [InventoryGrid; 3],
-    pub mrmix_results: [InventoryGrid; 24],
+    pub mrmix_results: [InventoryGrid; 24], pub mrmix_needs: [InventoryGrid; 8], pub mission_slots: [InventoryGrid; 8],
     pub skill_mortal: [InventoryGrid; 24], pub skill_sephira: [InventoryGrid; 12], pub skill_panel_belt: InventoryGrid,
     pub skill_belts: [InventoryGrid; 2], pub active_belt_page: usize, pub selected_belt_slot: Option<usize>,
     pub belt_cooldown_frac: [f32; 10], pub quick_slots: [InventoryGrid; 5],
@@ -155,6 +157,8 @@ impl FieldGridsManager {
             combine_slots: from_fn(|i| mk(65861 + i as u32, 1, 1, GridKind::ItemMix)),
             combine4_slots: from_fn(|i| mk(6436 + i as u32, 1, 1, GridKind::ItemMix4)),
             mrmix_results: from_fn(|i| mk(81924 + i as u32, 1, 1, GridKind::ItemMixResult)),
+            mrmix_needs: from_fn(|i| mk(81981 + i as u32, 1, 1, GridKind::ItemMix)),
+            mission_slots: from_fn(|i| mk(86021 + i as u32, 1, 1, GridKind::ItemMix)),
             skill_mortal: from_fn(|i| mk(65574 + i as u32, 1, 1, GridKind::Default)),
             skill_sephira: from_fn(|i| mk(94208 + i as u32, 1, 1, GridKind::Default)),
             skill_panel_belt: mk(65598, 1, 10, GridKind::SkillBelt),
@@ -202,7 +206,8 @@ impl FieldGridsManager {
             CargoPage(i) => self.cargo_pages.get(i), Shop => Some(&self.shop_grid), SkillMaster => Some(&self.skill_master_grid),
             TradeMy(i) => self.trade_my.get(i), TradeOp(i) => self.trade_op.get(i), AutoTrade(i) => self.auto_trade.get(i),
             Combine => Some(&self.combine_grid), CombineSlot(i) => self.combine_slots.get(i), Combine4(i) => self.combine4_slots.get(i),
-            MrMixResult(i) => self.mrmix_results.get(i), SkillMortal(i) => self.skill_mortal.get(i),
+            MrMixResult(i) => self.mrmix_results.get(i), MrMixNeed(i) => self.mrmix_needs.get(i),
+            MissionSlot(i) => self.mission_slots.get(i), SkillMortal(i) => self.skill_mortal.get(i),
             SkillSephira(i) => self.skill_sephira.get(i), SkillPanelBelt => Some(&self.skill_panel_belt),
             SkillBelt(i) => self.skill_belts.get(i), QuickSlot(i) => self.quick_slots.get(i),
         }
@@ -217,7 +222,8 @@ impl FieldGridsManager {
             CargoPage(i) => self.cargo_pages.get_mut(i), Shop => Some(&mut self.shop_grid), SkillMaster => Some(&mut self.skill_master_grid),
             TradeMy(i) => self.trade_my.get_mut(i), TradeOp(i) => self.trade_op.get_mut(i), AutoTrade(i) => self.auto_trade.get_mut(i),
             Combine => Some(&mut self.combine_grid), CombineSlot(i) => self.combine_slots.get_mut(i), Combine4(i) => self.combine4_slots.get_mut(i),
-            MrMixResult(i) => self.mrmix_results.get_mut(i), SkillMortal(i) => self.skill_mortal.get_mut(i),
+            MrMixResult(i) => self.mrmix_results.get_mut(i), MrMixNeed(i) => self.mrmix_needs.get_mut(i),
+            MissionSlot(i) => self.mission_slots.get_mut(i), SkillMortal(i) => self.skill_mortal.get_mut(i),
             SkillSephira(i) => self.skill_sephira.get_mut(i), SkillPanelBelt => Some(&mut self.skill_panel_belt),
             SkillBelt(i) => self.skill_belts.get_mut(i), QuickSlot(i) => self.quick_slots.get_mut(i),
         }
@@ -238,7 +244,8 @@ impl FieldGridsManager {
             Shop => ScreenRect::new(60.0, 120.0, 180.0, 288.0), SkillMaster => ScreenRect::new(60.0, 120.0, 144.0, 288.0), TradeMy(i) => sg(280.0, 260.0, 5, i),
             TradeOp(i) => sg(280.0, 120.0, 5, i), AutoTrade(i) => sg(80.0, 160.0, 4, i), Combine => ScreenRect::new(300.0, 180.0, 144.0, 72.0),
             CombineSlot(i) => sg(300.0, 180.0, 4, i), Combine4(i) => ScreenRect::new(300.0 + (i as f32) * 44.0, 268.0, 36.0, 36.0),
-            MrMixResult(i) => sg(170.0, 60.0, 6, i), SkillMortal(i) => sg(530.0, 100.0, 8, i),
+            MrMixResult(i) => sg(170.0, 60.0, 6, i), MrMixNeed(i) => sg(170.0, 224.0, 4, i),
+            MissionSlot(i) => sg(170.0, 120.0, 4, i), SkillMortal(i) => sg(530.0, 100.0, 8, i),
             SkillSephira(i) => sg(530.0, 230.0, 6, i), SkillPanelBelt => ScreenRect::new(530.0, 320.0, 220.0, 24.0),
             SkillBelt(_) => ScreenRect::new(220.0, 556.0, 280.0, 28.0), QuickSlot(i) => ScreenRect::new(60.0 + (i as f32) * 30.0, 556.0, 28.0, 28.0),
         }
@@ -263,6 +270,8 @@ impl FieldGridsManager {
             (OPEN_COMBINE, 0..8, CombineSlot),
             (OPEN_COMBINE4, 0..3, Combine4),
             (OPEN_MRMIX, 0..24, MrMixResult),
+            (OPEN_MRMIX, 0..8, MrMixNeed),
+            (OPEN_MISSION, 0..8, MissionSlot),
             (OPEN_SKILL, 0..24, SkillMortal),
             (OPEN_SKILL, 0..12, SkillSephira),
         ] {

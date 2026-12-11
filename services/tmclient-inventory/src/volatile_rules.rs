@@ -68,6 +68,15 @@ pub fn can_change_item_check(
             original_face,
             has_soul,
         ) != 0
+    } else if s_type == 2 {
+        // `BASE_CanCargo` (`D6-09`): block `EF_NOTRADE` (`111`) and restricted quest/event items from Cargo.
+        if get_item_ability(items, dragged_item, 111) != 0 {
+            return false;
+        }
+        !matches!(
+            dragged_item.index,
+            446 | 508 | 509 | 522 | 526..=531 | 747 | 3993 | 3994
+        )
     } else {
         true
     }
@@ -212,10 +221,10 @@ pub const fn check_item_right_click(volatile_type: i32, item_sindex: i16) -> i32
     let idx = item_sindex as i32;
     let by_type = matches!(
         volatile_type,
-        1 | 6 | 7 | 8 | 10 | 12 | 15 | 18 | 30 | 140
+        1 | 6 | 7 | 8 | 10 | 11 | 12 | 13 | 14 | 15 | 18 | 30 | 140
             | 170..=178
             | 188..=189
-            | 191..=194
+            | 191..=195
             | 197..=198
             | 200..=206
             | 208
@@ -239,9 +248,11 @@ pub const fn check_item_right_click(volatile_type: i32, item_sindex: i16) -> i32
             | 3020..=3026
             | 3200..=3299
             | 3378
+            | 3442 | 3443
             | 3445..=3448
             | 3451..=3454
             | 3457..=3459
+            | 3467
             | 3473 | 3475 | 3478..=3480
             | 4014 | 4030 | 4031
             | 4044..=4049

@@ -235,6 +235,7 @@ pub struct FieldActor {
     pub is_local_player: bool,
     pub is_trade_mannequin: bool,
     pub is_party: bool,
+    pub is_summon: bool,
     pub hide: bool,
     pub god_cos: bool,
     pub name: [u8; 16],
@@ -269,6 +270,13 @@ impl FieldActor {
     #[must_use]
     pub fn is_stealthed(&self) -> bool {
         self.hide || self.affect.iter().any(|&w| (w >> 8) == 28)
+    }
+
+    /// Returns `true` when this actor stands inside the Noatun Castle siege zone (`TMHuman::IsInCastleZone`).
+    #[must_use]
+    pub fn in_castle_zone(&self) -> bool {
+        let (x, y) = (self.world_pos[0], self.world_pos[2]);
+        (1024.0..1152.0).contains(&x) && (1664.0..1792.0).contains(&y)
     }
 
     /// Returns `true` when this actor can be targeted by 3D mouse ray picking.

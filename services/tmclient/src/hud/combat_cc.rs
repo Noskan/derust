@@ -11,8 +11,13 @@ use tmclient_common::{
     combat::get_speed, item_ability::get_item_ability, item_soa::ItemTableSoA, route::get_route, types::*,
     world::get_distance,
 };
-use tmclient_scene::auto_hunt_soa::{CC_CHASE_RADIUS, CC_SPOT_ACQUIRE_RADIUS, CC_SPOT_KEEP_RADIUS};
-use tmclient_scene::human_affects::HumanAffectFlags;
+use tmclient_scene::auto_hunt_soa::{
+    AutoHuntAction, AutoHuntContext, AutoHuntState, CC_CHASE_RADIUS, CC_SPOT_ACQUIRE_RADIUS, CC_SPOT_KEEP_RADIUS,
+    step_game_auto_upkeep,
+};
+use tmclient_scene::human_affects::{AffectEntry as SceneAffectEntry, HumanAffectFlags};
+use tmclient_scene::human_route::IVec2;
+use tmclient_scene::item_look_soa::LookTableView;
 use tmclient_scene::{human_mount::resolve_gameauto_mount_max_hp, pkt_wire::*};
 use tmclient_ui::cc_macro::CcMacroState;
 
@@ -66,6 +71,11 @@ pub struct FieldCombatController {
     /** Out-of-range melee target being chased (`m_pMoveTargetHuman`). */ pub pending_melee_target: Option<ActorId>,
     /** Out-of-range skill `(target_id, belt_slot)` being chased (`m_pMoveSkillTargetHuman`). */ pub pending_skill_target: Option<(ActorId, usize)>,
     /** Ground drop ID clicked at distance awaiting auto-pickup on arrival (`MoveGet`). */ pub pending_pickup_drop_id: Option<u16>,
+    /** Active debuff blocking potion/consumable usage (`affect_flags.cancel != 0`, `D4-06`/`D4-10`). */ pub caster_cancel: bool,
+    /** Mirrors `PNL_INVEN` visibility so `F1..F4` tab switching does not cast skills (`D4-15`). */ pub inv_open: bool,
+    /** Mirrors `QolEngine.loot_enabled` / `loot_category_mask` for C.C drop filtering (`D4-16`). */ pub loot_filter_mask: Option<u16>,
+    /** Local player's 32 active affects for `step_game_auto_upkeep` buff/transform checks (`D4-06`). */ pub my_affects: [SceneAffectEntry; 32],
+    /** Persistent `tmclient-scene` auto-hunt upkeep state (`D4-06`). */ pub auto_hunt_state: AutoHuntState,
     last_auto_attack_ms: u32,
     last_potion_ms: u32,
     attr_rows: Vec<[u8; 1024]>,
@@ -144,6 +154,7 @@ impl FieldCombatController {
         self.caster.skill_black = affects.skill_black != 0;
         self.caster.dilpunch_jewel = affects.dilpunch_jewel != 0;
         self.caster.jewel_glasses = affects.jewel_glasses != 0;
+        self.caster_cancel = affects.cancel != 0;
     }
 
     /// Drains queued combat notice indices (`chat_messages` + `panel_msg_index`) so MP/cooldown failures surface in UI.
@@ -174,11 +185,18 @@ impl FieldCombatController {
             if last == 0 {
                 return 0.0;
             }
-            let delay_s = spells.get(sk).map_or(0, |sp| sp.delay);
+            let mut delay_s = spells.get(sk).map_or(0, |sp| sp.delay);
             if delay_s <= 0 {
                 return 0.0;
             }
-            let delay_ms = (delay_s as u32).saturating_mul(1_000);
+            // `D4-16` (`skill_engine.rs` parity): `+9` full armor set reduces delay by 1s; `dilpunch_jewel` halves delay.
+            if self.scene.my_sanc >= 9 && delay_s > 1 {
+                delay_s -= 1;
+            }
+            let mut delay_ms = (delay_s as u32).saturating_mul(1_000);
+            if self.caster.dilpunch_jewel {
+                delay_ms = (delay_ms / 2).max(250);
+            }
             let elapsed = now_ms.wrapping_sub(last);
             if elapsed >= delay_ms {
                 0.0
@@ -206,14 +224,15 @@ impl FieldCombatController {
             (ce.id, ce.pos, ce.height) = (u32::from(a.id.0), [a.world_pos[0], a.world_pos[2]], a.world_pos[1]);
             (ce.class, ce.head_index, ce.face_mesh) = (a.class_id, a.resolved_equip.head_index, a.resolved_equip.look.face_mesh);
             (ce.guild, ce.mantua, ce.die, ce.party) = (a.guild, a.resolved_equip.mantua, i8::from(die), a.is_party);
+            (ce.summons, ce.shadow) = (i8::from(a.is_summon), i8::from(a.is_stealthed()));
             (ce.mouse_over, ce.merchant_nibble) = (hovered == Some(a.id), a.score.merchant & 0x0F);
-            (ce.has_trade_desc, ce.in_castle_zone) = (a.is_trade_mannequin || a.trade_desc[0] != 0, self.scene.castle_war);
+            (ce.has_trade_desc, ce.in_castle_zone) = (a.is_trade_mannequin || a.trade_desc[0] != 0, self.scene.castle_war || a.in_castle_zone());
             ents.push(ce);
             if a.is_local_player || actors.local_actor_id == Some(a.id) {
                 let (tx, ty) = (a.world_pos[0] as i32, a.world_pos[2] as i32);
                 (self.caster.id, self.caster.pos, self.caster.class) = (ce.id, ce.pos, a.class_id);
                 (self.caster.head_index, self.caster.costume) = (ce.head_index, a.resolved_equip.costume);
-                (self.caster.guild, self.caster.mantua, self.caster.hide) = (a.guild, ce.mantua, i8::from(a.hide));
+                (self.caster.guild, self.caster.mantua, self.caster.hide) = (a.guild, ce.mantua, i8::from(a.is_stealthed()));
                 self.caster.moving = a.move_state.max_route_index > 0 && a.move_state.progress_rate < 1.0;
                 (self.caster.sliding, self.caster.motion, self.caster.progress_rate) = (a.move_state.sliding != 0, a.motion, a.move_state.progress_rate);
                 if !self.caster.moving || self.caster.last_send_target_pos == [0, 0] {
@@ -280,23 +299,41 @@ impl FieldCombatController {
         let page_off = usize::from(cc.skill_belt_page != 0) * 10;
         for &vk in &snap.keys_pressed {
             if (0x70..=0x79).contains(&vk) {
+                // `D4-15` (`TMFieldScene_Input.cpp:640-662`): `F1..F4` switches inventory bags when open.
+                if self.inv_open && (0x70..=0x73).contains(&vk) {
+                    continue;
+                }
                 let slot = page_off + usize::from(vk - 0x70);
-                let _ = self.manual_skill_cast(slot, env.hovered_actor.or(self.locked_target_id), env);
+                let target = env.hovered_actor.or(self.locked_target_id);
+                let before = self.scene.sent_packets.len();
+                let _ = self.manual_skill_cast(slot, target, env);
+                let sent_attack = self.scene.sent_packets[before..]
+                    .iter()
+                    .any(|p| p.len() >= 12 && u16::from_le_bytes([p[4], p[5]]) != OPCODE_ACTION);
+                if (self.caster.has_move_skill_target || self.scene.request_approach_route)
+                    && !sent_attack
+                    && let Some(tid) = target
+                {
+                    self.pending_skill_target = Some((tid, slot));
+                }
             }
         }
         if snap.left_just_pressed && env.hovered_actor.is_some() {
             self.pending_pickup_drop_id = None;
             self.pending_skill_target = None;
             let tid = env.hovered_actor;
-            let _ = self.manual_melee_attack(tid, env);
+            let allow_move = !snap.shift; // `D4-15`: `Shift+LMB` attacks stationary without walking.
+            self.sync_from_actors(env.actors, tid);
+            let _ = self.run_melee_idx(self.scene.mouse_over_idx, allow_move, env);
             if let Some(target_id) = tid
                 && env
                     .actors
                     .get(target_id)
                     .is_some_and(|a| !a.move_state.is_dead && a.death_state.0 == 0 && (a.score.merchant & 0x0F) == 0)
             {
-                self.locked_target_id = Some(target_id);
-                self.pending_melee_target = self.caster.has_move_target.then_some(target_id);
+                // `D4-04`: only lock continuous auto-attack when `auto_attack` (`Y`) is enabled.
+                self.locked_target_id = (self.scene.auto_attack != 0).then_some(target_id);
+                self.pending_melee_target = (allow_move && self.caster.has_move_target).then_some(target_id);
                 self.last_auto_attack_ms = env.server_time_ms;
             }
         } else if snap.left_just_pressed && env.hovered_drop_id.is_some() {
@@ -323,8 +360,13 @@ impl FieldCombatController {
             let target = env.hovered_actor.or(self.locked_target_id);
             let before = self.scene.sent_packets.len();
             let _ = self.manual_skill_cast(slot, target, env);
+            // `D4-03`: `manual_skill_cast` pushes `OPCODE_ACTION` when out of range, so check for
+            // any non-movement attack packet instead of `sent_packets.len() == before`!
+            let sent_attack = self.scene.sent_packets[before..]
+                .iter()
+                .any(|p| p.len() >= 12 && u16::from_le_bytes([p[4], p[5]]) != OPCODE_ACTION);
             if (self.caster.has_move_skill_target || self.scene.request_approach_route)
-                && self.scene.sent_packets.len() == before
+                && !sent_attack
                 && let Some(tid) = target
             {
                 self.pending_skill_target = Some((tid, slot));
@@ -405,17 +447,73 @@ impl FieldCombatController {
         let (cx, cy) = (self.caster.pos[0] as i32, self.caster.pos[1] as i32);
         if cc.position_mode == 1 && ((cc.anchor_x == 0 && cc.anchor_y == 0) || get_distance(cx, cy, cc.anchor_x, cc.anchor_y) > 40) { (cc.anchor_x, cc.anchor_y) = (cx, cy); }
         if self.step_cc_potions_and_mount(cc, e) { return; }
+        let in_town = {
+            let attr: &[[u8; 1024]; 1024] = self.attr_rows.as_slice().try_into().unwrap_or(&[[0; 1024]; 1024]);
+            self.caster.is_in_town(attr)
+        };
+        // `D4-06` (`TMFieldScene.cpp:780-841`): run `step_game_auto_upkeep` for auto-buffs, BM transform & auto-summons!
+        self.auto_hunt_state.game_auto_mode = cc.game_auto;
+        self.auto_hunt_state.position_mode = cc.position_mode;
+        self.auto_hunt_state.anchor = IVec2 { x: cc.anchor_x, y: cc.anchor_y };
+        self.auto_hunt_state.hp_pct_threshold = cc.hp_threshold;
+        self.auto_hunt_state.mount_pct_threshold = cc.mount_threshold;
+        self.auto_hunt_state.auto_hp_mp_mode = cc.potion_mode;
+        self.auto_hunt_state.skill_belt_switch = cc.skill_belt_page;
+        self.auto_hunt_state.auto_target_id = self.auto_target_id;
+        let upkeep_ctx = AutoHuntContext {
+            my_id: self.caster.id,
+            scene_id: self.scene.scene_id,
+            my_x: cx,
+            my_y: cy,
+            last_send_target: IVec2 { x: self.caster.last_send_target_pos[0], y: self.caster.last_send_target_pos[1] },
+            move_stop: self.scene.move_stop,
+            my_mantua: self.caster.mantua,
+            my_merchant_nibble: 0,
+            my_hide: self.caster.hide != 0,
+            my_die: e.mob.current_score.hp <= 0,
+            my_delay_del: false,
+            my_skill_black: self.caster.skill_black,
+            my_jewel_glasses: self.caster.jewel_glasses,
+            my_in_town: in_town,
+            my_motion: self.caster.motion,
+            has_pending_transition: false,
+            pk_enabled: self.scene.pk_enabled,
+            castle_war: self.scene.castle_war,
+            war_guild: self.scene.war_guild,
+            shift_held: false,
+            server_time: e.server_time_ms,
+            short_skills: &self.scene.short_skills,
+            skill_last_time: &self.scene.skill_last_time,
+            my_affects: &self.my_affects,
+            mob: e.mob,
+            look_table: LookTableView::Aos(e.items),
+            spells: e.spells,
+            height_grid: e.height_grid,
+            height_buf: e.height_buf,
+            tick_cache: None,
+        };
+        if let Some(AutoHuntAction::CastBuffSlot(slot)) = step_game_auto_upkeep(&mut self.auto_hunt_state, &upkeep_ctx, true, false) {
+            let prev_sel = self.scene.select_short_skill;
+            let cast_res = self.manual_skill_cast(usize::from(slot), None, e);
+            self.scene.select_short_skill = prev_sel;
+            if cast_res != 0 {
+                return;
+            }
+        }
         let attr: &[[u8; 1024]; 1024] = self.attr_rows.as_slice().try_into().unwrap_or(&[[0; 1024]; 1024]);
         let (before, allow_mv) = (self.scene.sent_packets.len(), cc.position_mode != 2);
-        if matches!(cc.game_auto, 1 | 2) && !self.caster.is_in_town(attr) {
-            if let Some(t_idx) = self.acquire_cc_target(cc, cx, cy) {
+        if matches!(cc.game_auto, 1 | 2) && !in_town {
+            if let Some(t_idx) = self.acquire_cc_target(cc, cx, cy, e.height_grid, e.height_buf) {
                 let aim = [self.arena.pos_x[t_idx], self.arena.pos_y[t_idx]];
                 self.auto_target_id = self.arena.ids[t_idx];
                 if cc.game_auto == 1 {
                     let _ = self.run_melee_idx(Some(t_idx), allow_mv, &CombatStepEnv { aim_xz: aim, ..*e });
                 } else {
                     self.scene.request_approach_route = false;
+                    let prev_aa = self.scene.auto_attack;
+                    self.scene.auto_attack = 1;
                     let r = auto_skill_use_with_move(&self.arena, &self.party_ids, &mut self.caster, &mut self.scene, Some(t_idx), aim, e.server_time_ms, allow_mv, e.mob, e.items, e.item_soa, e.spells, e.height_grid, e.height_buf, attr, false, false);
+                    self.scene.auto_attack = prev_aa;
                     self.harvest_local_attack_vfx(before, e.actors);
                     if r == 2 && self.scene.request_approach_route { self.scene.request_approach_route = false; self.emit_approach_action(self.scene.vec_my_next, e); }
                 }
@@ -431,12 +529,16 @@ impl FieldCombatController {
     }
 
     #[rustfmt::skip]
-    fn acquire_cc_target(&self, cc: &CcMacroState, cx: i32, cy: i32) -> Option<usize> {
+    fn acquire_cc_target(&self, cc: &CcMacroState, cx: i32, cy: i32, hgrid: HeightGridInfo, hbuf: &[i8]) -> Option<usize> {
         const REJECT: u16 = ENT_DIE | ENT_MERCHANT | ENT_SUMMONS | ENT_TRADE_DESC;
         let max_d = if cc.position_mode == 2 { 15 } else { CC_CHASE_RADIUS.max(12) };
         let valid = |i: usize, rad: i32| {
             let (id, tx, ty) = (self.arena.ids[i], self.arena.tile_x[i], self.arena.tile_y[i]);
-            let ok = id >= 1000 && id != self.caster.id && (self.arena.flags[i] & REJECT) == 0 && !self.arena.is_in_town(i);
+            let ok = id >= 1000
+                && id != self.caster.id
+                && (self.arena.flags[i] & REJECT) == 0
+                && !self.arena.is_in_town(i)
+                && has_tile_los(cx, cy, tx, ty, hgrid, hbuf);
             ok && (cc.position_mode != 1 || get_distance(cc.anchor_x, cc.anchor_y, tx, ty) <= rad) && get_distance(cx, cy, tx, ty) <= max_d
         };
         if let Some(cur) = (self.auto_target_id != 0).then(|| self.arena.find_by_id(self.auto_target_id)).flatten().filter(|&i| valid(i, CC_SPOT_KEEP_RADIUS)) { return Some(cur); }
@@ -445,13 +547,15 @@ impl FieldCombatController {
 
     #[rustfmt::skip]
     fn step_cc_potions_and_mount(&mut self, cc: &CcMacroState, e: &CombatStepEnv<'_>) -> bool {
+        if self.caster_cancel { return false; }
         if self.last_potion_ms != 0 && e.server_time_ms.wrapping_sub(self.last_potion_ms) < 250 { return false; }
         let ab = |it, k| e.item_soa.map_or_else(|| get_item_ability(e.items, it, k), |s| s.get_item_ability(it, k));
         let (m_hp, m_fd, sc) = (ab(&e.mob.equip[14], 80), ab(&e.mob.equip[14], 82), &e.mob.current_score);
         let m_max = resolve_gameauto_mount_max_hp(e.mob.equip[14].index, false);
         let need_m = (cc.mount_threshold > 0 && m_hp > 0 && m_hp < cc.mount_threshold * m_max / 100) || (m_fd > 0 && m_fd < 6);
+        // `D4-06`: `potion_mode`: `0` All, `1` HP only, `2` MP only, `3` HP+MP (must enable MP when `!= 1`!).
         let need_hp = cc.hp_threshold > 0 && cc.potion_mode != 2 && sc.hp < cc.hp_threshold * sc.max_hp / 100;
-        let need_mp = cc.hp_threshold > 0 && !matches!(cc.potion_mode, 1 | 3) && sc.mp < cc.hp_threshold * sc.max_mp / 100;
+        let need_mp = cc.hp_threshold > 0 && cc.potion_mode != 1 && sc.mp < cc.hp_threshold * sc.max_mp / 100;
         for (cond, kind) in [(need_m, 2), (need_hp, 0), (need_mp, 1)] {
             if cond && self.emit_auto_consumable(kind, e) { self.last_potion_ms = e.server_time_ms; return true; }
         }
@@ -529,8 +633,10 @@ impl FieldCombatController {
 
     #[rustfmt::skip]
     fn emit_auto_consumable(&mut self, kind: u8, env: &CombatStepEnv<'_>) -> bool {
+        if self.caster_cancel { return false; }
         let m_id = env.mob.equip[14].index;
-        let Some(pos) = env.mob.carry.iter().position(|it| match kind {
+        let unlocked = unlocked_carry_slots(env.mob);
+        let Some(pos) = env.mob.carry[..unlocked].iter().position(|it| match kind {
             0 => matches!(it.index, 400..=404 | 428..=431 | 680..=685 | 3322 | 3431 | 3477 | 4097),
             1 => matches!(it.index, 405..=409 | 432..=435 | 686..=691 | 3323 | 3472),
             _ => is_mount_feed_item(m_id, it.index),
@@ -554,8 +660,12 @@ impl FieldCombatController {
             .filter(|d| {
                 let (dx, dy) = (i32::from(d.grid_xy[0]), i32::from(d.grid_xy[1]));
                 let ok_it = d.item.index > 0 && !matches!(d.item.index, 359 | 746 | 773 | 1733..=1736 | 3145..=3149);
+                let los_ok = want.is_some() || has_tile_los(cx, cy, dx, dy, e.height_grid, e.height_buf);
+                let qol_ok = want.is_some() || self.loot_filter_mask.is_none_or(|mask| mask != 0 || d.item_type == 2);
                 want.is_none_or(|id| d.item_id == id)
                     && ok_it
+                    && los_ok
+                    && qol_ok
                     && leash.is_none_or(|[ax, ay]| get_distance(ax, ay, dx, dy) <= CC_SPOT_ACQUIRE_RADIUS)
             })
             .min_by_key(|d| get_distance(cx, cy, i32::from(d.grid_xy[0]), i32::from(d.grid_xy[1])));
@@ -603,6 +713,39 @@ fn unlocked_carry_slots(mob: &Mob) -> usize {
         slots += 15;
     }
     slots.min(60)
+}
+
+/// Grid-tile Bresenham wall LOS test (`127` = wall) so `C.C` never locks onto mobs/drops behind walls (`D4-06`).
+fn has_tile_los(x0: i32, y0: i32, x1: i32, y1: i32, grid: HeightGridInfo, hbuf: &[i8]) -> bool {
+    let w = grid.width as usize;
+    let h = grid.height as usize;
+    if w == 0 || h == 0 || hbuf.len() < w.saturating_mul(h) {
+        return true;
+    }
+    let steps = (x1 - x0).abs().max((y1 - y0).abs());
+    if steps <= 1 {
+        return true;
+    }
+    for s in 1..steps {
+        let tx = x0 + (x1 - x0) * s / steps;
+        let ty = y0 + (y1 - y0) * s / steps;
+        let rx = tx - grid.pos_x;
+        let ry = ty - grid.pos_y;
+        if rx >= 0
+            && ry >= 0
+            && (rx as usize) < w
+            && (ry as usize) < h
+            && hbuf[(ry as usize) * w + (rx as usize)] == 127
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// Mount-specific feed item matcher exposed to `FieldGameplayUi` (`D6-10`).
+pub(crate) fn is_mount_feed_item_pub(mount_idx: i16, item_idx: i16) -> bool {
+    is_mount_feed_item(mount_idx, item_idx)
 }
 
 #[rustfmt::skip]

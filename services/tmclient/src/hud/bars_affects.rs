@@ -573,7 +573,7 @@ fn mk_hud_eval_input(s: &FieldBarsAndAffects, mounted: bool, m_dead: bool) -> Hu
         select_short_skill: s.select_short_skill, short_skills: s.short_skills, orig_face_s_index: eq[0].index,
         weather: s.weather, weapon_damage: s.mob_state.mob.current_score.damage, pos_x: s.pos_xy[0], pos_y: s.pos_xy[1],
         mount_dead: mounted && m_dead, only_move: false, current_max_speed: 6.0, human_class: i32::from(s.mob_state.mob.class),
-        face_mesh: 0, speed_up: 0, speed_down: 0, freeze: 0, has_mantua: eq[15].index > 0, mantua_skin0: 0,
+        face_mesh: 0, speed_up: s.affect_flags.speed_up, speed_down: s.affect_flags.speed_down, freeze: s.affect_flags.freeze, has_mantua: eq[15].index > 0, mantua_skin0: 0,
         helm_index: eq[1].index, mounted, mount_skin_mesh_type: if mounted { 20 } else { 0 }, mount_mesh0: 0,
         running: true, legacy_compat: false,
     }

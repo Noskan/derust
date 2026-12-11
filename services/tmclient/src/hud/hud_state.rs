@@ -77,10 +77,18 @@ pub struct FieldHudController {
     pub pending_party_leader_name: [u8; 16],
     pub dead_since_ms: Option<u32>,
     pub recall_at_ms: Option<u32>,
+    pub resurrect_at_ms: Option<u32>,
+    pub relo_at_ms: Option<u32>,
+    pub pending_summoner_name: [u8; 16],
+    pub pending_extract_dest: (i16, i16),
+    pub clear_combine_grids_requested: bool,
+    pub clear_trade_grids_requested: bool,
+    pub pending_autotrade_buy_slot: Option<u32>,
     pub last_pickup_sfx: Option<i32>,
     pub pk_enabled: bool,
     pub name_labels_visible: bool,
     pub auto_target_enabled: bool,
+    pub auto_skill_num: i8,
     pub run_mode: bool,
     pub auto_run_toggle_requested: bool,
     pub guild_on_off: i8,
@@ -110,8 +118,10 @@ impl FieldHudController {
             bars: FieldBarsAndAffects::from_vfs(vfs, ui_strings), chat: FieldChatAndModals::new(),
             panels: FieldPanelsAndMix::from_bootstrap(boot, 0), client_id: 0, guild: 0, guild_level: 0,
             party_count: 0, party_members: Vec::new(), pending_party_leader_name: [0; 16],
-            dead_since_ms: None, recall_at_ms: None, last_pickup_sfx: None,
-            pk_enabled: false, name_labels_visible: true, auto_target_enabled: false, run_mode: true, auto_run_toggle_requested: false,
+            dead_since_ms: None, recall_at_ms: None, resurrect_at_ms: None, relo_at_ms: None,
+            pending_summoner_name: [0; 16], pending_extract_dest: (-1, -1), clear_combine_grids_requested: false,
+            clear_trade_grids_requested: false, pending_autotrade_buy_slot: None, last_pickup_sfx: None,
+            pk_enabled: false, name_labels_visible: true, auto_target_enabled: false, auto_skill_num: 5, run_mode: true, auto_run_toggle_requested: false,
             guild_on_off: 1, start_quit_time: 0, quit_requested: false, last_key_action_ms: 0, pending_quickslot_use: None,
             pending_feed_mount: false, pending_f11_teleport: false, pending_delete_short_skill: false,
             pending_assign_skill_slot: None, camera_cycle_requested: false, pending_numpad_emote: None,
@@ -245,6 +255,11 @@ impl FieldHudController {
             }
             OPCODE_UPDATE_CARRY if pkt.len() >= 528 && (hdr.id == 0 || hdr.id == self.client_id) => {
                 self.bars.mob_state.coin = rd_i32(pkt, 524);
+                // `D6-05`: completed trade sends `0x0185` (`MSG_UpdateCarry`); close `PNL_TRADE` & clear trade slots.
+                if self.panels.is_visible(PNL_TRADE) {
+                    self.panels.reset_trade();
+                    self.clear_trade_grids_requested = true;
+                }
                 let _ = self.bars.refresh_score(boot);
                 true
             }
@@ -417,13 +432,104 @@ impl FieldHudController {
                     .set_commerce_panel(PNL_SHOP, false, &mut self.outbound_packets);
                 true
             }
-            OPCODE_TRADE => self.panels.on_packet_trade(pkt, now_ms, &mut self.outbound_packets),
-            OPCODE_CLOSE_TRADE => {
-                self.panels.reset_trade();
+            OPCODE_TRADE => {
+                // `D6-05` (`TMHuman_Packets.cpp:1773-1840`): first inbound `0x0383` from a peer opens `MsgBox 601`.
+                let op_id = if pkt.len() >= 156 {
+                    u16::from_le_bytes([pkt[154], pkt[155]])
+                } else {
+                    0
+                };
+                if !self.panels.is_visible(PNL_TRADE)
+                    && self.panels.trade.opponent_id == 0
+                    && op_id != 0
+                    && op_id != self.client_id
+                {
+                    let prompt = boot.strdef.get_bytes(17);
+                    self.chat.open_msgbox(
+                        601,
+                        u32::from(op_id),
+                        if prompt.is_empty() {
+                            b"Accept Trade?".as_slice()
+                        } else {
+                            prompt
+                        },
+                        None,
+                    );
+                    true
+                } else {
+                    self.panels.on_packet_trade(pkt, now_ms, &mut self.outbound_packets)
+                }
+            }
+            // `0x0386` (`MSG_CNFCheck`, `D6-05`): peer confirmed trade lock.
+            0x0386 => {
+                self.panels.on_packet_trade_check();
                 true
             }
+            OPCODE_CLOSE_TRADE => {
+                self.panels.reset_trade();
+                self.clear_trade_grids_requested = true;
+                true
+            }
+            // `0x0397` (`MSG_AutoTrade`, `D6-06`): inbound storefront listing opens `PNL_AUTOTRADE` (buyer mode if other player).
+            0x0397 if pkt.len() >= 192 => {
+                let owner = if hdr.id != 0 { hdr.id } else { self.client_id };
+                self.panels.on_packet_autotrade(pkt, owner)
+            }
+            // `0x039B` (`MSG_ItemSold`, `D6-06`): clears sold AutoTrade slot (`owner@12, pos@16`).
+            0x039B if pkt.len() >= 20 => self.panels.on_packet_item_sold(pkt).is_some(),
             OPCODE_COMBINE_ITEM | OPCODE_COMBINE_COMPLETE | OPCODE_COMBINE_AILYN => {
                 self.panels.on_combine_complete();
+                self.clear_combine_grids_requested = true;
+                true
+            }
+            // `0x03B2` (`MSG_ReqSummon`, `D4-07`): open `MsgBox 228` summon confirmation with summoner name.
+            0x03B2 if pkt.len() >= 28 => {
+                let mut sname = [0_u8; 16];
+                sname.copy_from_slice(&pkt[12..28]);
+                self.pending_summoner_name = sname;
+                let who = String::from_utf8_lossy(cstr_slice(&sname));
+                let prompt = format!("Accept summon from {who}?");
+                self.chat.open_msgbox(228, 0, prompt.as_bytes(), None);
+                true
+            }
+            // `0x03B3` (`MSG_CancelSummon`, `D4-07`): dismiss pending summon confirmation.
+            0x03B3 => {
+                if self.chat.msgbox.visible && self.chat.msgbox.message_code == 228 {
+                    self.chat.msgbox.visible = false;
+                }
+                self.relo_at_ms = None;
+                true
+            }
+            // `0x039F` (`MSG_ReqRanking`, `D4-12`): inbound Duel invitation opens `MsgBox 927`.
+            0x039F if pkt.len() >= 20 => {
+                let challenger_id = rd_i32(pkt, 12);
+                let duel_mode = rd_i32(pkt, 16);
+                let mode_str = match duel_mode {
+                    1 => "5 : 5",
+                    2 => "10 : 10",
+                    3 => "All : All",
+                    _ => "1 : 1",
+                };
+                let prompt = format!("Accept Duel ({mode_str})?");
+                self.chat
+                    .open_msgbox(927, challenger_id.max(0) as u32, prompt.as_bytes(), None);
+                true
+            }
+            // `0x018D` (`MSG_Challenge`, `D4-12`): inbound Challenge prompt opens `MsgBox 60`.
+            0x018D if pkt.len() >= 16 => {
+                let tid = rd_i32(pkt, 12);
+                self.panels.challenge_tid = if tid > 0 { tid as u32 } else { u32::from(hdr.id) };
+                let p = boot.strdef.get_bytes(60);
+                self.chat.open_msgbox(
+                    60,
+                    self.panels.challenge_tid,
+                    if p.is_empty() {
+                        b"Accept Challenge?".as_slice()
+                    } else {
+                        p
+                    },
+                    None,
+                );
                 true
             }
             _ => false,
@@ -554,7 +660,6 @@ impl FieldHudController {
 
     /// Executes a [`FieldHotkeyAction`] produced by `route_char_hotkey` or `route_accel_command`.
     pub fn apply_hotkey_action(&mut self, act: FieldHotkeyAction, boot: &ClientBootstrapData, now_ms: u32) -> bool {
-        let pos = (self.bars.pos_xy[0], self.bars.pos_xy[1]);
         match act {
             FieldHotkeyAction::None | FieldHotkeyAction::BlockedByModalEnter => return false,
             FieldHotkeyAction::TriggerEsc => {
@@ -573,7 +678,12 @@ impl FieldHudController {
                 let _ = self.bars.select_belt_slot(slot % 10);
             }
             FieldHotkeyAction::CycleAutoSkill => {
-                let _ = self.bars.cc_macro.cycle_game_auto(Some(pos), true);
+                // `D4-15` (`TMFieldScene_Input.cpp`): `-` cycles `AutoSkillNum` (`5..=9`, slots 5..9).
+                self.auto_skill_num = if self.auto_skill_num >= 9 {
+                    5
+                } else {
+                    self.auto_skill_num + 1
+                };
             }
             FieldHotkeyAction::CycleChatSize => {
                 self.cycle_chat_size();
@@ -656,16 +766,39 @@ impl FieldHudController {
             self.bars.mob_state.mob_name,
             (self.bars.mob_state.coin, self.bars.cargo_coin),
         );
-        let _ = self.chat.confirm_input_coin(
+        // `D6-06`: for AutoTrade pricing (`coin_msg_type == 4`), pass the real `Cargo` item at `carry_pos[slot]`!
+        let cargo_it = if self.chat.input_coin.coin_msg_type == 4 {
+            let slot = self.chat.input_coin.last_autotrade_pos;
+            if (0..12).contains(&slot) {
+                let cpos = self.panels.autotrade.carry_pos[slot as usize];
+                if cpos >= 0 {
+                    self.panels.cargo_items.get(cpos as usize).copied()
+                } else {
+                    Some(self.panels.autotrade.items[slot as usize])
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let prev_mode = self.chat.input_coin.coin_msg_type;
+        let res = self.chat.confirm_input_coin(
             self.client_id,
             &my_name,
             coins,
-            None,
+            cargo_it,
             now_ms,
             &mut self.panels.trade,
             &mut self.panels.autotrade,
             &mut self.outbound_packets,
         );
+        // `D6-06`: confirming AutoTrade title (mode `3`) opens `PNL_AUTOTRADE` + `PNL_CARGO` in seller mode!
+        if prev_mode == 3 && res.close_dialog {
+            self.panels.autotrade_is_buyer = false;
+            self.panels.autotrade_owner_id = self.client_id;
+            self.panels.visible_mask |= (PNL_AUTOTRADE | PNL_CARGO) & self.panels.present_mask;
+        }
     }
 
     /// Toggles PK mode and transmits `0x0399` (`MSG_SetPKMode`, 16B) matching `TMFieldScene::SetPK`.
@@ -755,8 +888,8 @@ impl FieldHudController {
             sell_item,
             has_inv_and_shop: self.panels.is_visible(PNL_INVEN) && self.panels.is_visible(PNL_SHOP),
             merchant_id: self.panels.merchant_id,
-            dest_type: -1,
-            dest_pos: -1,
+            dest_type: self.pending_extract_dest.0,
+            dest_pos: self.pending_extract_dest.1,
             mob: &self.bars.mob_state.mob,
             spells: &boot.spells,
             find_hell_buy_slot: &|_, _, _| None,
@@ -764,18 +897,78 @@ impl FieldHudController {
         let res = self
             .chat
             .confirm_msgbox(&ctx, &mut self.panels.trade, &mut self.outbound_packets);
+        if let Some((my_tag, peer_tag)) = res.open_trade_names {
+            self.panels.trade_my_name = my_tag;
+            self.panels.trade_peer_name = peer_tag;
+            let _ = self
+                .panels
+                .set_commerce_panel(PNL_TRADE, true, &mut self.outbound_packets);
+        } else if code == 601 && !self.panels.is_visible(PNL_TRADE) {
+            let _ = self
+                .panels
+                .set_commerce_panel(PNL_TRADE, true, &mut self.outbound_packets);
+        }
+        if res.reset_dest_type_pos {
+            self.pending_extract_dest = (-1, -1);
+        }
         if let Some(t0) = res.set_town_timer {
             // `TMFieldScene_FrameMove.cpp:1771-1794`: emit `0x0289` (`MSG_Recall_Opcode`) 5 seconds after confirm.
             self.recall_at_ms = Some(t0.wrapping_add(5_000));
         }
+        if let Some(t0) = res.set_resurrect_timer {
+            // `TMFieldScene_FrameMove.cpp:1809-1840` (`D4-07`): emit Skill 99 Auto-Resurrect after 5 seconds.
+            self.resurrect_at_ms = Some(t0.wrapping_add(5_000));
+        }
+        if let Some(t0) = res.set_relo_timer {
+            // `TMFieldScene_FrameMove.cpp:1894-1907` (`D4-07`): emit `/relo <summoner>` after 5 seconds.
+            self.relo_at_ms = Some(t0.wrapping_add(5_000));
+        }
+        if let Some(slot) = res.trigger_req_buy {
+            self.pending_autotrade_buy_slot = Some(slot);
+        }
         if res.trigger_combine || res.trigger_combine4 {
-            let _ = self.panels.execute_station_combine(&mut self.outbound_packets);
+            match self.panels.execute_station_combine(&mut self.outbound_packets) {
+                Ok(_) => {}
+                Err(err_idx) => {
+                    let t = boot.strdef.get_bytes(usize::from(err_idx));
+                    let msg = if t.is_empty() { b"Combine failed".as_slice() } else { t };
+                    self.chat.panel_notice = Some((msg.to_vec(), now_ms.wrapping_add(3_000)));
+                }
+            }
         }
         if res.trigger_item_mix {
             let coin = self.bars.mob_state.coin;
-            let _ = self
+            if self
                 .panels
-                .execute_mix_combine(coin, boot, &self.mix_msgs, &mut self.outbound_packets);
+                .execute_mix_combine(coin, boot, &self.mix_msgs, &mut self.outbound_packets)
+                .is_none()
+            {
+                self.chat.panel_notice = Some((b"Mix requirements not met".to_vec(), now_ms.wrapping_add(3_000)));
+            }
+        }
+        if res.trigger_mission_mix {
+            // `D4-08` (`Mission.cpp` / `CMission 86019`): validate & emit 88-byte `MSG_Mission` packet.
+            let req = tmclient_gameplay::mission_combine::MissionCombineRequest {
+                char_id: self.client_id,
+                opcode: 0x03B5,
+                mission_no: self.panels.mission_no,
+                is_2nd_class: true,
+                require_2nd_class: false,
+                player_level: i32::from(self.bars.mob_state.mob.current_score.level),
+                min_level: 0,
+                player_coin: self.bars.mob_state.coin,
+                required_coin: 0,
+                items: self.panels.mission_pkt.items,
+                carry_pos: self.panels.mission_pkt.carry_pos,
+                volumes: [tmclient_gameplay::mission_combine::MissionVolumeSlot::default(); 8],
+            };
+            if self
+                .panels
+                .execute_mission_combine(&req, &mut self.outbound_packets)
+                .is_err()
+            {
+                self.chat.panel_notice = Some((b"Mission requirements not met".to_vec(), now_ms.wrapping_add(3_000)));
+            }
         }
         if res.detach_and_free_sell_item
             && let Some(sell) = sell_item
@@ -812,7 +1005,22 @@ impl FieldHudController {
         self.bars.step_affect_blinks(now_ms);
         if self.bars.mob_state.mob.current_score.hp <= 0 {
             let dead_t0 = *self.dead_since_ms.get_or_insert(now_ms);
-            if let Some(due) = self.recall_at_ms
+            if let Some(due) = self.resurrect_at_ms
+                && now_ms.wrapping_sub(due) < 0x8000_0000
+            {
+                // `TMFieldScene_FrameMove.cpp:1809-1840` (`D4-07`): emit 72B `0x039D` Skill 99 Auto-Resurrect!
+                self.resurrect_at_ms = None;
+                let mut pkt = tmclient_ui::wire_packets::encode_attack_one(
+                    self.client_id,
+                    self.bars.pos_xy[0] as i16,
+                    self.bars.pos_xy[1] as i16,
+                    99,
+                );
+                pkt[0..2].copy_from_slice(&72_u16.to_le_bytes());
+                pkt[64..66].copy_from_slice(&self.client_id.to_le_bytes()); // Dam[0].TargetID = my_id
+                pkt[68..72].copy_from_slice(&(-1_i32).to_le_bytes()); // Dam[0].Damage = -1
+                self.outbound_packets.push(pkt.to_vec());
+            } else if let Some(due) = self.recall_at_ms
                 && now_ms.wrapping_sub(due) < 0x8000_0000
             {
                 self.recall_at_ms = None;
@@ -823,7 +1031,17 @@ impl FieldHudController {
                 self.outbound_packets.push(encode_recall(self.client_id).to_vec());
             }
         } else {
-            (self.dead_since_ms, self.recall_at_ms) = (None, None);
+            (self.dead_since_ms, self.recall_at_ms, self.resurrect_at_ms) = (None, None, None);
+        }
+        // `TMFieldScene_FrameMove.cpp:1894-1907` (`D4-07`): 5-second delayed `0x03B2`/`MsgBox 228` summon acceptance.
+        if let Some(due) = self.relo_at_ms
+            && now_ms.wrapping_sub(due) < 0x8000_0000
+        {
+            self.relo_at_ms = None;
+            let target = cstr_slice(&self.pending_summoner_name).to_vec();
+            let mut pkt = encode_message_whisper(self.client_id, b"relo", &target, 0);
+            pkt[0..2].copy_from_slice(&160_u16.to_le_bytes());
+            self.outbound_packets.push(pkt.to_vec());
         }
         // `TMFieldScene_FrameMove.cpp`: 5-second delayed `/relo <player>` and `/king` dispatch timers.
         if self.chat.router.last_relo_state != 0 && now_ms.wrapping_sub(self.chat.router.last_relo_time) >= 5_000 {
@@ -977,7 +1195,7 @@ impl FieldHudController {
                     }
                 }
             }
-            // 3. C.C Macro panel & modes (`66570`, `66818..=66821`).
+            // 3. C.C Macro panel & modes (`66570`, `65802..=65804`, `66818..=66821`, `D4-15`).
             ID_CC_SYSTEM_BTN => {
                 if let Some(msg) = self.bars.cc_macro.toggle_panel(boot.strdef.get_bytes(476)) {
                     let s = cstr_slice(&msg);
@@ -986,8 +1204,20 @@ impl FieldHudController {
                     }
                 }
             }
-            ID_CC_MAIN_BTN => _ = self.bars.cc_macro.cycle_game_auto(Some(pos), true),
-            66_819 => _ = self.bars.cc_macro.cycle_potion_mode(),
+            ID_CC_MAIN_BTN | 65_802 => _ = self.bars.cc_macro.cycle_game_auto(Some(pos), true),
+            65_803 => _ = self.bars.cc_macro.cycle_potion_mode(),
+            66_819 => {
+                let sync = self
+                    .bars
+                    .cc_macro
+                    .cycle_hp_threshold(boot.strdef.get_bytes(479), boot.strdef.get_bytes(480));
+                if let Some(msg) = sync.chat_notice {
+                    let s = cstr_slice(&msg);
+                    if !s.is_empty() {
+                        self.chat.append_chat(ChatTab::All, s, 0xFFAA_EEFF, now_ms);
+                    }
+                }
+            }
             66_820 => {
                 let sync = self
                     .bars
@@ -1000,7 +1230,7 @@ impl FieldHudController {
                     }
                 }
             }
-            66_821 => {
+            66_821 | 65_804 => {
                 let sync = self.bars.cc_macro.cycle_position_mode(pos);
                 if let Some(msg) = sync.chat_notice {
                     let s = cstr_slice(&msg);
@@ -1016,9 +1246,10 @@ impl FieldHudController {
             65_793 => _ = self.panels.toggle_panel_bit(PNL_QUEST),
             65_794 => {
                 if self.panels.is_visible(PNL_AUTOTRADE) {
-                    self.panels.visible_mask &= !PNL_AUTOTRADE;
+                    self.panels.close_autotrade(&mut self.outbound_packets);
                 } else {
-                    self.chat.open_input_coin(5, boot.strdef.get_bytes(234), None);
+                    // `D6-06`: button `65794` opens AutoTrade storefront title prompt (`coin_msg_type == 3`, NOT `5`!).
+                    self.chat.open_input_coin(3, boot.strdef.get_bytes(234), None);
                 }
             }
             65_795 => _ = self.panels.toggle_panel_bit(PNL_HELP),
@@ -1079,7 +1310,7 @@ impl FieldHudController {
                     }
                 }
             }
-            668 => self.panels.visible_mask &= !PNL_AUTOTRADE,
+            668 => self.panels.close_autotrade(&mut self.outbound_packets),
             65_859 | 6_434 | 81_923 | 86_019 => {
                 let prompt = boot.strdef.get_bytes(319);
                 self.chat.open_msgbox(

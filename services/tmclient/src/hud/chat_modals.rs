@@ -360,10 +360,10 @@ impl FieldChatAndModals {
     pub fn confirm_input_coin(&mut self, my_id: u16, my_name: &[u8], coins: (i32, i32), cargo_it: Option<Item>, now_ms: u32, tr: &mut TradePacketState, at: &mut AutoTradePacketState, out: &mut Vec<Vec<u8>>) -> InputOkOutcome {
         let raw = self.input_coin.edit_cp1252.clone();
         if self.input_coin.coin_msg_type == COIN_MODE_GOLD_DROP {
-            let Some(gold) = parse_drop_gold(&raw, coins.0) else { return mk_coin_outcome(false, Some((34, 1_000))) };
-            push_arr_pkt(out, Some(super::drag_trade::encode_msg_drop_item(my_id, (0, 0), gold, [0, 0], 0, now_ms)));
+            // `D6-10`: `TMSrv` rejects `0x0272` with `sour_type = 0` (gold drop is unsupported on 7662/W2PP).
+            let _ = parse_drop_gold(&raw, coins.0);
             self.input_coin.visible = false;
-            return mk_coin_outcome(true, None);
+            return mk_coin_outcome(true, Some((34, 1_500)));
         }
         let occ = core::array::from_fn(|i| at.items[i].index > 0);
         let peer_opt = self.player_menu.peer.map(|_| cstr_slice(&self.player_menu.peer_name));
@@ -478,6 +478,18 @@ impl FieldChatAndModals {
             push_box_lbl(out, ScreenRect::new(px, py, 112.0, 20.0), 0xEE14_1A24, cstr_slice(&self.player_menu.peer_name).to_vec(), 0xFF88_DDFF, TextAlign::Center);
             for (idx, lbl) in [b"Party".as_slice(), b"Trade", b"Whisper", b"Duel", b"Guild"].into_iter().enumerate() {
                 push_box_lbl(out, ScreenRect::new(px, py + 20.0 + (idx as f32) * 20.0, 112.0, 19.0), 0xEE1E_2634, lbl.to_vec(), 0xFFFF_FFFF, TextAlign::Center);
+            }
+            if self.player_menu.duel_submenu {
+                let sx = px + 114.0;
+                for (idx, lbl) in [b"1 : 1".as_slice(), b"5 : 5", b"10 : 10", b"All : All"].into_iter().enumerate() {
+                    push_box_lbl(out, ScreenRect::new(sx, py + 80.0 + (idx as f32) * 20.0, 92.0, 19.0), 0xEE26_2036, lbl.to_vec(), 0xFFFF_DD88, TextAlign::Center);
+                }
+            }
+            if self.player_menu.guild_submenu {
+                let sx = px + 114.0;
+                for (idx, lbl) in [b"Recruit".as_slice(), b"Sub-Leader", b"War", b"Ally", b"Kick"].into_iter().enumerate() {
+                    push_box_lbl(out, ScreenRect::new(sx, py + 100.0 + (idx as f32) * 20.0, 96.0, 19.0), 0xEE1D_2B2A, lbl.to_vec(), 0xFFAA_FFCC, TextAlign::Center);
+                }
             }
         }
         if self.msgbox.visible {

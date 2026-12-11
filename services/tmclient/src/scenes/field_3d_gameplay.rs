@@ -49,7 +49,9 @@ use crate::{
     widgets::{ScreenRect, UiDrawPrimitive},
 };
 
-const PLAYER_MENU_ACTIONS: [(u32, u32); 5] = [(641, 0), (643, 0), (644, 0), (639, 0x26D), (642, 0)];
+const PLAYER_MENU_ACTIONS: [(u32, u32); 5] = [(641, 0), (643, 0), (644, 0), (620, 0), (642, 0)];
+const DUEL_SUBMENU_ACTIONS: [(u32, u32); 4] = [(639, 0), (639, 0x26D), (639, 0x26E), (639, 0x26F)];
+const GUILD_SUBMENU_ACTIONS: [(u32, u32); 5] = [(912, 0), (913, 0), (817, 0), (862, 0), (816, 0)];
 
 impl FieldScene3D {
     /// Applies Tab 4 (`QolVisualAudioSettings`) camera, chat-backdrop, weather, and audio settings.
@@ -168,7 +170,7 @@ impl FieldScene3D {
                 pos_x: pa.world_pos[0] as i32,
                 pos_y: pa.world_pos[2] as i32,
                 guild: pa.guild,
-                guild_level: 0,
+                guild_level: i16::from(pa.guild_level),
                 in_party: pa.is_party,
             };
             self.ui.hud.chat.open_player_menu(peer, &pa.name, mx, my);
@@ -179,19 +181,34 @@ impl FieldScene3D {
                 .actors
                 .local_actor()
                 .is_some_and(|a| a.move_state.is_dead || a.death_state.0 != 0);
-        if is_local_dead && s3.left_just_pressed && !self.ui.hud.chat.msgbox.visible {
-            // `TMFieldScene_Input.cpp:552-566`: clicking while dead opens Revive-in-town MsgBox (code 11).
-            let raw = boot.strdef.get_bytes(27);
-            let prompt = if raw.is_empty() {
-                b"Return to town?".as_slice()
-            } else {
-                raw
-            };
-            self.ui.hud.chat.open_msgbox(11, 0, prompt, None);
-            self.ground_lmb_held = false;
-            self.desired_walk_target = None;
-            self.ui.combat.clear_manual_targets();
-            s3.left_just_pressed = false;
+        if is_local_dead && !self.ui.hud.chat.msgbox.visible {
+            let has_skill_99 = self.ui.hud.bars.short_skills.contains(&99_i8)
+                || (self.ui.hud.bars.mob_state.mob.learned_skill[0] & (1_u32 << 27)) != 0
+                || (self.ui.hud.bars.mob_state.mob.learned_skill[1] & (1_u32 << 3)) != 0;
+            if s3.right_just_released && has_skill_99 {
+                // `TMFieldScene_Input.cpp:740-754` (`D4-07`): dead RMB with Skill 99 opens Auto-Resurrection MsgBox 99!
+                let raw = boot.strdef.get_bytes(99);
+                let prompt = if raw.is_empty() {
+                    b"Use Auto-Resurrection?".as_slice()
+                } else {
+                    raw
+                };
+                self.ui.hud.chat.open_msgbox(99, 0, prompt, None);
+                s3.right_just_released = false;
+            } else if s3.left_just_pressed {
+                // `TMFieldScene_Input.cpp:552-566`: clicking while dead opens Revive-in-town MsgBox (code 11).
+                let raw = boot.strdef.get_bytes(27);
+                let prompt = if raw.is_empty() {
+                    b"Return to town?".as_slice()
+                } else {
+                    raw
+                };
+                self.ui.hud.chat.open_msgbox(11, 0, prompt, None);
+                self.ground_lmb_held = false;
+                self.desired_walk_target = None;
+                self.ui.combat.clear_manual_targets();
+                s3.left_just_pressed = false;
+            }
         }
         if s3.left_just_pressed {
             if let (Some(gi), Some(w)) = (self.hovered_gate_idx, self.world_objects.as_mut()) {
@@ -279,6 +296,25 @@ impl FieldScene3D {
             my_sanc,
             &aff,
         );
+        // `D4-04`, `D4-06`, `D4-15`, `D4-16`: sync auto-attack (`Y`), `auto_skill_num` (`-`), `PNL_INVEN` F1..F4 guard,
+        // local affects for `step_game_auto_upkeep`, and QoL loot filter into `FieldCombatController`.
+        self.ui.combat.scene.auto_attack = i8::from(self.ui.hud.auto_target_enabled);
+        self.ui.combat.scene.auto_skill_num = i32::from(self.ui.hud.auto_skill_num);
+        self.ui.combat.inv_open = self.ui.hud.panels.is_visible(tmclient_ui::panel_coordinator::PNL_INVEN);
+        self.ui.combat.loot_filter_mask = self
+            .ui
+            .qol
+            .engine
+            .loot_enabled
+            .then_some(self.ui.qol.engine.loot_category_mask);
+        for (dst, src) in self.ui.combat.my_affects.iter_mut().zip(&self.ui.hud.bars.st_affect) {
+            *dst = tmclient_scene::human_affects::AffectEntry {
+                affect_type: src.affect_type,
+                value: src.value,
+                level: src.level,
+                time: src.time,
+            };
+        }
         let grid = self.height_grid();
         let c_env = CombatStepEnv {
             actors: &self.actors,
@@ -295,6 +331,23 @@ impl FieldScene3D {
             height_buf: &self.height_buf,
         };
         self.ui.combat.step_tick(&s3, &mut self.ui.hud.bars.cc_macro, &c_env);
+        // `D4-13` (`TMFieldScene_Combat.cpp:251-256`): Huntress Skill 84 (`Alchemist Mix`) toggles mix panel!
+        if core::mem::take(&mut self.ui.combat.scene.toggle_mix_panel) {
+            let show = !self.ui.hud.panels.is_visible(tmclient_ui::panel_coordinator::PNL_MRMIX);
+            if show {
+                let _ = self.ui.hud.panels.open_mix_npc(
+                    (0, self.ui.hud.bars.pos_xy[0], self.ui.hud.bars.pos_xy[1]),
+                    true,
+                    &mut self.ui.hud.outbound_packets,
+                );
+            } else {
+                let _ = self.ui.hud.panels.set_station_panel(
+                    tmclient_ui::panel_coordinator::StationPanelKind::MrItemMix,
+                    false,
+                    &mut self.ui.hud.outbound_packets,
+                );
+            }
+        }
         let (chat_idxs, panel_idx) = self.ui.combat.drain_combat_notices();
         for idx in chat_idxs {
             let txt = boot.strdef.get_bytes(idx);
@@ -353,10 +406,28 @@ impl FieldScene3D {
     #[rustfmt::skip]
     fn handle_player_menu_click(&mut self, mx: f32, my: f32, boot: &ClientBootstrapData) {
         let [px, py] = self.ui.hud.chat.player_menu.anchor_xy;
-        let rect = ScreenRect::new(px, py, 112.0, 120.0);
-        if !rect.contains(mx, my) { self.ui.hud.chat.player_menu.visible = false; return; }
-        if my < py + 20.0 { return; }
-        let row = (((my - (py + 20.0)) / 20.0).floor() as usize).min(PLAYER_MENU_ACTIONS.len() - 1);
+        let main_rect = ScreenRect::new(px, py, 112.0, 120.0);
+        let duel_rect = ScreenRect::new(px + 114.0, py + 80.0, 92.0, 80.0);
+        let guild_rect = ScreenRect::new(px + 114.0, py + 100.0, 96.0, 100.0);
+        let action = if self.ui.hud.chat.player_menu.duel_submenu && duel_rect.contains(mx, my) {
+            let row = (((my - (py + 80.0)) / 20.0).floor() as usize).min(DUEL_SUBMENU_ACTIONS.len() - 1);
+            DUEL_SUBMENU_ACTIONS[row]
+        } else if self.ui.hud.chat.player_menu.guild_submenu && guild_rect.contains(mx, my) {
+            let row = (((my - (py + 100.0)) / 20.0).floor() as usize).min(GUILD_SUBMENU_ACTIONS.len() - 1);
+            GUILD_SUBMENU_ACTIONS[row]
+        } else if main_rect.contains(mx, my) {
+            if my < py + 20.0 { return; }
+            let row = (((my - (py + 20.0)) / 20.0).floor() as usize).min(PLAYER_MENU_ACTIONS.len() - 1);
+            if PLAYER_MENU_ACTIONS[row].0 == 620 {
+                self.ui.hud.chat.player_menu.duel_submenu = !self.ui.hud.chat.player_menu.duel_submenu;
+                self.ui.hud.chat.player_menu.guild_submenu = false;
+                return;
+            }
+            PLAYER_MENU_ACTIONS[row]
+        } else {
+            self.ui.hud.chat.player_menu.visible = false;
+            return;
+        };
         let Some(peer) = self.ui.hud.chat.player_menu.peer else { return };
         let my_name = self.ui.hud.bars.mob_state.mob_name;
         let sc = &self.ui.hud.bars.mob_state.mob.current_score;
@@ -369,7 +440,7 @@ impl FieldScene3D {
             party_slot0_pending: false, trade_panel_visible: self.ui.hud.panels.is_visible(PNL_TRADE),
             msgbox_visible: self.ui.hud.chat.msgbox.visible, peer: Some(peer), op_human: Some(peer),
         };
-        let _ = self.ui.hud.chat.dispatch_player_menu(PLAYER_MENU_ACTIONS[row], &mut self.ui.hud.panels.trade, &ctx, &boot.strdef, &mut self.ui.hud.outbound_packets);
+        let _ = self.ui.hud.chat.dispatch_player_menu(action, &mut self.ui.hud.panels.trade, &ctx, &boot.strdef, &mut self.ui.hud.outbound_packets);
     }
 
     /// Drives WYD camera orbit (`MMB`, `Alt+RMB`, and plain `RMB` drag `>= 5px`) and wheel zoom via
@@ -512,6 +583,10 @@ impl FieldScene3D {
     /// Runs `TMHuman::GetRoute` (`plan_get_route`) to synthesize a server-valid 52-byte `MSG_Action`
     /// (`effect = 0`, real `speed = get_speed(&score)`, valid 24-byte `route`, <= 12 tiles inside `VIEWGRID`).
     pub fn trigger_local_get_route(&mut self, target: [i32; 2], b_stop: i32, now_ms: u32) -> bool {
+        // `D4-10` (`TMFieldScene_Input.cpp:681`): never send movement packets while stunned/rooted (`cant_move`).
+        if self.ui.hud.bars.affect_flags.cant_move != 0 {
+            return false;
+        }
         let Some(me_id) = self.actors.local_actor_id else {
             return false;
         };
@@ -1090,22 +1165,24 @@ impl FieldScene3D {
             self.ui.hud.sync_panel_widgets();
             return true;
         }
-        if head == 54 && cx == 25 && cy == 13 {
+        // `TMFieldScene_Input.cpp:2063-2071`, `TMFieldScene_Panels.cpp:522` (`D4-08`):
+        // NPC `head == 54` at `(25, 13)` is Compositor (`0x03A6`, `GeneralAnct`), NOT Aylin (`0x03B5`)!
+        let station: Option<(CombineNpcStation, i32)> = match (head, cx, cy) {
+            (54, 25, 13) => Some((CombineNpcStation::GeneralAnct, 1)),
+            (54, _, _) => Some((CombineNpcStation::Aylin, 1)),
+            (57, _, _) => Some((CombineNpcStation::Ehre, 0)),
+            (58, _, _) => Some((CombineNpcStation::Agatha, 0)),
+            (59, _, _) => Some((CombineNpcStation::Shany, 0)),
+            (60, _, _) => Some((CombineNpcStation::GeneralAnct, 2)), // Lindy
+            (61, _, _) => Some((CombineNpcStation::Odin, 0)),
+            (68, _, _) => Some((CombineNpcStation::TinyCombine4, 0)),
+            _ => None,
+        };
+        if let Some((st, mode)) = station {
             self.ui
                 .hud
                 .panels
-                .open_combine_station(CombineNpcStation::Aylin, 1, &mut self.ui.hud.outbound_packets);
-            self.ui.hud.panels.last_npc_click_ms = now_ms;
-            self.ui.sync_panels_and_belt(boot, true);
-            self.ui.hud.sync_panel_widgets();
-            return true;
-        }
-        if head == 68 {
-            self.ui.hud.panels.open_combine_station(
-                CombineNpcStation::TinyCombine4,
-                0,
-                &mut self.ui.hud.outbound_packets,
-            );
+                .open_combine_station(st, mode, &mut self.ui.hud.outbound_packets);
             self.ui.hud.panels.last_npc_click_ms = now_ms;
             self.ui.sync_panels_and_belt(boot, true);
             self.ui.hud.sync_panel_widgets();

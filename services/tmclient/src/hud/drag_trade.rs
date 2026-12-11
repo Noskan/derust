@@ -15,9 +15,26 @@ use tmclient_ui::msgbox_dispatch::SellItemSlot;
 
 use super::grids_view::{DraggedCursorOverlay, FieldGridsManager, GridContainerId};
 
-/// Client-to-server `MSG_DropItem` (`0x0272`, `32B`) and `MSG_SplitItem` (`0x02E5`, `24B`) opcodes.
+/// Client-to-server `MSG_DropItem` (`0x0272`, `32B`), `MSG_SplitItem` (`0x02E5`, `24B`),
+/// and `MSG_ReqBuy` (`0x0398`, `36B`) opcodes.
 pub const OPCODE_DROP_ITEM: u16 = 0x0272;
 pub const OPCODE_SPLIT_ITEM: u16 = 0x02E5;
+pub const OPCODE_REQ_BUY: u16 = 0x0398;
+
+/// Encodes a wire-exact 36-byte `MSG_ReqBuy` (`0x0398`, `Basedef.h:1050-1058`, `D6-06`) packet for AutoTrade purchases.
+#[must_use]
+#[rustfmt::skip]
+pub fn encode_msg_req_buy(sender_id: u16, pos: i32, target_id: u16, price: i32, tax: i32, item: &Item, tick: u32) -> [u8; 36] {
+    let mut b = [0_u8; 36];
+    write_msg_header(&mut b, 36, OPCODE_REQ_BUY, sender_id);
+    b[8..12].copy_from_slice(&tick.to_le_bytes());
+    b[12..16].copy_from_slice(&pos.to_le_bytes());
+    b[16..18].copy_from_slice(&target_id.to_le_bytes());
+    b[20..24].copy_from_slice(&price.to_le_bytes());
+    b[24..28].copy_from_slice(&tax.to_le_bytes());
+    b[28..36].copy_from_slice(&item.to_le_bytes());
+    b
+}
 /// Hover highlight overlay colors: valid green, volatile `MSG_UseItem` yellow, and blocked red.
 pub const HIGHLIGHT_VALID_GREEN: u32 = 0x5500_FF00;
 pub const HIGHLIGHT_VOLATILE_YELLOW: u32 = 0x55FF_DD00;
@@ -147,6 +164,8 @@ pub struct DragTradeController {
     pub pending_trade_bind: Option<(usize, Item, i8)>,
     pub pending_autotrade_bind: Option<(usize, Item, i8)>,
     pub pending_combine_bind: Option<(bool, usize, Item, i8)>,
+    pub pending_mix_or_mission_bind: Option<(bool, usize, Item, i8)>,
+    pub cancel_debuff: bool,
     pub consumed_carry_slots: Vec<usize>,
     pub short_skills: [i8; 20],
     pub last_use_item_ms: Option<u32>,
@@ -224,11 +243,32 @@ impl DragTradeController {
         let Some(g) = grids.grid_mut(cid) else { return HoverHighlight::None };
         let ((cw, ch), (st, sp)) = ((d.visual.cell_w, d.visual.cell_h), d.src_coords);
         let _ = evaluate_pickup_hover(g, cx, cy, &d.item, cw, ch, st, sp, env.mob, env.original_face, env.items);
-        let fits = g.grid_kind.is_single_slot_container(g.item_type) || g.grid_kind == GridKind::Shop || (cx + cw <= g.cols && cy + ch <= g.rows);
+        let fits_bounds = g.grid_kind.is_single_slot_container(g.item_type) || g.grid_kind == GridKind::Shop || (cx + cw <= g.cols && cy + ch <= g.rows);
+        // `D6-09`: verify multi-cell footprint occupancy (ignoring self when moving within the same grid).
+        let multi_cell_clear = if g.grid_kind.is_single_slot_container(g.item_type) || g.grid_kind == GridKind::Shop || (cw <= 1 && ch <= 1) {
+            true
+        } else {
+            let mut blockers = 0_usize;
+            for item in &g.items {
+                if d.origin == cid && [item.cell_x, item.cell_y] == d.origin_cell {
+                    continue;
+                }
+                let ix0 = item.cell_x;
+                let iy0 = item.cell_y;
+                let ix1 = ix0 + item.visual.cell_w.max(1);
+                let iy1 = iy0 + item.visual.cell_h.max(1);
+                if cx < ix1 && cx + cw > ix0 && cy < iy1 && cy + ch > iy0 {
+                    blockers += 1;
+                }
+            }
+            blockers == 0
+        };
+        let fits = fits_bounds && multi_cell_clear;
         let hl = if cx < 0 || cy < 0 || cx >= g.cols || cy >= g.rows { HoverHighlight::BlockedRed }
             else if g.grid_kind == GridKind::SkillBelt { if is_skill(i32::from(d.item.index)) == 1 { HoverHighlight::ValidGreen } else { HoverHighlight::BlockedRed } }
             else if is_quickslot_kind(g.grid_kind) { if is_quickslot_eligible(d.item.index, get_item_ability(env.items, &d.item, EF_GRID)) { HoverHighlight::ValidGreen } else { HoverHighlight::BlockedRed } }
-            else if matches!(g.grid_kind, GridKind::Delete | GridKind::TradeMy | GridKind::TradeMy2 | GridKind::ItemMix | GridKind::ItemMix4) { if st == 1 { HoverHighlight::ValidGreen } else { HoverHighlight::BlockedRed } }
+            else if g.grid_kind == GridKind::TradeMy2 { if st == 2 && (0..120).contains(&sp) { HoverHighlight::ValidGreen } else { HoverHighlight::BlockedRed } }
+            else if matches!(g.grid_kind, GridKind::Delete | GridKind::TradeMy | GridKind::ItemMix | GridKind::ItemMix4) { if st == 1 { HoverHighlight::ValidGreen } else { HoverHighlight::BlockedRed } }
             else if d.src_grid_kind != GridKind::Cargo && is_volatile_use_drop(g, (cx, cy), &d.item, env.items) { g.enable_color = ENABLE_COLOR_GREEN; HoverHighlight::VolatileYellow }
             else if g.enable_color == ENABLE_COLOR_GREEN { HoverHighlight::VolatileYellow }
             else if g.enable_color == ENABLE_COLOR_BLUE && fits { HoverHighlight::ValidGreen }
@@ -306,10 +346,25 @@ impl DragTradeController {
             self.cancel_drag();
             return true;
         }
-        if let GridContainerId::AutoTrade(slot) = target_id && st == 1 && (0..60).contains(&sp) {
+        if let GridContainerId::AutoTrade(slot) = target_id && st == 2 && (0..120).contains(&sp) {
+            // `D6-06`: AutoTrade storefront binds Cargo (`0..120`), NOT Carry!
             tg.empty();
             tg.add_item(d.item, d.visual, 0, 0);
             self.pending_autotrade_bind = Some((slot, d.item, sp as i8));
+            self.cancel_drag();
+            return true;
+        }
+        if let GridContainerId::MrMixNeed(slot) = target_id && st == 1 && (0..60).contains(&sp) {
+            tg.empty();
+            tg.add_item(d.item, d.visual, 0, 0);
+            self.pending_mix_or_mission_bind = Some((false, slot, d.item, sp as i8));
+            self.cancel_drag();
+            return true;
+        }
+        if let GridContainerId::MissionSlot(slot) = target_id && st == 1 && (0..60).contains(&sp) {
+            tg.empty();
+            tg.add_item(d.item, d.visual, 0, 0);
+            self.pending_mix_or_mission_bind = Some((true, slot, d.item, sp as i8));
             self.cancel_drag();
             return true;
         }
@@ -346,10 +401,11 @@ impl DragTradeController {
         true
     }
 
-    /// Drops the cursor-held item onto world ground tile `grid_xy`, emitting `MSG_DropItem` (`0x0272`).
+    /// Drops the cursor-held carry item onto world ground tile `grid_xy`, emitting `MSG_DropItem` (`0x0272`).
+    /// Rejects equipped items (`sour_type == 0`, `D6-10`) because `TMSrv` only accepts Carry drops.
     #[rustfmt::skip]
     pub fn drop_to_ground(&mut self, grids: &FieldGridsManager, grid_xy: [u16; 2], rot: i32, env: &DragTradeEnv<'_>) -> bool {
-        let Some(d) = self.dragged.filter(|d| d.src_coords != (0, 0)) else { return false };
+        let Some(d) = self.dragged.filter(|d| d.src_coords.0 == 1 && (0..60).contains(&d.src_coords.1)) else { return false };
         if matches!(d.origin, GridContainerId::CarryPage(p) if !grids.is_carry_page_unlocked(p)) { return false; }
         let (st, sp) = (i32::from(d.src_coords.0), i32::from(d.src_coords.1));
         self.outbound_packets.push(encode_msg_drop_item(env.my_human_id, (st, sp), rot, grid_xy, d.item.index.max(0) as u16, env.now_ms).to_vec());
@@ -388,6 +444,10 @@ impl DragTradeController {
     /// `(dest_type = 0, dest_pos = 14)` for mount feed (`EF_VOLATILE == 15`) and `(0, 0)` otherwise
     /// (`TMFieldScene_Input.cpp:1347-1365`), and queues optimistic local consumption.
     pub fn use_carry_item_at(&mut self, carry_pos: i32, item: &Item, env: &DragTradeEnv<'_>) -> bool {
+        // `D4-10`: `affect_flags.cancel != 0` blocks potion/consumable usage.
+        if self.cancel_debuff {
+            return false;
+        }
         if !(0..60).contains(&carry_pos) || self.last_use_item_ms.is_some_and(|t| env.now_ms.wrapping_sub(t) < 200) {
             return false;
         }

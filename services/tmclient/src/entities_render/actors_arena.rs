@@ -162,12 +162,14 @@ impl FieldActorsArena {
         }
     }
 
-    /// Rotates `attacker` to face `target_xz` and plays an attack animation (`MOTION_ATTACK01..=STRIKE`).
-    pub fn trigger_attack_animation(
+    /// Rotates `attacker` to face `target_xz` and plays an attack animation (`MOTION_ATTACK01..=STRIKE`),
+    /// resolving mounted skill motions (`Act1`/`Act2` offset `+3`, `TMHuman_Combat.cpp:535-595`, `D4-09`).
+    pub fn trigger_attack_animation_with_spell(
         &mut self,
         attacker_id: ActorId,
         target_xz: [f32; 2],
         requested_motion: i32,
+        spell: Option<&SpellEntry>,
         ctx: &FieldPacketCtx<'_>,
     ) {
         let Some(a) = self.get_mut(attacker_id) else {
@@ -179,12 +181,35 @@ impl FieldActorsArena {
             a.yaw_rad = a.yaw_interp[0];
             a.timers_ms[1] = ctx.now_ms;
         }
-        let m = if (MOTION_ATTACK01..=MOTION_STRIKE).contains(&requested_motion) {
+        let mounted = a.resolved_equip.mount.mounted > 0;
+        let spell_motion = spell.and_then(|sp| {
+            let idx = if mounted { 3 } else { 0 };
+            let raw = if a.skin_mesh_type == 1 {
+                sp.act2.get(idx).copied().unwrap_or(0)
+            } else {
+                sp.act1.get(idx).copied().unwrap_or(0)
+            };
+            (raw > 1).then_some(i32::from(raw) - 1)
+        });
+        let m = if let Some(sm) = spell_motion {
+            sm
+        } else if (MOTION_ATTACK01..=MOTION_STRIKE).contains(&requested_motion) {
             requested_motion
         } else {
             MOTION_ATTACK01
         };
         apply_actor_motion(a, [m, 0], false, ctx.ani, ctx.now_ms);
+    }
+
+    /// Rotates `attacker` to face `target_xz` and plays an attack animation (`MOTION_ATTACK01..=STRIKE`).
+    pub fn trigger_attack_animation(
+        &mut self,
+        attacker_id: ActorId,
+        target_xz: [f32; 2],
+        requested_motion: i32,
+        ctx: &FieldPacketCtx<'_>,
+    ) {
+        self.trigger_attack_animation_with_spell(attacker_id, target_xz, requested_motion, None, ctx);
     }
 
     /// Iterates over all active [`FieldActor`] instances in arena order.
@@ -300,6 +325,12 @@ impl FieldActorsArena {
                 true
             }
             OPCODE_UPDATE_EQUIP if pkt.len() >= 60 => self.on_update_equip(id, pkt, ctx.look),
+            0x0193 if pkt.len() >= 16 => {
+                // `TMHuman::OnPacketSetClan` (`TMHuman_Packets.cpp:1940-1954`, `D4-09`): `Parm == 4` marks ally summon.
+                let Some(a) = self.target_mut(id) else { return false };
+                a.is_summon = i32_at(pkt, 12) == 4;
+                true
+            }
             OPCODE_REMOVE_MOB => self.on_remove_mob(id, pkt, ctx.ani, ctx.now_ms),
             OPCODE_UPDATE_SCORE if pkt.len() >= 148 => self.on_update_score(id, pkt, ctx.look),
             OPCODE_UPDATE_ETC if pkt.len() >= 44 && (id.0 == 0 || self.local_actor_id == Some(id)) => {
@@ -387,7 +418,10 @@ impl FieldActorsArena {
                 .get(attacker_id)
                 .is_some_and(|a| matches!(a.motion, MOTION_ATTACK01..=MOTION_STRIKE));
             if !is_local_echo || !already_attacking {
-                self.trigger_attack_animation(attacker_id, target_xz, i32::from(atk.motion), ctx);
+                let sp = (atk.skill_index >= 0)
+                    .then(|| spells.get(atk.skill_index as usize))
+                    .flatten();
+                self.trigger_attack_animation_with_spell(attacker_id, target_xz, i32::from(atk.motion), sp, ctx);
             }
             if atk.attacker_id == local_id {
                 if let Some(me) = self.get_mut(attacker_id)
@@ -559,7 +593,10 @@ impl FieldActorsArena {
         let rnk: &[u8; 26] = pkt[202..228].try_into().unwrap_or(&[0; 26]);
         let srv = pkt[if is_tr { 252 } else { 228 }] as i8;
         let (name, nick, _, tk, chaos, _) = decode_create_mob_identity(id.0, rnm, rnk, srv);
-        let prev = self.get(id).map(|a| a.resolved_equip).unwrap_or_default();
+        let prev_actor = self.get(id);
+        let prev_party = prev_actor.is_some_and(|a| a.is_party);
+        let prev_summon = prev_actor.is_some_and(|a| a.is_summon);
+        let prev = prev_actor.map(|a| a.resolved_equip).unwrap_or_default();
         let mut eq = resolve_packet_equip_item(ctx.look, &s_eq, tk, &prev, false);
         let m_id = s_eq[14] & 0xFFF;
         if m_id != 0 && eq2[14] != 0 && !(3980..3999).contains(&m_id) {
@@ -574,6 +611,9 @@ impl FieldActorsArena {
             (yaw, [yaw, yaw, 0.0], name, nick, tdesc, aff);
         (a.is_trade_mannequin, a.guild, a.guild_level, a.chaos_level) =
             (mann || (is_tr && tdesc[0] != 0), u16_at(pkt, 130), pkt[132], chaos);
+        a.is_party = prev_party;
+        // `TMHuman.cpp:1948-1955` (`D4-09`): summons carry `^` in mob name or `0x0193` clan 4.
+        a.is_summon = prev_summon || (id.0 >= 1000 && rnm.contains(&b'^'));
         self.upsert(a);
         true
     }
@@ -745,9 +785,33 @@ impl FieldActorsArena {
         if a.score.chaos_rate != 0 {
             a.chaos_level = a.score.chaos_rate;
         }
-        let (hd, sp3, is_loc) = (a.resolved_equip.head_index, a.score.special[3], a.is_local_player);
+        let (sp3, is_loc) = (a.score.special[3], a.is_local_player);
+        // `D4-09`: Beastmaster Avatar transform (`affect_type == 16`, value 1..5 -> monster face 22..25 / 32).
+        if let Some(bm_form) = a.affect.iter().find_map(|&w| ((w >> 8) == 16).then_some(w & 0xFF)) {
+            let form_face = match bm_form {
+                1 => 22_u16,
+                2 => 23,
+                3 => 24,
+                4 => 25,
+                5 => 32,
+                _ => a.s_equip[0],
+            };
+            if form_face != 0 {
+                let mut tx_eq = a.s_equip;
+                tx_eq[0] = form_face;
+                let tx_res = resolve_packet_equip_item(look, &tx_eq, 0, &a.resolved_equip, false);
+                a.resolved_equip.head_index = tx_res.head_index;
+                a.resolved_equip.look.face_mesh = tx_res.look.face_mesh;
+            }
+        } else if a.s_equip[0] != 0 {
+            let orig = resolve_packet_equip_item(look, &a.s_equip, 0, &a.resolved_equip, false);
+            a.resolved_equip.head_index = orig.head_index;
+            a.resolved_equip.look.face_mesh = orig.look.face_mesh;
+        }
+        let hd = a.resolved_equip.head_index;
         let (cid, lv, cn) = (u32::from(a.id.0), a.score.level, a.score.con_stat);
-        let (bs, _, _) = compute_char_height_and_race(look, cid, false, lv, cn, hd, sp3, !is_loc);
+        let (bs, cls, skin) = compute_char_height_and_race(look, cid, false, lv, cn, hd, sp3, !is_loc);
+        (a.class_id, a.skin_mesh_type) = (cls, skin);
         a.scale = compute_race_scale(hd, bs, sp3);
         a.big_hp = compute_boss_big_hp(a.s_equip[13], a.score.hp as i16, a.score.max_hp as i16, false);
         if is_loc {

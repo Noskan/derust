@@ -343,7 +343,7 @@ impl Default for CombatSceneState {
             vec_my_next: [0, 0],
             short_skills: [-1; 20],
             select_short_skill: 0,
-            auto_attack: 1,
+            auto_attack: 0,
             auto_skill_num: 5,
             belt2_has_item: [false; 10],
             belt2_tex_set: [199; 10],

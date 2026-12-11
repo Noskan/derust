@@ -40,15 +40,15 @@ use crate::{
     ui_render::{DrawBatcher2D, TexturedQuad2D}, vfs::AssetVfs, widgets::UiDrawPrimitive,
 };
 use grids_view::{
-    OPEN_AUTO_TRADE, OPEN_BELT, OPEN_CARGO, OPEN_CARRY, OPEN_COMBINE, OPEN_COMBINE4, OPEN_EQUIP, OPEN_MRMIX, OPEN_SHOP,
-    OPEN_SKILL, OPEN_SKILL_MASTER, OPEN_TRADE,
+    OPEN_AUTO_TRADE, OPEN_BELT, OPEN_CARGO, OPEN_CARRY, OPEN_COMBINE, OPEN_COMBINE4, OPEN_EQUIP, OPEN_MISSION,
+    OPEN_MRMIX, OPEN_SHOP, OPEN_SKILL, OPEN_SKILL_MASTER, OPEN_TRADE,
 };
 
 /// Maps [`panels_mix::FieldPanelsAndMix::visible_mask`] (`PNL_*`) onto [`FieldGridsManager::open_mask`] (`OPEN_*`).
 #[must_use]
 #[rustfmt::skip]
 pub const fn panel_mask_to_grid_open(pm: u32) -> u16 {
-    const CARRY_M: u32 = PNL_INVEN | PNL_SHOP | PNL_CARGO | PNL_TRADE | PNL_AUTOTRADE | PNL_ITEMMIX | PNL_ITEMMIX4 | PNL_MRMIX;
+    const CARRY_M: u32 = PNL_INVEN | PNL_SHOP | PNL_CARGO | PNL_TRADE | PNL_AUTOTRADE | PNL_ITEMMIX | PNL_ITEMMIX4 | PNL_MRMIX | PNL_MISSION;
     let mut m = OPEN_BELT;
     if (pm & CARRY_M) != 0 { m |= OPEN_CARRY; }
     if (pm & PNL_INVEN) != 0 { m |= OPEN_EQUIP; }
@@ -60,6 +60,7 @@ pub const fn panel_mask_to_grid_open(pm: u32) -> u16 {
     if (pm & PNL_AUTOTRADE) != 0 { m |= OPEN_AUTO_TRADE; }
     if (pm & PNL_ITEMMIX) != 0 { m |= OPEN_COMBINE; }
     if (pm & PNL_MRMIX) != 0 { m |= OPEN_MRMIX; }
+    if (pm & PNL_MISSION) != 0 { m |= OPEN_MISSION; }
     if (pm & PNL_ITEMMIX4) != 0 { m |= OPEN_COMBINE4; }
     m
 }
@@ -184,6 +185,69 @@ impl FieldGameplayUi {
             .then_some((self.hud.bars.select_short_skill as usize) % 10);
         for (slot, &sk) in self.hud.bars.short_skills.iter().enumerate() {
             self.combat.set_belt_skill(slot, sk);
+        }
+        self.drag_trade.cancel_debuff = self.hud.bars.affect_flags.cancel != 0;
+        // `D6-08`: propagate `panels.inv_grid_mode` into `grids.carry_pages` so Sell tooltips and Trade/Mix single-clicks work!
+        let carry_kind = match self.hud.panels.inv_grid_mode {
+            GRID_MODE_SELL => tmclient_inventory::grid_bits::GridKind::Sell,
+            GRID_MODE_TRADEINV => tmclient_inventory::grid_bits::GridKind::TradeInv,
+            GRID_MODE_TRADEINV2 => tmclient_inventory::grid_bits::GridKind::TradeInv2,
+            GRID_MODE_TRADEINV3 => tmclient_inventory::grid_bits::GridKind::TradeInv3,
+            GRID_MODE_TRADEINV6 => tmclient_inventory::grid_bits::GridKind::TradeInv6,
+            GRID_MODE_TRADEINV8 => tmclient_inventory::grid_bits::GridKind::TradeInv8,
+            _ => tmclient_inventory::grid_bits::GridKind::Default,
+        };
+        for g in &mut self.grids.carry_pages {
+            g.grid_kind = carry_kind;
+        }
+        if core::mem::take(&mut self.hud.clear_combine_grids_requested) {
+            for g in self
+                .grids
+                .combine_slots
+                .iter_mut()
+                .chain(&mut self.grids.combine4_slots)
+                .chain(&mut self.grids.mrmix_needs)
+                .chain(&mut self.grids.mission_slots)
+            {
+                g.empty();
+            }
+        }
+        if core::mem::take(&mut self.hud.clear_trade_grids_requested) || !self.hud.panels.is_visible(PNL_TRADE) {
+            for g in self.grids.trade_my.iter_mut().chain(&mut self.grids.trade_op) {
+                g.empty();
+            }
+            for pg in &mut self.grids.carry_pages {
+                for it in &mut pg.items {
+                    if it.dw_color == 0xFFFF_0000 {
+                        it.dw_color = 0xFFFF_FFFF;
+                    }
+                }
+            }
+        } else {
+            let mh = self.tooltips.help.mix_help();
+            for (slot, &it) in self.hud.panels.peer_trade_items.iter().enumerate() {
+                self.grids.trade_op[slot].empty();
+                if it.index > 0 {
+                    let _ = self
+                        .grids
+                        .place_resolved_item(GridContainerId::TradeOp(slot), it, (0, 0), &boot.items, mh);
+                }
+            }
+        }
+        if !self.hud.panels.is_visible(PNL_AUTOTRADE) {
+            for g in &mut self.grids.auto_trade {
+                g.empty();
+            }
+        } else {
+            let mh = self.tooltips.help.mix_help();
+            for (slot, &it) in self.hud.panels.autotrade.items.iter().enumerate() {
+                self.grids.auto_trade[slot].empty();
+                if it.index > 0 {
+                    let _ =
+                        self.grids
+                            .place_resolved_item(GridContainerId::AutoTrade(slot), it, (0, 0), &boot.items, mh);
+                }
+            }
         }
         if force_open_mask || self.hud.panels.visible_mask != self.last_panel_mask {
             self.last_panel_mask = self.hud.panels.visible_mask;
@@ -378,6 +442,11 @@ impl FieldGameplayUi {
             self.grids.hit_test_cell(self.last_cursor_xy[0], self.last_cursor_xy[1]),
         );
         let wxy = [pos_xy[0].max(0) as u16, pos_xy[1].max(0) as u16];
+        // `D6-10`: dead player (`hp <= 0`) cannot drag, use, buy, sell, or trigger grid actions.
+        if self.hud.bars.mob_state.mob.current_score.hp <= 0 {
+            self.drag_trade.cancel_drag();
+            return hit.is_some();
+        }
         self.process_pending_hud_grid_actions(hit, wxy, boot, now_ms);
         if self.drag_trade.dragged.is_some() {
             let mob = &self.hud.bars.mob_state.mob;
@@ -419,6 +488,7 @@ impl FieldGameplayUi {
             let mut skill_master_pick: Option<Item> = None;
             let mut belt_click_col: Option<u8> = None;
             let mut mrmix_slot_pick: Option<usize> = None;
+            let mut autotrade_buy_pick: Option<(usize, Item, i32)> = None;
             {
                 let mob = &self.hud.bars.mob_state.mob;
                 let dt = DragTradeEnv {
@@ -445,6 +515,14 @@ impl FieldGameplayUi {
                     belt_click_col = Some(cx as u8);
                 } else if let GridContainerId::MrMixResult(slot) = cid {
                     mrmix_slot_pick = Some(slot);
+                } else if let GridContainerId::AutoTrade(slot) = cid
+                    && self.hud.panels.autotrade_is_buyer
+                    && slot < 12
+                {
+                    let it = self.hud.panels.autotrade.items[slot];
+                    if it.index > 0 {
+                        autotrade_buy_pick = Some((slot, it, self.hud.panels.autotrade.trade_money[slot]));
+                    }
                 } else if cid == GridContainerId::Shop {
                     let _ = self.drag_trade.buy_from_shop(&self.grids, (cx, cy), &dt);
                 } else if s.ctrl {
@@ -487,6 +565,28 @@ impl FieldGameplayUi {
                 self.hud
                     .panels
                     .select_and_scan_mix_recipe(slot, sk87, boot, &self.hud.mix_msgs);
+                // `D4-08`: populate `mrmix_needs` (`81981..81988`) with matched ingredients from `MixSession`.
+                let mh = self.tooltips.help.mix_help();
+                for i in 0..8 {
+                    self.grids.mrmix_needs[i].empty();
+                    let it = self.hud.panels.mix_session.combine_pkt.items[i];
+                    if it.index > 0 {
+                        let _ =
+                            self.grids
+                                .place_resolved_item(GridContainerId::MrMixNeed(i), it, (0, 0), &boot.items, mh);
+                    }
+                }
+            }
+            if let Some((slot, it, price)) = autotrade_buy_pick {
+                // `D6-06`: clicking a player's AutoTrade slot opens `MsgBox 646` confirmation!
+                let nm = boot
+                    .items
+                    .get(it.index.max(0) as usize)
+                    .map_or("Item".to_string(), |e| {
+                        String::from_utf8_lossy(crate::widgets::trim_nul_bytes(&e.name)).into_owned()
+                    });
+                let prompt = format!("Buy {nm} for {price} Gold?");
+                self.hud.chat.open_msgbox(646, slot as u32, prompt.as_bytes(), None);
             }
             if let Some(sell) = self.drag_trade.pending_sell_msgbox.take() {
                 let nm = boot
@@ -511,33 +611,101 @@ impl FieldGameplayUi {
             if let Some((slot, it, sp)) = self.drag_trade.pending_trade_bind.take()
                 && slot < 15
             {
-                self.hud.panels.trade.items[slot] = it;
-                self.hud.panels.trade.carry_pos[slot] = sp;
-                self.hud.panels.trade.header_id = self.hud.client_id;
-                let mut pkt = self.hud.panels.trade.to_bytes();
-                let plen = pkt.len() as u16;
-                pkt[0..2].copy_from_slice(&plen.to_le_bytes());
-                self.hud.outbound_packets.push(pkt.to_vec());
+                // `D6-05`: reject duplicate `carry_pos` (server aborts trade) and red-tint bound carry slot!
+                let dup = self
+                    .hud
+                    .panels
+                    .trade
+                    .carry_pos
+                    .iter()
+                    .enumerate()
+                    .any(|(i, &p)| i != slot && p == sp);
+                if dup {
+                    self.grids.trade_my[slot].empty();
+                    self.hud.chat.panel_notice =
+                        Some((b"Item already placed in trade".to_vec(), now_ms.wrapping_add(2_000)));
+                } else {
+                    self.hud.panels.trade.items[slot] = it;
+                    self.hud.panels.trade.carry_pos[slot] = sp;
+                    self.hud.panels.trade.header_id = self.hud.client_id;
+                    let page = (sp as usize) / 15;
+                    let rem = (sp as usize) % 15;
+                    if let Some(pg) = self.grids.carry_pages.get_mut(page)
+                        && let Some(p) = pg
+                            .items
+                            .iter_mut()
+                            .find(|p| p.cell_x == (rem % 5) as i32 && p.cell_y == (rem / 5) as i32)
+                    {
+                        p.dw_color = 0xFFFF_0000;
+                    }
+                    let mut pkt = self.hud.panels.trade.to_bytes();
+                    let plen = pkt.len() as u16;
+                    pkt[0..2].copy_from_slice(&plen.to_le_bytes());
+                    self.hud.outbound_packets.push(pkt.to_vec());
+                }
             }
             if let Some((slot, it, sp)) = self.drag_trade.pending_autotrade_bind.take()
                 && slot < 12
             {
-                self.hud.panels.autotrade.items[slot] = it;
-                self.hud.panels.autotrade.carry_pos[slot] = sp;
-                self.hud.chat.input_coin.last_autotrade_pos = slot as i32;
-                let prompt = boot.strdef.get_bytes(136);
-                self.hud.chat.open_input_coin(
-                    4,
-                    if prompt.is_empty() {
-                        b"Price:".as_slice()
-                    } else {
-                        prompt
-                    },
-                    None,
-                );
+                let dup = self
+                    .hud
+                    .panels
+                    .autotrade
+                    .carry_pos
+                    .iter()
+                    .enumerate()
+                    .any(|(i, &p)| i != slot && p == sp);
+                if dup {
+                    self.grids.auto_trade[slot].empty();
+                    self.hud.chat.panel_notice =
+                        Some((b"Item already placed in AutoTrade".to_vec(), now_ms.wrapping_add(2_000)));
+                } else {
+                    self.hud.panels.autotrade.items[slot] = it;
+                    self.hud.panels.autotrade.carry_pos[slot] = sp;
+                    self.hud.chat.input_coin.last_autotrade_pos = slot as i32;
+                    let prompt = boot.strdef.get_bytes(136);
+                    self.hud.chat.open_input_coin(
+                        4,
+                        if prompt.is_empty() {
+                            b"Price:".as_slice()
+                        } else {
+                            prompt
+                        },
+                        None,
+                    );
+                }
             }
-            if let Some((_, slot, it, sp)) = self.drag_trade.pending_combine_bind.take() {
-                let _ = self.hud.panels.bind_station_slot(slot, it, sp);
+            if let Some((_, slot, it, sp)) = self.drag_trade.pending_combine_bind.take()
+                && !self.hud.panels.bind_station_slot(slot, it, sp)
+            {
+                if let Some(g) = self.grids.combine_slots.get_mut(slot) {
+                    g.empty();
+                }
+                if let Some(g) = self.grids.combine4_slots.get_mut(slot) {
+                    g.empty();
+                }
+            }
+            if let Some((is_mission, slot, it, sp)) = self.drag_trade.pending_mix_or_mission_bind.take() {
+                if is_mission {
+                    if !self.hud.panels.bind_mission_slot(slot, it, sp)
+                        && let Some(g) = self.grids.mission_slots.get_mut(slot)
+                    {
+                        g.empty();
+                    }
+                } else if slot < 8
+                    && !self
+                        .hud
+                        .panels
+                        .mix_session
+                        .combine_pkt
+                        .carry_pos
+                        .iter()
+                        .enumerate()
+                        .any(|(i, &p)| i != slot && p == sp)
+                {
+                    self.hud.panels.mix_session.combine_pkt.items[slot] = it;
+                    self.hud.panels.mix_session.combine_pkt.carry_pos[slot] = sp;
+                }
             }
             if sync_belt {
                 self.hud.bars.short_skills = self.drag_trade.short_skills;
@@ -561,21 +729,68 @@ impl FieldGameplayUi {
             if self.drag_trade.dragged.is_some() {
                 self.drag_trade.cancel_drag();
             } else {
-                let mob = &self.hud.bars.mob_state.mob;
-                let dt = DragTradeEnv {
-                    mob,
-                    original_face: i32::from(mob.equip[0].index),
-                    char_id: self.hud.client_id,
-                    my_human_id: self.hud.client_id,
-                    cargo_id: self.hud.panels.cargo_id,
-                    shop_target: self.hud.panels.merchant_id,
-                    is_undo_shoplist: false,
-                    world_xy: wxy,
-                    now_ms,
-                    items: &boot.items,
-                    mix_help: self.tooltips.help.mix_help(),
+                // `D4-13` / `D6-10`: check Huntress Skill 83 Extraction, Portable Cargo `3207`, and `Shift+RMB` merchant pet.
+                let active_belt_sk = self
+                    .hud
+                    .bars
+                    .short_skills
+                    .get(self.hud.bars.select_short_skill.clamp(0, 19) as usize)
+                    .copied()
+                    .unwrap_or(-1) as u8;
+                let clicked_carry = match cid {
+                    GridContainerId::CarryPage(p) if self.grids.is_carry_page_unlocked(p) => self
+                        .grids
+                        .carry_pages
+                        .get(p)
+                        .and_then(|g| g.get_item(cx, cy))
+                        .map(|pl| (p * 15 + (pl.cell_x + 5 * pl.cell_y).max(0) as usize, pl.item)),
+                    _ => None,
                 };
-                let _ = self.drag_trade.on_right_click(&self.grids, cid, (cx, cy), s.ctrl, &dt);
+                if let Some((pos, item)) = clicked_carry
+                    && active_belt_sk == 83
+                    && item.index > 0
+                {
+                    self.hud.pending_extract_dest = (1, pos as i16);
+                    self.hud.chat.open_msgbox(84, pos as u32, b"Extract item?", None);
+                } else if let Some((pos, item)) = clicked_carry
+                    && item.index == 3207
+                {
+                    let _ = self
+                        .hud
+                        .panels
+                        .set_commerce_panel(PNL_CARGO, true, &mut self.hud.outbound_packets);
+                    let mob = self.hud.bars.mob_state.mob;
+                    let dt = DragTradeEnv {
+                        mob: &mob,
+                        original_face: i32::from(mob.equip[0].index),
+                        char_id: self.hud.client_id,
+                        my_human_id: self.hud.client_id,
+                        cargo_id: self.hud.panels.cargo_id,
+                        shop_target: self.hud.panels.merchant_id,
+                        is_undo_shoplist: false,
+                        world_xy: wxy,
+                        now_ms,
+                        items: &boot.items,
+                        mix_help: self.tooltips.help.mix_help(),
+                    };
+                    let _ = self.drag_trade.use_carry_item_at(pos as i32, &item, &dt);
+                } else {
+                    let mob = &self.hud.bars.mob_state.mob;
+                    let dt = DragTradeEnv {
+                        mob,
+                        original_face: i32::from(mob.equip[0].index),
+                        char_id: self.hud.client_id,
+                        my_human_id: self.hud.client_id,
+                        cargo_id: self.hud.panels.cargo_id,
+                        shop_target: self.hud.panels.merchant_id,
+                        is_undo_shoplist: false,
+                        world_xy: wxy,
+                        now_ms,
+                        items: &boot.items,
+                        mix_help: self.tooltips.help.mix_help(),
+                    };
+                    let _ = self.drag_trade.on_right_click(&self.grids, cid, (cx, cy), s.ctrl, &dt);
+                }
             }
         }
         self.flush_pending_carry_mutations(boot);
@@ -658,22 +873,62 @@ impl FieldGameplayUi {
                 self.sync_panels_and_belt(boot, false);
             }
         }
-        if let Some(qslot) = self.hud.pending_quickslot_use.take()
-            && let Some(q_it) = self
+        if let Some(slot_u32) = self.hud.pending_autotrade_buy_slot.take() {
+            // `D6-06`: emit 36-byte `0x0398` (`MSG_ReqBuy`) upon `MsgBox 646` confirmation!
+            let slot = slot_u32 as usize;
+            if slot < 12 {
+                let it = self.hud.panels.autotrade.items[slot];
+                let price = self.hud.panels.autotrade.trade_money[slot];
+                let owner = self.hud.panels.autotrade_owner_id;
+                if it.index > 0 && owner != 0 {
+                    let pkt =
+                        drag_trade::encode_msg_req_buy(self.hud.client_id, slot as i32, owner, price, 0, &it, now_ms);
+                    self.hud.outbound_packets.push(pkt.to_vec());
+                }
+            }
+        }
+        if let Some(qslot) = self.hud.pending_quickslot_use.take() {
+            let mob = self.hud.bars.mob_state.mob;
+            let unlocked =
+                30 + usize::from(mob.carry[60].index == 3467) * 15 + usize::from(mob.carry[61].index == 3467) * 15;
+            let bound = self
                 .grids
                 .quick_slots
                 .get(usize::from(qslot))
                 .and_then(|g| g.get_item(0, 0))
-                .map(|p| p.item)
-        {
-            let mob = self.hud.bars.mob_state.mob;
-            if let Some((pos, &it)) = mob
-                .carry
-                .iter()
-                .take(60)
-                .enumerate()
-                .find(|(_, c)| c.index == q_it.index)
-            {
+                .map(|p| p.item.index);
+            let found = if let Some(want_idx) = bound {
+                mob.carry[..unlocked]
+                    .iter()
+                    .enumerate()
+                    .find(|(_, c)| c.index == want_idx)
+                    .map(|(p, &it)| (p, it))
+            } else {
+                // `D6-10`: fallback across all 5 quickslots or matching potion class when quickslot `0..2` is empty.
+                self.grids
+                    .quick_slots
+                    .iter()
+                    .filter_map(|g| g.get_item(0, 0).map(|p| p.item.index))
+                    .find_map(|idx| {
+                        mob.carry[..unlocked]
+                            .iter()
+                            .enumerate()
+                            .find(|(_, c)| c.index == idx)
+                            .map(|(p, &it)| (p, it))
+                    })
+                    .or_else(|| {
+                        mob.carry[..unlocked]
+                            .iter()
+                            .enumerate()
+                            .find(|(_, c)| match qslot {
+                                0 => matches!(c.index, 400..=404 | 428..=431 | 680..=685),
+                                1 => matches!(c.index, 405..=409 | 432..=435 | 686..=691),
+                                _ => false,
+                            })
+                            .map(|(p, &it)| (p, it))
+                    })
+            };
+            if let Some((pos, it)) = found {
                 let mh = self.tooltips.help.mix_help();
                 let dt = DragTradeEnv {
                     mob: &mob,
@@ -694,13 +949,21 @@ impl FieldGameplayUi {
         if self.hud.pending_feed_mount {
             self.hud.pending_feed_mount = false;
             let mob = self.hud.bars.mob_state.mob;
-            if let Some((pos, &it)) = mob
-                .carry
+            let unlocked =
+                30 + usize::from(mob.carry[60].index == 3467) * 15 + usize::from(mob.carry[61].index == 3467) * 15;
+            let m_id = mob.equip[14].index;
+            // `D6-10`: match exact equipped mount feed item first, then fallback to generic `EF_VOLATILE == 15`.
+            let found = mob.carry[..unlocked]
                 .iter()
-                .take(60)
                 .enumerate()
-                .find(|(_, c)| c.index > 0 && get_item_ability(&boot.items, c, EF_VOLATILE) == 15)
-            {
+                .find(|(_, c)| c.index > 0 && combat_cc::is_mount_feed_item_pub(m_id, c.index))
+                .or_else(|| {
+                    mob.carry[..unlocked]
+                        .iter()
+                        .enumerate()
+                        .find(|(_, c)| c.index > 0 && get_item_ability(&boot.items, c, EF_VOLATILE) == 15)
+                });
+            if let Some((pos, &it)) = found {
                 let mh = self.tooltips.help.mix_help();
                 let dt = DragTradeEnv {
                     mob: &mob,

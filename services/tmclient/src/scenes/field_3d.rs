@@ -516,7 +516,7 @@ impl FieldScene3D {
         if let Some(sfx) = self.ui.hud.last_pickup_sfx.take() {
             let _ = audio.play_sfx(sfx.max(0) as usize, 0.0, 0, u64::from(now_ms));
         }
-        if matches!(hdr.msg_type, 0x037D | 0x037E) {
+        if matches!(hdr.msg_type, 0x037D | 0x037E | 0x0364 | 0x0363) {
             self.actors.sync_party_flags(&self.ui.combat.party_ids);
         }
         if matches!(hdr.msg_type, 0x0182 | 0x0376 | 0x037A) {

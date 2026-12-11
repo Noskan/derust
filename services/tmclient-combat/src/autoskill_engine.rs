@@ -347,7 +347,12 @@ pub fn auto_skill_use_with_move(
         pkt.target_x = pkt.pos_x;
         pkt.target_y = pkt.pos_y;
     }
-    let sz = pkt.apply_max_target(spell.max_target);
+    let effective_max = if spell.range == -1 {
+        spell.max_target.max(dam_slot as i32)
+    } else {
+        spell.max_target
+    };
+    let sz = pkt.apply_max_target(effective_max);
     scene.sent_packets.push(pkt.to_wire_bytes(sz));
     inc_skill_sel(scene);
     scene.local_packet_events.push(u32::from(pkt.opcode));

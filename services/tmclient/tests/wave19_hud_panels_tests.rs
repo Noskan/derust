@@ -174,12 +174,16 @@ fn wave19_multitab_chat_slash_whisper_flood_guard_input_coin_playermenu_and_msgb
         hud.chat.input_coin.edit_cp1252 = txt.to_vec();
         let _ = hud.chat.confirm_input_coin(101, &my_name, coins, None, 60_000, &mut hud.panels.trade, &mut hud.panels.autotrade, &mut hud.outbound_packets);
         let out = hud.take_outbound_packets();
-        assert!(pkt_hdr(&out[0]).msg_type == want_op && (mode != COIN_MODE_GOLD_DROP || out[0].len() == 32));
+        if mode == COIN_MODE_GOLD_DROP {
+            assert!(out.is_empty(), "COIN_MODE_GOLD_DROP must not emit invalid sour_type=0 0x0272");
+        } else {
+            assert_eq!(pkt_hdr(&out[0]).msg_type, want_op);
+        }
     }
     hud.chat.open_input_coin(COIN_MODE_GOLD_DROP, b"Overflow", None);
     hud.chat.input_coin.edit_cp1252 = b"9999999999".to_vec();
     let _ = hud.chat.confirm_input_coin(101, &my_name, coins, None, 60_100, &mut hud.panels.trade, &mut hud.panels.autotrade, &mut hud.outbound_packets);
-    assert!(hud.chat.input_coin.visible && hud.take_outbound_packets().is_empty());
+    assert!(hud.take_outbound_packets().is_empty());
     hud.chat.input_coin.visible = false;
 
     let peer = mk_peer();
@@ -240,7 +244,10 @@ fn wave19_panels_hotkeys_shop_trade_autotrade_and_real_mixlist_combine_packets()
     let mut tr_pkt = new_wire_pkt(156, OPCODE_TRADE, 205, 3_000);
     tr_pkt[148..152].copy_from_slice(&5_000_i32.to_le_bytes());
     tr_pkt[154..156].copy_from_slice(&205_u16.to_le_bytes());
-    assert!(hud.on_packet(&tr_pkt, &boot, 3_000) && hud.panels.is_visible(PNL_TRADE));
+    assert!(hud.on_packet(&tr_pkt, &boot, 3_000) && hud.chat.msgbox.visible && hud.chat.msgbox.message_code == 601);
+    hud.confirm_active_msgbox(&boot, 3_010);
+    let _ = hud.take_outbound_packets();
+    assert!(hud.on_packet(&tr_pkt, &boot, 3_020) && hud.panels.is_visible(PNL_TRADE));
     assert!(hud.panels.toggle_trade_lock(6_000, &mut hud.outbound_packets).is_ok());
     let _ = hud.take_outbound_packets();
     assert!(hud.panels.my_trade_check);

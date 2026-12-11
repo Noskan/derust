@@ -179,6 +179,7 @@ fn rules_swing_colors_belt_rotation_and_oob_fixes() {
     // Belt rotation on belt3 with sparse slots
     let mut sc = CombatSceneState {
         belt3_visible: true,
+        auto_attack: 1,
         auto_skill_num: 4,
         select_short_skill: 16,
         ..CombatSceneState::default()
