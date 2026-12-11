@@ -231,6 +231,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     let fog_on = scene.fog_params.z > 0.5;
     let final_rgb = select(combined_rgb, mix(scene.fog_color.rgb, combined_rgb, in.fog_factor), fog_on);
-    // Main skeletal pass is opaque (`blend: None`): never write `alpha='C'` gloss mask into framebuffer alpha.
-    return vec4<f32>(final_rgb, 1.0);
+    // Bit 3 (`SKIN_FLAG_TRANSLUCENT`): stealth (`affect 28`) & ghost mobs (`class 32/59`) alpha-blend.
+    let is_translucent = (draw.flags.w & 8u) != 0u;
+    let out_alpha = select(1.0, clamp(draw.mat_diffuse.a * tex0.a, 0.15, 0.85), is_translucent);
+    return vec4<f32>(final_rgb, out_alpha);
 }

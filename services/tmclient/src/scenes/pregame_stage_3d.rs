@@ -238,8 +238,11 @@ impl PregameStage3D {
             (mat4_identity(), 0.0, pack_msa_draw_flags(false, true, 0));
         let fx_bg = pool.write_msa_uniform(ctx.device(), ctx.queue(), msa_pipe, &fx_u, stats);
         if !is_selchar {
+            let vm = cam.view_matrix();
+            let cam_axes = ([vm[0][0], vm[1][0], vm[2][0]], [vm[0][1], vm[1][1], vm[2][1]]);
             let _ = prep_weather_draws(
                 &wb,
+                cam_axes,
                 msa_pipe,
                 (ctx, p2d, tc, vfs, now_ms),
                 &fx_bg,
@@ -262,7 +265,7 @@ impl PregameStage3D {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn prep_skydome_draw(
+pub(crate) fn prep_skydome_draw(
     msa_cache: &mut MsaMeshCache,
     msa_pipe: &StaticMsaPipeline,
     (ctx, p2d, tc, vfs, now_ms): UploadEnv<'_>,
@@ -304,6 +307,7 @@ fn prep_skydome_draw(
         vb,
         ib: Some((ib, 0, idx_cnt)),
         vtx_count: sky_verts.len() as u32,
+        dist_sq: f32::MAX,
     })
 }
 
@@ -365,11 +369,16 @@ impl WorldRenderer3D {
             (&mut self.gpu_pool, &mut stats),
         );
         let (mut clear, mut trn_gpu) = ([0.08, 0.10, 0.14, 1.0], None);
-        if let Some((ref cam, cl, trn_env, ref trn_mesh, _, _, ref sky, ref msas, _)) = stage {
+        if let Some((ref cam, cl, (c_rgb, fs, fe, fon, sdir), ref trn_mesh, _, _, ref sky, ref msas, _)) = stage {
             clear = cl;
             stats.msa_draws += msas.len() + usize::from(sky.is_some());
-            trn_gpu =
-                Some(self.prepare_terrain_mesh((ctx, pipe_2d, tc, vfs, now_ms), cam, trn_mesh, trn_env, &mut stats));
+            trn_gpu = Some(self.prepare_terrain_mesh(
+                (ctx, pipe_2d, tc, vfs, now_ms),
+                cam,
+                trn_mesh,
+                (c_rgb, fs, fe, fon, sdir, [1.0, 1.0, 1.0, 0.25]),
+                &mut stats,
+            ));
         }
         let stage_cam = stage.as_ref().map(|(c, _, _, _, bm, bs, ..)| (c, bm, bs));
         let solo_focus = match cam_mode {

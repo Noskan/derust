@@ -20,8 +20,8 @@ use crate::{
 };
 
 pub use crate::skin_render::{
-    SKIN_FLAG_DISABLE_ALPHA_TEST, SKIN_FLAG_EDGE_PASS, SKIN_FLAG_STAGE1_UV0, SkinDrawUniform, SkinSceneUniform,
-    normalize_msh_stem,
+    SKIN_FLAG_DISABLE_ALPHA_TEST, SKIN_FLAG_EDGE_PASS, SKIN_FLAG_STAGE1_UV0, SKIN_FLAG_TRANSLUCENT, SkinDrawUniform,
+    SkinSceneUniform, normalize_msh_stem,
 };
 
 /// Embedded WGSL source for [`SkinnedMshPipeline`].
@@ -158,9 +158,10 @@ impl SkinMeshGpuCache {
     }
 }
 
-/// Compiled `skinned_msh.wgsl` pipelines (main lit/sheen pass + mouse-over highlight pass with `Depth24Plus`).
+/// Compiled `skinned_msh.wgsl` pipelines (main opaque pass, stealth/ghost translucent pass, and highlight pass).
 pub struct SkinnedMshPipeline {
     main_pipeline: wgpu::RenderPipeline,
+    translucent_pipeline: wgpu::RenderPipeline,
     highlight_pipeline: wgpu::RenderPipeline,
     scene_bgl: wgpu::BindGroupLayout,
     draw_bgl: wgpu::BindGroupLayout,
@@ -190,6 +191,7 @@ impl SkinnedMshPipeline {
         #[rustfmt::skip]
         let layout = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &bgls, immediate_size: 0 });
         let main_pipeline = build_skin_pipeline(dev, &layout, &shader, (c_fmt, d_fmt), true);
+        let translucent_pipeline = build_skin_pipeline(dev, &layout, &shader, (c_fmt, d_fmt), false);
         let highlight_pipeline = build_skin_pipeline(dev, &layout, &shader, (c_fmt, d_fmt), false);
         let (scene_uniform_buf, scene_bind_group) =
             create_uniform_pair(dev, &scene_bgl, bytemuck::bytes_of(&SkinSceneUniform::default()));
@@ -206,7 +208,7 @@ impl SkinnedMshPipeline {
         );
         #[rustfmt::skip]
         let out = Self {
-            main_pipeline, highlight_pipeline, scene_bgl, draw_bgl, texture_bgl, scene_uniform_buf, scene_bind_group,
+            main_pipeline, translucent_pipeline, highlight_pipeline, scene_bgl, draw_bgl, texture_bgl, scene_uniform_buf, scene_bind_group,
             clamp_sampler, repeat_sampler, white_tex_view, white_bind_group,
         };
         out
@@ -247,6 +249,11 @@ impl SkinnedMshPipeline {
     /// Main lit + multi-texture sheen pass (`Depth24Plus` write enabled).
     pub fn main_pipeline(&self) -> &wgpu::RenderPipeline {
         &self.main_pipeline
+    }
+
+    /// Alpha-blended stealth/ghost skin pass (`Depth24Plus` read-only `LessEqual`, `D7-16`).
+    pub fn translucent_pipeline(&self) -> &wgpu::RenderPipeline {
+        &self.translucent_pipeline
     }
 
     /// Mouse-over silhouette/highlight pass (`Depth24Plus` read-only `LessEqual`).

@@ -489,6 +489,7 @@ impl FieldGameplayUi {
             let mut belt_click_col: Option<u8> = None;
             let mut mrmix_slot_pick: Option<usize> = None;
             let mut autotrade_buy_pick: Option<(usize, Item, i32)> = None;
+            let mut ui_sfx: Option<i32> = None;
             {
                 let mob = &self.hud.bars.mob_state.mob;
                 let dt = DragTradeEnv {
@@ -505,10 +506,16 @@ impl FieldGameplayUi {
                     mix_help: self.tooltips.help.mix_help(),
                 };
                 if self.drag_trade.dragged.is_some() {
-                    sync_belt = self
+                    let dropped = self
                         .drag_trade
-                        .drop_on_grid(&mut self.grids, cid, (cx, cy), s.ctrl, &dt)
-                        && matches!(cid, GridContainerId::SkillBelt(_));
+                        .drop_on_grid(&mut self.grids, cid, (cx, cy), s.ctrl, &dt);
+                    if dropped {
+                        ui_sfx = Some(match cid {
+                            GridContainerId::Shop | GridContainerId::TradeMy(_) | GridContainerId::AutoTrade(_) => 52,
+                            _ => 33,
+                        });
+                    }
+                    sync_belt = dropped && matches!(cid, GridContainerId::SkillBelt(_));
                 } else if cid == GridContainerId::SkillMaster {
                     skill_master_pick = self.grids.skill_master_grid.get_item(cx, cy).map(|p| p.item);
                 } else if matches!(cid, GridContainerId::SkillBelt(_)) && (0..10).contains(&cx) {
@@ -522,20 +529,32 @@ impl FieldGameplayUi {
                     let it = self.hud.panels.autotrade.items[slot];
                     if it.index > 0 {
                         autotrade_buy_pick = Some((slot, it, self.hud.panels.autotrade.trade_money[slot]));
+                        ui_sfx = Some(336);
                     }
                 } else if cid == GridContainerId::Shop {
-                    let _ = self.drag_trade.buy_from_shop(&self.grids, (cx, cy), &dt);
+                    if !matches!(
+                        self.drag_trade.buy_from_shop(&self.grids, (cx, cy), &dt),
+                        tmclient_inventory::trade_packets::BuyAction::NoOp
+                    ) {
+                        ui_sfx = Some(52);
+                    }
                 } else if s.ctrl {
-                    let _ = self
+                    if self
                         .drag_trade
-                        .on_ctrl_left_click_automove(&self.grids, cid, (cx, cy), &dt);
+                        .on_ctrl_left_click_automove(&self.grids, cid, (cx, cy), &dt)
+                    {
+                        ui_sfx = Some(33);
+                    }
                 } else if s.shift {
                     split_open = self
                         .drag_trade
                         .on_shift_left_click_split(&mut self.grids, cid, (cx, cy));
-                } else {
-                    let _ = self.drag_trade.begin_drag(&self.grids, cid, (cx, cy));
+                } else if self.drag_trade.begin_drag(&self.grids, cid, (cx, cy)) {
+                    ui_sfx = Some(31);
                 }
+            }
+            if let Some(sfx) = ui_sfx {
+                self.hud.last_pickup_sfx = Some(sfx);
             }
             if let Some(sk_it) = skill_master_pick
                 && sk_it.index > 0

@@ -47,6 +47,8 @@ pub struct AnimEvalRequest {
     pub bone_ani_index: usize, pub clip_index: usize, pub server_time_ms: u32, pub start_time_ms: u32,
     pub start_offset_ms: u32, pub fps: u32, pub smooth_subframe: bool, pub root_transform: [f32; 16],
     pub left_weapon_mesh: i16, pub rotate_hands: [bool; 2], pub look_mesh0: i16,
+    /// Optional previous `(clip_index, frame_offset, blend_tick_0_to_9)` for 10-tick Slerp transition (`TMSkinMesh.cpp:570-619`, `D7-16`).
+    pub blend_from: Option<(usize, u32, u32)>,
 }
 
 impl Default for AnimEvalRequest {
@@ -55,7 +57,7 @@ impl Default for AnimEvalRequest {
         let r = Self {
             bone_ani_index: 0, clip_index: 0, server_time_ms: 0, start_time_ms: 0, start_offset_ms: 0,
             fps: 30, smooth_subframe: true, root_transform: IDENTITY_MAT4, left_weapon_mesh: 0,
-            rotate_hands: [false; 2], look_mesh0: 0,
+            rotate_hands: [false; 2], look_mesh0: 0, blend_from: None,
         };
         r
     }
@@ -313,6 +315,42 @@ impl SkeletonAnimCache {
             }
         }
 
+        // `TMSkinMesh.cpp:570-619` (`D7-16`): 10-tick animation transition blend from previous clip frame.
+        if let Some((prev_clip_idx, prev_frame, blend_tick)) = req.blend_from
+            && blend_tick < 10
+            && let Some(prev_clip) = skel.clips.get(prev_clip_idx)
+            && prev_clip.num_ticks > 0
+        {
+            let prev_tick = prev_clip.base_tick.saturating_add(prev_frame % prev_clip.num_ticks) as usize;
+            let prev_base = prev_tick.saturating_mul(nf);
+            let cur_w = (blend_tick as f32) / 10.0;
+            let prev_w = 1.0 - cur_w;
+            if req.bone_ani_index <= 1 && !skel.quats.is_empty() && !skel.translations.is_empty() {
+                for (b_idx, dst) in local.iter_mut().enumerate().take(nf) {
+                    if let (Some(&qa), Some(&qp), Some(&tp)) = (
+                        skel.quats.get(base_a + b_idx),
+                        skel.quats.get(prev_base + b_idx),
+                        skel.translations.get(prev_base + b_idx),
+                    ) {
+                        let q = quat_slerp(qa, qp, prev_w);
+                        let (tx, ty, tz) = (dst[12], dst[13], dst[14]);
+                        *dst = quat_to_d3d_matrix(&q);
+                        dst[12] = tx * cur_w + tp[0] * prev_w;
+                        dst[13] = ty * cur_w + tp[1] * prev_w;
+                        dst[14] = tz * cur_w + tp[2] * prev_w;
+                    }
+                }
+            } else if !skel.raw_matrices.is_empty() {
+                for (b_idx, dst) in local.iter_mut().enumerate().take(nf) {
+                    if let Some(&mp) = skel.raw_matrices.get(prev_base + b_idx) {
+                        for k in 0..16 {
+                            dst[k] = dst[k] * cur_w + mp[k] * prev_w;
+                        }
+                    }
+                }
+            }
+        }
+
         let mut world_all = [IDENTITY_MAT4; MAX_SKELETON_BONE_ID];
         world_all[0] = req.root_transform;
         for l in &skel.links {
@@ -367,10 +405,13 @@ fn topo_sort_links(raw: &[BoneLink]) -> Vec<BoneLink> {
 }
 
 fn compute_hand_matrices(world: &[[f32; 16]; MAX_SKELETON_BONE_ID], req: &AnimEvalRequest) -> ([f32; 16], [f32; 16]) {
-    if req.bone_ani_index >= 19 {
+    let [rh_id, lh_id] = hand_bone_pair(req.bone_ani_index);
+    if (rh_id == 0 && lh_id == 0)
+        || (rh_id as usize) >= MAX_SKELETON_BONE_ID
+        || (lh_id as usize) >= MAX_SKELETON_BONE_ID
+    {
         return (world[0], world[0]);
     }
-    let [rh_id, lh_id] = hand_bone_pair(req.bone_ani_index);
     let d = if req.bone_ani_index == 1 { 0.07 } else { 0.1 };
     let sh = -0.05 * f32::from(u8::from((1701..=1800).contains(&req.left_weapon_mesh)));
     let (ry, rz, rt) = if req.rotate_hands[0] {

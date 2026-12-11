@@ -45,6 +45,8 @@ pub struct TmClientEngine {
     tick_count: u64,
     scale_factor: f64,
     minimized: bool,
+    window_focused: bool,
+    saved_focus_audio: Option<(bool, bool)>,
 }
 
 impl TmClientEngine {
@@ -59,7 +61,8 @@ impl TmClientEngine {
         input.set_mouse_capture_flags(bootstrap.config.camera_rot != 0, false);
 
         let ((sfx_cb, bgm_cb), c) = (bootstrap.audio_volumes_centibels(), &bootstrap.config);
-        let cfg = AudioConfig::from_centibels(c.sound_level >= 0, c.music_level >= 0, sfx_cb, bgm_cb);
+        // `D1-13` (`NewApp.cpp:240-248`): `Config.bin` level `0` means muted (`> 0`, NOT `>= 0`!).
+        let cfg = AudioConfig::from_centibels(c.sound_level > 0, c.music_level > 0, sfx_cb, bgm_cb);
         let (mut audio, font_atlas) = (AudioEngine::new(cfg), Cp1252FontAtlas::load_best_available(&vfs, 13.0));
         let desktop_audio = (!opts.headless)
             .then(DesktopAudioOutput::try_new)
@@ -103,6 +106,8 @@ impl TmClientEngine {
             tick_count: 0,
             scale_factor: 1.0,
             minimized: false,
+            window_focused: true,
+            saved_focus_audio: None,
         })
     }
 
@@ -162,6 +167,39 @@ impl TmClientEngine {
     #[must_use]
     pub const fn is_minimized(&self) -> bool {
         self.minimized
+    }
+
+    /// Handles OS window focus changes (`D1-13`): silences BGM/SFX while unfocused and restores on focus regain.
+    pub fn set_window_focused(&mut self, focused: bool) {
+        if self.window_focused == focused {
+            return;
+        }
+        self.window_focused = focused;
+        if !focused {
+            self.input.reset_all();
+            let cur = *self.audio.config();
+            self.saved_focus_audio = Some((cur.sfx_enabled, cur.bgm_enabled));
+            if cur.sfx_enabled || cur.bgm_enabled {
+                let mut muted = cur;
+                muted.sfx_enabled = false;
+                muted.bgm_enabled = false;
+                self.audio.set_config(muted);
+            }
+        } else if let Some((sfx_en, bgm_en)) = self.saved_focus_audio.take() {
+            let mut restored = *self.audio.config();
+            restored.sfx_enabled = sfx_en;
+            restored.bgm_enabled = bgm_en;
+            self.audio.set_config(restored);
+            if bgm_en && let Some(field) = self.scene_bridge.field_scene_mut() {
+                field.current_bgm_track = None;
+            }
+        }
+    }
+
+    /// Returns `true` when the desktop window currently holds OS focus.
+    #[must_use]
+    pub const fn is_window_focused(&self) -> bool {
+        self.window_focused
     }
 
     /// Resizes the active GPU swapchain or offscreen target (skipping `0x0` minimized resizes).

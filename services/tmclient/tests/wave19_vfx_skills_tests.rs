@@ -303,7 +303,7 @@ fn attack_0x0367_and_combat_packets_trigger_vfx_and_project_tmfont3_damage() {
     let (atlas, mut mgr) = (UiTextureAtlas::parse_text(&atlas_txt), VfxSceneManager::with_capacity(32));
     let actor_pos = |id: u16| match id { 1 => Some([100.0, 1.0, 100.0]), 2 => Some([102.0, 1.0, 100.0]), 3 => Some([103.0, 1.0, 101.0]), 4 => Some([101.0, 1.0, 102.0]), _ => None };
 
-    let pkt_367 = build_attack_pkt(OPCODE_ATTACK_MULTI, 168, 1, 27, 1, &[(2, 1450), (3, -320), (4, 0)]);
+    let pkt_367 = build_attack_pkt(OPCODE_ATTACK_MULTI, 168, 1, 35, 1, &[(2, 1450), (3, -320), (4, 0)]);
     let out_367 = mgr.on_packet(&pkt_367, 1000, actor_pos);
     // double_critical = 1 (bit 0 = Double Attack): positive hit 1450 splits into 2 staggered hits,
     // plus 1 Heal (-320) and 1 Miss (0) = 4 floating pops.

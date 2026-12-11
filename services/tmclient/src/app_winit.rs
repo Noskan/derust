@@ -103,6 +103,7 @@ impl ApplicationHandler for WinitClientApp {
         }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Focused(focused) => self.engine.set_window_focused(focused),
             WindowEvent::Occluded(occ) => self.occluded = occ,
             WindowEvent::Resized(sz) => self.engine.resize_viewport(sz.width, sz.height),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
@@ -174,6 +175,7 @@ fn route_window_input(input: &mut InputBridge, event: WindowEvent, scale_factor:
     };
     match event {
         WindowEvent::Focused(false) => input.reset_all(),
+        WindowEvent::Focused(true) => {}
         WindowEvent::ModifiersChanged(m) => {
             input.set_modifiers(m.state().alt_key(), m.state().control_key(), m.state().shift_key());
         }

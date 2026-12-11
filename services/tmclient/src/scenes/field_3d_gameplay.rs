@@ -93,7 +93,11 @@ impl FieldScene3D {
         acfg.sfx_gain = self.ui.visual_audio.sfx_volume.clamp(0.0, 1.0);
         acfg.bgm_gain = self.ui.visual_audio.bgm_volume.clamp(0.0, 1.0);
         if acfg != *audio.config() {
+            let unmuted_bgm = acfg.bgm_enabled && !audio.config().bgm_enabled;
             audio.set_config(acfg);
+            if unmuted_bgm {
+                self.current_bgm_track = None;
+            }
         }
     }
 
@@ -900,13 +904,32 @@ impl FieldScene3D {
         gpu: GpuUploadCtx<'_>,
         audio: &mut AudioEngine,
     ) {
+        // `D7-03`: spawn ground ripple billboards for `TMRain` splashes produced this frame.
+        if let Some(wb) = self.last_weather.as_ref() {
+            for &sp in wb.rain_splashes.iter().take(8) {
+                let wy = sample_h(&self.terrain, sp[0], sp[2]) + 0.04;
+                self.vfx.effects.spawn_effect(
+                    crate::vfx_render::EffectSpawnSpec::new(
+                        crate::vfx_render::EffectFamily19::BillBoard2,
+                        [sp[0], wy, sp[2]],
+                        0x88BB_DDFF,
+                        [now_ms, 280],
+                    )
+                    .with_scale([0.35, 1.0, 0.35])
+                    .with_tex(Some(2)),
+                );
+            }
+        }
         let vp = [viewport_wh[0].max(1) as f32, viewport_wh[1].max(1) as f32];
         let dt_s = (dt_ms as f32) * 0.001;
         let actors = &self.actors;
+        // `D7-17`: pass real `(world_pos, yaw_rad, mounted)` into `effects.step_all`!
         let vfx_out = self
             .vfx
-            .step_frame(now_ms, dt_s, &self.camera, vp, Some(tc.ui_atlas()), |id| {
-                actors.get(ActorId(id)).map(|a| a.world_pos)
+            .step_frame_with_actor_pose(now_ms, dt_s, &self.camera, vp, Some(tc.ui_atlas()), |id| {
+                actors
+                    .get(ActorId(id))
+                    .map(|a| (a.world_pos, a.yaw_rad, a.resolved_equip.mount.mounted > 0))
             });
         for &s in &vfx_out.sfx_ids {
             let _ = audio.play_sfx(s.max(0) as usize, 0.0, 0, u64::from(now_ms));

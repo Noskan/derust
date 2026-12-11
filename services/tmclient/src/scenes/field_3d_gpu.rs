@@ -8,11 +8,15 @@ use tmclient_assets::tex_policy::TextureCategory;
 
 use super::field_3d::FieldScene3D;
 use super::field_3d_gpu_pool::WorldGpuFramePool;
-use super::field_3d_prep::{prep_shadows_and_weather, prep_world_and_drop_msas, record_msa_draws};
-use super::field_3d_skin_prep::{prep_field_actor, record_skin_draws};
+use super::field_3d_prep::{
+    partition_and_sort_msa_draws, prep_shadows_and_weather, prep_world_and_drop_msas, record_msa_draws,
+};
+use super::field_3d_skin_prep::{prep_field_actor, record_skin_draws_filtered};
 use super::field_3d_step::push_minimap_hud_quad;
-use super::field_3d_vfx_gpu::{encode_qol_egui_overlay, prepare_vfx_pass, record_vfx_draws};
-use super::pregame_stage_3d::PregameStage3D;
+use super::field_3d_vfx_gpu::{
+    encode_qol_egui_overlay, prep_bone_aura_draws, prepare_vfx_pass, push_sun_flare_quads, record_vfx_draws,
+};
+use super::pregame_stage_3d::{PregameStage3D, prep_skydome_draw};
 use crate::world_render::{begin_main_pass, ensure_tex};
 pub use crate::world_render::{
     build_skin_root_matrix, ensure_skeleton_slot, resolve_clip_index, resolve_weapon_anim_index,
@@ -157,6 +161,13 @@ impl WorldRenderer3D {
             };
             field.emit_and_batch_field_2d([lw, lh], &mut scratch, batcher, &mut rc);
         }
+        push_sun_flare_quads(
+            field.last_weather.as_ref(),
+            field.dungeon_zone,
+            &field.last_vfx_frame.screen_quads_2d,
+            (ctx, pipe_2d, tc, vfs, now_ms),
+            batcher,
+        );
         push_minimap_hud_quad(lw, tc, batcher, field);
         self.gpu_pool.begin_frame(tc.view_generation());
         let mut stats = FrameRenderStats3D::default();
@@ -164,13 +175,14 @@ impl WorldRenderer3D {
             .last_weather
             .as_ref()
             .map_or([0.08, 0.12, 0.2, 1.0], |wb| wb.clear_rgba);
-        let (fog_on, fog_s, fog_e, sun_dir, l_rgba) = field.last_weather.as_ref().map_or(
+        let (fog_on, fog_s, fog_e, sun_dir, l_rgba, sky_tex) = field.last_weather.as_ref().map_or(
             (
                 1_u32,
                 55.0_f32,
                 155.0_f32,
                 [-0.577, 0.577, 0.577],
                 [0.8, 0.8, 0.8, 0.25],
+                65_usize,
             ),
             |wb| {
                 let fe = wb.sky.fog_end.max(wb.sky.fog_start + 1.0);
@@ -180,6 +192,7 @@ impl WorldRenderer3D {
                     fe,
                     wb.sun_direction,
                     wb.sky.light_rgba,
+                    wb.sky.tex_index.max(0) as usize,
                 )
             },
         );
@@ -187,7 +200,7 @@ impl WorldRenderer3D {
             (ctx, pipe_2d, tc, vfs, now_ms),
             &field.camera,
             &field.last_terrain_mesh,
-            (clear, fog_s, fog_e, fog_on, sun_dir),
+            (clear, fog_s, fog_e, fog_on, sun_dir, l_rgba),
             &mut stats,
         );
         let (vp, eye) = (field.camera.view_proj_matrix(), field.camera.eye_pos());
@@ -202,6 +215,20 @@ impl WorldRenderer3D {
             flags: pack_msa_draw_flags(true, fog_on != 0, 0),
             ..Default::default()
         };
+        // `D7-03`: Sky Dome (`TMSky` mesh `1`, outdoors / castle / snow zones `0 | 3 | 4`).
+        let sky_draw = matches!(field.dungeon_zone, 0 | 3 | 4)
+            .then(|| {
+                prep_skydome_draw(
+                    &mut field.msa_cache,
+                    &self.msa_pipe,
+                    (ctx, pipe_2d, tc, vfs, now_ms),
+                    &base_msa_u,
+                    eye,
+                    sky_tex,
+                    (&mut self.gpu_pool, &mut stats),
+                )
+            })
+            .flatten();
         let mut msa_draws = Vec::new();
         prep_world_and_drop_msas(
             field,
@@ -213,7 +240,14 @@ impl WorldRenderer3D {
         );
         stats.msa_draws = msa_draws.len();
 
-        let [lx, ly, lz] = crate::skin_render::SKIN_D3D_LIGHT_DIR;
+        // `D7-16`: drive skin lighting from `TMSky` day/night sun direction and light color.
+        let sl_len = (sun_dir[0] * sun_dir[0] + sun_dir[1] * sun_dir[1] + sun_dir[2] * sun_dir[2]).sqrt();
+        let [lx, ly, lz] = if sl_len > 1e-4 {
+            [sun_dir[0] / sl_len, sun_dir[1] / sl_len, sun_dir[2] / sl_len]
+        } else {
+            crate::skin_render::SKIN_D3D_LIGHT_DIR
+        };
+        let skin_light_rgb = [l_rgba[0], l_rgba[1], l_rgba[2]];
         let skin_scene = SkinSceneUniform {
             view: field.camera.view_matrix(),
             proj: field.camera.proj_matrix(),
@@ -222,7 +256,7 @@ impl WorldRenderer3D {
             fog_params: [fog_s, fog_e, fog_on as f32, 0.5],
         };
         self.skin_pipe.update_scene(q, &skin_scene);
-        let (mut skin_draws, mut weapon_draws) = (Vec::new(), Vec::new());
+        let (mut skin_draws, mut weapon_draws, mut aura_quads) = (Vec::new(), Vec::new(), Vec::new());
         {
             let FieldScene3D {
                 actors,
@@ -231,9 +265,10 @@ impl WorldRenderer3D {
                 ani_sound,
                 msa_cache,
                 hovered_actor,
+                last_actor_report,
                 ..
             } = field;
-            for actor in actors.iter().filter(|a| !a.hide) {
+            for actor in actors.iter_mut().filter(|a| !a.hide) {
                 let hov = (*hovered_actor).filter(|&(id, _)| id == actor.id).map(|(_, c)| c);
                 let (mut w_u, pipes) = (base_msa_u, (&mut self.skin_meshes, &self.skin_pipe, &self.msa_pipe));
                 prep_field_actor(
@@ -241,9 +276,11 @@ impl WorldRenderer3D {
                     (assembler, skel_cache, ani_sound, msa_cache),
                     (ctx, pipe_2d, tc, vfs, now_ms),
                     actor,
+                    &last_actor_report.aura_attachments,
+                    skin_light_rgb,
                     hov,
                     &mut w_u,
-                    (&mut skin_draws, &mut weapon_draws),
+                    (&mut skin_draws, &mut weapon_draws, &mut aura_quads),
                     (&mut self.gpu_pool, &mut stats),
                 );
             }
@@ -252,15 +289,38 @@ impl WorldRenderer3D {
         stats.skin_highlight_draws = skin_draws.iter().filter(|d| d.highlight_bg.is_some()).count();
         stats.msa_draws += weapon_draws.len();
 
-        let mut fx_draws = Vec::new();
+        // `D7-04`: split opaque `.msa` (before skins) vs back-to-front sorted transparent/additive `.msa` (after skins).
+        msa_draws.extend(weapon_draws);
+        let (opaque_msa_draws, transparent_msa_draws) = partition_and_sort_msa_draws(msa_draws);
+
+        let (mut shadow_draws, mut weather_draws) = (Vec::new(), Vec::new());
         (stats.shadow_draws, stats.weather_vertices) = prep_shadows_and_weather(
             field,
             &self.msa_pipe,
             (ctx, pipe_2d, tc, vfs, now_ms),
             &base_msa_u,
-            &mut fx_draws,
+            &mut shadow_draws,
+            &mut weather_draws,
             (&mut self.gpu_pool, &mut stats),
         );
+        // `D7-07`: emit evaluated bone-anchored aura billboards (eye fire, soul orbs, `+9..+15` enchants, mount hoof fire).
+        if !aura_quads.is_empty() {
+            let vm = field.camera.view_matrix();
+            let cam_axes = ([vm[0][0], vm[1][0], vm[2][0]], [vm[0][1], vm[1][1], vm[2][1]]);
+            let mut au = base_msa_u;
+            (au.model, au.ambient_rgb_alpha_ref[3], au.flags) =
+                (mat4_identity(), 0.0, pack_msa_draw_flags(false, fog_on != 0, 0));
+            let aura_bg = self.gpu_pool.write_msa_uniform(dev, q, &self.msa_pipe, &au, &mut stats);
+            prep_bone_aura_draws(
+                &aura_quads,
+                cam_axes,
+                &self.msa_pipe,
+                (ctx, pipe_2d, tc, vfs, now_ms),
+                &aura_bg,
+                &mut weather_draws,
+                (&mut self.gpu_pool, &mut stats),
+            );
+        }
         let vfx_pass = prepare_vfx_pass(
             &self.vfx_pipe,
             (ctx, pipe_2d, tc, vfs, now_ms),
@@ -273,6 +333,9 @@ impl WorldRenderer3D {
         let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         {
             let mut rp = begin_main_pass(&mut enc, color_view, ctx.depth_view(), clear);
+            if let Some(sky) = sky_draw.as_ref() {
+                record_msa_draws(&self.msa_pipe, core::slice::from_ref(sky), &mut rp);
+            }
             if !trn_bgs.is_empty() {
                 rp.set_pipeline(self.terrain_pipe.pipeline_for(TerrainCullMode::Back));
                 rp.set_vertex_buffer(0, trn_vb.slice(..));
@@ -283,16 +346,28 @@ impl WorldRenderer3D {
                     rp.draw_indexed(range.clone(), 0, 0..1);
                 }
             }
-            record_msa_draws(&self.msa_pipe, &msa_draws, &mut rp);
-            record_skin_draws(
+            // `D7-04` & `D7-19`: Opaque `.msa` -> `TMShade` ground shadows -> Opaque Skins ->
+            // Translucent Skins -> Back-to-front Transparent `.msa` -> Weather & Bone Auras -> VFX -> 2D HUD.
+            record_msa_draws(&self.msa_pipe, &opaque_msa_draws, &mut rp);
+            record_msa_draws(&self.msa_pipe, &shadow_draws, &mut rp);
+            record_skin_draws_filtered(
                 &self.skin_pipe,
                 &self.skin_meshes,
                 self.skin_pipe.scene_bind_group(),
                 &skin_draws,
+                Some(false),
                 &mut rp,
             );
-            record_msa_draws(&self.msa_pipe, &weapon_draws, &mut rp);
-            record_msa_draws(&self.msa_pipe, &fx_draws, &mut rp);
+            record_skin_draws_filtered(
+                &self.skin_pipe,
+                &self.skin_meshes,
+                self.skin_pipe.scene_bind_group(),
+                &skin_draws,
+                Some(true),
+                &mut rp,
+            );
+            record_msa_draws(&self.msa_pipe, &transparent_msa_draws, &mut rp);
+            record_msa_draws(&self.msa_pipe, &weather_draws, &mut rp);
             if let Some(vp_fx) = &vfx_pass {
                 record_vfx_draws(&self.vfx_pipe, vp_fx, &mut rp);
             }
@@ -311,7 +386,7 @@ impl WorldRenderer3D {
         (ctx, pipe_2d, tc, vfs, now_ms): (&GpuContext, &Pipeline2D, &mut GpuTextureCache, &AssetVfs, u32),
         cam: &Camera3D,
         mesh: &TerrainFrameMesh,
-        (clear, fog_s, fog_e, fog_on, sun_dir): ([f32; 4], f32, f32, u32, [f32; 3]),
+        (clear, fog_s, fog_e, fog_on, sun_dir, l_rgba): ([f32; 4], f32, f32, u32, [f32; 3], [f32; 4]),
         stats: &mut FrameRenderStats3D,
     ) -> (wgpu::Buffer, wgpu::Buffer, Vec<PreparedTerrainBatch>) {
         let (dev, q) = (ctx.device(), ctx.queue());
@@ -319,6 +394,13 @@ impl WorldRenderer3D {
         (trn_u.fog_color_start, trn_u.fog_end, trn_u.fog_enabled) =
             ([clear[0], clear[1], clear[2], fog_s], fog_e, fog_on);
         trn_u.light_dir_weight = [sun_dir[0], sun_dir[1], sun_dir[2], 0.65];
+        // `D7-12`: propagate `TMSky` day/night directional light color & ambient floor to terrain shader.
+        trn_u.light_color_ambient = [
+            l_rgba[0].clamp(0.25, 1.25),
+            l_rgba[1].clamp(0.25, 1.25),
+            l_rgba[2].clamp(0.25, 1.25),
+            l_rgba[3].clamp(0.18, 0.45),
+        ];
         self.terrain_pipe.update_uniforms(q, &trn_u);
         let vb = self
             .gpu_pool

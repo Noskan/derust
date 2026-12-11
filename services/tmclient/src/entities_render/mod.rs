@@ -259,6 +259,8 @@ pub struct FieldActor {
     pub death_state: (i32, i8),
     pub motion: i32,
     pub anim_timing: ([i32; 2], [u32; 2]),
+    /// Previous `(clip_index, frame_offset, transition_start_ms)` for 10-tick Slerp blend (`D7-16`).
+    pub last_anim_clip: Option<(usize, u32, u32)>,
     pub last_sfx_key: Option<(i32, u32)>,
     pub big_hp: (u32, u32),
     pub resolved_equip: ResolvedHumanEquip,
@@ -366,6 +368,38 @@ impl FieldActor {
         if br.particle_count > 0 {
             let (b0, add) = (i32::from(br.bone_base_slot), br.alpha_bright != 0);
             push_bb(b0, br.tex_index, br.color_argb, add, [br.base_scale; 2]);
+        }
+        // `D7-07` (`TMHuman_Effects.cpp:72-304`): Arch/Celestial soul orbs (`m_pSoul`),
+        // weapon `+9..+15` hand enchants, and mount `+9..+15` hoof fire bone attachments.
+        if !self.hide && (self.god_cos || matches!(lk.face_mesh, 40 | 64 | 80)) {
+            let orb_col = if lk.face_mesh == 80 {
+                0xCC88_DDFF
+            } else if lk.face_mesh == 64 {
+                0xCCFF_CC66
+            } else {
+                0xCCFF_E088
+            };
+            push_bb(6, 56, orb_col, true, [0.42 * self.scale, 0.42 * self.scale]);
+        }
+        if !self.hide {
+            if eq.mount.mounted > 0 && eq.mount.sanc.sanc0 >= 9 {
+                push_bb(0, 33, 0xCCFF_7722, true, [0.55, 0.45]);
+            }
+            let [rh_b, lh_b] = crate::skin_render::hand_bone_pair(self.skin_mesh_type.max(0) as usize);
+            for (slot_idx, bone_id) in [(6_usize, rh_b), (7_usize, lh_b)] {
+                let s = si.sanc[slot_idx];
+                if s >= 9 && bone_id > 0 {
+                    let glow = match s {
+                        13..=15 => 0xDDFF_8844,
+                        11..=12 => 0xCC77_CCFF,
+                        _ => 0xAAFF_EE88,
+                    };
+                    let mut b = BoneAuraAttachment::default();
+                    (b.actor_id, b.part_or_bone_slot, b.is_bone_billboard) = (self.id, bone_id.min(99) as u8, true);
+                    (b.effect_tex_index, b.glow_argb, b.additive_bright, b.size_xy) = (56, glow, true, [0.32, 0.32]);
+                    out.push(b);
+                }
+            }
         }
     }
 }

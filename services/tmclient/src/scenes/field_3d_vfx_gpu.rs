@@ -11,9 +11,11 @@ use super::field_3d::FieldScene3D;
 use super::field_3d_gpu::FrameRenderStats3D;
 use super::field_3d_gpu_pool::WorldGpuFramePool;
 use super::field_3d_prep::{PreparedMsaDraw, UploadEnv};
+use super::field_3d_skin_prep::BoneAuraQuad;
 use crate::{
-    gpu::{GpuContext, GpuTextureCache, Pipeline2D},
+    gpu::{BlendMode2D, GpuContext, GpuTextureCache, Pipeline2D, argb_to_rgba_f32},
     hud::EguiWgpuPass,
+    ui_render::{DrawBatcher2D, TexturedQuad2D},
     vfs::AssetVfs,
     vfx_render::{
         VFX_FLAG_ALPHA_DISCARD, VFX_FLAG_FOG, VfxBillboardPipeline, VfxBlendMode, VfxUniforms,
@@ -25,8 +27,42 @@ use crate::{
     },
 };
 
+fn push_cam_facing_msa_quad(
+    out: &mut Vec<MsaVertexGpu>,
+    center: [f32; 3],
+    (right, up): ([f32; 3], [f32; 3]),
+    size_xy: [f32; 2],
+    color_argb: u32,
+) {
+    let col = argb_to_rgba_f32(color_argb);
+    let (hx, hy) = (size_xy[0] * 0.5, size_xy[1] * 0.5);
+    let p = |sx: f32, sy: f32| {
+        [
+            center[0] + right[0] * sx + up[0] * sy,
+            center[1] + right[1] * sx + up[1] * sy,
+            center[2] + right[2] * sx + up[2] * sy,
+        ]
+    };
+    let mk = |pos, uv| MsaVertexGpu {
+        pos,
+        normal: [0.0, 1.0, 0.0],
+        uv1: uv,
+        uv2: uv,
+        color_rgba: col,
+    };
+    let (v0, v1, v2, v3) = (
+        mk(p(-hx, -hy), [0.0, 1.0]),
+        mk(p(hx, -hy), [1.0, 1.0]),
+        mk(p(hx, hy), [1.0, 0.0]),
+        mk(p(-hx, hy), [0.0, 0.0]),
+    );
+    out.extend_from_slice(&[v0, v1, v2, v0, v2, v3]);
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn prep_weather_draws(
     wb: &WeatherBatches3D,
+    cam_axes: ([f32; 3], [f32; 3]),
     msa_pipe: &StaticMsaPipeline,
     (ctx, p2d, tc, vfs, now_ms): UploadEnv<'_>,
     fx_bg: &wgpu::BindGroup,
@@ -63,9 +99,144 @@ pub(crate) fn prep_weather_draws(
             vb,
             ib: None,
             vtx_count: mv.len() as u32,
+            dist_sq: 0.0,
+        });
+    }
+    // `D7-03`: Night Moon celestial billboard (`wb.moon_billboard`).
+    if let Some((moon_pos, moon_col)) = wb.moon_billboard {
+        let mut mv = Vec::with_capacity(6);
+        push_cam_facing_msa_quad(&mut mv, moon_pos, cam_axes, [6.5, 6.5], moon_col);
+        w_verts += mv.len();
+        let vb = pool.weather_vbs[4].write_bytes(dev, q, bytemuck::cast_slice(&mv), stats);
+        let h = ensure_tex((ctx, p2d, tc, vfs, now_ms), TextureCategory::Effect, Some(56));
+        let tex_bg = h.and_then(|th| pool.msa_tex_bg(dev, msa_pipe, tc, th, None, false, stats));
+        out.push(PreparedMsaDraw {
+            variant: MsaBlendVariant::AdditiveBright,
+            draw_bg: fx_bg.clone(),
+            tex_bg,
+            vb,
+            ib: None,
+            vtx_count: mv.len() as u32,
+            dist_sq: f32::MAX,
         });
     }
     w_verts
+}
+
+/// Builds camera-facing 3D billboard draws for all evaluated [`BoneAuraQuad`]s (`D7-07`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prep_bone_aura_draws(
+    auras: &[BoneAuraQuad],
+    cam_axes: ([f32; 3], [f32; 3]),
+    msa_pipe: &StaticMsaPipeline,
+    (ctx, p2d, tc, vfs, now_ms): UploadEnv<'_>,
+    fx_bg: &wgpu::BindGroup,
+    out: &mut Vec<PreparedMsaDraw>,
+    (pool, stats): (&mut WorldGpuFramePool, &mut FrameRenderStats3D),
+) {
+    if auras.is_empty() {
+        return;
+    }
+    let (dev, q) = (ctx.device(), ctx.queue());
+    let mut sorted: Vec<BoneAuraQuad> = auras.to_vec();
+    sorted.sort_by_key(|a| (a.additive_bright, a.effect_tex_idx));
+    let mut all_verts: Vec<MsaVertexGpu> = Vec::with_capacity(sorted.len() * 6);
+    let mut spans: Vec<(bool, Option<usize>, u32, u32)> = Vec::new();
+    for a in &sorted {
+        let v_start = all_verts.len() as u32;
+        push_cam_facing_msa_quad(&mut all_verts, a.world_pos, cam_axes, a.size_xy, a.color_argb);
+        let v_count = all_verts.len() as u32 - v_start;
+        if let Some(last) = spans
+            .last_mut()
+            .filter(|s| s.0 == a.additive_bright && s.1 == a.effect_tex_idx)
+        {
+            last.3 += v_count;
+        } else {
+            spans.push((a.additive_bright, a.effect_tex_idx, v_start, v_count));
+        }
+    }
+    let vb = pool.weather_vbs[5].write_bytes(dev, q, bytemuck::cast_slice(&all_verts), stats);
+    for (add, tex_i, start, count) in spans {
+        let h = ensure_tex((ctx, p2d, tc, vfs, now_ms), TextureCategory::Effect, tex_i);
+        let tex_bg = h.and_then(|th| pool.msa_tex_bg(dev, msa_pipe, tc, th, None, false, stats));
+        let variant = if add {
+            MsaBlendVariant::AdditiveBright
+        } else {
+            MsaBlendVariant::AlphaBlend
+        };
+        if start == 0 {
+            out.push(PreparedMsaDraw {
+                variant,
+                draw_bg: fx_bg.clone(),
+                tex_bg,
+                vb: vb.clone(),
+                ib: None,
+                vtx_count: count,
+                dist_sq: 0.0,
+            });
+        } else {
+            // Multiple aura texture batches share `all_verts`; draw via a dedicated sub-slice VB or single call.
+            let slice_v = &all_verts[start as usize..(start + count) as usize];
+            let sub_vb =
+                crate::world_render::alloc_vbuf(dev, q, wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(slice_v));
+            out.push(PreparedMsaDraw {
+                variant,
+                draw_bg: fx_bg.clone(),
+                tex_bg,
+                vb: sub_vb,
+                ib: None,
+                vtx_count: count,
+                dist_sq: 0.0,
+            });
+        }
+    }
+}
+
+/// Emits 2D additive `TMSun` lens-flare sprites (`D7-03`) and textured `EffectBillBoard4` 2D screen quads (`D7-09`).
+pub(crate) fn push_sun_flare_quads(
+    wb: Option<&WeatherBatches3D>,
+    dungeon_zone: i32,
+    screen_quads_2d: &[([f32; 4], u32, Option<usize>)],
+    (ctx, p2d, tc, vfs, now_ms): UploadEnv<'_>,
+    batcher: &mut DrawBatcher2D,
+) {
+    batcher.set_layer(0);
+    if let Some(wb) = wb
+        && dungeon_zone == 0
+    {
+        for flare in &wb.sun_flares {
+            let eff_idx = Some(flare.spec.tex_index.max(0) as usize);
+            let Some(tex) = ensure_tex((ctx, p2d, tc, vfs, now_ms), TextureCategory::Effect, eff_idx) else {
+                continue;
+            };
+            let he = flare.half_extent.max(1.0);
+            batcher.push_textured_quad(&TexturedQuad2D {
+                texture: tex,
+                dst_rect: [flare.center[0] - he, flare.center[1] - he, he * 2.0, he * 2.0],
+                uv_rect: [0.0, 0.0, 1.0, 1.0],
+                argb_color: (flare.spec.diffuse & 0x00FF_FFFF) | 0x8800_0000,
+                rotation_rad: 0.0,
+                blend_mode: BlendMode2D::Additive,
+            });
+        }
+    }
+    for &([l, r, t, b], col, eff_tex) in screen_quads_2d {
+        let (w, h) = ((r - l).max(1.0), (b - t).max(1.0));
+        if let Some(tex) =
+            eff_tex.and_then(|i| ensure_tex((ctx, p2d, tc, vfs, now_ms), TextureCategory::Effect, Some(i)))
+        {
+            batcher.push_textured_quad(&TexturedQuad2D {
+                texture: tex,
+                dst_rect: [l, t, w, h],
+                uv_rect: [0.0, 0.0, 1.0, 1.0],
+                argb_color: col,
+                rotation_rad: 0.0,
+                blend_mode: BlendMode2D::Additive,
+            });
+        } else {
+            batcher.push_solid_rect(l, t, w, h, col, BlendMode2D::Additive);
+        }
+    }
 }
 
 pub(crate) struct PreparedVfxPass {

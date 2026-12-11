@@ -249,7 +249,11 @@ impl FieldScene3D {
             .map_or_else(|| dungeon_zone_for_pos(wx, wz, false), |c| c.dungeon);
         let (track, town) = resolve_field_bgm_track(wx, wz, self.dungeon_zone, self.castle_war);
         self.in_town = town;
-        if self.current_bgm_track != Some(track) {
+        // `D7-10`: if BGM was muted (clearing `audio.bgm().current_track()`) and then unmuted,
+        // `self.current_bgm_track` would stay stale unless we check `audio.bgm().current_track().is_none()`.
+        if !audio.config().bgm_enabled {
+            self.current_bgm_track = None;
+        } else if self.current_bgm_track != Some(track) || audio.bgm().current_track().is_none() {
             self.current_bgm_track = Some(track);
             let _ = audio.play_music(track);
         }
@@ -287,6 +291,9 @@ impl FieldScene3D {
             now_ms,
         );
         self.apply_qol_visual_audio(prev_cam, prev_bg, audio);
+        if let Some(sfx) = self.ui.hud.last_pickup_sfx.take() {
+            let _ = audio.play_sfx(sfx.max(0) as usize, 0.0, 0, u64::from(now_ms));
+        }
         self.step_world_input_and_combat(snap, s3, cap, viewport_wh, boot, now_ms, audio);
 
         let [lx, _, lz] = self.actors.local_actor().map_or([0.0; 3], |a| a.world_pos);
@@ -322,8 +329,32 @@ impl FieldScene3D {
         let rep = self
             .actors
             .step_frame(&ctx, 0, [in_w, self.in_town], |x, z| sample_h(trn, x, z));
-        for &s in &rep.sfx_to_play {
-            let _ = audio.play_sfx(s.max(0) as usize, 0.0, 0, u64::from(now_ms));
+        // `D7-18`: apply 3D distance attenuation (`attenuate_3d_sfx_volume_cb`) & stereo pan to actor SFX!
+        let (eye_sfx, vm_sfx) = (self.camera.eye_pos(), self.camera.view_matrix());
+        let cam_right = [vm_sfx[0][0], vm_sfx[1][0], vm_sfx[2][0]];
+        for &(s, emitter) in &rep.sfx_events_3d {
+            if let Some(vol_cb) = crate::audio::attenuate_3d_sfx_volume_cb(0, eye_sfx, emitter, 6.0, 34.0) {
+                let dx = emitter[0] - eye_sfx[0];
+                let dy = emitter[1] - eye_sfx[1];
+                let dz = emitter[2] - eye_sfx[2];
+                let pan = ((dx * cam_right[0] + dy * cam_right[1] + dz * cam_right[2]) / 16.0).clamp(-1.0, 1.0);
+                let _ = audio.play_sfx(s.max(0) as usize, pan, vol_cb, u64::from(now_ms));
+            }
+        }
+        // `D7-18`: ambient outdoor weather SFX (rain `101`, snow/wind `113`) throttled to 4s loops.
+        if self.dungeon_zone == 0
+            && self.ui.visual_audio.weather_enabled
+            && now_ms.wrapping_sub(self.last_weather_sfx_ms) >= 4_000
+        {
+            let amb_sfx = match self.ui.hud.bars.weather {
+                1 => Some(101_usize),
+                2 | 3 => Some(113_usize),
+                _ => None,
+            };
+            if let Some(sid) = amb_sfx {
+                self.last_weather_sfx_ms = now_ms;
+                let _ = audio.play_sfx(sid, 0.0, -600, u64::from(now_ms));
+            }
         }
         self.last_actor_report = rep;
         let mounted = self

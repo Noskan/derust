@@ -202,17 +202,25 @@ impl EffectsArena19 {
         for (p, sz, ti, col) in spawns { self.push_soa_billboard(p, [0.0, 0.8, 0.0], 0.0, [now_ms, 550], col, sz, Some(ti), VfxBlendMode::AdditiveBright); }
         for sw in self.swings.iter_mut().filter(|s| s.alive) { sw.alive = compute_sforce_fade_term(sw.spec.sforce, now_ms, sw.spec.start_ms) > 0.0; }
         let mut puffs: Vec<([f32; 3], u32)> = Vec::new();
+        let mut impacts: Vec<([f32; 3], u32)> = Vec::new();
         for ar in self.arrows.iter_mut().filter(|a| a.alive) {
             ar.inp.server_time_ms = now_ms;
             let o = step_arrow(&ar.inp);
             (ar.cur_pos, ar.tail_pos, ar.beam_active, ar.tex_idx, ar.alive) = (o.current_pos, o.beam_tail_pos, o.beam_active != 0, o.effect_tex_index as usize, o.arrived == 0);
-            if ar.alive && ar.inp.proj_type != 10000 { puffs.push((ar.cur_pos, o.trail_color_argb)); }
+            if ar.alive && ar.inp.proj_type != 10000 {
+                puffs.push((ar.cur_pos, o.trail_color_argb));
+            } else if !ar.alive {
+                // `D7-09`: spawn impact spark burst when a `TMArrow` reaches its target.
+                impacts.push((ar.inp.target_pos, ar.color_argb));
+            }
         }
         for (p, col) in puffs { self.push_soa_billboard([p[0], p[1] - 0.3, p[2]], [0.0, 0.2, 0.0], 0.0, [now_ms, 350], col, 0.35, Some(2), VfxBlendMode::AdditiveBright); }
+        for (p, col) in impacts { self.spawn_particle_burst(p, 6, 2.2, [now_ms, 450], Some(56), Some(col)); }
     }
-    /// Emits all active 3D VFX geometry sorted and coalesced by `(VfxBlendMode, effect_tex_idx)`.
+    /// Emits all active 3D VFX geometry: `AlphaDefault` back-to-front depth-sorted (`D7-17`) followed by `AdditiveBright`.
     #[rustfmt::skip]    pub fn build_batches(&self, cam: &Camera3D) -> (Vec<VfxVertexGpu>, Vec<VfxDrawBatch>) {
         let vm = cam.view_matrix();
+        let eye = cam.eye_pos();
         let (right, up, jit) = ([vm[0][0], vm[1][0], vm[2][0]], [vm[0][1], vm[1][1], vm[2][1]], [[1, 7, 3], [6, 2, 8], [3, 8, 1], [7, 1, 6], [2, 6, 4]]);
         let mut tagged: Vec<TaggedTri> = Vec::new();
         for ((((&px, &py), &pz), (&col, &al)), &(tex, sz, bl)) in self.billboard_soa.pos_x.iter().zip(&self.billboard_soa.pos_y).zip(&self.billboard_soa.pos_z).zip(self.billboard_soa.diffuse_out.iter().zip(&self.billboard_soa.alive_out)).zip(&self.bb_meta) {
@@ -227,7 +235,12 @@ impl EffectsArena19 {
         for n in self.nodes.iter().filter(|n| n.alive && n.spec.family != EffectFamily19::BillBoard4) {
             let (key, s0, s1) = ((n.spec.blend, n.spec.effect_tex_idx), n.cur_scale[0].max(0.2), n.cur_scale[1].max(0.2));
             match n.spec.family {
-                EffectFamily19::BillBoard2 | EffectFamily19::EffectLevelUp => emit_prim(&mut tagged, key, PrimGeom::GroundQuad(n.cur_pos, n.cur_scale[0], n.cur_scale[2], n.angle, n.diffuse), right, up),
+                EffectFamily19::BillBoard2 | EffectFamily19::EffectLevelUp => {
+                    emit_prim(&mut tagged, key, PrimGeom::GroundQuad(n.cur_pos, n.cur_scale[0], n.cur_scale[2], n.angle, n.diffuse), right, up);
+                    if n.spec.family == EffectFamily19::EffectLevelUp {
+                        emit_prim(&mut tagged, key, PrimGeom::Prism3D(n.cur_pos, s0 * 0.9, s1 * 2.2, n.angle, n.diffuse, n.uv_delta), right, up);
+                    }
+                }
                 EffectFamily19::BillBoard3 => emit_prim(&mut tagged, key, PrimGeom::CrossBeam(n.cur_pos, n.aux_pos, s0, n.diffuse), right, up),
                 EffectFamily19::EffectSpark | EffectFamily19::EffectSpark2 => {
                     let ch = if n.spec.family == EffectFamily19::EffectSpark2 { step_spark2_bone_chain(n.spec.start_pos, n.spec.end_pos, &n.spec.bone_matrix, 0.5, &jit) } else { step_spark_chain(n.spec.start_pos, n.spec.end_pos, clamp_spark_count(n.spec.sub_type.max(3)), 0.5, &jit) };
@@ -235,7 +248,10 @@ impl EffectsArena19 {
                 }
                 EffectFamily19::EffectMesh | EffectFamily19::EffectMeshRotate | EffectFamily19::EffectSkinMesh | EffectFamily19::EffectCharge | EffectFamily19::EffectStart => {
                     emit_prim(&mut tagged, key, PrimGeom::Prism3D(n.cur_pos, s0, s1, n.angle, n.diffuse, n.uv_delta), right, up);
-                    if n.spec.family == EffectFamily19::EffectCharge { emit_prim(&mut tagged, key, PrimGeom::Prism3D(n.cur_pos, s0, s1, -n.angle, n.diffuse, n.uv_delta), right, up); }
+                    emit_prim(&mut tagged, key, PrimGeom::GroundQuad(n.cur_pos, s0 * 1.15, s0 * 1.15, -n.angle, n.diffuse), right, up);
+                    if matches!(n.spec.family, EffectFamily19::EffectCharge | EffectFamily19::EffectStart) {
+                        emit_prim(&mut tagged, key, PrimGeom::Prism3D(n.cur_pos, s0 * 0.75, s1 * 1.25, -n.angle, n.diffuse, n.uv_delta), right, up);
+                    }
                 }
                 _ => emit_prim(&mut tagged, key, PrimGeom::CamQuad(n.cur_pos, s0, s1, n.diffuse), right, up),
             }
@@ -248,10 +264,30 @@ impl EffectsArena19 {
         }
         for ar in self.arrows.iter().filter(|a| a.alive) {
             let key = (VfxBlendMode::AdditiveBright, Some(ar.tex_idx));
-            emit_prim(&mut tagged, key, PrimGeom::CamQuad(ar.cur_pos, 0.45, 0.45, ar.color_argb), right, up);
-            if ar.beam_active { emit_prim(&mut tagged, key, PrimGeom::CrossBeam(ar.tail_pos, ar.cur_pos, 0.16, ar.color_argb), right, up); }
+            // `D7-09`: render 3D crossed-fin arrow shaft along flight vector + glowing tip billboard.
+            let tail = if ar.beam_active {
+                ar.tail_pos
+            } else {
+                let d = [ar.inp.target_pos[0] - ar.inp.start_pos[0], ar.inp.target_pos[1] - ar.inp.start_pos[1], ar.inp.target_pos[2] - ar.inp.start_pos[2]];
+                let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-4);
+                [ar.cur_pos[0] - d[0] / len * 0.9, ar.cur_pos[1] - d[1] / len * 0.9, ar.cur_pos[2] - d[2] / len * 0.9]
+            };
+            emit_prim(&mut tagged, key, PrimGeom::CrossBeam(tail, ar.cur_pos, 0.16, ar.color_argb), right, up);
+            emit_prim(&mut tagged, key, PrimGeom::CamQuad(ar.cur_pos, 0.42, 0.42, ar.color_argb), right, up);
         }
-        tagged.sort_by_key(|&(k, _)| k);
+        // `D7-17`: draw `AlphaDefault` triangles back-to-front by distance from `eye`, then batch `AdditiveBright` by texture.
+        let tri_dist_sq = |tri: &[VfxVertexGpu; 3]| {
+            let cx = (tri[0].pos[0] + tri[1].pos[0] + tri[2].pos[0]) / 3.0 - eye[0];
+            let cy = (tri[0].pos[1] + tri[1].pos[1] + tri[2].pos[1]) / 3.0 - eye[1];
+            let cz = (tri[0].pos[2] + tri[1].pos[2] + tri[2].pos[2]) / 3.0 - eye[2];
+            cx * cx + cy * cy + cz * cz
+        };
+        tagged.sort_by(|a, b| match (a.0.0, b.0.0) {
+            (VfxBlendMode::AlphaDefault, VfxBlendMode::AlphaDefault) => tri_dist_sq(&b.1).total_cmp(&tri_dist_sq(&a.1)),
+            (VfxBlendMode::AlphaDefault, VfxBlendMode::AdditiveBright) => core::cmp::Ordering::Less,
+            (VfxBlendMode::AdditiveBright, VfxBlendMode::AlphaDefault) => core::cmp::Ordering::Greater,
+            (VfxBlendMode::AdditiveBright, VfxBlendMode::AdditiveBright) => a.0.1.cmp(&b.0.1),
+        });
         coalesce_triangles(&tagged)
     }
 }
@@ -300,9 +336,12 @@ fn emit_prim(out: &mut Vec<TaggedTri>, key: BatchKey, g: PrimGeom, r: [f32; 3], 
             }
         }
         PrimGeom::Prism3D(c, sh, sv, ang, col, uvd) => {
-            let ((s, cs), hr) = (ang.sin_cos(), sh * 0.5);
-            for ([ax, az], [bx, bz]) in [([-hr, 0.0], [hr, 0.0]), ([0.0, -hr], [0.0, hr])] {
-                let (p0, p1) = ([c[0] + ax * cs - az * s, c[2] + ax * s + az * cs], [c[0] + bx * cs - bz * s, c[2] + bx * s + bz * cs]);
+            // `D7-09`: 3-plane 60-degree star prism for volumetric `EffectMesh`/`Charge`/`Start`/`LevelUp` visuals.
+            let hr = sh * 0.5;
+            for step in 0..3 {
+                let a = ang + (step as f32) * (core::f32::consts::FRAC_PI_3);
+                let (s, cs) = a.sin_cos();
+                let (p0, p1) = ([c[0] - hr * cs, c[2] - hr * s], [c[0] + hr * cs, c[2] + hr * s]);
                 push_q(out, [[p0[0], c[1], p0[1]], [p1[0], c[1], p1[1]], [p1[0], c[1] + sv, p1[1]], [p0[0], c[1] + sv, p0[1]]], col, uvd);
             }
         }

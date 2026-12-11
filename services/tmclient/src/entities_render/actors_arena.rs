@@ -52,6 +52,8 @@ pub struct FieldPacketCtx<'a> {
 #[derive(Debug, Clone, Default)]
 pub struct ActorFrameStepReport {
     pub sfx_to_play: Vec<i32>,
+    /// Positional actor SFX `(sound_id, emitter_world_pos)` for 3D attenuation/pan (`D7-18`).
+    pub sfx_events_3d: Vec<(i32, [f32; 3])>,
     pub aura_attachments: Vec<BoneAuraAttachment>,
     pub overhead_huds: Vec<ActorOverheadHud>,
     pub expired_actors: Vec<ActorId>,
@@ -217,6 +219,11 @@ impl FieldActorsArena {
         self.slots.iter().filter_map(Option::as_ref)
     }
 
+    /// Mutably iterates over all active [`FieldActor`] instances in arena order.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut FieldActor> {
+        self.slots.iter_mut().filter_map(Option::as_mut)
+    }
+
     /// Picks the closest hovered non-local actor with Resurrection (skill 31) and stealth awareness (`D3-08`).
     #[must_use]
     pub fn pick_hovered_actor_with_skill(
@@ -269,7 +276,7 @@ impl FieldActorsArena {
     pub fn spawn_from_entered_field(&mut self, st: &EnteredFieldState, ctx: &FieldPacketCtx<'_>) -> ActorId {
         let id = ActorId(st.client_id.max(1));
         let eq = resolve_packet_mob_item(ctx.look, &st.mob.equip, 0, 0, 0, 0, 0, 0, true, false);
-        let s_eq = core::array::from_fn(|i| (st.mob.equip[i].index.max(0) as u16) & 0x0FFF);
+        let s_eq = core::array::from_fn(|i| st.mob.equip[i].index.max(0) as u16);
         let sc = st.mob.current_score;
         let mut a = init_actor((id, true, [st.world_x, st.world_y], sc, s_eq), eq, ctx);
         (a.name, a.guild) = (st.mob_name, st.guild);
@@ -285,10 +292,11 @@ impl FieldActorsArena {
             return;
         };
         let eq = resolve_packet_mob_item(look, equip, 0, 0, 0, 0, 0, 0, true, false);
-        let s_eq = core::array::from_fn(|i| (equip[i].index.max(0) as u16) & 0x0FFF);
+        let s_eq = core::array::from_fn(|i| equip[i].index.max(0) as u16);
         a.s_equip = s_eq;
         a.resolved_equip = eq;
         a.weapon_types = [7, 6].map(|k| look.weapon_type(i32::from(s_eq[k] & 0xFFF)));
+        a.god_cos = is_god_cos_or_celestial(s_eq[12], a.resolved_equip.look.face_mesh);
     }
 
     /// Transitions an actor to `m[0]` (`ECHAR_MOTION`), resolving `SkinMeshType == 31` remaps and dynamic FPS.
@@ -569,7 +577,7 @@ impl FieldActorsArena {
         a.s_equip = s_eq;
         a.resolved_equip = eq;
         a.weapon_types = [7, 6].map(|k| look.weapon_type(i32::from(s_eq[k] & 0xFFF)));
-        a.god_cos = (4150..=4200).contains(&s_eq[12]);
+        a.god_cos = is_god_cos_or_celestial(s_eq[12], a.resolved_equip.look.face_mesh);
         let _ = &mut s_eq;
         true
     }
@@ -849,7 +857,11 @@ impl FieldActorsArena {
             {
                 a.chat_bubble = None;
             }
+            let sfx_before = rep.sfx_to_play.len();
             poll_actor_frame_sfx(a, (c.now_ms, ws, wt[0]), c.ani, &mut rep.sfx_to_play);
+            for &sid in &rep.sfx_to_play[sfx_before..] {
+                rep.sfx_events_3d.push((sid, a.world_pos));
+            }
             a.collect_bone_auras(&mut rep.aura_attachments);
             if !a.hide {
                 rep.overhead_huds.push(ActorOverheadHud::from_actor(a));
@@ -886,9 +898,15 @@ fn init_actor(args: SpawnArgs, mut eq: ResolvedHumanEquip, c: &FieldPacketCtx<'_
     (a.id, a.is_local_player, a.score, a.s_equip) = (id, loc, sc, s_eq);
     (a.class_id, a.skin_mesh_type, a.resolved_equip, a.move_state) = (cls, skin, eq, mv);
     a.weapon_types = [7, 6].map(|k| c.look.weapon_type(i32::from(s_eq[k] & 0xFFF)));
-    (a.god_cos, a.scale) = ((4150..=4200).contains(&s_eq[12]), compute_race_scale(hd, bs, sp3));
+    let is_god = is_god_cos_or_celestial(s_eq[12], a.resolved_equip.look.face_mesh);
+    (a.god_cos, a.scale) = (is_god, compute_race_scale(hd, bs, sp3));
     (a.world_pos, a.timers_ms) = ([wx, c.ground_h, wz], [c.now_ms, c.now_ms, 0, c.now_ms]);
     a.big_hp = compute_boss_big_hp(s_eq[13], sc.hp as i16, sc.max_hp as i16, false);
     apply_actor_motion(&mut a, [MOTION_STAND01, 1], false, c.ani, c.now_ms);
     a
+}
+
+#[inline]
+const fn is_god_cos_or_celestial(costume_raw: u16, face_mesh: i16) -> bool {
+    matches!(costume_raw, 4150 | 4151 | 4169..=4174 | 4176..=4179 | 4183 | 6301) || matches!(face_mesh, 40 | 64 | 80)
 }

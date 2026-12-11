@@ -3,9 +3,7 @@
 
 #![forbid(unsafe_code)]
 
-use tmclient_assets::{
-    legend_stage::evaluate_legend_multitex_stage, msa_parser::MsaAttributeRange, tex_policy::TextureCategory,
-};
+use tmclient_assets::{msa_parser::MsaAttributeRange, tex_policy::TextureCategory};
 
 use super::field_3d::FieldScene3D;
 use super::field_3d_gpu::FrameRenderStats3D;
@@ -14,7 +12,9 @@ use super::field_3d_vfx_gpu::prep_weather_draws;
 use crate::{
     camera::mat4_identity,
     gpu::{GpuContext, GpuTextureCache, Pipeline2D, argb_to_rgba_f32},
-    skin_render::{AssembledActorParts, AssembledWeaponMsa, EvaluatedSkeletonPose, mat16_to_4x4},
+    skin_render::{
+        AssembledActorParts, AssembledWeaponMsa, EvaluatedSkeletonPose, evaluate_weapon_sheen, mat16_to_4x4,
+    },
     vfs::AssetVfs,
     world_render::{
         MSA_FLAG_FOG, MsaBlendVariant, MsaCombinerMode, MsaDrawUniforms, MsaInstanceDraw, MsaMeshCache, MsaVertexGpu,
@@ -37,6 +37,31 @@ pub(crate) struct PreparedMsaDraw {
     pub vb: wgpu::Buffer,
     pub ib: Option<(wgpu::Buffer, u32, u32)>,
     pub vtx_count: u32,
+    /// Squared distance from camera eye for back-to-front transparent `.msa` sorting (`D7-04`).
+    pub dist_sq: f32,
+}
+
+#[inline]
+fn dist_sq_to_eye(eye: [f32; 3], pos: [f32; 3]) -> f32 {
+    let (dx, dy, dz) = (pos[0] - eye[0], pos[1] - eye[1], pos[2] - eye[2]);
+    dx * dx + dy * dy + dz * dz
+}
+
+/// Splits `draws` into `(opaque_draws, back_to_front_transparent_draws)` (`D7-04`).
+pub(crate) fn partition_and_sort_msa_draws(
+    draws: Vec<PreparedMsaDraw>,
+) -> (Vec<PreparedMsaDraw>, Vec<PreparedMsaDraw>) {
+    let mut opaque = Vec::with_capacity(draws.len());
+    let mut transparent = Vec::new();
+    for d in draws {
+        if d.variant == MsaBlendVariant::OpaqueAlphaTest {
+            opaque.push(d);
+        } else {
+            transparent.push(d);
+        }
+    }
+    transparent.sort_by(|a, b| b.dist_sq.total_cmp(&a.dist_sq));
+    (opaque, transparent)
 }
 
 fn attr_ranges(
@@ -71,6 +96,12 @@ pub(crate) fn prep_msa_instance_draws(
     (pool, stats): (&mut WorldGpuFramePool, &mut FrameRenderStats3D),
 ) {
     let (dev, q) = (ctx.device(), ctx.queue());
+    let fog_on = (base_u.flags & MSA_FLAG_FOG) != 0;
+    let eye = [
+        base_u.camera_pos_fog_start[0],
+        base_u.camera_pos_fog_start[1],
+        base_u.camera_pos_fog_start[2],
+    ];
     for inst in instances {
         let Ok(m) = msa_cache.ensure_loaded(inst.mesh_id, vfs, tc, Some((dev, q))) else {
             continue;
@@ -83,13 +114,22 @@ pub(crate) fn prep_msa_instance_draws(
         u.model = build_msa_model_matrix(inst.world_pos, inst.yaw_pitch_roll, inst.scale_hv);
         (u.tint_rgba, u.ambient_rgb_alpha_ref[3]) = (inst.tint_rgba, inst.alpha_ref);
         (u.uv_scroll, u.combiner_mode) = (uv_sc, inst.combiner_mode as u32);
-        u.flags = pack_msa_draw_flags(m.dst_fvf != 322, true, uv_t);
+        // `D7-13`: honor `base_u.flags` fog bit instead of forcing fog on in dungeons!
+        u.flags = pack_msa_draw_flags(m.dst_fvf != 322, fog_on, uv_t);
         let draw_bg = pool.write_msa_uniform(dev, q, msa_pipe, &u, stats);
         let cat = if m.is_effect_namespace {
             TextureCategory::Effect
         } else {
             TextureCategory::Model
         };
+        // `D7-13`: bind optional Stage-1 texture for multi-textured world `.msa` meshes (`c_multi > 0`).
+        let s1_h = if inst.c_multi > 0 && inst.combiner_mode != MsaCombinerMode::SingleTex {
+            let ti1 = m.texture_indices.get(1).copied().flatten();
+            ensure_tex((ctx, p2d, tc, vfs, now_ms), cat, ti1)
+        } else {
+            None
+        };
+        let dist_sq = dist_sq_to_eye(eye, inst.world_pos);
         for (ai, attr) in m.attributes.iter().enumerate() {
             let ti = m
                 .texture_indices
@@ -98,7 +138,7 @@ pub(crate) fn prep_msa_instance_draws(
                 .flatten()
                 .map(|i| (i as i32 + inst.texture_offset).max(0) as usize);
             let h = ensure_tex((ctx, p2d, tc, vfs, now_ms), cat, ti);
-            let tex_bg = h.and_then(|th| pool.msa_tex_bg(dev, msa_pipe, tc, th, None, false, stats));
+            let tex_bg = h.and_then(|th| pool.msa_tex_bg(dev, msa_pipe, tc, th, s1_h, false, stats));
             let ib_r = Some((
                 ib.clone(),
                 attr.face_start.saturating_mul(3),
@@ -111,6 +151,7 @@ pub(crate) fn prep_msa_instance_draws(
                 vb: vb.clone(),
                 ib: ib_r,
                 vtx_count: 0,
+                dist_sq,
             });
         }
     }
@@ -134,15 +175,12 @@ pub(crate) fn prep_world_and_drop_msas(
         (pool, stats),
     );
     let (dev, q) = (ctx.device(), ctx.queue());
+    let eye = [
+        base_u.camera_pos_fog_start[0],
+        base_u.camera_pos_fog_start[1],
+        base_u.camera_pos_fog_start[2],
+    ];
     for d in &field.env_entities.ground_drops {
-        let (_, mode, s0_sc, sh_h) = field.msa_cache.resolve_sheen(
-            tc,
-            d.obj_type,
-            d.classify.multi_texture,
-            d.classify.legend_type,
-            false,
-            false,
-        );
         let Ok(m) = field.msa_cache.ensure_loaded(d.obj_type, vfs, tc, Some((dev, q))) else {
             continue;
         };
@@ -155,6 +193,15 @@ pub(crate) fn prep_world_and_drop_msas(
             TextureCategory::Model
         };
         let ranges = attr_ranges(&m.attributes, &m.texture_indices, m.indices_u16.len() as u32);
+        // `D3-15`: resolve sheen AFTER `ensure_loaded` so 1st-frame drop sheen has its model texture alpha tag!
+        let (_, mode, s0_sc, sh_h) = field.msa_cache.resolve_sheen(
+            tc,
+            d.obj_type,
+            d.classify.multi_texture,
+            d.classify.legend_type,
+            false,
+            false,
+        );
         let mut u = *base_u;
         u.model = build_msa_model_matrix(d.world_pos, [d.spin_yaw_rad, d.render.axis_angle_rad, 0.0], [1.0; 2]);
         (u.light_dir_scale0[3], u.combiner_mode, u.ambient_rgb_alpha_ref[3]) = (s0_sc, mode as u32, 0.2);
@@ -162,6 +209,7 @@ pub(crate) fn prep_world_and_drop_msas(
         if let Some((c, i)) = sh_h.category_and_index() {
             let _ = ensure_tex((ctx, p2d, tc, vfs, now_ms), c, Some(i));
         }
+        let dist_sq = dist_sq_to_eye(eye, d.world_pos);
         for (start, count, ti) in ranges {
             let h0 = ensure_tex((ctx, p2d, tc, vfs, now_ms), cat, ti);
             let tex_bg = h0.and_then(|th| pool.msa_tex_bg(dev, msa_pipe, tc, th, Some(sh_h), false, stats));
@@ -172,6 +220,7 @@ pub(crate) fn prep_world_and_drop_msas(
                 vb: vb.clone(),
                 ib: Some((ib.clone(), start, count)),
                 vtx_count: 0,
+                dist_sq,
             });
         }
     }
@@ -215,14 +264,28 @@ pub(crate) fn prep_weapons(
             .and_then(|i| tc.table(cat).alpha_at(i))
             .unwrap_or(b'A');
         let ranges = attr_ranges(&m.attributes, &m.texture_indices, m.indices_u16.len() as u32);
-        let w_sh = evaluate_legend_multitex_stage(i16::from(wpn.sanc), wpn.legend, t0_tag, false, wpn.is_shield, false);
+        // `D7-15` (`CMesh.cpp:97-264`): Arch/Celestial weapons (`2889..=2923`) get `260`/`440` + `MODULATE4X` + `10s` UV scroll.
+        let w_sh = evaluate_weapon_sheen(wpn.mesh_index, wpn.sanc, wpn.legend, t0_tag, wpn.is_shield, false);
         let (mode, s0) = MsaCombinerMode::from_legend_decision(&w_sh);
-        let (uv_sc, uv_t) = compute_msa_uv_scroll_uniform(u8::from(w_sh.enabled), dst_fvf, now_ms);
+        let is_arch_wpn = (2889..=2901).contains(&wpn.mesh_index)
+            || (2906..=2909).contains(&wpn.mesh_index)
+            || (2912..=2923).contains(&wpn.mesh_index);
+        let (uv_sc, uv_t) = if is_arch_wpn {
+            let p = ((now_ms % 10_000) as f32) / 10_000.0;
+            ([p, p], 0)
+        } else {
+            compute_msa_uv_scroll_uniform(u8::from(w_sh.enabled), dst_fvf, now_ms)
+        };
         let fog_on = (base_u.flags & MSA_FLAG_FOG) != 0;
+        let eye = [
+            base_u.camera_pos_fog_start[0],
+            base_u.camera_pos_fog_start[1],
+            base_u.camera_pos_fog_start[2],
+        ];
         let mut u = *base_u;
         (u.model, u.light_dir_scale0[3], u.combiner_mode) = (mat16_to_4x4(h_mat), s0, mode as u32);
         (u.uv_scroll, u.flags) = (uv_sc, pack_msa_draw_flags(dst_fvf != 322, fog_on, uv_t));
-        u.ambient_rgb_alpha_ref[3] = if is_eff || matches!(t0_tag, b'C' | b'N') {
+        u.ambient_rgb_alpha_ref[3] = if is_eff || w_sh.disable_alpha_test || matches!(t0_tag, b'C' | b'N') {
             0.0
         } else {
             0.5
@@ -235,6 +298,7 @@ pub(crate) fn prep_weapons(
         } else {
             MsaBlendVariant::OpaqueAlphaTest
         };
+        let dist_sq = dist_sq_to_eye(eye, [h_mat[12], h_mat[13], h_mat[14]]);
         for (start, count, ti) in ranges {
             let h0 = ensure_tex((ctx, p2d, tc, vfs, now_ms), cat, ti);
             let tex_bg = h0.and_then(|th| pool.msa_tex_bg(dev, msa_pipe, tc, th, h1, false, stats));
@@ -245,22 +309,26 @@ pub(crate) fn prep_weapons(
                 vb: vb.clone(),
                 ib: Some((ib.clone(), start, count)),
                 vtx_count: 0,
+                dist_sq,
             });
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn prep_shadows_and_weather(
     field: &FieldScene3D,
     msa_pipe: &StaticMsaPipeline,
     (ctx, p2d, tc, vfs, now_ms): UploadEnv<'_>,
     base_u: &MsaDrawUniforms,
-    out: &mut Vec<PreparedMsaDraw>,
+    shadow_out: &mut Vec<PreparedMsaDraw>,
+    weather_out: &mut Vec<PreparedMsaDraw>,
     (pool, stats): (&mut WorldGpuFramePool, &mut FrameRenderStats3D),
 ) -> (usize, usize) {
     let (dev, q) = (ctx.device(), ctx.queue());
+    let fog_on = (base_u.flags & MSA_FLAG_FOG) != 0;
     let mut u = *base_u;
-    (u.model, u.ambient_rgb_alpha_ref[3], u.flags) = (mat4_identity(), 0.0, pack_msa_draw_flags(false, true, 0));
+    (u.model, u.ambient_rgb_alpha_ref[3], u.flags) = (mat4_identity(), 0.0, pack_msa_draw_flags(false, fog_on, 0));
     let fx_bg = pool.write_msa_uniform(dev, q, msa_pipe, &u, stats);
     let mut sh_draws = 0_usize;
     if !field.env_entities.shade_vertices.is_empty() && !field.env_entities.shade_indices.is_empty() {
@@ -293,19 +361,30 @@ pub(crate) fn prep_shadows_and_weather(
                 MsaBlendVariant::AlphaBlend
             };
             let ib_r = Some((ib.clone(), quad.first_index as u32, quad.index_count as u32));
-            out.push(PreparedMsaDraw {
+            shadow_out.push(PreparedMsaDraw {
                 variant,
                 draw_bg: fx_bg.clone(),
                 tex_bg,
                 vb: vb.clone(),
                 ib: ib_r,
                 vtx_count: 0,
+                dist_sq: 0.0,
             });
             sh_draws += 1;
         }
     }
+    let vm = field.camera.view_matrix();
+    let cam_axes = ([vm[0][0], vm[1][0], vm[2][0]], [vm[0][1], vm[1][1], vm[2][1]]);
     let w_verts = field.last_weather.as_ref().map_or(0, |wb| {
-        prep_weather_draws(wb, msa_pipe, (ctx, p2d, tc, vfs, now_ms), &fx_bg, out, (pool, stats))
+        prep_weather_draws(
+            wb,
+            cam_axes,
+            msa_pipe,
+            (ctx, p2d, tc, vfs, now_ms),
+            &fx_bg,
+            weather_out,
+            (pool, stats),
+        )
     });
     (sh_draws, w_verts)
 }

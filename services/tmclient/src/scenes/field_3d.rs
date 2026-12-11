@@ -75,8 +75,10 @@ pub fn resolve_field_bgm_track(wx: i32, wz: i32, dungeon_zone: i32, castle_war: 
         if dungeon_zone == 4 {
             return (5, false);
         }
-        let m = i32::from((2048..2560).contains(&wx) && (1792..2304).contains(&wz));
-        return (if m == 1 { 2 } else { 4 }, false);
+        // `TMFieldScene.h:951` & `TMFieldScene_FrameMove.cpp:875-884` (`D7-18`):
+        // `g_rectField[0] = { 2048, 1792, 2688, 2304 }`: inside Armia field => `4` (`field02`), outside => `2` (`field01`).
+        let in_rect0 = (2048..2688).contains(&wx) && (1792..2304).contains(&wz);
+        return (if in_rect0 { 4 } else { 2 }, false);
     }
     let trk = match (cx, cy) {
         (9..=15, 26..) => 7,
@@ -136,6 +138,7 @@ pub struct FieldScene3D {
     pub last_weather: Option<WeatherBatches3D>,
     pub last_actor_report: ActorFrameStepReport,
     pub(crate) last_step_ms: u32,
+    pub(crate) last_weather_sfx_ms: u32,
     pub(crate) out_pkts: Vec<Vec<u8>>,
     pub(crate) ground_lmb_held: bool,
     pub(crate) ground_lmb_down_ms: u32,
@@ -244,6 +247,7 @@ impl FieldScene3D {
             last_weather: None,
             last_actor_report: ActorFrameStepReport::default(),
             last_step_ms: now_ms,
+            last_weather_sfx_ms: 0,
             out_pkts: Vec::new(),
             ground_lmb_held: false,
             ground_lmb_down_ms: 0,
@@ -510,6 +514,16 @@ impl FieldScene3D {
         let sender_name_buf = (hdr.msg_type == 0x0333)
             .then(|| self.actors.get(ActorId(hdr.id)).map(|a| a.name))
             .flatten();
+        let prev_level_for_score = (hdr.msg_type == 0x0336)
+            .then(|| {
+                let tid = if hdr.id == 0 {
+                    self.actors.local_actor_id.unwrap_or(ActorId(0))
+                } else {
+                    ActorId(hdr.id)
+                };
+                self.actors.get(tid).map(|a| (tid, a.score.level))
+            })
+            .flatten();
         let handled_ui =
             self.ui
                 .on_packet_with_sender(pkt, boot, sender_name_buf.as_ref().map(|b| b.as_slice()), now_ms);
@@ -617,6 +631,14 @@ impl FieldScene3D {
                 ActorId(hdr.id)
             };
             self.ensure_actor_skeletons(sid, vfs);
+            // `D7-09`: spawn `EffectLevelUp` pillar/burst + chime SFX `37` when `0x0336` raises actor level!
+            if let Some((tid, old_lv)) = prev_level_for_score
+                && let Some(a) = self.actors.get(tid)
+                && a.score.level > old_lv
+            {
+                self.vfx.spawn_level_up(a.world_pos, 1, now_ms);
+                let _ = audio.play_sfx(37, 0.0, 0, u64::from(now_ms));
+            }
             if let Some((aid, dam)) = self.actors.take_hp_dam()
                 && let Some(pos) = self.actors.get(aid).map(|a| a.world_pos)
             {

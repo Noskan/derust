@@ -39,19 +39,60 @@ impl VisualSkill24 {
         Self::Bash, Self::Pierce, Self::Shockwave, Self::Judgement, Self::Summon, Self::AuraBuff,
     ];
 
-    /// Maps a server `SkillData.bin` skill index (`0..=255`) onto its primary [`VisualSkill24`] family.
+    /// Maps a server `SkillData.bin` skill index (`0..=255`) onto its primary [`VisualSkill24`] family
+    /// matching `TMHuman_Effects.cpp:462-1360` (`D7-08`: Heal/Cure != MeteorStorm, Bow `151..=153` -> `Pierce`/`TMArrow`).
     #[must_use]
     #[rustfmt::skip]
     pub const fn from_skill_index(skill_index: i16) -> Self {
         match skill_index {
-            0..=3 | 24 | 48 => Self::Bash, 4..=7 | 21 => Self::DoubleSwing, 8..=11 | 79 => Self::Pierce,
-            12..=15 | 43 => Self::Shockwave, 16..=19 | 41 | 44 => Self::AuraBuff, 20 | 22 | 23 => Self::Flash,
-            25 | 29 | 33 => Self::FireBall, 26 | 34 | 54 => Self::IceSpear, 27 | 31 | 39 | 110 => Self::MeteorStorm,
-            28 | 36 => Self::ThunderBolt, 30 | 38 => Self::ChainLightning, 32 | 40 => Self::Blizzard,
-            35 | 47 => Self::MagicShield, 37 | 45 => Self::Earthquake, 42 | 46 => Self::Tornado,
-            49 | 53 | 55 => Self::MagicArrow, 50 | 51 | 58 => Self::Heal, 52 | 60 => Self::Poison,
-            56 | 62 => Self::HolyTouch, 57 | 61 | 99 => Self::Summon, 59 | 63 | 98 => Self::Soul,
-            64..=71 => Self::Explosion2, 72..=78 => Self::Judgement, 80..=95 => Self::TownPortal,
+            // TransKnight (0..23)
+            0 | 1 | 22 => Self::Bash,
+            2 | 4..=7 | 12 => Self::DoubleSwing,
+            3 | 9 | 13 | 15 => Self::AuraBuff,
+            8 | 10 | 18 => Self::Earthquake,
+            11 | 17 => Self::FireBall,
+            14 | 16 => Self::Shockwave,
+            19 => Self::IceSpear,
+            20 => Self::Soul,
+            21 => Self::Poison,
+            23 => Self::Blizzard,
+            // Foema (24..47)
+            24 | 38 => Self::MagicArrow,
+            25 | 27 | 29 => Self::Heal,
+            26 => Self::Flash,
+            28 => Self::DoubleSwing,
+            30 => Self::HolyTouch,
+            31 => Self::Summon,
+            32 => Self::FireBall,
+            33 => Self::ThunderBolt,
+            34 => Self::IceSpear,
+            35 | 110 => Self::MeteorStorm,
+            36 => Self::ChainLightning,
+            37 => Self::Tornado,
+            39 => Self::Blizzard,
+            40 => Self::Poison,
+            41 | 43 | 47 => Self::AuraBuff,
+            42 => Self::TownPortal,
+            44 => Self::MagicShield,
+            45 => Self::Judgement,
+            46 => Self::Explosion2,
+            // BeastMaster (48..71)
+            48 | 49 => Self::Judgement,
+            50 => Self::Soul,
+            51 => Self::Shockwave,
+            52 => Self::FireBall,
+            53 | 54 => Self::AuraBuff,
+            55 => Self::MagicArrow,
+            56..=63 => Self::Summon,
+            64..=71 => Self::Explosion2,
+            // Huntress (72..95) & Ranged/Sephira (96..153)
+            72 | 80 => Self::Explosion2,
+            73 | 74 | 79 | 90..=95 | 104 | 105 | 151..=153 => Self::Pierce,
+            75..=77 | 82..=84 | 86 | 87 => Self::AuraBuff,
+            78 => Self::Poison,
+            81 | 88 | 89 | 98 => Self::Soul,
+            85 => Self::Judgement,
+            99 => Self::Summon,
             _ => Self::ALL[(skill_index.rem_euclid(24)) as usize],
         }
     }
@@ -123,6 +164,37 @@ impl SkillsVfxDirector24 {
             sfx.extend(r.sfx_ids);
         }
         sfx
+    }
+
+    /// Spawns `TMSkillHeavenDust` shimmering celestial starlight fall + ground ring (`D7-17`).
+    pub fn cast_heaven_dust(&mut self, center_pos: [f32; 3], base_ms: u32, fx: &mut EffectsArena19) -> Vec<i32> {
+        fx.spawn_effect(
+            ES::new(EF::BillBoard2, center_pos, 0xCC99_EEFF, [base_ms, 1300])
+                .with_scale([3.4, 1.0, 3.4])
+                .with_tex(Some(55)),
+        );
+        for i in 0..10_u32 {
+            let ang = (i as f32) * (core::f32::consts::TAU / 10.0);
+            let rad = 0.6 + ((i % 3) as f32) * 0.7;
+            let (s, c) = ang.sin_cos();
+            let spawn = [
+                center_pos[0] + c * rad,
+                center_pos[1] + 3.2 + (i % 4) as f32 * 0.45,
+                center_pos[2] + s * rad,
+            ];
+            let col = if i % 2 == 0 { 0xFFFF_EE88 } else { 0xFF88_DDFF };
+            fx.push_soa_billboard(
+                spawn,
+                [0.0, -2.1, 0.0],
+                -0.6,
+                [base_ms.saturating_add(i * 45), 1150],
+                col,
+                0.55,
+                Some(56),
+                VfxBlendMode::AdditiveBright,
+            );
+        }
+        vec![159]
     }
 
     /// Casts any of the **24 visual skills**, spawning initial child VFX into `fx` and returning guard/SFX telemetry.

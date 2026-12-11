@@ -301,14 +301,16 @@ pub fn resolve_clip_index(
         .unwrap_or_else(|| raw_ani.min(skel.clips.len() - 1))
 }
 
-/// Builds the Direct3D9 root transform matching `TMSkinMesh::Render` (`TMSkinMesh.cpp:658-706`).
+/// Builds the Direct3D9 root transform matching `TMSkinMesh::Render` (`TMSkinMesh.cpp:658-706`),
+/// optionally applying `matFlip._33 = -1.0` when `flip_z` (`m_nMeshType == 1`, `D7-15`).
 #[must_use]
-pub fn build_skin_root_matrix(
+pub fn build_skin_root_matrix_ex(
     pos: [f32; 3],
     yaw: f32,
     mut scale: [f32; 3],
     bone_ani: usize,
     ani_slot: i32,
+    flip_z: bool,
 ) -> [f32; 16] {
     if bone_ani == 48 {
         scale = scale.map(|s| s * 0.85);
@@ -325,6 +327,13 @@ pub fn build_skin_root_matrix(
     } else {
         mat4_rotation_ypr_d3d(yaw - FRAC_PI_2, -FRAC_PI_2, 0.0)
     };
-    let rs = mat4_mul_d3d(&rot, &mat4_scaling_d3d(scale[0], scale[1], scale[2]));
+    let sz = if flip_z { -scale[2] } else { scale[2] };
+    let rs = mat4_mul_d3d(&rot, &mat4_scaling_d3d(scale[0], scale[1], sz));
     mat4_mul_d3d(&rs, &mat4_translation_d3d(pos[0], pos[1], pos[2]))
+}
+
+/// Builds the Direct3D9 root transform matching `TMSkinMesh::Render` (`TMSkinMesh.cpp:658-706`).
+#[must_use]
+pub fn build_skin_root_matrix(pos: [f32; 3], yaw: f32, scale: [f32; 3], bone_ani: usize, ani_slot: i32) -> [f32; 16] {
+    build_skin_root_matrix_ex(pos, yaw, scale, bone_ani, ani_slot, false)
 }

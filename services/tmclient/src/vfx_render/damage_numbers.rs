@@ -225,7 +225,11 @@ pub struct VfxPacketOutcome { pub handled: bool, pub spawned_damage_count: usize
 /// Per-frame GPU + 2D UI + audio bundle produced by [`VfxSceneManager::step_frame`].
 #[derive(Debug, Clone, Default)]
 #[rustfmt::skip]
-pub struct VfxFrameOutput { pub vertices: Vec<VfxVertexGpu>, pub batches: Vec<VfxDrawBatch>, pub ui_primitives: Vec<UiDrawPrimitive>, pub sfx_ids: Vec<i32> }
+pub struct VfxFrameOutput {
+    pub vertices: Vec<VfxVertexGpu>, pub batches: Vec<VfxDrawBatch>,
+    pub ui_primitives: Vec<UiDrawPrimitive>, pub screen_quads_2d: Vec<([f32; 4], u32, Option<usize>)>,
+    pub sfx_ids: Vec<i32>,
+}
 
 /// Top-level Wave 19 VFX coordinator uniting [`EffectsArena19`], [`SkillsVfxDirector24`], and [`FloatingDamageArena`].
 #[derive(Debug, Clone, Default)]
@@ -291,25 +295,98 @@ impl VfxSceneManager {
             // already triggered cast VFX when sending the attack packet (`TMFieldScene_PacketAttack.cpp:204`).
             let skip_local_echo_cast = local_actor_id == Some(atk.attacker_id) && atk.flag_local == 0;
             if !skip_local_echo_cast {
-                if atk.skill_index >= 0 {
+                if matches!(atk.skill_index, 151..=153 | 104 | 105) {
+                    // `D7-08` (`TMHuman_Effects.cpp:1351`): ranged weapon / arrow skills spawn `TMArrow`.
+                    let p_type = if (151..=153).contains(&atk.skill_index) {
+                        i32::from(atk.skill_index)
+                    } else {
+                        151
+                    };
+                    self.effects.spawn_arrow(ArrowSpawnSpec {
+                        start_pos: [start[0], start[1] + 1.1, start[2]],
+                        target_pos: [target[0], target[1] + 1.0, target[2]],
+                        arc_height: 0.75,
+                        proj_type: p_type,
+                        level: i32::from(atk.skill_parm).clamp(0, 8),
+                        start_ms: now_ms,
+                    });
+                    out.triggered_skill = Some(VisualSkill24::Pierce);
+                    out.sfx_ids.push(152);
+                } else if atk.skill_index == 79 {
+                    // `D7-08` (`TMHuman_Effects.cpp:1283-1349`): Huntress multi-arrow barrage spawns 3..6 `TMArrow`s.
+                    for i in 0..3_u32 {
+                        let ang = (i as f32) * (core::f32::consts::TAU / 3.0);
+                        let (s, c) = ang.sin_cos();
+                        self.effects.spawn_arrow(ArrowSpawnSpec {
+                            start_pos: [start[0] + c * 0.45, start[1] + 1.15, start[2] + s * 0.45],
+                            target_pos: [target[0], target[1] + 1.0, target[2]],
+                            arc_height: 0.65,
+                            proj_type: 151,
+                            level: i as i32 + 3,
+                            start_ms: now_ms.saturating_add(i * 80),
+                        });
+                    }
+                    out.triggered_skill = Some(VisualSkill24::Pierce);
+                    out.sfx_ids.push(152);
+                } else if atk.skill_index >= 0 {
                     let skill = VisualSkill24::from_skill_index(atk.skill_index);
-                    let rep = self.skills.cast_skill(
-                        SkillCastRequest {
-                            skill,
-                            level: i32::from(atk.skill_parm).max(0),
-                            start_pos: start,
-                            target_pos: target,
-                            caster_id: Some(atk.attacker_id),
-                            target_id: first_tid,
-                            owner_xy: [start[0], start[2]],
-                            owner_height: start[1],
-                            start_ms: now_ms,
-                            fps: 60.0,
-                        },
-                        &mut self.effects,
-                    );
-                    out.triggered_skill = Some(skill);
-                    out.sfx_ids.extend(rep.sfx_ids);
+                    if skill == VisualSkill24::MeteorStorm {
+                        // `D7-17`: summon full 5-meteor staggered `MeteorStorm` volley!
+                        let sfx =
+                            self.skills
+                                .cast_meteor_volley(target, now_ms, atk.skill_index == 110, &mut self.effects);
+                        out.triggered_skill = Some(skill);
+                        out.sfx_ids.extend(sfx);
+                    } else if atk.skill_index == 45 {
+                        // `D7-17`: `TMSkillHeavenDust` starlight barrage!
+                        let sfx = self.skills.cast_heaven_dust(target, now_ms, &mut self.effects);
+                        out.triggered_skill = Some(skill);
+                        out.sfx_ids.extend(sfx);
+                    } else {
+                        let rep = self.skills.cast_skill(
+                            SkillCastRequest {
+                                skill,
+                                level: i32::from(atk.skill_parm).max(0),
+                                start_pos: start,
+                                target_pos: target,
+                                caster_id: Some(atk.attacker_id),
+                                target_id: first_tid,
+                                owner_xy: [start[0], start[2]],
+                                owner_height: start[1],
+                                start_ms: now_ms,
+                                fps: 60.0,
+                            },
+                            &mut self.effects,
+                        );
+                        out.triggered_skill = Some(skill);
+                        out.sfx_ids.extend(rep.sfx_ids);
+                    }
+                    // `D7-08`: AoE attacks with multiple targets spawn hit VFX on ALL `atk.dam[1..target_count]`!
+                    for extra in atk
+                        .dam
+                        .iter()
+                        .take(atk.target_count)
+                        .skip(1)
+                        .filter(|d| d.target_id != 0)
+                    {
+                        if let Some(epos) = actor_pos(extra.target_id) {
+                            let col = match skill {
+                                VisualSkill24::Heal | VisualSkill24::HolyTouch => 0xFF66_FFAA,
+                                VisualSkill24::Blizzard | VisualSkill24::IceSpear => 0xFF88_DDFF,
+                                VisualSkill24::Poison => 0xFF55_FF66,
+                                VisualSkill24::ThunderBolt | VisualSkill24::ChainLightning => 0xFFAA_DDFF,
+                                _ => 0xFFFF_AA44,
+                            };
+                            self.effects.spawn_particle_burst(
+                                [epos[0], epos[1] + 0.9, epos[2]],
+                                5,
+                                2.0,
+                                [now_ms, 550],
+                                Some(56),
+                                Some(col),
+                            );
+                        }
+                    }
                 } else if (target[0] - start[0]).powi(2) + (target[2] - start[2]).powi(2) > 12.25 {
                     self.effects.spawn_arrow(ArrowSpawnSpec {
                         start_pos: [start[0], start[1] + 1.1, start[2]],
@@ -321,17 +398,30 @@ impl VfxSceneManager {
                     });
                     out.sfx_ids.push(152);
                 } else {
+                    // `D7-09`: orient `TMEffectSWSwing` along attacker->target yaw and drive `step_sw_swing_ribbon`!
+                    let yaw = (target[2] - start[2]).atan2(target[0] - start[0]);
                     let sw = self.effects.spawn_sw_swing(SwSwingSpawnSpec {
                         owner_id: Some(atk.attacker_id),
                         start_ms: now_ms,
                         ..Default::default()
                     });
-                    for step in [0.0_f32, 0.35, 0.7, 1.05] {
-                        let (s, c) = step.sin_cos();
+                    let mut effect_mat = crate::skin_render::IDENTITY_MAT4;
+                    (effect_mat[12], effect_mat[13], effect_mat[14]) = (start[0], start[1] + 1.1, start[2]);
+                    for (slot_i, sweep) in [-0.75_f32, -0.25, 0.25, 0.75].into_iter().enumerate() {
+                        let a = yaw + sweep;
+                        let (s, c) = a.sin_cos();
                         self.effects.push_swing_sample(
                             sw,
-                            [start[0] + c * 0.4, start[1] + 1.0, start[2] + s * 0.4],
-                            [start[0] + c * 1.7, start[1] + 1.3, start[2] + s * 1.7],
+                            [start[0] + c * 0.45, start[1] + 1.0, start[2] + s * 0.45],
+                            [start[0] + c * 1.75, start[1] + 1.35, start[2] + s * 1.75],
+                        );
+                        let rot = crate::skin_render::mat4_rotation_ypr_d3d(a, 0.0, 0.0);
+                        self.effects.step_swing_slerp_frame(
+                            sw,
+                            now_ms.saturating_add(slot_i as u32 * 30),
+                            slot_i,
+                            rot,
+                            effect_mat,
                         );
                     }
                     out.sfx_ids.push(151);
@@ -452,17 +542,39 @@ impl VfxSceneManager {
         self.damage_numbers.spawn_damage(anchor, val, kind, 0, now_ms);
     }
 
+    /// Spawns `TMEffectLevelUp` pillar + burst + chime at `world_pos` (`D7-09`).
+    pub fn spawn_level_up(&mut self, world_pos: [f32; 3], tier: i32, now_ms: u32) {
+        self.effects.spawn_effect(
+            EffectSpawnSpec::new(EffectFamily19::EffectLevelUp, world_pos, 0xFFFF_EE88, [now_ms, 1600])
+                .with_scale([2.2, 2.4, 2.2])
+                .with_sub_type(tier),
+        );
+    }
+
+    /// Steps skills, all 19 effect families (with full `(pos, yaw, mounted)` actor poses, `D7-17`),
+    /// and 3D->2D floating `TMFont3` damage projection for one frame.
+    #[rustfmt::skip]
+    pub fn step_frame_with_actor_pose(
+        &mut self,
+        now_ms: u32,
+        dt_sec: f32,
+        cam: &Camera3D,
+        viewport: [f32; 2],
+        atlas: Option<&UiTextureAtlas>,
+        actor_pose: impl Fn(u16) -> Option<([f32; 3], f32, bool)>,
+    ) -> VfxFrameOutput {
+        let fps = if dt_sec > 1e-4 { (1.0 / dt_sec).clamp(10.0, 240.0) } else { 60.0 };
+        let sfx_ids = self.skills.step_skills(now_ms, fps, |id| actor_pose(id).map(|(p, _, _)| ([p[0], p[2]], p[1])), &mut self.effects);
+        self.effects.step_all(now_ms, dt_sec, &actor_pose);
+        let (vertices, batches) = self.effects.build_batches(cam);
+        let ui_primitives = self.damage_numbers.step_and_project(now_ms, cam, viewport, atlas);
+        let screen_quads_2d = self.effects.screen_quads_2d.clone();
+        VfxFrameOutput { vertices, batches, ui_primitives, screen_quads_2d, sfx_ids }
+    }
+
     /// Steps skills, all 19 effect families, and 3D->2D floating `TMFont3` damage projection for one frame.
     #[rustfmt::skip]
     pub fn step_frame(&mut self, now_ms: u32, dt_sec: f32, cam: &Camera3D, viewport: [f32; 2], atlas: Option<&UiTextureAtlas>, actor_pos: impl Fn(u16) -> Option<[f32; 3]>) -> VfxFrameOutput {
-        let fps = if dt_sec > 1e-4 { (1.0 / dt_sec).clamp(10.0, 240.0) } else { 60.0 };
-        let sfx_ids = self.skills.step_skills(now_ms, fps, |id| actor_pos(id).map(|p| ([p[0], p[2]], p[1])), &mut self.effects);
-        self.effects.step_all(now_ms, dt_sec, |id| actor_pos(id).map(|p| (p, 0.0, false)));
-        let (vertices, batches) = self.effects.build_batches(cam);
-        let mut ui_primitives = self.damage_numbers.step_and_project(now_ms, cam, viewport, atlas);
-        for &([l, r, t, b], col, _) in &self.effects.screen_quads_2d {
-            ui_primitives.push(UiDrawPrimitive::SolidRect { dst_rect: ScreenRect::new(l, t, (r - l).max(1.0), (b - t).max(1.0)), color_argb: col });
-        }
-        VfxFrameOutput { vertices, batches, ui_primitives, sfx_ids }
+        self.step_frame_with_actor_pose(now_ms, dt_sec, cam, viewport, atlas, |id| actor_pos(id).map(|p| (p, 0.0, false)))
     }
 }

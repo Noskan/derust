@@ -122,9 +122,12 @@ impl BgmController {
         let mut applied = 0_usize;
         for (slot, raw_line) in music_txt.lines().take(BGM_TRACK_COUNT).enumerate() {
             let trimmed = raw_line.trim();
-            let path = trimmed
-                .split_once(|c: char| c.is_ascii_whitespace())
-                .map_or(trimmed, |(_, rest)| rest.trim_start());
+            // `D7-18`: only strip a leading numeric slot token (`"0 music\\a b.mp3"`); never split
+            // raw paths containing spaces (`"music\\my track.mp3"`)!
+            let path = match trimmed.split_once(|c: char| c.is_ascii_whitespace()) {
+                Some((head, rest)) if head.parse::<i32>().is_ok() => rest.trim_start(),
+                _ => trimmed,
+            };
             if !path.is_empty() && path.len() <= MAX_BGM_PATH_LEN {
                 let origin = self.tracks.origin_paths[slot].clone();
                 applied += usize::from(self.tracks.set_slot(slot, &origin, path));

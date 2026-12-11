@@ -14,7 +14,7 @@ pub mod skin_pipeline;
 
 pub use human_assembler::{
     ActorVisualRequest, AssembledActorParts, AssembledMountVisual, AssembledSkinPart, AssembledWeaponMsa,
-    HumanPartSlot, HumanVisualAssembler,
+    HumanPartSlot, HumanVisualAssembler, evaluate_weapon_sheen, resolve_human_costume_type, resolve_human_expand,
 };
 pub use skeleton_cache::{
     AnimEvalRequest, EvaluatedSkeletonPose, LoadedAniClip, LoadedSkeletonEntry, SkeletonAnimCache, quat_slerp,
@@ -44,6 +44,8 @@ pub const SKIN_FLAG_EDGE_PASS: u32 = 1;
 pub const SKIN_FLAG_DISABLE_ALPHA_TEST: u32 = 2;
 /// Packed `flags.w` bit `2`: binds Stage-1 sheen sampler coordinates to `uv0` instead of scrolling view UVs.
 pub const SKIN_FLAG_STAGE1_UV0: u32 = 4;
+/// Packed `flags.w` bit `3`: renders translucent stealth/ghost skin using `mat_diffuse.a * tex0.a` (`D7-16`).
+pub const SKIN_FLAG_TRANSLUCENT: u32 = 8;
 
 /// Fixed Direct3D9 `skinmesh1..4.bin` character directional light `normalize(-1, 1, 1)` (`CMesh.cpp:645-647`).
 pub const SKIN_D3D_LIGHT_DIR: [f32; 3] = [-0.577_350_26, 0.577_350_26, 0.577_350_26];
@@ -67,12 +69,16 @@ pub const HAND_BONE_INDICES: [[u32; 2]; 20] = [
     [32, 17], [22, 35], [34, 44], [34, 44], [34, 44], [34, 44], [34, 44], [34, 44], [34, 44], [34, 44],
 ];
 
-/// Returns `[right_hand_bone_id, left_hand_bone_id]` for `bone_ani_index` (`[0, 0]` if `>= 20`).
+/// Returns `[right_hand_bone_id, left_hand_bone_id]` for `bone_ani_index` (`D7-15`: includes `45/46/47`).
 pub const fn hand_bone_pair(bone_ani_index: usize) -> [u32; 2] {
     if bone_ani_index < HAND_BONE_INDICES.len() {
         HAND_BONE_INDICES[bone_ani_index]
     } else {
-        [0, 0]
+        match bone_ani_index {
+            45 | 46 => [19, 25],
+            47 => [15, 21],
+            _ => [0, 0],
+        }
     }
 }
 
@@ -193,6 +199,22 @@ impl SkinDrawUniform {
         let s1 = if sheen.enabled { sheen.stage1_color_op } else { 1 };
         #[rustfmt::skip]
         return Self { bones, mat_diffuse, mat_amb_emissive, flags: [bone_ani_index, sheen.stage0_color_op, s1, bits], ..Self::default() };
+    }
+
+    /// Scales diffuse/ambient material lighting by `TMSky` RGB and optionally enables stealth/ghost translucency (`D7-16`).
+    pub fn with_scene_light_and_alpha(mut self, light_rgb: [f32; 3], translucent_alpha: Option<f32>) -> Self {
+        let [lr, lg, lb] = light_rgb.map(|c| c.clamp(0.25, 1.35));
+        self.mat_diffuse[0] = (self.mat_diffuse[0] * lr).clamp(0.05, 1.25);
+        self.mat_diffuse[1] = (self.mat_diffuse[1] * lg).clamp(0.05, 1.25);
+        self.mat_diffuse[2] = (self.mat_diffuse[2] * lb).clamp(0.05, 1.25);
+        self.mat_amb_emissive[0] = (self.mat_amb_emissive[0] * lr).clamp(0.05, 1.0);
+        self.mat_amb_emissive[1] = (self.mat_amb_emissive[1] * lg).clamp(0.05, 1.0);
+        self.mat_amb_emissive[2] = (self.mat_amb_emissive[2] * lb).clamp(0.05, 1.0);
+        if let Some(a) = translucent_alpha {
+            self.mat_diffuse[3] = a.clamp(0.15, 0.85);
+            self.flags[3] |= SKIN_FLAG_TRANSLUCENT;
+        }
+        self
     }
 
     /// Clones `self` configured for the second mouse-over silhouette/highlight pass.

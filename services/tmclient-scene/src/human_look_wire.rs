@@ -89,7 +89,7 @@ pub fn resolve_packet_equip_item(
         )
     };
 
-    let costume = if (4150..=4200).contains(&s_equip[12]) {
+    let costume = if (4150..=4200).contains(&s_equip[12]) || (6301..=6400).contains(&s_equip[12]) {
         s_equip[12] as i16
     } else {
         0

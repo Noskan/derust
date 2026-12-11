@@ -105,6 +105,12 @@ pub(crate) fn wire_audio_and_ui_tables(
     {
         let _ = audio.bgm_mut().load_music_txt(&String::from_utf8_lossy(&b));
     }
+    // `NewApp.cpp:525-526` (`D7-18`): bind dynamic `.bon`-decrypted event BGM slots 13 & 14.
+    for (slot, origin) in [(13_usize, "Mesh\\ed.dat"), (14_usize, "Mesh\\tn.dat")] {
+        let custom = audio.bgm().track_table().custom_paths[slot].clone();
+        let eff_custom = if custom.is_empty() { origin } else { custom.as_str() };
+        let _ = audio.bgm_mut().set_track_slot(slot, origin, eff_custom);
+    }
     if let Some(b) = ["sound/soundlist.txt", "SoundList.txt"]
         .into_iter()
         .find_map(|p| vfs.read(p).ok())
