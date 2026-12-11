@@ -118,6 +118,28 @@ impl FieldScene3D {
         if !cap.qol_pointer && self.ui.hud.chat.player_menu.visible && raw_snap.left_just_pressed {
             self.handle_player_menu_click(mx, my, boot);
         }
+        // `D5-06`: Minimap LMB click-to-walk & RMB zoom toggle (`0.6x` <-> `1.5x`).
+        if !cap.qol_pointer && self.ui.hud.minimap_visible {
+            let mm_x = (vw - 138.0).max(8.0);
+            if ScreenRect::new(mm_x, 30.0, 128.0, 128.0).contains(mx, my) {
+                if raw_snap.right_just_pressed {
+                    self.ui.hud.minimap_zoom = if self.ui.hud.minimap_zoom > 1.0 { 0.6 } else { 1.5 };
+                } else if raw_snap.left_just_pressed {
+                    let tiles_half = 64.0 * self.ui.hud.minimap_zoom.clamp(0.4, 2.0);
+                    let rx = ((mx - (mm_x + 64.0)) / 60.0) * tiles_half;
+                    let rz = (((30.0 + 64.0) - my) / 60.0) * tiles_half;
+                    let (s45, c45) = core::f32::consts::FRAC_PI_4.sin_cos();
+                    let dx = rx * c45 - rz * s45;
+                    let dz = rx * s45 + rz * c45;
+                    let [fx, _, fz] = self.camera.focus_pos;
+                    let target = [
+                        (fx + dx).round().clamp(1.0, 4094.0) as i32,
+                        (fz + dz).round().clamp(1.0, 4094.0) as i32,
+                    ];
+                    let _ = self.trigger_local_get_route(target, 0, now_ms);
+                }
+            }
+        }
         if !cap.qol_keyboard && !cap.hud_keyboard && core::mem::take(&mut self.ui.hud.camera_cycle_requested) {
             // `TMFieldScene_Input.cpp`: `Tab` (`0x09`) cycles camera view presets (`V`/`R` stay free for Mount/QuickSlot).
             self.ui.visual_audio.visual.camera_mode = self.camera.cycle_preset(self.dungeon_zone != 0).new_mode;

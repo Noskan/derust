@@ -132,6 +132,7 @@ pub struct FieldScene3D {
     pub hovered_actor: Option<(ActorId, u32)>,
     pub hovered_drop_id: Option<u16>,
     pub hovered_gate_idx: Option<usize>,
+    pub alt_labels_held: bool,
     pub last_ground_pick: ([f32; 3], bool),
     pub last_terrain_mesh: TerrainFrameMesh,
     pub last_world_step: FieldSceneStepOutput,
@@ -139,6 +140,7 @@ pub struct FieldScene3D {
     pub last_actor_report: ActorFrameStepReport,
     pub(crate) last_step_ms: u32,
     pub(crate) last_weather_sfx_ms: u32,
+    pub(crate) last_waterfall_sfx_ms: u32,
     pub(crate) out_pkts: Vec<Vec<u8>>,
     pub(crate) ground_lmb_held: bool,
     pub(crate) ground_lmb_down_ms: u32,
@@ -241,6 +243,7 @@ impl FieldScene3D {
             hovered_actor: None,
             hovered_drop_id: None,
             hovered_gate_idx: None,
+            alt_labels_held: false,
             last_ground_pick: ([wx, 0.0, wz], false),
             last_terrain_mesh: TerrainFrameMesh::default(),
             last_world_step: FieldSceneStepOutput::default(),
@@ -248,6 +251,7 @@ impl FieldScene3D {
             last_actor_report: ActorFrameStepReport::default(),
             last_step_ms: now_ms,
             last_weather_sfx_ms: 0,
+            last_waterfall_sfx_ms: 0,
             out_pkts: Vec::new(),
             ground_lmb_held: false,
             ground_lmb_down_ms: 0,
@@ -514,6 +518,7 @@ impl FieldScene3D {
         let sender_name_buf = (hdr.msg_type == 0x0333)
             .then(|| self.actors.get(ActorId(hdr.id)).map(|a| a.name))
             .flatten();
+        let prev_exp_before_pkt = self.ui.hud.bars.mob_state.exp;
         let prev_level_for_score = (hdr.msg_type == 0x0336)
             .then(|| {
                 let tid = if hdr.id == 0 {
@@ -527,6 +532,15 @@ impl FieldScene3D {
         let handled_ui =
             self.ui
                 .on_packet_with_sender(pkt, boot, sender_name_buf.as_ref().map(|b| b.as_slice()), now_ms);
+        // `D5-09`: spawn floating `"Exp +N"` popup when `0x0338` awards EXP to the local player.
+        if hdr.msg_type == 0x0338 {
+            let delta = self.ui.hud.bars.mob_state.exp - prev_exp_before_pkt;
+            if delta > 0
+                && let Some(me) = self.actors.local_actor()
+            {
+                self.vfx.damage_numbers.spawn_exp_popup(me.world_pos, delta, now_ms);
+            }
+        }
         if let Some(sfx) = self.ui.hud.last_pickup_sfx.take() {
             let _ = audio.play_sfx(sfx.max(0) as usize, 0.0, 0, u64::from(now_ms));
         }
@@ -594,7 +608,8 @@ impl FieldScene3D {
                 self.rebuild_height_buf();
             }
         }
-        let tpl = boot.strdef.get_string(230);
+        // `D3-11` (`TMItem.cpp`): gold drop label uses `strdef[65]` (`"%d Gold"`), NOT `strdef[230]`.
+        let tpl = boot.strdef.get_string(65);
         let coin_tpl = if tpl.is_empty() { "%d Gold" } else { tpl.as_str() };
         let trn = &self.terrain;
         let mut handled_env = false;
@@ -693,6 +708,7 @@ impl FieldScene3D {
                 self.camera.set_focus_pos([wx, new_gh, wz]);
                 self.sync_zone_and_bgm(tx, ty, audio);
                 self.sync_combat_position_after_warp(tx, ty, now_ms);
+                self.env_entities.expire_distant_drops([wx, wz], 18.0);
                 self.ui.combat.clear_manual_targets();
                 let _ = self.vfx.effects.spawn_effect(
                     EffectSpawnSpec::new(

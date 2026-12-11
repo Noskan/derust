@@ -74,12 +74,16 @@ impl BatchRenderCtx<'_> {
                     ScreenRect::new(r.x, r.y, r.width * p, r.height)
                 };
                 if let Some(mut sq) = resolve_atlas_quad(self.cache.ui_atlas(), *texture_set, 0, fill, 0xFFFF_FFFF) {
-                    // `SControl_Buttons.cpp:416-431`: `style == 2` textured progress bars clip source width
-                    // proportionally to `p` instead of squashing UVs or rendering an octagonal fan.
-                    if *style == 2
-                        && let UiDrawPrimitive::SpriteQuad { ref mut src_rect, .. } = sq
-                    {
-                        src_rect[2] = ((src_rect[2] as f32) * p).round().max(1.0) as i32;
+                    // `D5-12` (`SControl_Buttons.cpp:416-431`): slice source UV width/height proportionally
+                    // to `p` on textured progress bars so sprites clip cleanly without squashing!
+                    if let UiDrawPrimitive::SpriteQuad { ref mut src_rect, .. } = sq {
+                        if *style == 3 {
+                            let new_h = ((src_rect[3] as f32) * p).round().max(1.0) as i32;
+                            src_rect[1] += src_rect[3] - new_h;
+                            src_rect[3] = new_h;
+                        } else {
+                            src_rect[2] = ((src_rect[2] as f32) * p).round().max(1.0) as i32;
+                        }
                     }
                     self.emit(b, &sq);
                 } else {

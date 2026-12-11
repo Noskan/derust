@@ -158,8 +158,6 @@ pub fn load_field_hud_arena(vfs: &AssetVfs, ui_strings: Option<&[[u8; 64]]>) -> 
         if !from_rc && n.kind == RcControlKind::Button {
             n.local_rect.width = n.local_rect.width.max(24.0);
             n.local_rect.height = n.local_rect.height.max(20.0);
-        } else if n.kind == RcControlKind::ListBox && n.local_rect.y < 480.0 {
-            n.selectable = false;
         }
     }
     (arena, from_rc)
@@ -191,6 +189,7 @@ pub struct FieldBarsAndAffects {
     pub affect_visible: [bool; 32],
     pub affect_flags: HumanAffectFlags,
     pub affect_event_time: u32,
+    pub last_affect_now_ms: u32,
     pub belt_cooldown_frac: [f32; 10],
     pub cur_year: i32,
     pub cur_days: i32,
@@ -363,7 +362,24 @@ impl FieldBarsAndAffects {
         for (id, (c, m)) in [(ID_MP_BAR, (s.mp, s.max_mp)), (ID_MOUNT_HP_BAR, mhp), (ID_MOUNT_FEED_BAR, mfd)] { set_pb(&mut self.widgets, id, c, m, None); }
         set_all_visible(&mut self.widgets, 65_636, exp.exp_hold_visible);
         set_all_visible(&mut self.widgets, 66_817, self.cc_macro.panel_visible);
-        for (idx, (&cur, &mx)) in exp.bars_cur.iter().zip(&exp.bars_max).enumerate() { set_pb(&mut self.widgets, ID_EXP_BAR_BASE + idx as i32, cur, mx, None); }
+        for (idx, (&cur, &mx)) in exp.bars_cur.iter().zip(&exp.bars_max).enumerate() {
+            set_pb(&mut self.widgets, ID_EXP_BAR_BASE + idx as i32, cur, mx, None);
+            // `D5-08`: illuminate EXP lamps (`65637..=65639`) as each 25% sub-bar fills.
+            if idx < 3 {
+                set_all_visible(&mut self.widgets, 65_637 + idx as i32, mx > 0 && cur >= mx);
+            }
+        }
+        // `D5-08`: HUD portrait (`69636`), kingdom flag (`65768`), Fame/Kills (`65705`), belt page (`65643`).
+        if let Some(p) = self.widgets.get_mut(69_636) {
+            p.texture_set = 240 + i32::from(s.resolved_class.min(3));
+        }
+        let cape_idx = self.mob_state.mob.equip[15].index;
+        let is_blue_k = matches!(cape_idx, 543 | 545 | 549 | 1766..=1768 | 3197);
+        let is_red_k = matches!(cape_idx, 544 | 546 | 548 | 1769..=1770 | 3198);
+        set_all_visible(&mut self.widgets, 65_768, is_blue_k || is_red_k);
+        if let Some(kf) = self.widgets.get_mut(65_768) {
+            kf.color_argb = if is_blue_k { 0xFF44_88FF } else if is_red_k { 0xFFFF_4444 } else { 0xFFFF_FFFF };
+        }
         let nm = trim_nul_bytes(&self.mob_state.mob_name);
         for (id, txt) in [(69_635, nm), (65_703, nm), (ID_MONEY_TEXT, self.gold_text.text()), (65_689, self.cargo_gold_text.text()), (65_710, self.exp_text.text())] { let _ = self.widgets.set_text_bytes(id, txt); }
         let mut nxt_exp = STextState { comma_mode: CommaMode::Plain, ..STextState::default() };
@@ -374,7 +390,10 @@ impl FieldBarsAndAffects {
         let f_idx = self.mob_state.mob.equip[0].index;
         let sub_b = if (0..40).contains(&f_idx) && f_idx % 10 >= 6 { boot.strdef.get_bytes(121 + ((f_idx / 10).clamp(0, 3) as usize)) } else { b"" };
         let _ = self.widgets.set_text_bytes(65_708, sub_b);
-        let _ = self.widgets.set_text_bytes(65_705, b"");
+        let pk_cp = i32::from(self.mob_state.mob.current_score.chaos_rate) - 75;
+        let fame_str = format!("CP:{pk_cp}");
+        let _ = self.widgets.set_text_bytes(65_705, fame_str.as_bytes());
+        set_all_visible(&mut self.widgets, 65_643, true);
         let _ = self.widgets.set_text_bytes(65_643, if self.cc_macro.skill_belt_page == 0 { b"1" } else { b"2" });
         for (&msg_i, id) in s.caption_msg_indices.iter().zip([65_755, 65_758, 65_761, 65_764, 65_570, 65_571, 65_572]) {
             let _ = self.widgets.set_text_bytes(id, boot.strdef.get_bytes(msg_i));
@@ -496,6 +515,7 @@ impl FieldBarsAndAffects {
 
     /// Advances expiring buff icon blink timers (`1 < remaining_sec <= 10`) across all 32 slots.
     pub fn step_affect_blinks(&mut self, now_ms: u32) {
+        self.last_affect_now_ms = now_ms;
         let it = self.st_affect.iter().zip(&self.affect_start_ms);
         for ((st, &start), (blink, vis)) in it.zip(self.affect_blink_ms.iter_mut().zip(&mut self.affect_visible)) {
             if st.affect_type == 0 || st.time == 0 {
@@ -508,6 +528,57 @@ impl FieldBarsAndAffects {
                 step_affect_icon_blink(s_time, s_time.max(0) / 8, now_ms, blink, vis);
             }
         }
+    }
+
+    /// Formats remaining affect seconds into WYD compact `s / M / H / D` labels (`D5-08`).
+    #[must_use]
+    pub fn format_affect_duration(rem_secs: u32) -> String {
+        if rem_secs >= 86_400 {
+            format!("{}D", rem_secs / 86_400)
+        } else if rem_secs >= 3_600 {
+            format!("{}H", rem_secs / 3_600)
+        } else if rem_secs >= 60 {
+            format!("{}M", rem_secs / 60)
+        } else {
+            format!("{rem_secs}s")
+        }
+    }
+
+    /// Computes live remaining seconds for affect slot `idx` at `self.last_affect_now_ms` (`D5-08`).
+    #[must_use]
+    pub fn affect_remaining_secs(&self, idx: usize) -> u32 {
+        let Some(st) = self.st_affect.get(idx) else {
+            return 0;
+        };
+        if st.affect_type == 0 || st.time == 0 {
+            return 0;
+        }
+        let total = st.time.saturating_mul(8);
+        let elapsed = self.last_affect_now_ms.wrapping_sub(self.affect_start_ms[idx]) / 1_000;
+        total.saturating_sub(elapsed)
+    }
+
+    /// Returns the affect slot index (`0..32`) under cursor `(mx, my)`, if any (`D5-08` / `D6-12`).
+    #[must_use]
+    pub fn affect_slot_at_cursor(&self, vp_wh: [u32; 2], mx: f32, my: f32) -> Option<usize> {
+        let rh = (vp_wh[1].max(200) as f32 / 600.0).max(0.85);
+        let base_y = (104.0 * rh).max(98.0);
+        let mut avail = 0_usize;
+        for (idx, &vis) in self.affect_visible.iter().enumerate() {
+            if (self.affect_soa.active_mask & (1_u32 << idx)) == 0 {
+                continue;
+            }
+            let col = avail % 16;
+            let row = avail / 16;
+            avail += 1;
+            if vis {
+                let r = ScreenRect::new(12.0 + (col as f32) * 26.0, base_y + (row as f32) * 38.0, 22.0, 22.0);
+                if r.contains(mx, my) {
+                    return Some(idx);
+                }
+            }
+        }
+        None
     }
 
     /// Emits `.rc.bin` HUD controls, learned `PNL_SKILL` icons, 10-slot fallback belt, and 32-slot blinking affect strip.
@@ -544,22 +615,31 @@ impl FieldBarsAndAffects {
                 if !push_quad_or_box(atlas, tex, r, 0xCC2A_3444, out) { push_txt(out, r, tag.to_vec(), 0xFFFF_FFFF); }
             }
         }
+        let rh = (vp_wh[1].max(200) as f32 / 600.0).max(0.85);
+        let base_y = (104.0 * rh).max(98.0);
         let mut avail = 0_usize;
-        for (idx, (&st, &vis)) in self.st_affect.iter().zip(&self.affect_visible).enumerate() {
+        for (idx, (&_st, &vis)) in self.st_affect.iter().zip(&self.affect_visible).enumerate() {
             if (self.affect_soa.active_mask & (1_u32 << idx)) == 0 { continue; }
-            let x = 12.0 + (avail as f32) * 26.0;
+            let col = avail % 16;
+            let row = avail / 16;
+            let x = 12.0 + (col as f32) * 26.0;
+            let y = base_y + (row as f32) * 38.0;
             avail += 1;
             if vis {
-                let icon_r = ScreenRect::new(x, 88.0, 22.0, 22.0);
+                let icon_r = ScreenRect::new(x, y, 22.0, 22.0);
                 let ic = self.affect_soa.icon_tex[idx];
                 if let Some(q) = (ic >= 0).then(|| resolve_atlas_quad(atlas, 199, ic as usize, icon_r, 0xFFFF_FFFF)).flatten() {
                     out.push(q);
                 } else {
                     let _ = push_quad_or_box(atlas, ic, icon_r, 0xCC22_5588, out);
                 }
-                let lbl = if self.affect_soa.is_rental[idx] != 0 { format!("{}D", self.affect_soa.rental_free_days[idx]) } else { format!("{}", st.time.saturating_mul(8)) };
+                let lbl = if self.affect_soa.is_rental[idx] != 0 {
+                    format!("{}D", self.affect_soa.rental_free_days[idx])
+                } else {
+                    Self::format_affect_duration(self.affect_remaining_secs(idx))
+                };
                 let col = (idx == 0).then_some(self.affect_soa.slot0_food_color).flatten().unwrap_or(0xFFFF_FFFF);
-                push_txt(out, ScreenRect::new(x - 5.0, 110.0, 32.0, 14.0), lbl.into_bytes(), col);
+                push_txt(out, ScreenRect::new(x - 5.0, y + 22.0, 32.0, 14.0), lbl.into_bytes(), col);
             }
         }
     }

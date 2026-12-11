@@ -107,6 +107,8 @@ pub struct FieldGameplayUi {
     pub pending_egui_textures: egui::TexturesDelta,
     /// Latest serialized `QolLootFilter.cfg` snapshot emitted by Tab 2.
     pub last_saved_loot_cfg: Option<String>,
+    /// Original character face index (`entered.mob.equip[0].index`, preserved during BM transform, `D6-12`).
+    pub original_face: i32,
     last_panel_mask: u32,
     qol_outbound: Vec<Vec<u8>>,
 }
@@ -134,7 +136,7 @@ impl FieldGameplayUi {
             qol: QolEguiHub::with_loot_config(loot_cfg.as_deref()), combat: FieldCombatController::new(), visual_audio,
             cargo_items: vec![Item::empty(); MAX_CARGO], last_cursor_xy: [0.0; 2], last_egui_primitives: Vec::new(),
             last_egui_ppp: 1.0, pending_egui_textures: egui::TexturesDelta::default(), last_saved_loot_cfg: None,
-            last_panel_mask: u32::MAX, qol_outbound: Vec::new(),
+            original_face: 0, last_panel_mask: u32::MAX, qol_outbound: Vec::new(),
         }
     }
 
@@ -151,6 +153,7 @@ impl FieldGameplayUi {
 
     /// Seeds all HUD, grid, skill-belt, and `AttributeMap` combat state on `MSG_CNFCharacterLogin`.
     pub fn enter_field(&mut self, entered: &EnteredFieldState, boot: &ClientBootstrapData, attr_map: &[u8]) {
+        self.original_face = i32::from(entered.mob.equip[0].index);
         self.cargo_items = entered.cargo.clone();
         if self.cargo_items.len() < MAX_CARGO {
             self.cargo_items.resize(MAX_CARGO, Item::empty());
@@ -158,6 +161,9 @@ impl FieldGameplayUi {
         self.hud.enter_field(entered, boot);
         self.grids
             .sync_from_entered_field(entered, &boot.items, self.tooltips.help.mix_help());
+        self.grids.sync_quickslot_counts(&entered.mob.carry);
+        self.grids
+            .refresh_carry_equip_tint(&entered.mob, self.original_face, &boot.items);
         self.drag_trade.sync_short_skills(&entered.short_skill);
         self.combat.set_attr_map_bytes(attr_map);
         self.sync_panels_and_belt(boot, true);
@@ -271,10 +277,13 @@ impl FieldGameplayUi {
     #[rustfmt::skip]
     pub fn on_packet_with_sender(&mut self, pkt: &[u8], boot: &ClientBootstrapData, sender_name: Option<&[u8]>, now_ms: u32) -> bool {
         let (h_qol, h_hud) = (self.qol.on_packet(pkt), self.hud.on_packet_with_sender(pkt, boot, sender_name, now_ms));
+        let h_cap = pkt.len() >= 56 && u16::from_le_bytes([pkt[4], pkt[5]]) == 0x0DC3 && self.tooltips.on_capsule_info_packet(pkt);
         let mh = self.tooltips.help.mix_help();
         let h_grd = self.grids.on_inbound_packet(pkt, &mut self.hud.bars.mob_state.mob, &mut self.cargo_items, &boot.items, mh);
         if h_grd {
             self.hud.panels.sync_carry_and_cargo(&self.hud.bars.mob_state.mob.carry, &self.cargo_items, self.hud.client_id);
+            self.grids.sync_quickslot_counts(&self.hud.bars.mob_state.mob.carry);
+            self.grids.refresh_carry_equip_tint(&self.hud.bars.mob_state.mob, self.original_face, &boot.items);
             let _ = self.hud.bars.refresh_score(boot);
         }
         if h_hud {
@@ -304,7 +313,7 @@ impl FieldGameplayUi {
             }
         }
         if h_hud || h_grd { self.sync_panels_and_belt(boot, false); }
-        h_qol || h_hud || h_grd
+        h_qol || h_hud || h_grd || h_cap
     }
 
     /// Steps Stage 1 (`QolEguiHub`) and Stage 2 (`FieldHudController` + `FieldGridsManager`/`DragTradeController`).
@@ -450,14 +459,19 @@ impl FieldGameplayUi {
         self.process_pending_hud_grid_actions(hit, wxy, boot, now_ms);
         if self.drag_trade.dragged.is_some() {
             let mob = &self.hud.bars.mob_state.mob;
+            let orig_face = if self.original_face != 0 {
+                self.original_face
+            } else {
+                i32::from(mob.equip[0].index)
+            };
             let dt = DragTradeEnv {
                 mob,
-                original_face: i32::from(mob.equip[0].index),
+                original_face: orig_face,
                 char_id: self.hud.client_id,
                 my_human_id: self.hud.client_id,
                 cargo_id: self.hud.panels.cargo_id,
                 shop_target: self.hud.panels.merchant_id,
-                is_undo_shoplist: false,
+                is_undo_shoplist: self.hud.panels.is_undo_shoplist,
                 world_xy: wxy,
                 now_ms,
                 items: &boot.items,
@@ -469,7 +483,15 @@ impl FieldGameplayUi {
             self.tooltips.clear();
         } else {
             let mob = &self.hud.bars.mob_state.mob;
+            let orig_face = if self.original_face != 0 {
+                self.original_face
+            } else {
+                i32::from(mob.equip[0].index)
+            };
             let mut tt = TooltipEvalEnv::for_boot(mob, boot, self.grids.shop_tax, now_ms);
+            tt.original_face = orig_face;
+            tt.is_undo_shoplist = self.hud.panels.is_undo_shoplist;
+            tt.repurchase_indices = self.hud.panels.repurchase_indices;
             (tt.skill_bonus, tt.weather, tt.human_pos, tt.my_human_id, tt.char_id) = (
                 self.hud.bars.mob_state.skill_bonus,
                 self.hud.bars.weather,
@@ -477,9 +499,16 @@ impl FieldGameplayUi {
                 self.hud.client_id,
                 self.hud.client_id,
             );
-            let _ =
+            let shown =
                 self.tooltips
                     .evaluate_cursor(&mut self.grids, [mx, my], false, &tt, &mut self.hud.outbound_packets);
+            // `D5-08`/`D6-12`: if cursor hovers an active affect icon in the top-left buff strip, show its live tooltip!
+            if !shown && let Some(slot) = self.hud.bars.affect_slot_at_cursor(self.hud.viewport_wh, mx, my) {
+                let rec = self.hud.bars.st_affect[slot];
+                let rem_secs = self.hud.bars.affect_remaining_secs(slot);
+                self.tooltips
+                    .show_affect_tooltip(rec.affect_type, rec.level, rec.value, rem_secs, [mx, my]);
+            }
         }
         let Some((cid, cx, cy, _)) = hit else { return false };
         if s.left_just_pressed {
@@ -492,14 +521,19 @@ impl FieldGameplayUi {
             let mut ui_sfx: Option<i32> = None;
             {
                 let mob = &self.hud.bars.mob_state.mob;
+                let orig_face = if self.original_face != 0 {
+                    self.original_face
+                } else {
+                    i32::from(mob.equip[0].index)
+                };
                 let dt = DragTradeEnv {
                     mob,
-                    original_face: i32::from(mob.equip[0].index),
+                    original_face: orig_face,
                     char_id: self.hud.client_id,
                     my_human_id: self.hud.client_id,
                     cargo_id: self.hud.panels.cargo_id,
                     shop_target: self.hud.panels.merchant_id,
-                    is_undo_shoplist: false,
+                    is_undo_shoplist: self.hud.panels.is_undo_shoplist,
                     world_xy: wxy,
                     now_ms,
                     items: &boot.items,
@@ -532,7 +566,13 @@ impl FieldGameplayUi {
                         ui_sfx = Some(336);
                     }
                 } else if cid == GridContainerId::Shop {
-                    if !matches!(
+                    if self.hud.panels.is_undo_shoplist {
+                        let slot = (cx + 5 * cy).max(0) as usize;
+                        if let Some(pkt) = self.hud.panels.encode_repurchase_request(slot) {
+                            self.hud.outbound_packets.push(pkt);
+                            ui_sfx = Some(52);
+                        }
+                    } else if !matches!(
                         self.drag_trade.buy_from_shop(&self.grids, (cx, cy), &dt),
                         tmclient_inventory::trade_packets::BuyAction::NoOp
                     ) {
@@ -741,7 +781,16 @@ impl FieldGameplayUi {
                     grid_control_id: gcid,
                     check_type_result: 1,
                 };
-                self.hud.chat.open_input_coin(12, boot.strdef.get_bytes(235), Some(sp));
+                let prompt = boot.strdef.get_bytes(408);
+                self.hud.chat.open_input_coin(
+                    12,
+                    if prompt.is_empty() {
+                        b"Split amount:".as_slice()
+                    } else {
+                        prompt
+                    },
+                    Some(sp),
+                );
             }
         }
         if s.right_just_pressed {
@@ -1049,6 +1098,37 @@ impl FieldGameplayUi {
                 let _ = self.drag_trade.use_carry_item_at(pos, &it, &dt);
             }
         }
+        if self.hud.pending_sort_cargo {
+            // `D6-13`: Sort Cargo button (`1838` `TMB_CARGO_SORT`) compacts gaps on the active Cargo page via `0x0376`.
+            self.hud.pending_sort_cargo = false;
+            let page = self.grids.active_cargo_page.min(2);
+            let base = page * 40;
+            let mut next_free = base;
+            for src in base..(base + 40).min(self.cargo_items.len()) {
+                if self.cargo_items[src].index <= 0 {
+                    continue;
+                }
+                while next_free < src && self.cargo_items[next_free].index > 0 {
+                    next_free += 1;
+                }
+                if next_free < src {
+                    let pkt = drag_trade::encode_msg_swap_item(
+                        self.hud.client_id,
+                        2,
+                        src as i8,
+                        2,
+                        next_free as i8,
+                        self.hud.panels.cargo_id,
+                    );
+                    self.hud.outbound_packets.push(pkt.to_vec());
+                    self.cargo_items.swap(src, next_free);
+                    next_free += 1;
+                }
+            }
+            let mh = self.tooltips.help.mix_help();
+            self.grids
+                .sync_cargo_slice(&self.cargo_items, self.hud.bars.cargo_coin, &boot.items, mh);
+        }
         if let Some(evk) = self.hud.pending_numpad_emote.take() {
             // `TMFieldScene_Input.cpp`: Numpad 0..9 emits `20B` `MSG_Motion` (`0x036A`).
             let motion = (20 + (evk.saturating_sub(0x60))) as i16;
@@ -1081,6 +1161,9 @@ impl FieldGameplayUi {
                 &self.cargo_items,
                 self.hud.client_id,
             );
+            self.grids.sync_quickslot_counts(&self.hud.bars.mob_state.mob.carry);
+            self.grids
+                .refresh_carry_equip_tint(&self.hud.bars.mob_state.mob, self.original_face, &boot.items);
             let _ = self.hud.bars.refresh_score(boot);
         }
     }

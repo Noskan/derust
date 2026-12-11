@@ -277,9 +277,6 @@ pub(crate) fn populate_selected_char_widgets(widgets: &mut WidgetArena, info: &C
         tmclient_ui::exp_tables::compute_exp_hud(i32::from(sc.level), tier, info.exp, 0, false).next_level_exp;
     for (id, v) in [
         (1289, i64::from(info.display_level())),
-        (1313, i64::from(info.coin)),
-        (1314, info.exp),
-        (1315, next_exp),
         (1316, i64::from(sc.str_stat)),
         (1317, i64::from(sc.int_stat)),
         (1318, i64::from(sc.dex_stat)),
@@ -291,6 +288,10 @@ pub(crate) fn populate_selected_char_widgets(widgets: &mut WidgetArena, info: &C
     ] {
         let _ = widgets.set_text_bytes(id, v.to_string().as_bytes());
     }
+    // `D1-18`: comma-formatted Coin (`1313`), Exp (`1314`), and NextExp (`1315`).
+    for (id, v) in [(1313, i64::from(info.coin)), (1314, info.exp), (1315, next_exp)] {
+        let _ = widgets.set_text_bytes(id, format_i64_commas(v).as_bytes());
+    }
     // `TMSelectCharScene.cpp:190-196, 1073-1099`: update the 4 mastery lineage labels (`m_pSp1Caption..4`)
     // for the selected character's class (`TK: 242..245`, `FM: 246..249`, `BM: 250..253`, `HT: 254..257`).
     let sp_base = 242_u16 + 4 * (info.class_index.min(3) as u16);
@@ -300,9 +301,16 @@ pub(crate) fn populate_selected_char_widgets(widgets: &mut WidgetArena, info: &C
             let _ = widgets.set_text_bytes(cid, lbl);
         }
     }
-    // `TMSelectCharScene.cpp:1029-1040`: empty guild string when `guild == 0` (prevents `"Cidadan0ia"`).
+    // `D1-18` (`TMSelectCharScene.cpp:1029-1040`): Guild ID if present, else `Equip[0].ef[1]` citizenship (empty if 0).
     let g_val = info.guild & 0x7FFF;
-    let g_txt = if g_val > 0 { g_val.to_string() } else { String::new() };
+    let citizen = info.equip[0].effects[1].value;
+    let g_txt = if g_val > 0 {
+        g_val.to_string()
+    } else if citizen > 0 {
+        citizen.to_string()
+    } else {
+        String::new()
+    };
     let _ = widgets.set_text_bytes(1312, g_txt.as_bytes());
     let town_msg = match (info.home_town_x / 128, info.home_town_y / 128) {
         (19 | 20, 13) => 126_u16,
@@ -312,15 +320,42 @@ pub(crate) fn populate_selected_char_widgets(widgets: &mut WidgetArena, info: &C
         _ => 125,
     };
     let town_bytes = strdef.get_bytes(town_msg);
-    let _ = widgets.set_text_bytes(1296, if town_bytes.is_empty() { b"Armia" } else { town_bytes });
+    let town_name = if town_bytes.is_empty() {
+        "Armia".to_string()
+    } else {
+        crate::bootstrap::cp1252_to_string(town_bytes)
+    };
+    let loc_txt = format!("{town_name} [{},{}]", info.home_town_x, info.home_town_y);
+    let _ = widgets.set_text_bytes(1296, &crate::ui_render::utf8_to_cp1252(&loc_txt));
     let m = info.equip[15].index;
-    let flag =
-        tmclient_scene::select_char_fsm::resolve_kingdom_flag_texture(m > 0, m.max(0) as u16, info.equip[1].index)
-            .is_some();
+    let flag_tex =
+        tmclient_scene::select_char_fsm::resolve_kingdom_flag_texture(m > 0, m.max(0) as u16, info.equip[1].index);
+    let flag = flag_tex.is_some();
+    if let Some(tid) = flag_tex
+        && let Some(n) = widgets.get_mut(PANEL_KINGDOM_FLAG)
+    {
+        n.texture_set = i32::from(tid);
+    }
     let _ = widgets.set_visible(PANEL_KINGDOM_FLAG, flag);
     let _ = widgets.set_visible(5684, !flag);
     let _ = widgets.set_visible(PANEL_CHAR_INFO, true);
     let _ = widgets.set_visible(BTN_OPEN_DELETE, true);
+}
+
+fn format_i64_commas(v: i64) -> String {
+    let neg = v < 0;
+    let digits = v.unsigned_abs().to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3 + usize::from(neg));
+    if neg {
+        out.push('-');
+    }
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
 }
 
 fn parse_chardesc_line(raw: &[u8]) -> (u32, &[u8]) {

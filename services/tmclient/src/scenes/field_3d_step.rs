@@ -28,9 +28,13 @@ pub(crate) fn push_minimap_hud_quad(
     batcher: &mut DrawBatcher2D,
     field: &FieldScene3D,
 ) {
+    if !field.ui.hud.minimap_visible {
+        return;
+    }
     let focus_xz = [field.camera.focus_pos[0], field.camera.focus_pos[2]];
+    let zoom = field.ui.hud.minimap_zoom.clamp(0.4, 2.0);
     if tex_cache.dimensions(TextureHandle::DYNAMIC_MINIMAP).is_some()
-        && let Some(uv) = field.terrain.minimap_uv_rect(focus_xz, 0.6)
+        && let Some(uv) = field.terrain.minimap_uv_rect(focus_xz, zoom)
     {
         let inv = 1.0 / 512.0;
         let uv_rect = [
@@ -45,7 +49,7 @@ pub(crate) fn push_minimap_hud_quad(
             dst_rect: [(w as f32 - 138.0).max(8.0), 30.0, 128.0, 128.0],
             uv_rect,
             argb_color: 0xDDFF_FFFF,
-            rotation_rad: 0.0,
+            rotation_rad: -core::f32::consts::FRAC_PI_4,
             blend_mode: BlendMode2D::Alpha,
         });
     }
@@ -143,6 +147,9 @@ impl FieldScene3D {
             .camera
             .sight_length
             .clamp(self.camera.min_close, self.camera.max_cam_len);
+        if let Some(w) = self.world_objects.as_ref() {
+            self.env_entities.populate_ambient_from_field_records(w.records());
+        }
         self.rebuild_height_buf();
         true
     }
@@ -274,6 +281,7 @@ impl FieldScene3D {
     ) {
         let dt_ms = now_ms.wrapping_sub(self.last_step_ms).min(250);
         self.last_step_ms = now_ms;
+        self.alt_labels_held = snap.alt;
         let (vw, vh) = (viewport_wh[0].max(1) as f32, viewport_wh[1].max(1) as f32);
         self.camera.set_viewport_size(vw, vh);
 
@@ -312,11 +320,19 @@ impl FieldScene3D {
         audio: &mut AudioEngine,
     ) {
         let [lx, ly, lz] = self.actors.local_actor().map_or(self.camera.focus_pos, |a| a.world_pos);
-        let in_w = self
-            .terrain
-            .center
-            .as_ref()
-            .is_some_and(|c| is_in_water([lx, lz], ly, &c.seas).is_some());
+        let (in_w, walk_surface) = self.terrain.center.as_ref().map_or((false, 0_i32), |c| {
+            let iw = is_in_water([lx, lz], ly, &c.seas).is_some();
+            let tx = (((lx - c.offset[0]) as i32) >> 1).clamp(0, 63) as usize;
+            let tz = (((lz - c.offset[1]) as i32) >> 1).clamp(0, 63) as usize;
+            let tile = c.tile_indices.get(tz * 64 + tx).copied().unwrap_or(0);
+            let surf = match tile {
+                t if t >= 200 => 3, // stone / dungeon
+                t if t >= 120 => 2, // snow / sand
+                t if t >= 40 => 1,  // dirt / road
+                _ => 0,             // grass
+            };
+            (iw, surf)
+        });
         let (grid, trn) = (self.height_grid(), &self.terrain);
         let ctx = FieldPacketCtx {
             look: LookTableView::Soa(&self.look_soa, &self.item_soa),
@@ -328,7 +344,7 @@ impl FieldScene3D {
         };
         let rep = self
             .actors
-            .step_frame(&ctx, 0, [in_w, self.in_town], |x, z| sample_h(trn, x, z));
+            .step_frame(&ctx, walk_surface, [in_w, self.in_town], |x, z| sample_h(trn, x, z));
         // `D7-18`: apply 3D distance attenuation (`attenuate_3d_sfx_volume_cb`) & stereo pan to actor SFX!
         let (eye_sfx, vm_sfx) = (self.camera.eye_pos(), self.camera.view_matrix());
         let cam_right = [vm_sfx[0][0], vm_sfx[1][0], vm_sfx[2][0]];
@@ -415,15 +431,17 @@ impl FieldScene3D {
             open_house: self.open_house,
             dungeon_zone: self.dungeon_zone,
             war_clan: self.war_clan as i8,
-            spring_tree: false,
+            spring_tree: (80..=170).contains(&self.ui.hud.bars.cur_days),
             light_rgb,
             back_light_rgb: weather.sky.back_light_rgb,
         };
         let (cam, msa) = (&self.camera, &self.msa_cache);
+        let roof_cap = self.ui.visual_audio.roof_fade_opacity;
         for w_objs in core::iter::once(&mut self.world_objects)
             .chain(&mut self.neighbor_world_objects)
             .flatten()
         {
+            w_objs.roof_fade_opacity = roof_cap;
             let so = w_objs.step_and_collect_draws(
                 &fs_in,
                 Some(&mut self.attr_map),
@@ -431,6 +449,13 @@ impl FieldScene3D {
                 |c, r| cam.sphere_in_frustum(c, r),
             );
             for &s in &so.triggered_sounds {
+                // `D3-15`: throttle ambient waterfall SFX `6` to 3s loop cadence instead of every-frame spam.
+                if s == 6 {
+                    if now_ms.wrapping_sub(self.last_waterfall_sfx_ms) < 3_000 {
+                        continue;
+                    }
+                    self.last_waterfall_sfx_ms = now_ms;
+                }
                 let _ = audio.play_sfx(s.max(0) as usize, 0.0, 0, u64::from(now_ms));
             }
             combined_world.draws.extend(so.draws);
@@ -445,6 +470,7 @@ impl FieldScene3D {
             .rebuild_actor_shadows_and_auras(self.actors.iter(), now_ms, self.dungeon_zone, |x, z| {
                 sample_h(trn, x, z)
             });
+        self.env_entities.expire_distant_drops([focus[0], focus[2]], 18.0);
         self.env_entities
             .step_ground_drops(now_ms, (dt_ms as f32) * 0.001, self.hovered_drop_id, light_rgb);
         self.env_entities.step_ambient_fauna(now_ms, dt_ms, eye);
@@ -604,7 +630,11 @@ impl FieldScene3D {
                 slot_i += 1;
             }
         }
+        // `D3-11`: gate ground drop labels behind `Alt` key held OR mouse hover (`hovered_drop_id`).
         for d in &self.env_entities.ground_drops {
+            if !self.alt_labels_held && self.hovered_drop_id != Some(d.item_id) {
+                continue;
+            }
             let p = [d.world_pos[0], d.world_pos[1] + 0.45, d.world_pos[2]];
             if !d.label_text.is_empty()
                 && let Some([sx, sy, nz]) = self.camera.project_world_to_screen(p, vw, vh)
@@ -620,20 +650,92 @@ impl FieldScene3D {
                 });
             }
         }
-        let [fx, _, fz] = self.camera.focus_pos;
-        let mm = ScreenRect::new((vw - 140.0).max(8.0), 8.0, 132.0, 20.0);
-        out.push(UiDrawPrimitive::SolidRect {
-            dst_rect: mm,
-            color_argb: 0xAA10_1824,
-        });
-        out.push(UiDrawPrimitive::TextLabel {
-            dst_rect: mm,
-            text_cp1252: format!("X:{} Y:{}", fx as i32, fz as i32).into_bytes(),
-            color_argb: 0xFFFF_E8AA,
-            shadow: true,
-            align: TextAlign::Center,
-            check_zero: false,
-        });
+        // `D5-06`: Minimap header (zone + X/Y + zoom), rotated player arrow, and party/NPC/gate/enemy blips.
+        if self.ui.hud.minimap_visible {
+            let [fx, _, fz] = self.camera.focus_pos;
+            let (wx_i, wz_i) = (fx as i32, fz as i32);
+            let zone_lbl = match (wx_i >> 7, wz_i >> 7) {
+                (16, 16) => "Armia",
+                (19, 13) => "Azran",
+                (19, 15) => "Erion",
+                (8..=9, 15..=16) => "Noatun",
+                (28, 24) => "Nippleheim",
+                (_, cy) if cy > 25 => "Dungeon",
+                _ if self.in_town => "Town",
+                _ => "Field",
+            };
+            let zoom_tag = if self.ui.hud.minimap_zoom > 1.0 { "Z2" } else { "Z1" };
+            let mm_x = (vw - 138.0).max(8.0);
+            let mm = ScreenRect::new(mm_x - 2.0, 8.0, 132.0, 20.0);
+            out.push(UiDrawPrimitive::SolidRect {
+                dst_rect: mm,
+                color_argb: 0xBB10_1824,
+            });
+            out.push(UiDrawPrimitive::TextLabel {
+                dst_rect: mm,
+                text_cp1252: format!("{zone_lbl} {wx_i},{wz_i} [{zoom_tag}]").into_bytes(),
+                color_argb: 0xFFFF_E8AA,
+                shadow: true,
+                align: TextAlign::Center,
+                check_zero: false,
+            });
+            // Minimap border frame (`128x128` at `(mm_x, 30.0)`) + entity/gate blips + player direction arrow.
+            let (cx, cy) = (mm_x + 64.0, 30.0 + 64.0);
+            let tiles_half = 64.0 * self.ui.hud.minimap_zoom.clamp(0.4, 2.0);
+            let (s45, c45) = (-core::f32::consts::FRAC_PI_4).sin_cos();
+            let project_blip = |tx: f32, tz: f32| -> Option<[f32; 2]> {
+                let (dx, dz) = (tx - fx, tz - fz);
+                let rx = dx * c45 - dz * s45;
+                let rz = dx * s45 + dz * c45;
+                let sx = cx + (rx / tiles_half) * 60.0;
+                let sy = cy - (rz / tiles_half) * 60.0;
+                ((mm_x + 3.0..=mm_x + 125.0).contains(&sx) && (33.0..=155.0).contains(&sy)).then_some([sx, sy])
+            };
+            for a in self.actors.iter().filter(|a| !a.hide && !a.is_local_player) {
+                if let Some([bx, by]) = project_blip(a.world_pos[0], a.world_pos[2]) {
+                    let is_npc = a.is_trade_mannequin
+                        || (!a.id.is_player()
+                            && tmclient_entities::human_lifecycle::is_merchant_entity(
+                                a.score.merchant,
+                                a.resolved_equip.head_index,
+                            ));
+                    let col = if a.is_party {
+                        0xFF44_FFFF
+                    } else if is_npc {
+                        0xFF44_FF66
+                    } else if a.id.is_player() {
+                        0xFFFF_EE55
+                    } else {
+                        0xFFFF_4444
+                    };
+                    out.push(UiDrawPrimitive::SolidRect {
+                        dst_rect: ScreenRect::new(bx - 2.0, by - 2.0, 4.0, 4.0),
+                        color_argb: col,
+                    });
+                }
+            }
+            if let Some(w) = self.world_objects.as_ref() {
+                for g in w.gates() {
+                    if let Some([bx, by]) = project_blip(g.world_pos[0], g.world_pos[2]) {
+                        out.push(UiDrawPrimitive::SolidRect {
+                            dst_rect: ScreenRect::new(bx - 2.0, by - 2.0, 5.0, 5.0),
+                            color_argb: 0xFFFF_AA22,
+                        });
+                    }
+                }
+            }
+            // Local player center dot + heading pip rotated by `yaw - 45°`.
+            let yaw = self.actors.local_actor().map_or(0.0, |a| a.yaw_rad);
+            let (hs, hc) = (yaw - core::f32::consts::FRAC_PI_4).sin_cos();
+            out.push(UiDrawPrimitive::SolidRect {
+                dst_rect: ScreenRect::new(cx - 2.5, cy - 2.5, 5.0, 5.0),
+                color_argb: 0xFFFF_FFFF,
+            });
+            out.push(UiDrawPrimitive::SolidRect {
+                dst_rect: ScreenRect::new(cx + hc * 5.0 - 1.5, cy - hs * 5.0 - 1.5, 3.0, 3.0),
+                color_argb: 0xFF33_EEFF,
+            });
+        }
     }
 
     /// Emits all world 2D overlays, `TMFont3` floating damage numbers, HUD bars/chat/panels, and tooltip primitives.

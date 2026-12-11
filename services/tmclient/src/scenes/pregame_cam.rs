@@ -219,10 +219,11 @@ pub(crate) fn build_fresh_server_scene(
     let arena = rc_bytes
         .and_then(|b| WidgetArena::from_rc_bin(b, ui_ref).ok())
         .unwrap_or_else(|| WidgetArena::from_records(&default_select_server_rc_records(), ui_ref));
-    let mut srv = SelectServerScene::new(arena, boot.sn_table, build_channel_ip_grid(boot), 8);
+    let (day_of_month, weekday) = crate::bootstrap::current_calendar_day_and_weekday();
+    let mut srv = SelectServerScene::new(arena, boot.sn_table, build_channel_ip_grid(boot), day_of_month);
     if let Ok(htm) = vfs.read("serv00.htm") {
         let g = srv.selected_group_idx.unwrap_or(0);
-        srv.apply_serv_htm(g, &htm, 1);
+        srv.apply_serv_htm(g, &htm, weekday);
     }
     srv
 }
@@ -287,11 +288,34 @@ pub(crate) fn step_select_char_input(
             chr.on_char_cp1252(b, now_ms, strdef);
         }
     }
-    *hovered_slot = (!hit_ui && chr.is_unlocked())
+    // `D1-18`: block hovering or clicking hidden 3D pedestals while Delete/Keypad modals are open,
+    // or non-focused pedestals while solo-focus `PANEL_CHAR_INFO` / `PANEL_CREATE_CHAR` is open!
+    let modal_blocks_stage = chr
+        .widgets
+        .get(crate::scenes::select_char::PANEL_DELETE_PW)
+        .is_some_and(|n| n.visible)
+        || chr
+            .widgets
+            .get(crate::scenes::select_char::PANEL_NUMERIC_KEYPAD)
+            .is_some_and(|n| n.visible);
+    let solo_focus = if chr.in_create_mode {
+        chr.widgets
+            .get(crate::scenes::select_char::PANEL_CREATE_CHAR)
+            .is_some_and(|n| n.visible)
+            .then_some(chr.creation_class)
+            .flatten()
+    } else {
+        chr.widgets
+            .get(crate::scenes::select_char::PANEL_CHAR_INFO)
+            .is_some_and(|n| n.visible)
+            .then_some(chr.selected_slot)
+            .flatten()
+    };
+    *hovered_slot = (!hit_ui && !modal_blocks_stage && chr.is_unlocked())
         .then(|| {
             previews
                 .iter()
-                .find(|p| p.occupied && p.viewport.contains(cx, cy))
+                .find(|p| p.occupied && solo_focus.is_none_or(|f| f == p.slot_index) && p.viewport.contains(cx, cy))
                 .map(|p| p.slot_index)
         })
         .flatten();

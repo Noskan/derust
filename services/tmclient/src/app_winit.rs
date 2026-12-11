@@ -102,7 +102,10 @@ impl ApplicationHandler for WinitClientApp {
             return;
         }
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                self.engine.persist_config_bin();
+                event_loop.exit();
+            }
             WindowEvent::Focused(focused) => self.engine.set_window_focused(focused),
             WindowEvent::Occluded(occ) => self.occluded = occ,
             WindowEvent::Resized(sz) => self.engine.resize_viewport(sz.width, sz.height),
@@ -138,6 +141,19 @@ impl ApplicationHandler for WinitClientApp {
                 }
             }
             other => {
+                // `D1-20`: `Alt+Enter` toggles borderless fullscreen <-> windowed mode and updates `Config.bin`.
+                if let WindowEvent::KeyboardInput { event: ref kev, .. } = other
+                    && kev.state == ElementState::Pressed
+                    && !kev.repeat
+                    && self.engine.input.key_tracker().alt
+                    && map_winit_key_event_to_vk(&kev.logical_key, kev.physical_key) == Some(0x0D)
+                    && let Some(win) = &self.window
+                {
+                    let go_fs = win.fullscreen().is_none();
+                    win.set_fullscreen(go_fs.then_some(Fullscreen::Borderless(None)));
+                    self.engine.set_fullscreen_config(go_fs);
+                    return;
+                }
                 let sf = self.engine.scale_factor();
                 route_window_input(&mut self.engine.input, other, sf);
             }

@@ -108,7 +108,7 @@ fn qol_f5_toggle_bloom_search_and_16b_teleport_packet() {
     let player_high = PlayerSnapshot { char_id: 12, hp: 900, raw_level: 399, equip0_index: 7 };
 
     let closed = hub.step_frame(&UiInputSnapshot::default(), [1024, 768], 1_000, &player_high, (2100, 2100), &mut cc, &mut va);
-    assert!(!hub.is_visible() && closed.primitives.is_empty());
+    assert!(!hub.is_visible() && !hub.wants_pointer_input() && !closed.primitives.is_empty());
 
     let f5 = UiInputSnapshot { cursor_x: 240, cursor_y: 180, keys_pressed: vec![VK_F5], ..Default::default() };
     let open_out = hub.step_frame(&f5, [1024, 768], 1_100, &player_high, (2100, 2100), &mut cc, &mut va);

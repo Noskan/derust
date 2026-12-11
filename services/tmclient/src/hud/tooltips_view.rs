@@ -133,6 +133,8 @@ pub struct TooltipEvalEnv<'a> {
     pub skill_bonus: i16,
     pub tax: i32,
     pub is_mp: i32,
+    pub is_undo_shoplist: bool,
+    pub repurchase_indices: [i16; 10],
     pub server_time: u32,
     pub weather: i32,
     pub human_pos: [f32; 2],
@@ -150,7 +152,8 @@ impl<'a> TooltipEvalEnv<'a> {
     #[rustfmt::skip]
     pub fn for_boot(mob: &'a Mob, boot: &'a ClientBootstrapData, tax: i32, server_time: u32) -> Self {
         Self {
-            mob, original_face: i32::from(mob.equip[0].index), skill_bonus: 0, tax, is_mp: 0, server_time,
+            mob, original_face: i32::from(mob.equip[0].index), skill_bonus: 0, tax, is_mp: 0,
+            is_undo_shoplist: false, repurchase_indices: [0; 10], server_time,
             weather: 0, human_pos: [2100.0, 2100.0], my_human_id: 1, char_id: 1,
             weapon_damage: mob.current_score.damage, items: &boot.items, item_soa: Some(&boot.item_soa), spells: &boot.spells,
         }
@@ -163,6 +166,7 @@ pub struct FieldTooltipRenderer {
     pub panel: TooltipPanel,
     pub help: HelpTablesData,
     pub capsules: Vec<CapsuleInfo>,
+    pub last_capsule_req: Option<(u32, u32)>,
     pub active: bool,
     pub anchor_xy: [f32; 2],
     pub hovered_cell: Option<(GridContainerId, i32, i32)>,
@@ -190,19 +194,151 @@ impl FieldTooltipRenderer {
         (self.active, self.hovered_cell) = (false, None);
     }
 
+    /// Decodes inbound `0x0DC3` (`MSG_CAPSULEINFO`, 56B) into the 12-slot `capsules` cache (`D6-12`).
+    pub fn on_capsule_info_packet(&mut self, pkt: &[u8]) -> bool {
+        if pkt.len() < 56 {
+            return false;
+        }
+        let rd_i16 = |o: usize| i16::from_le_bytes([pkt[o], pkt[o + 1]]);
+        let info = CapsuleInfo {
+            c_index: u32::from_le_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]),
+            class: rd_i16(16),
+            level: rd_i16(18),
+            s_str: rd_i16(20),
+            s_int: rd_i16(22),
+            s_dex: rd_i16(24),
+            s_con: rd_i16(26),
+            skill: core::array::from_fn(|i| rd_i16(36 + i * 2)),
+            quest: rd_i16(54),
+        };
+        if let Some(slot) = self.capsules.iter_mut().find(|c| c.c_index == info.c_index) {
+            *slot = info;
+        } else if self.capsules.len() < 12 {
+            self.capsules.push(info);
+        } else {
+            self.capsules[0] = info;
+        }
+        true
+    }
+
+    /// Populates the 14-line `TooltipPanel` for a hovered HUD affect icon (`D5-08`, `D6-12`).
+    pub fn show_affect_tooltip(&mut self, aff_type: u8, level: u8, value: u16, rem_secs: u32, anchor_xy: [f32; 2]) {
+        self.panel.name.text.clear();
+        for p in &mut self.panel.params {
+            p.text.clear();
+            p.color = 0xFFFF_FFFF;
+        }
+        let title = match aff_type {
+            1 => "Slow",
+            2 => "Haste",
+            3 => "Defense Down",
+            4 => "Power Up",
+            5 => "Dexterity Up",
+            6 => "Skill Master",
+            7 => "Poison",
+            8 => "Attack Speed",
+            9 => "Defense Up",
+            10 => "Freeze",
+            11 => "Magic Shield",
+            12 => "Cancel",
+            13 => "Assault",
+            14 => "Samaritan",
+            15 => "Skill Bonus",
+            16 => "Transform",
+            18 => "Magic Up",
+            19 => "Immunity",
+            20 => "Poison Aura",
+            21 => "Meditation",
+            22 => "Thunder",
+            23 => "Aura of Life",
+            24 => "Armor",
+            25 => "Frozen",
+            26 => "Evade",
+            27 => "Freeze Strike",
+            28 => "Invisibility",
+            29 => "HP Boost",
+            30 => "MP Boost",
+            31 => "Critical Up",
+            32 => "Cancel Resist",
+            34 => "Divine Protection",
+            35 => "Sephira",
+            39 => "EXP Bonus",
+            _ => "Affect",
+        };
+        let hdr = format!("{title} (#{aff_type})");
+        self.panel.name.text.set_bytes(hdr.as_bytes());
+        self.panel.name.color = 0xFF88_DDFF;
+        let mut row = 0;
+        if value > 0 || level > 0 {
+            let line = format!("Level {level} / Value {value}");
+            self.panel.params[row].text.set_bytes(line.as_bytes());
+            self.panel.params[row].color = 0xFFFF_EEAA;
+            row += 1;
+        }
+        let rem_str = super::bars_affects::FieldBarsAndAffects::format_affect_duration(rem_secs);
+        let time_line = if rem_str.is_empty() {
+            "Duration: Passive".to_string()
+        } else {
+            format!("Remaining: {rem_str}")
+        };
+        self.panel.params[row].text.set_bytes(time_line.as_bytes());
+        self.panel.params[row].color = if rem_secs > 0 && rem_secs <= 30 {
+            0xFFFF_6666
+        } else {
+            0xFFAA_FFAA
+        };
+        self.anchor_xy = anchor_xy;
+        self.hovered_cell = None;
+        self.active = true;
+    }
+
     /// Evaluates [`evaluate_tooltip_hover`] directly on `grid` at `(cx, cy)` anchored at `anchor_xy`.
     #[rustfmt::skip]
     pub fn evaluate_grid_cell(&mut self, grid: &mut InventoryGrid, (cx, cy): (i32, i32), anchor_xy: [f32; 2], e: &TooltipEvalEnv<'_>, out_packets: &mut Vec<Vec<u8>>) -> bool {
+        let placed_item = grid.get_item(cx, cy).map(|p| p.item);
+        // `D6-12`: throttle Capsule `3443` `0x02CD` queries to once per `(c_index, 2_000 ms)` instead of every frame.
+        let mut need_update = true;
+        if let Some(it) = placed_item && it.index == 3443 && it.effects[0].effect == 59 {
+            let cid = u32::from(it.effects[0].value)
+                | (u32::from(it.effects[1].value) << 8)
+                | (u32::from(it.effects[2].value) << 16);
+            if let Some((prev_id, prev_ms)) = self.last_capsule_req
+                && prev_id == cid
+                && e.server_time.wrapping_sub(prev_ms) < 2_000
+            {
+                need_update = false;
+            }
+        }
+        let prev_out_len = out_packets.len();
         let ctx = TooltipContext {
             mob: e.mob, original_face: e.original_face, skill_bonus: e.skill_bonus, tax: e.tax, is_mp: e.is_mp,
-            is_undo_shoplist: false, event_coupon_open: false, repurchase_indices: [0; 10], server_time: e.server_time,
+            is_undo_shoplist: e.is_undo_shoplist, event_coupon_open: false, repurchase_indices: e.repurchase_indices, server_time: e.server_time,
             weather: e.weather, human_pos: e.human_pos, my_human_id: e.my_human_id, char_id: e.char_id,
-            weapon_damage: e.weapon_damage, need_update: true, items: e.items, item_soa: e.item_soa, spells: e.spells,
+            weapon_damage: e.weapon_damage, need_update, items: e.items, item_soa: e.item_soa, spells: e.spells,
             item_help: self.help.item_help(), mix_help: self.help.mix_help(), capsules: &self.capsules, msgs: self.help.messages(),
         };
         self.anchor_xy = anchor_xy;
-        self.active = evaluate_tooltip_hover(&mut self.panel, grid, cx, cy, true, &ctx, out_packets) == 1
-            && !self.panel.name.text.as_bytes().is_empty();
+        let rc = evaluate_tooltip_hover(&mut self.panel, grid, cx, cy, true, &ctx, out_packets);
+        if out_packets.len() > prev_out_len && let Some(it) = placed_item && it.index == 3443 {
+            let cid = u32::from(it.effects[0].value)
+                | (u32::from(it.effects[1].value) << 8)
+                | (u32::from(it.effects[2].value) << 16);
+            self.last_capsule_req = Some((cid, e.server_time));
+        }
+        // `D6-12`: Mission virtual item (`11500..=11600`) fallback tooltip when `ItemList` is out of bounds.
+        if let Some(it) = placed_item && (11_500..=11_600).contains(&it.index) && self.panel.name.text.as_bytes().is_empty() {
+            let title = format!("Mission #{}", it.index - 11_499);
+            self.panel.name.text.set_bytes(title.as_bytes());
+            self.panel.name.color = 0xFFFF_DD66;
+            for p in &mut self.panel.params {
+                p.text.clear();
+            }
+            self.panel.params[0].text.set_bytes(b"Mission Combine Requirement");
+            self.panel.params[0].color = 0xFFCC_DDFF;
+            self.active = true;
+            return true;
+        }
+        self.active = rc == 1 && !self.panel.name.text.as_bytes().is_empty();
         self.active
     }
 

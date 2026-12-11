@@ -390,7 +390,7 @@ impl SceneBridge2D {
                     && let Some(h) = srv.take_login_handoff()
                 {
                     if h.server_tick != 0 {
-                        env.clock.sync_server_time(h.server_tick);
+                        env.clock.sync_server_time_smoothed(h.server_tick);
                     }
                     if let Some(pump) = env.net.as_mut() {
                         pump.set_send_keyword_queue(&h.secret_code);
@@ -406,7 +406,7 @@ impl SceneBridge2D {
                     if let Ok(hdr) = PacketHeader::decode(pkt)
                         && hdr.tick != 0
                     {
-                        env.clock.sync_server_time(hdr.tick);
+                        env.clock.sync_server_time_smoothed(hdr.tick);
                         enter_ms = hdr.tick;
                     }
                     let field = FieldScene3D::enter(

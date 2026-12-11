@@ -4,7 +4,7 @@
 #![forbid(unsafe_code)]
 
 use tmclient_assets::tex_set_atlas::UiTextureAtlas;
-use tmclient_net::header::{HEADER_SIZE, PacketHeader};
+use tmclient_net::header::PacketHeader;
 use tmclient_scene::select_char_fsm::{
     CHAR_CREATE_REENABLE_MS, CHAR_LOGIN_REENABLE_MS, KeypadSubmitOutcome, MAX_CHAR_SLOTS, VIRTUAL_KEY_COUNT,
     VirtualKeypadState, resolve_char_creation_slot, validate_char_login, validate_char_slot_index,
@@ -20,9 +20,9 @@ use super::select_char_layout::{
 };
 use super::{
     AccountLoginPayload, CNF_SELCHAR_UPDATE_WIRE_BYTES, CharSlotPreview, MSG_CHAR_LOGIN_FAIL_OPCODE,
-    MSG_CNF_DELETE_CHARACTER_OPCODE, MSG_CNF_NEW_CHARACTER_OPCODE, MSG_DEL_CHAR_FAIL_OPCODE, MSG_MESSAGE_PANEL_OPCODE,
-    ScenePhase, StrDefTable, apply_numeric_token_reply, decode_cnf_character_login, decode_sel_char_840,
-    encode_char_login_pkt, encode_create_char_pkt, encode_delete_char_pkt, encode_numeric_token_pkt,
+    MSG_CNF_DELETE_CHARACTER_OPCODE, MSG_CNF_NEW_CHARACTER_OPCODE, MSG_DEL_CHAR_FAIL_OPCODE, ScenePhase, StrDefTable,
+    apply_numeric_token_reply, decode_cnf_character_login, decode_sel_char_840, encode_char_login_pkt,
+    encode_create_char_pkt, encode_delete_char_pkt, encode_numeric_token_pkt,
 };
 use crate::vfs::AssetVfs;
 use crate::widgets::{UiDrawPrimitive, WidgetArena, WidgetEvent, trim_nul_bytes};
@@ -59,7 +59,7 @@ pub struct SelectCharScene {
     pub selected_slot: Option<usize>, pub creation_class: Option<usize>, pub in_create_mode: bool,
     pub sample_slots: [CharSlotPreview; MAX_CHAR_SLOTS], pub class_descs: [Vec<Vec<u8>>; MAX_CHAR_SLOTS],
     pub last_login_click_ms: u32, pub last_create_click_ms: u32, pub status_message_cp1252: Vec<u8>,
-    pub return_to_server_select: bool, initial_keypad_title: Vec<u8>, last_layout_vp: [u32; 2], out_pkts: Vec<Vec<u8>>,
+    pub return_to_server_select: bool, pub pending_back_confirm: bool, initial_keypad_title: Vec<u8>, last_layout_vp: [u32; 2], out_pkts: Vec<Vec<u8>>,
 }
 
 impl SelectCharScene {
@@ -67,9 +67,13 @@ impl SelectCharScene {
     #[must_use]
     pub fn new(mut widgets: WidgetArena, account: AccountLoginPayload) -> Self {
         let initial_keypad_title = sanitize_real_selchar_arena(&mut widgets);
+        let mut keypad = VirtualKeypadState::default();
+        // `D1-11`: shuffle virtual keypad digits with real system wall-clock entropy (`reset_with_entropy`).
+        keypad.reset_with_entropy(&crate::bootstrap::system_entropy_words_10(0x5E1C_4A20));
         let mut s = Self {
             widgets,
             account,
+            keypad,
             initial_keypad_title,
             ..Self::default()
         };
@@ -104,10 +108,14 @@ impl SelectCharScene {
                 .set_text_bytes(BTN_KEYPAD_DIGIT_BASE + (i as i32), &[b'0' + (d % 10)]);
         }
         let mask_buf = vec![b'*'; self.keypad.keypass_len];
-        let hdr = if mask_buf.is_empty() {
-            self.initial_keypad_title.as_slice()
-        } else {
+        let hdr: &[u8] = if !mask_buf.is_empty() {
             mask_buf.as_slice()
+        } else if self.keypad.account_lock == 4 {
+            b"Nova Senha"
+        } else if self.keypad.account_lock == 5 {
+            b"Confirme Nova Senha"
+        } else {
+            self.initial_keypad_title.as_slice()
         };
         let _ = self.widgets.set_text_bytes(TEXT_KEYPAD_MASK, hdr);
         for (i, s) in self.account.slots.iter().enumerate() {
@@ -198,7 +206,15 @@ impl SelectCharScene {
                     return;
                 }
                 8 => return (self.keypad.clear_keypass(), self.sync_ui()).1,
-                b'\r' | b'\n' => return self.handle_widget_event(WidgetEvent::ButtonClicked(BTN_KEYPAD_CONFIRM), now_ms, strdef),
+                b'\r' | b'\n' => {
+                    // `D1-11`: during Change-PIN (`account_lock` 4 or 5), `Enter` routes to `BTN_KEYPAD_CHANGE` (`66435`).
+                    let btn = if matches!(self.keypad.account_lock, 4 | 5) {
+                        BTN_KEYPAD_CHANGE
+                    } else {
+                        BTN_KEYPAD_CONFIRM
+                    };
+                    return self.handle_widget_event(WidgetEvent::ButtonClicked(btn), now_ms, strdef);
+                }
                 _ => {}
             }
         }
@@ -224,11 +240,22 @@ impl SelectCharScene {
                 Out::PromptConfirmNewPin | Out::ConfirmMismatchCleared => self.sync_ui(),
                 Out::Ignored => {}
             },
-            Btn(66434) => _ = self.widgets.set_visible(PANEL_NUMERIC_KEYPAD, false),
+            Btn(66434) => {
+                // `D1-11`: Cancel closes keypad AND resets widget focus so subsequent clicks are never swallowed.
+                let _ = self.widgets.set_visible(PANEL_NUMERIC_KEYPAD, false);
+                let _ = self.widgets.set_focused_id(None);
+            }
             _ if !self.is_unlocked() => _ = self.widgets.set_visible(PANEL_NUMERIC_KEYPAD, true),
-            Btn(id) if (67010..67014).contains(&id) => _ = self.select_slot((id - 67010) as usize, strdef),
-            Btn(4616) => self.clear_selection(),
+            Btn(id) if (67010..67014).contains(&id) => {
+                self.pending_back_confirm = false;
+                let _ = self.select_slot((id - 67010) as usize, strdef);
+            }
+            Btn(4616) => {
+                self.pending_back_confirm = false;
+                self.clear_selection();
+            }
             Btn(BTN_OPEN_CREATE) => {
+                self.pending_back_confirm = false;
                 if self.account.slots.iter().all(|s| s.occupied) {
                     return self.set_status(strdef.get_bytes(15));
                 }
@@ -244,14 +271,34 @@ impl SelectCharScene {
                 }
                 self.show_modal(PANEL_CREATE_CHAR, !real_rc, (!real_rc).then_some(EDIT_CREATE_NAME));
             }
-            Btn(1552) => self.exit_create_mode(),
-            #[rustfmt::skip]
-            Btn(5673) => if self.in_create_mode { self.exit_create_mode(); } else { self.return_to_server_select = true; },
+            Btn(1552) => {
+                self.pending_back_confirm = false;
+                self.exit_create_mode();
+            }
+            Btn(5673) => {
+                if self.in_create_mode {
+                    self.pending_back_confirm = false;
+                    self.exit_create_mode();
+                } else if self.pending_back_confirm {
+                    // `D1-12`: 2nd click confirms returning to Server Select.
+                    self.pending_back_confirm = false;
+                    self.return_to_server_select = true;
+                } else {
+                    self.pending_back_confirm = true;
+                    let prompt = strdef.get_bytes(18);
+                    self.set_status(if prompt.is_empty() {
+                        b"Click Back again to return to Server Select"
+                    } else {
+                        prompt
+                    });
+                }
+            }
             Btn(id) if (67000..67004).contains(&id) => _ = self.select_creation_class((id - 67000) as usize, strdef),
             Btn(BTN_CONFIRM_CREATE) | Sub(EDIT_CREATE_NAME) => {
                 let name = self.widgets.text_bytes(EDIT_CREATE_NAME).unwrap_or(b"").to_vec();
+                let filtered = super::filter_curse_bytes(&name);
                 let occ = self.account.slots.map(|s| s.occupied);
-                let res = validate_character_name(&name, &name)
+                let res = validate_character_name(&name, &filtered)
                     .map_err(Some)
                     .and_then(|()| resolve_char_creation_slot(&occ, self.creation_class.map_or(-1, |c| c as i32)));
                 match res {
@@ -331,8 +378,11 @@ impl SelectCharScene {
                 let _ = self.widgets.set_enabled(BTN_CONFIRM_CREATE, true);
                 let _ = self.widgets.set_enabled(BTN_ENTER_WORLD, true);
             }
-            MSG_MESSAGE_PANEL_OPCODE if pkt.len() >= HEADER_SIZE + 128 => self.set_status(&pkt[HEADER_SIZE..HEADER_SIZE + 128]),
-            _ => {}
+            _ => {
+                if let Some(alert) = super::decode_pregame_alert_message(&hdr, pkt, strdef) {
+                    self.set_status(&alert);
+                }
+            }
         }
         ScenePhase::SelectChar
     }

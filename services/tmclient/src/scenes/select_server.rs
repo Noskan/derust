@@ -8,7 +8,7 @@
 
 use tmclient_assets::tex_set_atlas::UiTextureAtlas;
 use tmclient_common::app_config::*;
-use tmclient_net::header::{HEADER_SIZE, PacketHeader};
+use tmclient_net::header::PacketHeader;
 use tmclient_scene::select_server_fsm::*;
 
 pub use super::select_server_layout::default_select_server_rc_records;
@@ -326,13 +326,12 @@ impl SelectServerScene {
             self.login_handoff = Some(payload);
             return ScenePhase::SelectChar;
         }
-        let err_msg = match hdr.msg_type {
-            MSG_MESSAGE_PANEL_OPCODE if pkt.len() >= HEADER_SIZE + 128 => Some(&pkt[HEADER_SIZE..HEADER_SIZE + 128]),
-            MSG_LOGIN_FAIL_11C_OPCODE | MSG_LOGIN_FAIL_11D_OPCODE => Some(strdef.get_bytes(12)),
-            _ => None,
+        let err_msg: Option<Vec<u8>> = match hdr.msg_type {
+            MSG_LOGIN_FAIL_11C_OPCODE | MSG_LOGIN_FAIL_11D_OPCODE => Some(strdef.get_bytes(12).to_vec()),
+            _ => decode_pregame_alert_message(&hdr, pkt, strdef),
         };
         if let Some(msg) = err_msg {
-            self.set_status(msg);
+            self.set_status(&msg);
             let _ = self.widgets.set_visible(PANEL_LOGIN_BOX, true);
             self.set_login_enabled(true);
         }

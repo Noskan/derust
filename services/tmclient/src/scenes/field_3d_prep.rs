@@ -205,6 +205,13 @@ pub(crate) fn prep_world_and_drop_msas(
         let mut u = *base_u;
         u.model = build_msa_model_matrix(d.world_pos, [d.spin_yaw_rad, d.render.axis_angle_rad, 0.0], [1.0; 2]);
         (u.light_dir_scale0[3], u.combiner_mode, u.ambient_rgb_alpha_ref[3]) = (s0_sc, mode as u32, 0.2);
+        // `D3-11`: emissive highlight glow when cursor hovers this ground drop!
+        if field.hovered_drop_id == Some(d.item_id) {
+            u.tint_rgba = [1.45, 1.45, 1.25, 1.0];
+            u.ambient_rgb_alpha_ref[0] = (u.ambient_rgb_alpha_ref[0] + 0.35).min(1.0);
+            u.ambient_rgb_alpha_ref[1] = (u.ambient_rgb_alpha_ref[1] + 0.35).min(1.0);
+            u.ambient_rgb_alpha_ref[2] = (u.ambient_rgb_alpha_ref[2] + 0.25).min(1.0);
+        }
         let draw_bg = pool.write_msa_uniform(dev, q, msa_pipe, &u, stats);
         if let Some((c, i)) = sh_h.category_and_index() {
             let _ = ensure_tex((ctx, p2d, tc, vfs, now_ms), c, Some(i));
@@ -375,7 +382,7 @@ pub(crate) fn prep_shadows_and_weather(
     }
     let vm = field.camera.view_matrix();
     let cam_axes = ([vm[0][0], vm[1][0], vm[2][0]], [vm[0][1], vm[1][1], vm[2][1]]);
-    let w_verts = field.last_weather.as_ref().map_or(0, |wb| {
+    let mut w_verts = field.last_weather.as_ref().map_or(0, |wb| {
         prep_weather_draws(
             wb,
             cam_axes,
@@ -386,6 +393,74 @@ pub(crate) fn prep_shadows_and_weather(
             (pool, stats),
         )
     });
+    // `D3-10` / `D3-13`: emit ambient butterflies, falling leaves, and torch/lamp glow billboards!
+    let mut amb_verts: Vec<MsaVertexGpu> = Vec::new();
+    let (cr, cu) = cam_axes;
+    let mut push_bb = |pos: [f32; 3], half: f32, col: [f32; 4]| {
+        let c0 = [
+            pos[0] - cr[0] * half - cu[0] * half,
+            pos[1] - cr[1] * half - cu[1] * half,
+            pos[2] - cr[2] * half - cu[2] * half,
+        ];
+        let c1 = [
+            pos[0] + cr[0] * half - cu[0] * half,
+            pos[1] + cr[1] * half - cu[1] * half,
+            pos[2] + cr[2] * half - cu[2] * half,
+        ];
+        let c2 = [
+            pos[0] + cr[0] * half + cu[0] * half,
+            pos[1] + cr[1] * half + cu[1] * half,
+            pos[2] + cr[2] * half + cu[2] * half,
+        ];
+        let c3 = [
+            pos[0] - cr[0] * half + cu[0] * half,
+            pos[1] - cr[1] * half + cu[1] * half,
+            pos[2] - cr[2] * half + cu[2] * half,
+        ];
+        let mk = |p: [f32; 3], uv: [f32; 2]| MsaVertexGpu {
+            pos: p,
+            normal: [0.0, 1.0, 0.0],
+            uv1: uv,
+            uv2: uv,
+            color_rgba: col,
+        };
+        amb_verts.extend_from_slice(&[
+            mk(c0, [0.0, 1.0]),
+            mk(c1, [1.0, 1.0]),
+            mk(c2, [1.0, 0.0]),
+            mk(c0, [0.0, 1.0]),
+            mk(c2, [1.0, 0.0]),
+            mk(c3, [0.0, 0.0]),
+        ]);
+    };
+    let flicker = 0.85 + 0.15 * ((now_ms as f32) * 0.012).sin();
+    for &tpos in &field.env_entities.torch_glows {
+        push_bb(tpos, 0.55 * flicker, [1.0, 0.72, 0.30, 0.55 * flicker]);
+    }
+    for bf in &field.env_entities.fauna_soa.fly_outputs {
+        push_bb([bf.pos_x, bf.height, bf.pos_y], 0.18, [0.98, 0.94, 0.55, 0.85]);
+    }
+    for lf in &field.env_entities.leaves {
+        if lf.alpha > 0.05 {
+            push_bb(lf.pos_xyz, 0.16, [0.78, 0.52, 0.24, lf.alpha * 0.8]);
+        }
+    }
+    if !amb_verts.is_empty() {
+        let vb = pool.vfx_vb.write_bytes(dev, q, bytemuck::cast_slice(&amb_verts), stats);
+        let h_glow = ensure_tex((ctx, p2d, tc, vfs, now_ms), TextureCategory::Effect, Some(56));
+        let tex_bg = h_glow.and_then(|th| pool.msa_tex_bg(dev, msa_pipe, tc, th, None, false, stats));
+        let v_cnt = amb_verts.len() as u32;
+        weather_out.push(PreparedMsaDraw {
+            variant: MsaBlendVariant::AdditiveBright,
+            draw_bg: fx_bg,
+            tex_bg,
+            vb,
+            ib: None,
+            vtx_count: v_cnt,
+            dist_sq: 0.0,
+        });
+        w_verts += amb_verts.len();
+    }
     (sh_draws, w_verts)
 }
 

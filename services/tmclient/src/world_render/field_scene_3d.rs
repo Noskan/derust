@@ -119,6 +119,7 @@ pub struct FieldWorldObjects {
     chunk_xy: [i32; 2], pub raw_checksum: i32, records: Vec<FieldObjectRecord>, pub soa: FieldObjectSoA,
     roles: Vec<ObjRole>, houses: Vec<WorldHouseState>, trees: Vec<WorldTreeState>,
     gates: Vec<WorldGateInstance>, ships: Vec<WorldShipInstance>, soa_batch: StructureBatchSoA,
+    pub roof_fade_opacity: f32,
 }
 
 impl FieldWorldObjects {
@@ -152,7 +153,7 @@ impl FieldWorldObjects {
             verify_field_object_checksum(matrix, cx, cy, parsed.raw_checksum)?;
         }
         #[rustfmt::skip]
-        let mut out = Self { chunk_xy: [cx, cy], raw_checksum: parsed.raw_checksum, ..Default::default() };
+        let mut out = Self { chunk_xy: [cx, cy], raw_checksum: parsed.raw_checksum, roof_fade_opacity: 0.35, ..Default::default() };
         parse_field_objects_soa(bytes, offset, &mut out.soa);
         out.roles = Vec::with_capacity(parsed.records.len());
         for (idx, rec) in parsed.records.iter().enumerate() {
@@ -349,7 +350,7 @@ impl FieldWorldObjects {
                     h.last_particle_ms = h.last_waterfall.next_last_particle;
                     out.waterfall_spawns += usize::from(h.last_waterfall.should_spawn);
                     if h.last_waterfall.play_sound_id > 0 { out.triggered_sounds.push(h.last_waterfall.play_sound_id); }
-                    emit_house_draws((rec, h), (wm, inp.dungeon_zone), &mut emit);
+                    emit_house_draws((rec, h), (wm, inp.dungeon_zone, self.roof_fade_opacity), &mut emit);
                 }
                 ObjRole::Tree(t_idx) => {
                     let t = &mut self.trees[t_idx];
@@ -428,11 +429,13 @@ impl FieldWorldObjects {
 }
 
 #[rustfmt::skip]
-fn emit_house_draws((rec, h): (&FieldObjectRecord, &WorldHouseState), (wm, dng): (f32, i32), emit: &mut impl FnMut(MsaInstanceDraw)) {
+fn emit_house_draws((rec, h): (&FieldObjectRecord, &WorldHouseState), (wm, dng, roof_alpha_cap): (f32, i32, f32), emit: &mut impl FnMut(MsaInstanceDraw)) {
     let (pos, sc, id, ang) = ([rec.world_x, rec.height, rec.world_y], [rec.scale_h, rec.scale_v], rec.obj_type, rec.angle);
     let mk = |mid, p, yaw| MsaInstanceDraw::opaque(mid, p, yaw, sc);
     let (rv, rar) = if h.last_roof_fade.alpha_blend { (MsaBlendVariant::AlphaBlend, 0.0) } else { (MsaBlendVariant::OpaqueAlphaTest, 0.5) };
-    let roof = |d: MsaInstanceDraw| d.tex(rec.texture_set_index).blend(rv, [1.0, 1.0, 1.0, h.last_roof_fade.proximity_alpha], rar);
+    let cap = if roof_alpha_cap > 0.01 { roof_alpha_cap.clamp(0.15, 1.0) } else { 0.35 };
+    let eff_alpha = if h.last_roof_fade.alpha_blend { h.last_roof_fade.proximity_alpha.min(cap) } else { h.last_roof_fade.proximity_alpha };
+    let roof = |d: MsaInstanceDraw| d.tex(rec.texture_set_index).blend(rv, [1.0, 1.0, 1.0, eff_alpha], rar);
     if h.house_type == 11 {
         if h.last_roof_fade.render_roof { emit(roof(mk(id, pos, ang))); }
         return;

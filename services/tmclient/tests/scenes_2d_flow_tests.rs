@@ -255,7 +255,7 @@ fn end_to_end_login_select_server_keypad_create_and_enter_field_flow() {
     assert_eq!(chr.widgets.text_bytes(TEXT_CHAR_NAME), Some(b"Tester".as_slice()));
     assert_eq!(chr.widgets.text_bytes(TEXT_CHAR_CLASS), Some(b"Huntress".as_slice()));
     assert_eq!(chr.widgets.text_bytes(TEXT_CHAR_LEVEL), Some(b"100".as_slice()));
-    assert_eq!(chr.widgets.text_bytes(TEXT_CHAR_COIN), Some(b"250000".as_slice()));
+    assert_eq!(chr.widgets.text_bytes(TEXT_CHAR_COIN), Some(b"250,000".as_slice()));
 
     click_chr(&mut chr, BTN_ENTER_WORLD, 6_000, &strdef);
     let ep = &chr.take_outbound_packets()[0];

@@ -39,7 +39,7 @@ pub const OPCODE_REQ_SUMMON: u16 = 0x03B2;
 #[rustfmt::skip]
 pub enum FloatingDamageKind {
     #[default] TextFallback = 0, NormalHit = 1, EnemyHit = 2, MagicHit = 3,
-    Heal = 4, Critical = 5, DoubleCritical = 6, Miss = 7,
+    Heal = 4, Critical = 5, DoubleCritical = 6, Miss = 7, ExpGain = 8, CpLoss = 9,
 }
 
 impl FloatingDamageKind {
@@ -56,6 +56,8 @@ impl FloatingDamageKind {
             Self::Critical => (Some(141), 1.10, 0xFFFF_AA22),
             Self::DoubleCritical => (Some(141), 0.85, 0xFFFF_6622),
             Self::Miss => (Some(137), 0.65, 0xFFCC_CCDD),
+            Self::ExpGain => (None, 1.0, 0xFFFF_DD44),
+            Self::CpLoss => (None, 1.0, 0xFFFF_4466),
         }
     }
 }
@@ -154,6 +156,40 @@ impl FloatingDamageArena {
         self.entries.push(FloatingDamageEntry { world_origin: world_pos, text, kind, color_argb, create_ms: now_ms.saturating_add(delay_ms), life_ms: 1400, dir });
     }
 
+    /// Spawns a floating `"Exp +N"` popup above the player (`D5-09`).
+    pub fn spawn_exp_popup(&mut self, world_pos: [f32; 3], exp_delta: i64, now_ms: u32) {
+        if exp_delta <= 0 {
+            return;
+        }
+        let (_, _, color_argb) = FloatingDamageKind::ExpGain.style_params();
+        self.entries.push(FloatingDamageEntry {
+            world_origin: [world_pos[0], world_pos[1] + 2.2, world_pos[2]],
+            text: format!("Exp +{exp_delta}"),
+            kind: FloatingDamageKind::ExpGain,
+            color_argb,
+            create_ms: now_ms,
+            life_ms: 1600,
+            dir: 1,
+        });
+    }
+
+    /// Spawns a floating `"Cp -N"` Chaos Point loss popup above the player (`D5-09`).
+    pub fn spawn_cp_popup(&mut self, world_pos: [f32; 3], cp_loss: i32, now_ms: u32) {
+        if cp_loss == 0 {
+            return;
+        }
+        let (_, _, color_argb) = FloatingDamageKind::CpLoss.style_params();
+        self.entries.push(FloatingDamageEntry {
+            world_origin: [world_pos[0], world_pos[1] + 2.4, world_pos[2]],
+            text: format!("Cp -{}", cp_loss.abs()),
+            kind: FloatingDamageKind::CpLoss,
+            color_argb,
+            create_ms: now_ms,
+            life_ms: 1600,
+            dir: 2,
+        });
+    }
+
     /// Appends a custom [`FloatingDamageEntry`].
     pub fn push(&mut self, entry: FloatingDamageEntry) {
         self.entries.push(entry);
@@ -198,7 +234,9 @@ fn emit_tmfont3_sprites(atlas: &UiTextureAtlas, (set_idx, is_crit): (usize, bool
         let sub = match b {
             b'0'..=b'9' => Some((b - b'0') as usize), b'+' => Some(10), b'm' | b'E' => Some(11),
             b'-' => Some(12), b':' => Some(13), b'?' => Some(if set_idx == 137 { 14 } else if set_idx == 140 { 12 } else { 11 }),
-            b'C' => Some(15), _ => None,
+            // `D5-09`: `Set 141` (`Critical`) has only 12 glyphs (0..11) in real WYD assets (`10`/`11` is the crit star/C badge).
+            b'C' => Some(if coords.len() > 15 { 15 } else if set_idx == 141 && coords.len() > 10 { 10 } else { 0 }),
+            _ => None,
         }?;
         (sub < coords.len()).then_some((sub, b))
     }).collect();

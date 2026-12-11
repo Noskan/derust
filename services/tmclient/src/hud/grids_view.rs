@@ -7,7 +7,7 @@
 use std::{array::from_fn, collections::BTreeMap};
 use tmclient_assets::rc_bin_parser::RcControlKind;
 #[rustfmt::skip]
-use tmclient_common::{basedef_help::RawMixHelpView, codecs::item_icon_sheet_coord, effects::EF_CLASS, item_ability::get_item_ability, item_sanc::{get_item_amount, set_item_amount}, types::{Item, ItemListEntry, MAX_CARGO, MAX_CARRY, MAX_ITEMLIST, Mob}};
+use tmclient_common::{basedef_help::RawMixHelpView, codecs::item_icon_sheet_coord, effects::{EF_CLASS, EF_POS}, item_ability::get_item_ability, item_equip::can_equip, item_sanc::{get_item_amount, set_item_amount}, types::{Item, ItemListEntry, MAX_CARGO, MAX_CARRY, MAX_ITEMLIST, Mob}};
 #[rustfmt::skip]
 use tmclient_inventory::{grid_bits::{GridBitboard64, GridItemType, GridKind, InventoryGrid}, item_visual::{GridItemVisual, resolve_grid_item_visual}};
 use tmclient_net::header::PacketHeader;
@@ -474,8 +474,60 @@ impl FieldGridsManager {
         true
     }
 
-    /// Applies inbound `MSG_SendItem` (`0x0182`), `MSG_ShopList` (`0x017C`), `MSG_SendCargo` (`0x0339`),
-    /// `MSG_SwapItem` (`0x0376`), `MSG_Sell` (`0x037A`), `0x0171`, `0x0175`, and `0x0185`.
+    /// Synchronizes QuickSlot (`66560..=66564`) stack count badges from live `mob.carry[..60]` totals (`D6-13`).
+    pub fn sync_quickslot_counts(&mut self, carry: &[Item]) {
+        for qg in &mut self.quick_slots {
+            if let Some(pl) = qg.items.first_mut() {
+                let idx = pl.item.index;
+                if idx <= 0 {
+                    continue;
+                }
+                let total: i32 = carry
+                    .iter()
+                    .take(60)
+                    .filter(|c| c.index == idx)
+                    .map(|c| get_item_amount(c).max(1))
+                    .sum();
+                let s = format!("{total}");
+                let b = s.as_bytes();
+                let n = b.len().min(15);
+                pl.visual.label_bytes = [0; 16];
+                pl.visual.label_bytes[..n].copy_from_slice(&b[..n]);
+                pl.visual.label_len = n as u8;
+                pl.visual.label_color = if total == 0 { 0xFFFF_5555 } else { 0xFFFF_FFFF };
+            }
+        }
+    }
+
+    /// Marks unequippable Carry equipment items with subtle red tint (`0xFFCC_5555`) unless already locked (`0xFFFF_0000`) (`D6-13`).
+    pub fn refresh_carry_equip_tint(&mut self, mob: &Mob, original_face: i32, items: &[ItemListEntry]) {
+        for pg in &mut self.carry_pages {
+            for pl in &mut pg.items {
+                if pl.dw_color == 0xFFFF_0000 {
+                    continue;
+                }
+                let pos = get_item_ability(items, &pl.item, EF_POS);
+                if pos > 0 && pl.item.index < 5000 {
+                    let ok = can_equip(
+                        items,
+                        &pl.item,
+                        &mob.current_score,
+                        pos,
+                        i32::from(mob.class),
+                        &mob.equip,
+                        original_face,
+                        false,
+                    ) == 1;
+                    pl.dw_color = if ok { 0xFFFF_FFFF } else { 0xFFCC_5555 };
+                } else {
+                    pl.dw_color = 0xFFFF_FFFF;
+                }
+            }
+        }
+    }
+
+    /// Applies inbound `MSG_SendItem` (`0x0182`), `MSG_ShopList` (`0x017C`/`0x01D0`), `MSG_RepurchaseItems` (`0x03E8`),
+    /// `MSG_SendCargo` (`0x0339`), `MSG_SwapItem` (`0x0376`), `MSG_Sell` (`0x037A`), `0x0171`, `0x0175`, and `0x0185`.
     #[rustfmt::skip]
     pub fn on_inbound_packet(&mut self, pkt: &[u8], mob: &mut Mob, cargo: &mut Vec<Item>, items: &[ItemListEntry], mh: RawMixHelpView<'_>) -> bool {
         let Ok(hdr) = PacketHeader::decode(pkt) else { return false };
@@ -493,11 +545,11 @@ impl FieldGridsManager {
                 }
                 true
             }
-            OPCODE_SHOP_LIST if pkt.len() >= 236 => {
+            OPCODE_SHOP_LIST | 0x01D0 if pkt.len() >= 236 => {
                 let (st, mut list) = (i32::from_le_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]), [Item::empty(); 27]);
                 list.iter_mut().zip(pkt[16..232].as_chunks::<8>().0).for_each(|(d, c)| *d = Item::from_le_bytes(*c));
                 self.shop_tax = i32::from_le_bytes([pkt[232], pkt[233], pkt[234], pkt[235]]);
-                if st == 1 {
+                if st == 1 || hdr.msg_type == 0x01D0 {
                     (self.shop_grid.merchant_id, self.open_mask, _) = (u32::from(hdr.id), self.open_mask | OPEN_SHOP, self.shop_grid.empty());
                     for (i, &it) in list.iter().enumerate() { let _ = self.place_resolved_item(GridContainerId::Shop, it, ((i % 5) as i32, (i / 5) as i32), items, mh); }
                     let mut req = Item::empty(); req.index = 4998;
@@ -507,6 +559,24 @@ impl FieldGridsManager {
                     normalize_shop_skill_5027_order(&mut list);
                     for (i, &it) in list.iter().enumerate() { let (cx, cy) = skill_master_grid_cell(i); let _ = self.place_resolved_item(GridContainerId::SkillMaster, it, (cx as i32, cy as i32), items, mh); }
                 }
+                true
+            }
+            // `0x03E8` (`MSG_RepurchaseItems`, `D6-11`): populates 10 buyback slots in `shop_grid` (`0..10` + `4998`).
+            0x03E8 if pkt.len() >= 176 => {
+                let target = i32::from_le_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]).max(0) as u32;
+                self.shop_grid.merchant_id = if target != 0 { target } else { u32::from(hdr.id) };
+                self.open_mask |= OPEN_SHOP;
+                self.shop_grid.empty();
+                for i in 0..10 {
+                    let off = 16 + i * 16 + 4;
+                    let it = Item::from_le_bytes([
+                        pkt[off], pkt[off + 1], pkt[off + 2], pkt[off + 3],
+                        pkt[off + 4], pkt[off + 5], pkt[off + 6], pkt[off + 7],
+                    ]);
+                    let _ = self.place_resolved_item(GridContainerId::Shop, it, ((i % 5) as i32, (i / 5) as i32), items, mh);
+                }
+                let mut req = Item::empty(); req.index = 4998;
+                let _ = self.place_resolved_item(GridContainerId::Shop, req, (4, 7), items, mh);
                 true
             }
             OPCODE_SEND_CARGO if pkt.len() >= 16 => {
@@ -623,6 +693,13 @@ impl FieldGridsManager {
             }
             for pl in &g.items {
                 let dst = ScreenRect::new(rect.x + (pl.cell_x as f32) * cw, rect.y + (pl.cell_y as f32) * ch, (pl.cell_w.max(1) as f32) * cw - 1.0, (pl.cell_h.max(1) as f32) * ch - 1.0);
+                // `D6-13`: rarity / dye / `+10..+15` border tint (`legend` / `sanc`).
+                if let Some(bcol) = legend_border_color(pl.visual.legend, pl.visual.sanc) {
+                    fg.push(solid(ScreenRect::new(dst.x, dst.y, dst.width, 1.5), bcol));
+                    fg.push(solid(ScreenRect::new(dst.x, dst.y + dst.height - 1.5, dst.width, 1.5), bcol));
+                    fg.push(solid(ScreenRect::new(dst.x, dst.y, 1.5, dst.height), bcol));
+                    fg.push(solid(ScreenRect::new(dst.x + dst.width - 1.5, dst.y, 1.5, dst.height), bcol));
+                }
                 if pl.visual.texture_set_index == 199 { fg.extend(resolve_atlas_quad(cache.ui_atlas(), 199, pl.visual.texture_index.max(0) as usize, dst, pl.dw_color)); }
                 else { out_icons.extend(resolve_item_icon_quad(&pl.visual, dst, (pl.dw_color, false), cache, vfs, gpu)); }
                 if matches!(id, GridContainerId::SkillBelt(_)) && (0..10).contains(&pl.cell_x) {
@@ -634,13 +711,15 @@ impl FieldGridsManager {
                         fg.push(solid(ScreenRect::new(dst.x, dst.y, 2.0, dst.height), 0xFFFF_DD33));
                         fg.push(solid(ScreenRect::new(dst.x + dst.width - 2.0, dst.y, 2.0, dst.height), 0xFFFF_DD33));
                     }
+                    // `D6-13`: horizontal cooldown sweep (`width * frac`, matching `SGridControl`).
                     let frac = self.belt_cooldown_frac[col].clamp(0.0, 1.0);
                     if frac > 0.01 {
-                        let ch_h = dst.height * frac;
-                        fg.push(solid(ScreenRect::new(dst.x, dst.y + (dst.height - ch_h), dst.width, ch_h), 0xAA00_0000));
+                        let cd_w = dst.width * frac;
+                        fg.push(solid(ScreenRect::new(dst.x, dst.y, cd_w, dst.height), 0xAA00_0000));
                     }
                 }
                 if pl.dw_color == 0xFFFF_0000 { fg.push(solid(dst, 0x33FF_0000)); }
+                else if pl.dw_color == 0xFFCC_5555 { fg.push(solid(dst, 0x26FF_2222)); }
                 if !pl.visual.label_slice().is_empty() {
                     let dst_rect = ScreenRect::new(dst.x, dst.y + (dst.height - 14.0).max(0.0), dst.width, 14.0);
                     fg.push(UiDrawPrimitive::TextLabel { dst_rect, text_cp1252: pl.visual.label_slice().to_vec(), color_argb: pl.visual.label_color, shadow: true, align: TextAlign::Right, check_zero: false });
@@ -653,7 +732,13 @@ impl FieldGridsManager {
                 fg.push(solid(ScreenRect::new(r.x + (hx as f32) * (r.width / cols), r.y + (hy as f32) * (r.height / rows), (hw.max(1) as f32) * (r.width / cols), (hh.max(1) as f32) * (r.height / rows)), col));
             }
             let (dw, dh) = ((ov.cursor_visual.cell_w.max(1) as f32) * 34.0, (ov.cursor_visual.cell_h.max(1) as f32) * 34.0);
-            out_icons.extend(resolve_item_icon_quad(&ov.cursor_visual, ScreenRect::new(ov.cursor_xy[0] - dw * 0.5, ov.cursor_xy[1] - dh * 0.5, dw, dh), (0xE0FF_FFFF, true), cache, vfs, gpu));
+            let cdst = ScreenRect::new(ov.cursor_xy[0] - dw * 0.5, ov.cursor_xy[1] - dh * 0.5, dw, dh);
+            // `D6-13`: render dragged skill cursor icons (`texture_set_index == 199`) as well as `ItemIcon` (`526`)!
+            if ov.cursor_visual.texture_set_index == 199 {
+                fg.extend(resolve_atlas_quad(cache.ui_atlas(), 199, ov.cursor_visual.texture_index.max(0) as usize, cdst, 0xE0FF_FFFF));
+            } else {
+                out_icons.extend(resolve_item_icon_quad(&ov.cursor_visual, cdst, (0xE0FF_FFFF, true), cache, vfs, gpu));
+            }
         }
         out_prims.extend(fg);
     }
@@ -671,6 +756,25 @@ impl FieldGridsManager {
         }
         batcher.set_layer(3); translate_primitives_to_batcher(&prims[bg_end..], batcher, rc);
         (prims.len(), icons.len())
+    }
+}
+
+fn legend_border_color(legend: i16, sanc: i16) -> Option<u32> {
+    match legend {
+        116 => Some(0xCCFF_FFFF),
+        117 => Some(0xCC55_5555),
+        118 => Some(0xCCDD_3333),
+        119 => Some(0xCC33_DD44),
+        120 => Some(0xCC44_88FF),
+        121 => Some(0xCCFF_DD33),
+        122 => Some(0xCCBB_55FF),
+        123 => Some(0xCCFF_77BB),
+        124 => Some(0xCCFF_9933),
+        125 => Some(0xCC44_FFEE),
+        5..=8 => Some(0xCCFF_CC44),
+        1..=4 => Some(0xAA66_BBFF),
+        _ if sanc >= 9 => Some(0xAAFF_EE66),
+        _ => None,
     }
 }
 

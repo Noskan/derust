@@ -300,7 +300,9 @@ where
             apply_actor_motion(a, [MOTION_STAND01, 1], t, ani, now);
         }
     } else {
-        a.world_pos[1] = sh(a.world_pos[0], a.world_pos[2]) + step.die_sink_height;
+        // `D3-12`: dead player corpses (`id < 1000`) rest on ground without sinking into terrain.
+        let sink = if a.id.is_player() { 0.0 } else { step.die_sink_height };
+        a.world_pos[1] = sh(a.world_pos[0], a.world_pos[2]) + sink;
         // Return one-shot combat / hit / level-up animations cleanly back to `MOTION_STAND01` once elapsed.
         if !a.move_state.is_dead
             && a.death_state.0 == 0

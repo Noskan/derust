@@ -82,6 +82,7 @@ pub struct FieldEnvironmentEntities {
     pub leaves: Vec<AmbientLeaf>,
     pub dust_motes: Vec<AmbientDustMote>,
     pub water_drop_banks: Vec<AmbientWaterDropBank>,
+    pub torch_glows: Vec<[f32; 3]>,
 }
 
 impl FieldEnvironmentEntities {
@@ -274,6 +275,67 @@ impl FieldEnvironmentEntities {
             }
         }
         best.map(|(id, _)| id)
+    }
+
+    /// Expires ground drops farther than `max_dist` meters (`18.0 m` in `TMItem`, `D3-11`).
+    pub fn expire_distant_drops(&mut self, player_xz: [f32; 2], max_dist: f32) {
+        let max_sq = max_dist * max_dist;
+        self.ground_drops.retain(|d| {
+            let dx = d.world_pos[0] - player_xz[0];
+            let dz = d.world_pos[2] - player_xz[1];
+            dx * dx + dz * dz <= max_sq
+        });
+    }
+
+    /// Populates ambient butterflies (`4/6/7/343`), fish (`12/344`), falling leaves (`311..=322`),
+    /// and torch/lamp glow billboards (`501..=505, 511..=518`) from loaded `Field*.dat` records (`D3-10`, `D3-13`).
+    pub fn populate_ambient_from_field_records(&mut self, records: &[tmclient_world::FieldObjectRecord]) {
+        self.fauna_soa = FaunaBatchSoA::with_capacity(64);
+        self.leaves.clear();
+        self.torch_glows.clear();
+        let (mut bfly_cnt, mut fish_cnt) = (0_usize, 0_usize);
+        for (i, rec) in records.iter().enumerate() {
+            match rec.obj_type {
+                4 | 6 | 7 | 343 if bfly_cnt < 24 => {
+                    let inp = ButterflyStepInput {
+                        motion_type: if rec.obj_type == 7 { 3 } else { (i % 3) as i32 },
+                        circle_speed: 1.1,
+                        particle_h: 2.0,
+                        particle_v: 0.45,
+                        anchor_xyz: [rec.world_x, rec.height + 0.8, rec.world_y],
+                        ..ButterflyStepInput::default()
+                    };
+                    self.fauna_soa.push_butterfly(&inp);
+                    bfly_cnt += 1;
+                }
+                12 | 344 if fish_cnt < 24 => {
+                    let inp = FishStepInput {
+                        phase_seed: (i * 17) as u32 % 100,
+                        motion_type: (i % 3) as i32,
+                        scale: 1.0,
+                        circle_speed: 0.8,
+                        particle_h: 2.5,
+                        start_xyz: [rec.world_x, rec.height, rec.world_y],
+                        ..FishStepInput::default()
+                    };
+                    self.fauna_soa.push_fish(&inp);
+                    fish_cnt += 1;
+                }
+                311..=322 if self.leaves.len() < 36 => {
+                    self.leaves.push(AmbientLeaf {
+                        pos_xyz: [rec.world_x, rec.height + 3.5 + ((i % 5) as f32) * 0.4, rec.world_y],
+                        vel_xyz: [0.22 * (((i % 3) as f32) - 1.0), -0.55, 0.18],
+                        floor_y: rec.height + 0.1,
+                        reset_top_y: rec.height + 5.2,
+                        alpha: 1.0,
+                    });
+                }
+                501..=505 | 511..=518 if self.torch_glows.len() < 48 => {
+                    self.torch_glows.push([rec.world_x, rec.height + 2.1, rec.world_y]);
+                }
+                _ => {}
+            }
+        }
     }
 
     /// Appends a butterfly instance to the underlying [`FaunaBatchSoA`].

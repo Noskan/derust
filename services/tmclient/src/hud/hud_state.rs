@@ -74,6 +74,7 @@ pub struct FieldHudController {
     pub guild_level: i16,
     pub party_count: i32,
     pub party_members: Vec<u16>,
+    pub party_member_info: Vec<(u16, [u8; 16], i32, i32)>,
     pub pending_party_leader_name: [u8; 16],
     pub dead_since_ms: Option<u32>,
     pub recall_at_ms: Option<u32>,
@@ -87,6 +88,8 @@ pub struct FieldHudController {
     pub last_pickup_sfx: Option<i32>,
     pub pk_enabled: bool,
     pub name_labels_visible: bool,
+    pub minimap_visible: bool,
+    pub minimap_zoom: f32,
     pub auto_target_enabled: bool,
     pub auto_skill_num: i8,
     pub run_mode: bool,
@@ -104,6 +107,7 @@ pub struct FieldHudController {
     pub pending_numpad_emote: Option<u32>,
     pub pending_use_item_cell: Option<(i32, i32)>,
     pub pending_trash_delete_slot: Option<usize>,
+    pub pending_sort_cargo: bool,
     pub viewport_wh: [u32; 2],
     pub mix_msgs: Vec<[u8; 128]>,
     pub outbound_packets: Vec<Vec<u8>>,
@@ -114,18 +118,20 @@ impl FieldHudController {
     #[must_use]
     #[rustfmt::skip]
     pub fn boot(vfs: &AssetVfs, boot: &ClientBootstrapData, ui_strings: Option<&[[u8; 64]]>) -> Self {
+        let mut panels = FieldPanelsAndMix::from_bootstrap(boot, 0);
+        panels.load_text_docs(vfs);
         Self {
             bars: FieldBarsAndAffects::from_vfs(vfs, ui_strings), chat: FieldChatAndModals::new(),
-            panels: FieldPanelsAndMix::from_bootstrap(boot, 0), client_id: 0, guild: 0, guild_level: 0,
-            party_count: 0, party_members: Vec::new(), pending_party_leader_name: [0; 16],
+            panels, client_id: 0, guild: 0, guild_level: 0,
+            party_count: 0, party_members: Vec::new(), party_member_info: Vec::new(), pending_party_leader_name: [0; 16],
             dead_since_ms: None, recall_at_ms: None, resurrect_at_ms: None, relo_at_ms: None,
             pending_summoner_name: [0; 16], pending_extract_dest: (-1, -1), clear_combine_grids_requested: false,
             clear_trade_grids_requested: false, pending_autotrade_buy_slot: None, last_pickup_sfx: None,
-            pk_enabled: false, name_labels_visible: true, auto_target_enabled: false, auto_skill_num: 5, run_mode: true, auto_run_toggle_requested: false,
+            pk_enabled: false, name_labels_visible: true, minimap_visible: true, minimap_zoom: 0.6, auto_target_enabled: false, auto_skill_num: 5, run_mode: true, auto_run_toggle_requested: false,
             guild_on_off: 1, start_quit_time: 0, quit_requested: false, last_key_action_ms: 0, pending_quickslot_use: None,
             pending_feed_mount: false, pending_f11_teleport: false, pending_delete_short_skill: false,
             pending_assign_skill_slot: None, camera_cycle_requested: false, pending_numpad_emote: None,
-            pending_use_item_cell: None, pending_trash_delete_slot: None, viewport_wh: [800, 600],
+            pending_use_item_cell: None, pending_trash_delete_slot: None, pending_sort_cargo: false, viewport_wh: [800, 600],
             mix_msgs: build_mix_message_table(&boot.strdef), outbound_packets: Vec::new(),
         }
     }
@@ -164,7 +170,7 @@ impl FieldHudController {
     #[must_use]
     pub fn wants_mouse_at(&self, x: f32, y: f32) -> bool {
         // `TMFieldScene_Input.cpp:512-523`: modal dialogs capture the entire viewport.
-        if self.chat.input_coin.visible || self.chat.msgbox.visible {
+        if self.chat.input_coin.visible || self.chat.msgbox.visible || self.panels.active_quiz.is_some() {
             return true;
         }
         let [px, py] = self.chat.player_menu.anchor_xy;
@@ -172,13 +178,14 @@ impl FieldHudController {
             return true;
         }
         let vw = self.viewport_wh[0].max(320) as f32;
-        if ScreenRect::new((vw - 140.0).max(8.0), 8.0, 132.0, 152.0).contains(x, y) {
+        // `D3-14`: only block world clicks on top-right minimap when visible; only block chat
+        // backdrop when chat input is actively focused (leaving idle bottom-left world clickable).
+        if self.minimap_visible && ScreenRect::new((vw - 140.0).max(8.0), 8.0, 132.0, 152.0).contains(x, y) {
             return true;
         }
         let lay = chat_layout_rects_sized(self.viewport_wh, self.bars.loaded_rc_bin, self.chat.chat_size_step);
         if lay.tabs_bar.is_some_and(|r| r.contains(x, y))
-            || (self.chat.typing_active && lay.edit_bar.contains(x, y))
-            || ((self.chat.backdrop_color_argb & 0xFF00_0000) != 0 && lay.backdrop.contains(x, y))
+            || (self.chat.typing_active && (lay.edit_bar.contains(x, y) || lay.backdrop.contains(x, y)))
         {
             return true;
         }
@@ -398,9 +405,20 @@ impl FieldHudController {
                 true
             }
             OPCODE_ADD_PARTY if pkt.len() >= 38 => {
+                let max_hp = u16::from_le_bytes([pkt[14], pkt[15]]) as i32;
+                let hp = u16::from_le_bytes([pkt[16], pkt[17]]) as i32;
                 let pid = u16::from_le_bytes([pkt[20], pkt[21]]);
+                let mut nick = [0_u8; 16];
+                nick.copy_from_slice(&pkt[22..38]);
                 if pid != 0 && !self.party_members.contains(&pid) {
                     self.party_members.push(pid);
+                }
+                if pid != 0 {
+                    if let Some(slot) = self.party_member_info.iter_mut().find(|m| m.0 == pid) {
+                        *slot = (pid, nick, hp, max_hp);
+                    } else {
+                        self.party_member_info.push((pid, nick, hp, max_hp));
+                    }
                 }
                 self.party_count = self.party_members.len() as i32;
                 true
@@ -409,8 +427,10 @@ impl FieldHudController {
                 let exit_id = rd_i32(pkt, 12);
                 if exit_id <= 0 || exit_id == i32::from(self.client_id) {
                     self.party_members.clear();
+                    self.party_member_info.clear();
                 } else {
                     self.party_members.retain(|&m| i32::from(m) != exit_id);
+                    self.party_member_info.retain(|m| i32::from(m.0) != exit_id);
                 }
                 self.party_count = self.party_members.len() as i32;
                 true
@@ -532,6 +552,109 @@ impl FieldHudController {
                 );
                 true
             }
+            // `0x03AF` (`MSG_Coin`, `D6-11`): direct wallet coin update (`Parm@12`).
+            0x03AF if pkt.len() >= 16 => {
+                self.bars.mob_state.coin = rd_i32(pkt, 12);
+                let _ = self.bars.refresh_score(boot);
+                true
+            }
+            // `0x01CF` (`MSG_UpdateRMB`, `D6-11`): direct Cash/RMB balance update (`Parm@12`).
+            0x01CF if pkt.len() >= 16 => {
+                self.panels.rmb_coin = rd_i32(pkt, 12);
+                true
+            }
+            // `0x01D0` (RMB Shop list, `D6-11`): opens `PNL_SHOP` in RMB mode.
+            0x01D0 => {
+                self.panels.rmb_shop_open = true;
+                self.panels.on_packet_shop_list(pkt, hdr.id, &mut self.outbound_packets)
+            }
+            // `0x03E8` (`MSG_RepurchaseItems`, `D6-11`): 10-slot buyback list.
+            0x03E8 => self.panels.on_packet_repurchase_items(pkt, &mut self.outbound_packets),
+            // `0x01C2` (`MSG_ItemPrice`, `D6-11`): dynamic Oriharukon (`412`) & Lactolerium (`413`) market prices.
+            0x01C2 if pkt.len() >= 20 => {
+                self.panels.item_price_overrides = [(412, rd_i32(pkt, 12)), (413, rd_i32(pkt, 16))];
+                true
+            }
+            // `0x0D1D` (`MSG_MessageShout`, `D5-07`): global shout/horn notice into chat & top banner.
+            0x0D1D if pkt.len() >= 16 => {
+                let end = pkt.len().min(138);
+                let txt = cstr_slice(&pkt[12..end]).to_vec();
+                if !txt.is_empty() {
+                    self.chat.append_chat(ChatTab::All, &txt, 0xFF00_CD00, now_ms);
+                    self.chat.panel_notice = Some((txt, now_ms.wrapping_add(4_000)));
+                }
+                true
+            }
+            // `0x019C` (`ClearMenu`, `D5-07`): force-closes cargo/shop/trade/crafting menus.
+            0x019C => {
+                let _ = self
+                    .panels
+                    .set_commerce_panel(PNL_CARGO, false, &mut self.outbound_packets);
+                let _ = self
+                    .panels
+                    .set_commerce_panel(PNL_SHOP, false, &mut self.outbound_packets);
+                self.panels.reset_trade();
+                self.panels.on_combine_complete();
+                self.clear_trade_grids_requested = true;
+                self.clear_combine_grids_requested = true;
+                true
+            }
+            // `0x052A` (`MSG_DBCNFServerChange`, `D5-07`): server channel transfer ready.
+            0x052A => {
+                self.panels.server_change_pending = true;
+                self.chat.panel_notice = Some((b"Changing server...".to_vec(), now_ms.wrapping_add(5_000)));
+                true
+            }
+            // `0x03A1` (`MSG_StartTime`), `0x03B0` (`MSG_MobLeft`), `0x03BB` (`MSG_MobCount`),
+            // `0x03CF`/`0x03D0` (`RunQuest12`), `0x01C6` (`RandomQuiz`), `0x07B1` (`LongMessagePanel`) (`D5-07`).
+            0x03A1 if pkt.len() >= 16 => {
+                self.panels.quest_start_time_secs = rd_i32(pkt, 12).max(0);
+                self.panels.quest_start_ms = now_ms;
+                true
+            }
+            0x03B0 if pkt.len() >= 16 => {
+                let rem = rd_i32(pkt, 12);
+                let msg = format!("Mobs Remaining: {rem}");
+                self.panels.event_banner = Some((msg.into_bytes(), now_ms.wrapping_add(15_000)));
+                true
+            }
+            0x03BB if pkt.len() >= 16 => {
+                let parm = rd_i32(pkt, 12);
+                let msg = format!("{} / {}", parm & 0xFF, (parm >> 16) & 0xFFFF);
+                self.panels.event_banner = Some((msg.into_bytes(), now_ms.wrapping_add(15_000)));
+                true
+            }
+            0x03CF if pkt.len() >= 16 => {
+                let max_mobs = rd_i32(pkt, 12);
+                self.panels.event_banner = if max_mobs > 0 {
+                    Some((format!("0 / {max_mobs}").into_bytes(), now_ms.wrapping_add(120_000)))
+                } else {
+                    None
+                };
+                true
+            }
+            0x03D0 if pkt.len() >= 20 => {
+                let cur = rd_i32(pkt, 12);
+                let max_mobs = rd_i32(pkt, 16);
+                self.panels.event_banner =
+                    Some((format!("{cur} / {max_mobs}").into_bytes(), now_ms.wrapping_add(120_000)));
+                true
+            }
+            0x01C6 => self.panels.on_packet_random_quiz(pkt),
+            0x07B1 => {
+                if self.panels.on_packet_long_message(pkt, now_ms)
+                    && let Some((lines, _)) = &self.panels.long_msg_lines
+                {
+                    for ln in lines {
+                        if !ln.is_empty() {
+                            self.chat.append_chat(ChatTab::All, ln, 0xFFCC_AAFF, now_ms);
+                        }
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
             _ => false,
         }
     }
@@ -579,6 +702,15 @@ impl FieldHudController {
             }
             self.sync_panel_widgets();
             return true;
+        }
+        if self.panels.active_quiz.is_some() {
+            if (b'1'..=b'4').contains(&vk) {
+                let _ = self
+                    .panels
+                    .answer_random_quiz(i32::from(vk - b'1'), &mut self.outbound_packets);
+                return true;
+            }
+            return false;
         }
         if self.chat.msgbox.visible {
             match vk {
@@ -733,12 +865,9 @@ impl FieldHudController {
                 let _ = self.panels.toggle_panel_bit(PNL_CHAR);
             }
             FieldHotkeyAction::ToggleMiniMap => {
-                let cur = self
-                    .bars
-                    .widgets
-                    .get_by_kind(65_788, RcControlKind::Panel)
-                    .is_some_and(|n| n.visible);
-                super::bars_affects::set_panel_visible(&mut self.bars.widgets, 65_788, !cur);
+                // `D5-06` (`TMFieldScene_Panels.cpp:953`): `M` toggles minimap panel `289` (NOT mini-buttons `65788`!).
+                self.minimap_visible = !self.minimap_visible;
+                super::bars_affects::set_panel_visible(&mut self.bars.widgets, 289, self.minimap_visible);
             }
             FieldHotkeyAction::ToggleParty => {
                 let _ = self.panels.toggle_panel_bit(PNL_PARTY);
@@ -1114,6 +1243,21 @@ impl FieldHudController {
             }
             return;
         }
+        if self.panels.active_quiz.is_some() {
+            if snap.left_just_released {
+                let vw = self.viewport_wh[0].max(320) as f32;
+                let bx = (vw - 380.0) * 0.5;
+                for i in 0..4 {
+                    let rx = bx + 12.0 + ((i % 2) as f32) * 182.0;
+                    let ry = 76.0 + 38.0 + ((i / 2) as f32) * 42.0;
+                    if ScreenRect::new(rx, ry, 174.0, 32.0).contains(mx, my) {
+                        let _ = self.panels.answer_random_quiz(i, &mut self.outbound_packets);
+                        break;
+                    }
+                }
+            }
+            return;
+        }
         if self.chat.msgbox.visible {
             if snap.left_just_released {
                 let (ok_r, cancel_r) = msgbox_button_rects(self.viewport_wh);
@@ -1269,9 +1413,13 @@ impl FieldHudController {
             // 5. Skill belt page toggle (`65646`/`65647`) and PK toggle (`65785`/`65786`).
             65_646 | 65_647 => _ = self.bars.toggle_belt_page(),
             65_785 | 65_786 => self.toggle_pk_mode(),
-            // 6. Inventory & Cargo pages (`67076..=67079`, `67332..=67334`) with live tab textures.
+            // 6. Inventory & Cargo pages (`67076..=67079`, `67332..=67334`, Sort Cargo `1838`, Quiz `897..=900`).
             67_076..=67_079 => self.select_inv_page_and_sync_tex((id - 67_076) as usize),
             67_332..=67_334 => self.select_cargo_page_and_sync_tex((id - 67_332) as usize),
+            1_838 => self.pending_sort_cargo = true,
+            897..=900 => {
+                let _ = self.panels.answer_random_quiz(id - 897, &mut self.outbound_packets);
+            }
             // 7. Gold / Cargo Gold buttons (`65563`, `65688`) and `InputCoin` OK/Cancel (`65886`, `65887`).
             65_563 => {
                 let _ = self.chat.open_coin_from_button(
@@ -1399,8 +1547,18 @@ impl FieldHudController {
         self.bars.layout_for_viewport(vp_wh);
         let mut panel_prims = Vec::new();
         self.panels.sync_and_emit(&mut self.bars.widgets, &mut panel_prims);
+        // `D6-13`: show/hide Bag 3/4 page tabs (`67078/67079`) and expiry text (`77834/77835`) when Bag 3/4 is active.
+        let bag3 = self.bars.mob_state.mob.carry[60].index == 3467;
+        let bag4 = self.bars.mob_state.mob.carry[61].index == 3467;
+        for (cid, vis) in [(67_078, bag3), (67_079, bag4), (77_834, bag3), (77_835, bag4)] {
+            if let Some(n) = self.bars.widgets.get_mut(cid) {
+                n.visible = vis && self.panels.is_visible(PNL_INVEN);
+            }
+        }
         self.bars.emit_draw_primitives(atlas, vp_wh, out);
         out.extend(panel_prims);
+        self.panels
+            .emit_secondary_overlays(&self.party_member_info, vp_wh, self.chat.last_now_ms, out);
         self.chat
             .emit_draw_primitives_with_rc(vp_wh, self.bars.loaded_rc_bin, out);
         if let Some((txt, _)) = &self.chat.panel_notice {

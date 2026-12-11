@@ -306,7 +306,7 @@ pub fn render_capsule_tooltip(
             );
             panel.params[9].color = 0xFFFF_FFFF;
         }
-    } else {
+    } else if need_update {
         out_packets.push(encode_msg_standard_parm(0, OPCODE_REQ_CAPSULE_INFO, my_human_id, cap_idx).to_vec());
     }
 

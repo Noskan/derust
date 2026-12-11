@@ -29,6 +29,9 @@ pub use select_server::SelectServerScene;
 
 /// Pre-game login and character-selection opcodes matching `shared/protocol/Opcodes.h`.
 pub const MSG_MESSAGE_PANEL_OPCODE: u16 = 0x0101;
+pub const MSG_MESSAGE_INDEX_OPCODE: u16 = 0x0105;
+pub const MSG_MESSAGE_PARAM_OPCODE: u16 = 0x0106;
+pub const MSG_SIGNAL_194_OPCODE: u16 = 0x0194;
 pub const MSG_CNF_ACCOUNT_LOGIN_OPCODE: u16 = 0x010A;
 pub const MSG_CNF_NEW_CHARACTER_OPCODE: u16 = 0x0110;
 pub const MSG_CNF_DELETE_CHARACTER_OPCODE: u16 = 0x0112;
@@ -47,6 +50,71 @@ pub const MSG_SET_HP_MODE_OPCODE: u16 = 0x0292;
 pub const MSG_SYS_QUIT_OPCODE: u16 = 0x03AE;
 pub const MSG_NUMERIC_TOKEN_OPCODE: u16 = 0x0FDE;
 pub const MSG_NUMERIC_TOKEN_FAIL_OPCODE: u16 = 0x0FDF;
+pub const MSG_SERVER_TRANSFER_07A9: u16 = 0x07A9;
+pub const MSG_SERVER_TRANSFER_0FAA: u16 = 0x0FAA;
+
+/// Encodes a `16`-byte server-transfer request (`0x07A9` or `0x0FAA`) (`D1-15`).
+#[must_use]
+pub fn encode_server_transfer_pkt(opcode: u16, client_id: u16, target_server: i32, tick: u32) -> Vec<u8> {
+    let mut pkt = new_wire_pkt(16, opcode, client_id, tick);
+    pkt[12..16].copy_from_slice(&target_server.to_le_bytes());
+    pkt
+}
+
+/// Applies WYD `BASE_TransCurse`-compatible profanity / reserved-tag filtering (`D1-12`),
+/// masking forbidden tokens with `'*'` so `validate_character_name(&raw, &filtered)` rejects them.
+#[must_use]
+pub fn filter_curse_bytes(raw: &[u8]) -> Vec<u8> {
+    const CURSE_TOKENS: [&[u8]; 10] = [
+        b"admin", b"gm_", b"[gm]", b"staff", b"fuck", b"shit", b"bitch", b"puta", b"caralho", b"porra",
+    ];
+    let mut out = raw.to_vec();
+    let lower: Vec<u8> = raw.iter().map(u8::to_ascii_lowercase).collect();
+    for tok in CURSE_TOKENS {
+        if tok.len() > lower.len() {
+            continue;
+        }
+        for i in 0..=lower.len() - tok.len() {
+            if &lower[i..i + tok.len()] == tok {
+                out[i..i + tok.len()].fill(b'*');
+            }
+        }
+    }
+    out
+}
+
+/// Decodes pregame alert packets (`0x0101` with optional `^` alert prefix, `0x0105` message index,
+/// `0x0106` parameterized message index, and `0x0194` server notice) (`D1-12`).
+#[must_use]
+pub fn decode_pregame_alert_message(hdr: &PacketHeader, pkt: &[u8], strdef: &StrDefTable) -> Option<Vec<u8>> {
+    match hdr.msg_type {
+        MSG_MESSAGE_PANEL_OPCODE if pkt.len() >= HEADER_SIZE + 2 => {
+            let end = pkt.len().min(HEADER_SIZE + 128);
+            let msg = trim_nul_bytes(&pkt[HEADER_SIZE..end]);
+            let stripped = msg.strip_prefix(b"^").unwrap_or(msg);
+            Some(stripped.to_vec())
+        }
+        MSG_MESSAGE_INDEX_OPCODE | MSG_MESSAGE_PARAM_OPCODE if pkt.len() >= HEADER_SIZE + 4 => {
+            let idx = i32::from_le_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]);
+            if (0..2000).contains(&idx) {
+                let s = strdef.get_bytes(idx as u16);
+                if !s.is_empty() {
+                    return Some(s.to_vec());
+                }
+            }
+            Some(format!("Server Notice #{idx}").into_bytes())
+        }
+        MSG_SIGNAL_194_OPCODE => {
+            let s = strdef.get_bytes(13);
+            Some(if s.is_empty() {
+                b"Server notice".to_vec()
+            } else {
+                s.to_vec()
+            })
+        }
+        _ => None,
+    }
+}
 
 /// Exact wire sizes for `STRUCT_SELCHAR`, `MSG_CNFAccountLogin`, `MSG_CNFNewCharacter`, and `MSG_CNFCharacterLogin`.
 pub const SELCHAR_WIRE_BYTES: usize = 840;

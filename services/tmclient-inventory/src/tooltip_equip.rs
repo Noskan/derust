@@ -162,7 +162,7 @@ pub fn render_equipment_body(
                     weapon_type,
                     msgs,
                 );
-                panel.params[*line_id].color = if req.class_ok { 0xFFFF_FFFF } else { 0xFFFF_0000 };
+                panel.params[*line_id].color = if req.level_ok { 0xFFFF_FFFF } else { 0xFFFF_0000 };
                 *line_id += 1;
             } else if (ef_u32 == 2 && item_pos != 32) || ef_u32 == 3 {
                 c_snprintf(

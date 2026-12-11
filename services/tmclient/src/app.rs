@@ -36,6 +36,7 @@ pub struct TmClientEngine {
     pub scene_bridge: SceneBridge2D,
     pub net_pump: Option<NetPump>,
     connect_addr: Option<String>,
+    persist_dir: std::path::PathBuf,
     gpu: Option<(GpuContext, Pipeline2D, WorldRenderer3D)>,
     desktop_audio: Option<DesktopAudioOutput>,
     audio_scratch: Vec<f32>,
@@ -97,6 +98,7 @@ impl TmClientEngine {
             scene_bridge,
             net_pump,
             connect_addr: opts.connect_addr.clone(),
+            persist_dir: opts.overlay_dir.clone().unwrap_or_else(|| opts.base_dir.clone()),
             gpu,
             desktop_audio,
             audio_scratch: vec![0.0_f32; AUDIO_SAMPLES_PER_TICK],
@@ -263,6 +265,28 @@ impl TmClientEngine {
         self.tick_count
     }
 
+    /// Syncs current audio, camera-invert, and fullscreen settings into `bootstrap.config` and persists `Config.bin` (`D1-13`).
+    pub fn persist_config_bin(&mut self) {
+        let ac = *self.audio.config();
+        self.bootstrap.config.sound_level = if ac.sfx_enabled {
+            (ac.sfx_gain * 100.0).round().clamp(1.0, 100.0) as i32
+        } else {
+            0
+        };
+        self.bootstrap.config.music_level = if ac.bgm_enabled {
+            (ac.bgm_gain * 100.0).round().clamp(1.0, 100.0) as i32
+        } else {
+            0
+        };
+        let _ = crate::bootstrap::save_app_config(&self.persist_dir, &self.bootstrap.config);
+    }
+
+    /// Updates the fullscreen flag inside `bootstrap.config` (e.g. on `Alt+Enter`) and persists `Config.bin` (`D1-20`).
+    pub fn set_fullscreen_config(&mut self, fullscreen: bool) {
+        self.bootstrap.config.fullscreen = i32::from(fullscreen);
+        self.persist_config_bin();
+    }
+
     /// Returns `true` when the active scene requested clean application shutdown.
     #[must_use]
     pub const fn quit_requested(&self) -> bool {
@@ -334,6 +358,12 @@ impl TmClientEngine {
             viewport_wh: vp_wh,
         };
         self.scene_bridge.step_frame(&snap, now_ms, &mut env)?;
+        // `D5-11`: persist `QolLootFilter.cfg` to disk immediately when Tab 2 emits a save snapshot.
+        if let Some(field) = self.scene_bridge.field_scene_mut()
+            && let Some(cfg_text) = field.ui.last_saved_loot_cfg.take()
+        {
+            let _ = crate::bootstrap::save_qol_loot_cfg(&self.persist_dir, &cfg_text);
+        }
         let mut rc = BatchRenderCtx {
             font: &self.font_atlas,
             cache: &mut self.tex_cache,
@@ -342,6 +372,9 @@ impl TmClientEngine {
             now_ms,
         };
         let prims = self.scene_bridge.emit_and_batch(&mut self.batcher, &mut rc, vp_wh);
+        if self.scene_bridge.quit_requested() {
+            self.persist_config_bin();
+        }
         self.step_audio_mix(explicit_now_ms, prev_ms, now_ms);
         let _ = self.tex_cache.evict_expired_soa(now_ms);
         if let Some((ctx, pipe, w3d)) = &mut self.gpu

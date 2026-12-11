@@ -70,6 +70,28 @@ impl ClientClock {
         self.sync_server_ms = server_ms;
     }
 
+    /// Synchronizes server time with a `±85 ms` jitter damping guard (`TimerManager.cpp`, `D1-10`):
+    /// drifts within `±85 ms` are damped by 50% instead of hard-snapping; larger jumps snap immediately.
+    pub fn sync_server_time_smoothed(&mut self, server_ms: u32) {
+        self.sync_server_time_smoothed_at(server_ms, Instant::now());
+    }
+
+    /// Deterministic testable variant of [`Self::sync_server_time_smoothed`] at explicit `at` [`Instant`].
+    pub fn sync_server_time_smoothed_at(&mut self, server_ms: u32, at: Instant) {
+        if self.sync_server_ms == 0 && self.sync_local_ms == 0 {
+            self.sync_server_time_at(server_ms, at);
+            return;
+        }
+        let cur = self.now_ms_at(at);
+        let drift = server_ms.wrapping_sub(cur) as i32;
+        if drift.abs() <= 85 {
+            let damped = cur.wrapping_add((drift / 2) as u32);
+            self.sync_server_time_at(damped, at);
+        } else {
+            self.sync_server_time_at(server_ms, at);
+        }
+    }
+
     /// Sets the additive `m_dwDelayTime` offset in milliseconds.
     pub fn set_delay_ms(&mut self, delay_ms: u32) {
         self.delay_ms = delay_ms;

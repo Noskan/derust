@@ -82,6 +82,8 @@ pub struct QolEguiHub {
     prev_buttons: [bool; 3],
     wants_pointer: bool,
     wants_keyboard: bool,
+    last_frame_ms: u32,
+    smoothed_fps: f32,
 }
 
 impl QolEguiHub {
@@ -115,14 +117,19 @@ impl QolEguiHub {
         self.engine.visible = visible;
         (self.wants_pointer, self.wants_keyboard) = (self.wants_pointer && visible, self.wants_keyboard && visible);
     }
-    /// Returns `true` when the open `egui` hub is hovering or actively capturing pointer input.
+    /// Returns `true` when the `egui` hub (or top-right `[F5]` pill) is hovering or capturing pointer input.
     #[must_use]
     #[rustfmt::skip]
-    pub const fn wants_pointer_input(&self) -> bool { self.engine.visible && self.wants_pointer }
+    pub const fn wants_pointer_input(&self) -> bool { self.wants_pointer }
     /// Returns `true` when an `egui` text field owns keyboard focus.
     #[must_use]
     #[rustfmt::skip]
     pub const fn wants_keyboard_input(&self) -> bool { self.engine.visible && self.wants_keyboard }
+    /// Latest smoothed frame rate reported by the QoL HUD (`D5-11`).
+    #[must_use]
+    pub const fn smoothed_fps(&self) -> f32 {
+        self.smoothed_fps
+    }
 
     /// Decodes and applies inbound `0x03F1` (`MSG_QOL_LOOT_FILTER`, `28` bytes) server sync packets.
     #[rustfmt::skip]
@@ -173,32 +180,68 @@ impl QolEguiHub {
     #[allow(clippy::too_many_arguments)]
     #[rustfmt::skip]
     pub fn step_frame(&mut self, snap: &UiInputSnapshot, vp: [u32; 2], now_ms: u32, player: &PlayerSnapshot, pos_xy: (i32, i32), cc: &mut CcMacroState, va: &mut QolVisualAudioSettings) -> QolFrameOutput {
+        let dt_ms = now_ms.wrapping_sub(self.last_frame_ms);
+        if self.last_frame_ms != 0 && dt_ms > 0 && dt_ms < 2_000 {
+            let inst_fps = 1000.0 / (dt_ms as f32);
+            self.smoothed_fps = if self.smoothed_fps <= 1.0 { inst_fps } else { self.smoothed_fps * 0.85 + inst_fps * 0.15 };
+        }
+        self.last_frame_ms = now_ms;
         let ppp = if self.pixels_per_point.is_finite() && self.pixels_per_point > 0.0 { self.pixels_per_point } else { 1.0 };
         let (mut out, raw_input) = (QolFrameOutput::default(), self.build_raw_input(snap, vp, now_ms));
         out.pixels_per_point = ppp;
         if let Some(pkt28) = self.engine.update_periodic(player.char_id, player.char_id != 0) { out.outbound_packets.push(pkt28.to_vec()); }
-        if !self.engine.visible { (self.wants_pointer, self.wants_keyboard) = (false, false); return out; }
         self.ctx.set_pixels_per_point(ppp);
         let (ctx, mut open) = (self.ctx.clone(), self.engine.visible);
+        let (vw, vh) = (vp[0].max(320) as f32, vp[1].max(240) as f32);
+        let win_w = 660.0_f32.min((vw - 24.0).max(320.0));
+        let win_h = 430.0_f32.min((vh - 24.0).max(240.0));
+        let win_pos = [((vw - win_w) * 0.5).max(8.0), ((vh - win_h) * 0.5).max(8.0)];
+        let fps_val = self.smoothed_fps.round().max(0.0) as u32;
         let full = ctx.run_ui(raw_input, |root_ui| {
-            egui::Window::new("Hub de Qualidade de Vida [F5]").open(&mut open).fade_in(false).fade_out(false).default_pos([56.0, 40.0]).default_size([660.0, 430.0]).collapsible(false).show(root_ui.ctx(), |ui| {
-                if ui.is_sizing_pass() { ui.ctx().request_discard("qol_sizing"); }
-                ui.horizontal(|ui| {
-                    for (t, l) in [(QolTab::Teleport, "Central de Teleporte"), (QolTab::LootFilter, "Filtro de Drop & Auto-Venda"), (QolTab::CombatControl, "Controle de Combate (C.C)"), (QolTab::VisualOptions, "Opções & Visual")] {
-                        ui.selectable_value(&mut self.active_tab, t, l);
+            // `D5-11`: top-right clickable `[F5] QoL` pill when closed + live FPS overlay when `draw_fps` is on.
+            if !open {
+                let pill_x = (vw - 232.0).max(8.0);
+                egui::Area::new(egui::Id::new("qol_f5_pill"))
+                    .fixed_pos([pill_x, 8.0])
+                    .default_size([136.0, 24.0])
+                    .show(root_ui.ctx(), |ui| {
+                        if ui.is_sizing_pass() { ui.ctx().request_discard("qol_pill_sizing"); }
+                        ui.horizontal(|ui| {
+                            if ui.small_button("[F5] QoL").clicked() { open = true; }
+                            if va.visual.draw_fps {
+                                ui.label(format!("FPS:{fps_val}"));
+                            }
+                        });
+                    });
+            } else {
+                if va.visual.draw_fps {
+                    egui::Area::new(egui::Id::new("qol_fps_badge"))
+                        .fixed_pos([(vw - 210.0).max(8.0), 8.0])
+                        .default_size([72.0, 22.0])
+                        .show(root_ui.ctx(), |ui| {
+                            if ui.is_sizing_pass() { ui.ctx().request_discard("qol_fps_sizing"); }
+                            ui.label(format!("FPS:{fps_val}"));
+                        });
+                }
+                egui::Window::new("Hub de Qualidade de Vida [F5]").open(&mut open).fade_in(false).fade_out(false).default_pos(win_pos).default_size([win_w, win_h]).constrain(true).collapsible(false).show(root_ui.ctx(), |ui| {
+                    if ui.is_sizing_pass() { ui.ctx().request_discard("qol_sizing"); }
+                    ui.horizontal(|ui| {
+                        for (t, l) in [(QolTab::Teleport, "Central de Teleporte"), (QolTab::LootFilter, "Filtro de Drop & Auto-Venda"), (QolTab::CombatControl, "Controle de Combate (C.C)"), (QolTab::VisualOptions, "Opções & Visual")] {
+                            ui.selectable_value(&mut self.active_tab, t, l);
+                        }
+                    });
+                    ui.separator();
+                    match self.active_tab {
+                        QolTab::Teleport => self.ui_teleport_tab(ui, player, now_ms, &mut out),
+                        QolTab::LootFilter => self.ui_loot_tab(ui, player, &mut out),
+                        QolTab::CombatControl => Self::ui_cc_tab(ui, pos_xy, cc, &mut out),
+                        QolTab::VisualOptions => Self::ui_visual_tab(ui, va),
                     }
                 });
-                ui.separator();
-                match self.active_tab {
-                    QolTab::Teleport => self.ui_teleport_tab(ui, player, now_ms, &mut out),
-                    QolTab::LootFilter => self.ui_loot_tab(ui, player, &mut out),
-                    QolTab::CombatControl => Self::ui_cc_tab(ui, pos_xy, cc, &mut out),
-                    QolTab::VisualOptions => Self::ui_visual_tab(ui, va),
-                }
-            });
+            }
         });
-        self.engine.visible &= open;
-        (self.wants_pointer, self.wants_keyboard) = (self.engine.visible && self.ctx.egui_wants_pointer_input(), self.engine.visible && self.ctx.egui_wants_keyboard_input());
+        self.engine.visible = open;
+        (self.wants_pointer, self.wants_keyboard) = (self.ctx.egui_wants_pointer_input(), self.engine.visible && self.ctx.egui_wants_keyboard_input());
         (out.pixels_per_point, out.textures_delta, out.primitives) = (full.pixels_per_point, full.textures_delta, self.ctx.tessellate(full.shapes, full.pixels_per_point));
         out
     }
@@ -301,11 +344,29 @@ impl QolEguiHub {
         });
         let (mut hp, mut mt) = (cc.hp_threshold, cc.mount_threshold);
         if ui.add(Slider::new(&mut hp, 0..=90).text("HP %")).changed() { out.cc_sync = Some(cc.set_hp_threshold(hp, b"Auto HP OFF", b"Auto HP %d%%")); }
+        ui.horizontal(|ui| {
+            for (pct, lbl) in [(30, "30%"), (50, "50%"), (70, "70%")] {
+                if ui.small_button(lbl).clicked() { out.cc_sync = Some(cc.set_hp_threshold(pct, b"Auto HP OFF", b"Auto HP %d%%")); }
+            }
+            let toggle_lbl = if cc.game_auto == 0 { "Iniciar C.C" } else { "Parar C.C" };
+            if ui.button(toggle_lbl).clicked() {
+                let next = if cc.game_auto == 0 { 2 } else { 0 };
+                out.cc_sync = Some(cc.set_game_auto(next, Some(pos_xy), false));
+            }
+        });
         if ui.add(Slider::new(&mut mt, 0..=90).text("Montaria %")).changed() { out.cc_sync = Some(cc.set_mount_threshold(mt, b"Auto Mount OFF", b"Auto Mount %d%%")); }
     }
 
     #[rustfmt::skip]
     fn ui_visual_tab(ui: &mut egui::Ui, cfg: &mut QolVisualAudioSettings) {
+        ui.horizontal(|ui| {
+            if ui.small_button("Preset: Qualidade").clicked() {
+                (cfg.roof_alpha_fade, cfg.weather_enabled, cfg.visual.show_effects, cfg.visual.hide_effect) = (true, true, true, false);
+            }
+            if ui.small_button("Preset: Guerra (FPS)").clicked() {
+                (cfg.roof_alpha_fade, cfg.weather_enabled, cfg.visual.show_effects, cfg.visual.hide_effect, cfg.visual.draw_fps) = (true, false, false, true, true);
+            }
+        });
         ui.horizontal(|ui| {
             for (m, lbl) in [(0, "Câmera 1"), (1, "Câmera 2"), (2, "Câmera 3")] {
                 if ui.add_enabled(!(cfg.in_dungeon && m == 1), RadioButton::new(cfg.visual.camera_mode == m, lbl)).clicked() { cfg.visual.camera_mode = m; }
@@ -348,7 +409,8 @@ fn toggle_u8(ui: &mut egui::Ui, labels: &[&str], mask: &mut u8) -> bool {
 fn map_vk_to_egui_key(vk: u8) -> Option<Key> {
     match vk {
         0x08 => Some(Key::Backspace), 0x09 => Some(Key::Tab), 0x0D => Some(Key::Enter), 0x1B => Some(Key::Escape),
-        0x20 => Some(Key::Space), 0x2E => Some(Key::Delete),
+        0x20 => Some(Key::Space), 0x21 => Some(Key::PageUp), 0x22 => Some(Key::PageDown),
+        0x23 => Some(Key::End), 0x24 => Some(Key::Home), 0x2E => Some(Key::Delete),
         0x25..=0x28 => Some([Key::ArrowLeft, Key::ArrowUp, Key::ArrowRight, Key::ArrowDown][(vk - 0x25) as usize]),
         b'0'..=b'9' | b'A'..=b'Z' => Key::from_name(core::str::from_utf8(&[vk]).ok()?),
         _ => None,

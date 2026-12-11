@@ -4,7 +4,9 @@
 //! `ItemList.bin`, `SkillData.bin`, and `Mixlist.bin` via [`tmclient_common`] with safe fallbacks.
 
 use tmclient_common::{
-    app_config::{AppConfig, SnTable, bgm_volume_db, decode_app_config, parse_sn_bin, sound_volume_db},
+    app_config::{
+        AppConfig, SnTable, bgm_volume_db, decode_app_config, encode_app_config, parse_sn_bin, sound_volume_db,
+    },
     basedef_loaders::{
         MESSAGE_TABLE_BYTES, MIXLIST_NEED_SECTION_BYTES, MIXLIST_RESULT_SECTION_BYTES, apply_initial_item_reprice_raw,
         apply_item_name_stream_raw, apply_item_price_stream_raw, decode_item_list_raw, decode_message_bin_raw,
@@ -344,4 +346,67 @@ impl ClientBootstrapData {
         let sfx = sound_volume_db(self.config.sound_level);
         (sfx, bgm_volume_db(self.config.music_level))
     }
+}
+
+/// Persists `Config.bin` (`30` bytes) to `dir/Config.bin` (`D1-13`).
+pub fn save_app_config(dir: &std::path::Path, cfg: &AppConfig) -> std::io::Result<()> {
+    let mut raw = cfg.raw_config;
+    raw[0] = cfg.res_index.clamp(1, 11) as i16;
+    raw[2] = cfg.sound_level.clamp(0, 100) as i16;
+    raw[3] = cfg.music_level.clamp(0, 100) as i16;
+    raw[5] = cfg.bright.clamp(0, 100) as i16;
+    raw[8] = i16::from(cfg.fullscreen == 0);
+    raw[10] = i16::from(cfg.camera_rot != 0);
+    let bytes = encode_app_config(cfg.version, &raw);
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(dir.join("Config.bin"), bytes)
+}
+
+/// Persists `QolLootFilter.cfg` to `dir/QolLootFilter.cfg` (`D5-11`).
+pub fn save_qol_loot_cfg(dir: &std::path::Path, content: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(dir.join("QolLootFilter.cfg"), content.as_bytes())
+}
+
+/// Returns the current UTC `(day_of_month 1..=31, weekday 0=Sun..=6=Sat)` from [`std::time::SystemTime`] (`D1-10`).
+#[must_use]
+pub fn current_calendar_day_and_weekday() -> (u16, i32) {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0_i64, |d| d.as_secs() as i64);
+    let days = secs.div_euclid(86_400);
+    let weekday = ((days + 4).rem_euclid(7)) as i32;
+    // Howard Hinnant civil-from-days conversion (pure arithmetic, zero external crates).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1).clamp(1, 31) as u16;
+    (day, weekday)
+}
+
+/// Returns real system wall-clock entropy (`u64`) for keypad shuffle and PRNG seeding (`D1-10`, `D1-11`).
+#[must_use]
+pub fn system_entropy_u64() -> u64 {
+    let d = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let mut x = d.as_secs().wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ u64::from(d.subsec_nanos());
+    x ^= x >> 30;
+    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x ^= x >> 27;
+    x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
+}
+
+/// Generates 10 mixed `u32` entropy words for [`tmclient_scene::select_char_fsm::VirtualKeypadState::reset_with_entropy`].
+#[must_use]
+pub fn system_entropy_words_10(salt: u64) -> [u32; 10] {
+    let mut st = system_entropy_u64() ^ salt.wrapping_mul(0x517C_C1B7_2722_0A95);
+    core::array::from_fn(|_| {
+        st = st.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (st >> 32) as u32
+    })
 }

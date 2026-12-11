@@ -578,6 +578,19 @@ impl FieldActorsArena {
         a.resolved_equip = eq;
         a.weapon_types = [7, 6].map(|k| look.weapon_type(i32::from(s_eq[k] & 0xFFF)));
         a.god_cos = is_god_cos_or_celestial(s_eq[12], a.resolved_equip.look.face_mesh);
+        // `D3-12`: recalculate height, race/skin, scale, and speed whenever `0x036B` updates equipment/mount.
+        let hd = a.resolved_equip.head_index;
+        let (cid, lv, cn, sp3, is_loc) = (
+            u32::from(a.id.0),
+            a.score.level,
+            a.score.con_stat,
+            a.score.special[3],
+            a.is_local_player,
+        );
+        let (bs, cls, skin) = compute_char_height_and_race(look, cid, false, lv, cn, hd, sp3, !is_loc);
+        (a.class_id, a.skin_mesh_type) = (cls, skin);
+        a.scale = compute_race_scale(hd, bs, sp3);
+        a.move_state.max_speed = get_speed(&a.score) as f32;
         let _ = &mut s_eq;
         true
     }

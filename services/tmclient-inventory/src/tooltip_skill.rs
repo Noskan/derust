@@ -200,41 +200,41 @@ pub fn render_nightmare_tooltip(
             panel.last_nightmare_time = server_time;
             panel.nightmare_hms = [0, 0, 0];
         }
-        let now_nt = server_time.wrapping_sub(panel.last_nightmare_time) / 1000;
-        let next_nt = u32::from(panel.nightmare_hms[2])
-            + 60 * u32::from(panel.nightmare_hms[1])
-            + 3600 * u32::from(panel.nightmare_hms[0]);
-        let night_time = now_nt.wrapping_add(next_nt);
-        let mut min = 20u32;
-        let left_time = match item_index {
-            3324 | 3390 => 1200 * (night_time / 1200) + 1200,
-            3325 | 3391 => 1200 * (night_time / 1200) + 1500,
-            3326 | 3392 => 1200 * (night_time / 1200) + 1800,
-            _ => {
-                min = 30;
-                1800 * (night_time / 1800) + 1800
-            }
-        };
-        let diff = left_time.wrapping_sub(night_time);
-        if min - 4 <= ((diff / 60) % min) {
-            panel.params[line_id].text.set_bytes(b"0 : 0");
-            panel.params[line_id].color = 0xFFFF_FFAA;
-            line_id += 1;
-            c_snprintf(&mut panel.params[line_id].text, msgs.get(280), &[]);
-            panel.params[line_id].color = 0xFFFF_FFFF;
-            line_id += 1;
-        } else {
-            c_snprintf(
-                &mut panel.params[line_id].text,
-                b"%02d : %02d",
-                &[FmtArg::Uint((diff / 60) % min), FmtArg::Uint(diff % 60)],
-            );
-            panel.nightmare_time = server_time;
-            panel.params[line_id].color = 0xFFAA_FFAA;
-            line_id += 1;
-            c_snprintf(&mut panel.params[line_id].text, msgs.get(281), &[]);
-            panel.params[line_id].color = 0xFFAA_FFAA;
+    }
+    let now_nt = server_time.wrapping_sub(panel.last_nightmare_time) / 1000;
+    let next_nt = u32::from(panel.nightmare_hms[2])
+        + 60 * u32::from(panel.nightmare_hms[1])
+        + 3600 * u32::from(panel.nightmare_hms[0]);
+    let night_time = now_nt.wrapping_add(next_nt);
+    let mut min = 20u32;
+    let left_time = match item_index {
+        3324 | 3390 => 1200 * (night_time / 1200) + 1200,
+        3325 | 3391 => 1200 * (night_time / 1200) + 1500,
+        3326 | 3392 => 1200 * (night_time / 1200) + 1800,
+        _ => {
+            min = 30;
+            1800 * (night_time / 1800) + 1800
         }
+    };
+    let diff = left_time.wrapping_sub(night_time);
+    if min - 4 <= ((diff / 60) % min) {
+        panel.params[line_id].text.set_bytes(b"0 : 0");
+        panel.params[line_id].color = 0xFFFF_FFAA;
+        line_id += 1;
+        c_snprintf(&mut panel.params[line_id].text, msgs.get(280), &[]);
+        panel.params[line_id].color = 0xFFFF_FFFF;
+        line_id += 1;
+    } else {
+        c_snprintf(
+            &mut panel.params[line_id].text,
+            b"%02d : %02d",
+            &[FmtArg::Uint((diff / 60) % min), FmtArg::Uint(diff % 60)],
+        );
+        panel.nightmare_time = server_time;
+        panel.params[line_id].color = 0xFFAA_FFAA;
+        line_id += 1;
+        c_snprintf(&mut panel.params[line_id].text, msgs.get(281), &[]);
+        panel.params[line_id].color = 0xFFAA_FFAA;
     }
     line_id + 1
 }

@@ -23,6 +23,17 @@ use crate::{
 pub const OPCODE_REQ_SHOP_LIST: u16 = 0x027B;
 /// Outbound `MSG_CloseTrade` (`0x0384`) wire opcode.
 pub const OPCODE_CLOSE_TRADE: u16 = 0x0384;
+/// Inbound/outbound `MSG_RepurchaseItems` (`0x03E8`) wire opcode.
+pub const OPCODE_REPURCHASE_ITEMS: u16 = 0x03E8;
+/// Outbound `MSG_RandomQuizAnswer` (`0x02C7`) wire opcode.
+pub const OPCODE_QUIZ_ANSWER: u16 = 0x02C7;
+
+/// Active `0x01C6` (`MSG_RandomQuiz`) anti-bot/trivia question prompt (`D5-07`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RandomQuizState {
+    pub question: Vec<u8>,
+    pub answers: [Vec<u8>; 4],
+}
 
 /// Classical crafting NPC stations producing 84-byte `MSG_CombineItem*` packets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +79,12 @@ pub struct FieldPanelsAndMix {
     pub mix_inv: MixCarryGrid, pub mix_session: MixSession, pub active_station: CombineNpcStation,
     pub combine_mode: i32, pub combine8_pkt: CombinePacket, pub combine4_pkt: CombinePacket,
     pub mission_no: i32, pub mission_pkt: CombinePacket,
+    pub is_undo_shoplist: bool, pub repurchase_items: [(i32, Item, i32); 10], pub repurchase_indices: [i16; 10],
+    pub rmb_coin: i32, pub rmb_shop_open: bool, pub item_price_overrides: [(i16, i32); 2],
+    pub help_lines: Vec<Vec<u8>>, pub quest_lines: Vec<Vec<u8>>,
+    pub active_quiz: Option<RandomQuizState>, pub event_banner: Option<(Vec<u8>, u32)>,
+    pub quest_start_time_secs: i32, pub quest_start_ms: u32,
+    pub long_msg_lines: Option<([Vec<u8>; 4], u32)>, pub server_change_pending: bool,
 }
 
 impl FieldPanelsAndMix {
@@ -85,6 +102,38 @@ impl FieldPanelsAndMix {
             mix_soa: load_mix_table_soa(boot), mix_inv: MixCarryGrid::new(), mix_session: MixSession::new(char_id),
             active_station: CombineNpcStation::GeneralAnct, combine_mode: 0, combine8_pkt: CombinePacket::new(char_id), combine4_pkt: CombinePacket::new(char_id),
             mission_no: 0, mission_pkt: CombinePacket::new(char_id),
+            is_undo_shoplist: false, repurchase_items: [(0, Item::empty(), 0); 10], repurchase_indices: [0; 10],
+            rmb_coin: 0, rmb_shop_open: false, item_price_overrides: [(412, 0), (413, 0)],
+            help_lines: Vec::new(), quest_lines: Vec::new(),
+            active_quiz: None, event_banner: None, quest_start_time_secs: 0, quest_start_ms: 0,
+            long_msg_lines: None, server_change_pending: false,
+        }
+    }
+
+    /// Loads optional `UI/interface.txt`, `UI/command.txt`, `UI/etc.txt`, and `UI/Quest*.txt`
+    /// documentation buffers from `vfs` for the Help (`H`) and Quest (`Q`) panels (`D5-07`).
+    pub fn load_text_docs(&mut self, vfs: &crate::vfs::AssetVfs) {
+        self.help_lines.clear();
+        for path in ["UI/interface.txt", "UI/command.txt", "UI/etc.txt"] {
+            if let Ok(raw) = vfs.read(path) {
+                for line in raw.split(|&b| b == b'\n') {
+                    let clean: Vec<u8> = line.iter().copied().filter(|&b| b != b'\r' && b != 0).collect();
+                    if !clean.is_empty() && self.help_lines.len() < 48 {
+                        self.help_lines.push(clean);
+                    }
+                }
+            }
+        }
+        self.quest_lines.clear();
+        for path in ["UI/Quest.txt", "UI/Quest1.txt", "UI/descskillm.txt", "UI/mix4desc.txt"] {
+            if let Ok(raw) = vfs.read(path) {
+                for line in raw.split(|&b| b == b'\n') {
+                    let clean: Vec<u8> = line.iter().copied().filter(|&b| b != b'\r' && b != 0).collect();
+                    if !clean.is_empty() && self.quest_lines.len() < 48 {
+                        self.quest_lines.push(clean);
+                    }
+                }
+            }
         }
     }
 
@@ -137,7 +186,11 @@ impl FieldPanelsAndMix {
         if (t.actions & ACT_CLEAR_COMBINE) != 0 { self.combine8_pkt = CombinePacket::new(id); }
         if (t.actions & ACT_CLEAR_COMBINE4) != 0 { self.combine4_pkt = CombinePacket::new(id); }
         if (t.actions & ACT_CLEAR_MRMIX) != 0 { self.mix_session.clear_grid_list(); self.mix_session.inv_clear(&mut self.mix_inv); }
-        if (t.actions & ACT_CLOSE_SHOP) != 0 { self.shop_items = [Item::empty(); 27]; }
+        if (t.actions & ACT_CLOSE_SHOP) != 0 {
+            self.shop_items = [Item::empty(); 27];
+            self.is_undo_shoplist = false;
+            self.rmb_shop_open = false;
+        }
         if (t.actions & ACT_CLOSE_AUTOTRADE) != 0 { self.autotrade = mk_empty_autotrade(id); }
         if (t.actions & (ACT_CLOSE_TRADE | ACT_SEND_CLOSE_TRADE)) != 0 {
             if (t.actions & ACT_SEND_CLOSE_TRADE) != 0 || self.trade.opponent_id != 0 { out.push(new_wire_pkt(12, OPCODE_CLOSE_TRADE, id, 0)); }
@@ -181,7 +234,97 @@ impl FieldPanelsAndMix {
         (self.merchant_id, self.shop_type, self.shop_tax) = (merchant_id, i32::from_le_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]), i32::from_le_bytes([pkt[232], pkt[233], pkt[234], pkt[235]]));
         for (dst, chunk) in self.shop_items.iter_mut().zip(pkt[16..232].as_chunks::<8>().0) { *dst = Item::from_le_bytes(*chunk); }
         if self.shop_type == 3 { normalize_shop_skill_5027_order(&mut self.shop_items); self.visible_mask |= PNL_SKILLM & self.present_mask; }
-        else { let _ = self.set_commerce_panel(PNL_SHOP, true, out); }
+        else { self.is_undo_shoplist = false; let _ = self.set_commerce_panel(PNL_SHOP, true, out); }
+        true
+    }
+
+    /// Decodes inbound `0x03E8` (`MSG_RepurchaseItems`, `>= 176B`) buyback list and opens `PNL_SHOP` (`D6-11`).
+    pub fn on_packet_repurchase_items(&mut self, pkt: &[u8], out: &mut Vec<Vec<u8>>) -> bool {
+        if pkt.len() < 176 {
+            return false;
+        }
+        let target = i32::from_le_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]);
+        if target > 0 {
+            self.merchant_id = (target & 0xFFFF) as u16;
+        }
+        self.is_undo_shoplist = true;
+        self.repurchase_items = [(0, Item::empty(), 0); 10];
+        self.repurchase_indices = [0; 10];
+        for i in 0..10 {
+            let off = 16 + i * 16;
+            let order = i32::from_le_bytes([pkt[off], pkt[off + 1], pkt[off + 2], pkt[off + 3]]);
+            let it = Item::from_le_bytes([
+                pkt[off + 4],
+                pkt[off + 5],
+                pkt[off + 6],
+                pkt[off + 7],
+                pkt[off + 8],
+                pkt[off + 9],
+                pkt[off + 10],
+                pkt[off + 11],
+            ]);
+            let price = i32::from_le_bytes([pkt[off + 12], pkt[off + 13], pkt[off + 14], pkt[off + 15]]);
+            self.repurchase_items[i] = (order, it, price);
+            self.repurchase_indices[i] = it.index;
+        }
+        let _ = self.set_commerce_panel(PNL_SHOP, true, out);
+        true
+    }
+
+    /// Encodes an outbound `0x03E8` (`MSG_RepurchaseItems`, 176B) buyback request for slot `0..10` (`D6-11`).
+    #[must_use]
+    pub fn encode_repurchase_request(&self, slot: usize) -> Option<Vec<u8>> {
+        let (order, it, price) = *self.repurchase_items.get(slot)?;
+        if it.index <= 0 {
+            return None;
+        }
+        let mut pkt = vec![0_u8; 176];
+        pkt[0..2].copy_from_slice(&176_u16.to_le_bytes());
+        pkt[4..6].copy_from_slice(&OPCODE_REPURCHASE_ITEMS.to_le_bytes());
+        pkt[6..8].copy_from_slice(&self.char_id.to_le_bytes());
+        pkt[12..16].copy_from_slice(&i32::from(self.merchant_id).to_le_bytes());
+        pkt[16..20].copy_from_slice(&order.to_le_bytes());
+        pkt[20..28].copy_from_slice(&it.to_le_bytes());
+        pkt[28..32].copy_from_slice(&price.to_le_bytes());
+        Some(pkt)
+    }
+
+    /// Decodes inbound `0x01C6` (`MSG_RandomQuiz`, `>= 268B`) trivia modal (`D5-07`).
+    pub fn on_packet_random_quiz(&mut self, pkt: &[u8]) -> bool {
+        if pkt.len() < 268 {
+            return false;
+        }
+        let q = tmclient_ui::text_format::cstr_slice(&pkt[12..140]).to_vec();
+        let answers = core::array::from_fn(|i| {
+            let off = 140 + i * 32;
+            tmclient_ui::text_format::cstr_slice(&pkt[off..off + 32]).to_vec()
+        });
+        self.active_quiz = Some(RandomQuizState { question: q, answers });
+        true
+    }
+
+    /// Answers an active `0x01C6` quiz with `answer_idx` (`0..4`), emitting `16B 0x02C7` (`D5-07`).
+    pub fn answer_random_quiz(&mut self, answer_idx: i32, out: &mut Vec<Vec<u8>>) -> bool {
+        if self.active_quiz.is_none() || !(0..4).contains(&answer_idx) {
+            return false;
+        }
+        self.active_quiz = None;
+        let mut pkt = encode_std_parm(OPCODE_QUIZ_ANSWER, self.char_id, answer_idx);
+        pkt[0..2].copy_from_slice(&16_u16.to_le_bytes());
+        out.push(pkt.to_vec());
+        true
+    }
+
+    /// Decodes inbound `0x07B1` (`MSG_LongMessagePanel`, `>= 528B`) into 4 notice lines (`D5-07`).
+    pub fn on_packet_long_message(&mut self, pkt: &[u8], now_ms: u32) -> bool {
+        if pkt.len() < 528 {
+            return false;
+        }
+        let lines = core::array::from_fn(|i| {
+            let off = 16 + i * 128;
+            tmclient_ui::text_format::cstr_slice(&pkt[off..off + 128]).to_vec()
+        });
+        self.long_msg_lines = Some((lines, now_ms.wrapping_add(12_000)));
         true
     }
 
@@ -388,6 +531,199 @@ impl FieldPanelsAndMix {
             }
         }
     }
+
+    /// Emits readable overlays for secondary panels (`PNL_PARTY`, `PNL_HELP`, `PNL_QUEST`),
+    /// active `0x01C6` Quiz modals, `0x07B1` long notices, and Quest/Event timer banners (`D5-07`).
+    pub fn emit_secondary_overlays(
+        &self,
+        party_members: &[(u16, [u8; 16], i32, i32)],
+        vp_wh: [u32; 2],
+        now_ms: u32,
+        out: &mut Vec<UiDrawPrimitive>,
+    ) {
+        let vw = vp_wh[0].max(320) as f32;
+        let vh = vp_wh[1].max(240) as f32;
+        if self.is_visible(PNL_PARTY) {
+            let box_r = ScreenRect::new(
+                (vw - 220.0).max(8.0),
+                172.0,
+                210.0,
+                (36.0 + (party_members.len().max(1) as f32) * 24.0).min(240.0),
+            );
+            out.push(UiDrawPrimitive::SolidRect {
+                dst_rect: box_r,
+                color_argb: 0xCC12_1822,
+            });
+            push_mix_row(
+                out,
+                ScreenRect::new(box_r.x + 8.0, box_r.y + 4.0, box_r.width - 16.0, 16.0),
+                format!("Party ({})", party_members.len()).into_bytes(),
+                0xFFFF_DD77,
+            );
+            for (i, (id, name, hp, max_hp)) in party_members.iter().take(8).enumerate() {
+                let y = box_r.y + 24.0 + (i as f32) * 24.0;
+                let nm = tmclient_ui::text_format::cstr_slice(name);
+                let label = if nm.is_empty() {
+                    format!("#{id}  {hp}/{max_hp}")
+                } else {
+                    format!("{}  {hp}/{max_hp}", String::from_utf8_lossy(nm))
+                };
+                let frac = if *max_hp > 0 {
+                    (*hp as f32 / *max_hp as f32).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                out.push(UiDrawPrimitive::SolidRect {
+                    dst_rect: ScreenRect::new(box_r.x + 8.0, y + 14.0, box_r.width - 16.0, 4.0),
+                    color_argb: 0xCC33_1414,
+                });
+                out.push(UiDrawPrimitive::SolidRect {
+                    dst_rect: ScreenRect::new(box_r.x + 8.0, y + 14.0, (box_r.width - 16.0) * frac, 4.0),
+                    color_argb: if frac < 0.3 { 0xFFFF_4444 } else { 0xFF44_DD66 },
+                });
+                push_mix_row(
+                    out,
+                    ScreenRect::new(box_r.x + 8.0, y, box_r.width - 16.0, 14.0),
+                    label.into_bytes(),
+                    0xFFEE_F4FF,
+                );
+            }
+        }
+        if self.is_visible(PNL_HELP) {
+            let box_r = ScreenRect::new((vw - 360.0) * 0.5, (vh - 260.0) * 0.5, 360.0, 260.0);
+            out.push(UiDrawPrimitive::SolidRect {
+                dst_rect: box_r,
+                color_argb: 0xDC10_1622,
+            });
+            push_mix_row(
+                out,
+                ScreenRect::new(box_r.x + 10.0, box_r.y + 6.0, 340.0, 16.0),
+                b"Help (H) [ESC to close]".to_vec(),
+                0xFFFF_DD77,
+            );
+            let lines: &[Vec<u8>] = if self.help_lines.is_empty() {
+                &[]
+            } else {
+                &self.help_lines
+            };
+            if lines.is_empty() {
+                push_mix_row(
+                    out,
+                    ScreenRect::new(box_r.x + 10.0, box_r.y + 30.0, 340.0, 16.0),
+                    b"I: Bag  C: Char  S: Skills  M: Map  P: Party  F5: QoL".to_vec(),
+                    0xFFD8_E4F6,
+                );
+            } else {
+                for (i, ln) in lines.iter().take(13).enumerate() {
+                    push_mix_row(
+                        out,
+                        ScreenRect::new(box_r.x + 10.0, box_r.y + 28.0 + (i as f32) * 16.0, 340.0, 15.0),
+                        ln.clone(),
+                        0xFFD8_E4F6,
+                    );
+                }
+            }
+        }
+        if self.is_visible(PNL_QUEST) {
+            let box_r = ScreenRect::new((vw - 360.0) * 0.5, (vh - 240.0) * 0.5, 360.0, 240.0);
+            out.push(UiDrawPrimitive::SolidRect {
+                dst_rect: box_r,
+                color_argb: 0xDC10_1820,
+            });
+            push_mix_row(
+                out,
+                ScreenRect::new(box_r.x + 10.0, box_r.y + 6.0, 340.0, 16.0),
+                b"Quest Log (Q) [ESC to close]".to_vec(),
+                0xFFFF_DD77,
+            );
+            for (i, ln) in self.quest_lines.iter().take(12).enumerate() {
+                push_mix_row(
+                    out,
+                    ScreenRect::new(box_r.x + 10.0, box_r.y + 28.0 + (i as f32) * 16.0, 340.0, 15.0),
+                    ln.clone(),
+                    0xFFCC_EEFF,
+                );
+            }
+        }
+        if let Some(quiz) = &self.active_quiz {
+            let box_r = ScreenRect::new((vw - 380.0) * 0.5, 76.0, 380.0, 136.0);
+            out.push(UiDrawPrimitive::SolidRect {
+                dst_rect: box_r,
+                color_argb: 0xE614_1A28,
+            });
+            push_mix_row(
+                out,
+                ScreenRect::new(box_r.x + 10.0, box_r.y + 8.0, 360.0, 18.0),
+                quiz.question.clone(),
+                0xFFFF_EE77,
+            );
+            for (i, ans) in quiz.answers.iter().enumerate() {
+                let rx = box_r.x + 12.0 + ((i % 2) as f32) * 182.0;
+                let ry = box_r.y + 38.0 + ((i / 2) as f32) * 42.0;
+                out.push(UiDrawPrimitive::SolidRect {
+                    dst_rect: ScreenRect::new(rx, ry, 174.0, 32.0),
+                    color_argb: 0xCC24_334E,
+                });
+                let mut lbl = format!("[{}] ", i + 1).into_bytes();
+                lbl.extend_from_slice(ans);
+                push_mix_row(out, ScreenRect::new(rx + 6.0, ry + 8.0, 162.0, 16.0), lbl, 0xFFFF_FFFF);
+            }
+        }
+        if self.quest_start_time_secs > 0 {
+            let elapsed = (now_ms.wrapping_sub(self.quest_start_ms) / 1000) as i32;
+            let rem = (self.quest_start_time_secs - elapsed).max(0);
+            let txt = format!("Event Time: {:02}:{:02}", rem / 60, rem % 60);
+            let br = ScreenRect::new((vw - 180.0) * 0.5, 6.0, 180.0, 20.0);
+            out.push(UiDrawPrimitive::SolidRect {
+                dst_rect: br,
+                color_argb: 0xB810_1622,
+            });
+            out.push(UiDrawPrimitive::TextLabel {
+                dst_rect: br,
+                text_cp1252: txt.into_bytes(),
+                color_argb: 0xFFFF_DD66,
+                shadow: true,
+                align: TextAlign::Center,
+                check_zero: false,
+            });
+        }
+        if let Some((banner, exp)) = &self.event_banner
+            && now_ms.wrapping_sub(*exp) >= 0x8000_0000
+        {
+            let br = ScreenRect::new((vw - 220.0) * 0.5, 28.0, 220.0, 20.0);
+            out.push(UiDrawPrimitive::SolidRect {
+                dst_rect: br,
+                color_argb: 0xB810_1622,
+            });
+            out.push(UiDrawPrimitive::TextLabel {
+                dst_rect: br,
+                text_cp1252: banner.clone(),
+                color_argb: 0xFFAA_FFCC,
+                shadow: true,
+                align: TextAlign::Center,
+                check_zero: false,
+            });
+        }
+        if let Some((lines, exp)) = &self.long_msg_lines
+            && now_ms.wrapping_sub(*exp) >= 0x8000_0000
+        {
+            let br = ScreenRect::new((vw - 360.0) * 0.5, 52.0, 360.0, 74.0);
+            out.push(UiDrawPrimitive::SolidRect {
+                dst_rect: br,
+                color_argb: 0xD014_1824,
+            });
+            for (i, ln) in lines.iter().enumerate() {
+                if !ln.is_empty() {
+                    push_mix_row(
+                        out,
+                        ScreenRect::new(br.x + 8.0, br.y + 6.0 + (i as f32) * 16.0, 344.0, 15.0),
+                        ln.clone(),
+                        0xFFCC_AAFF,
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[rustfmt::skip]
@@ -395,11 +731,13 @@ fn mk_empty_trade(id: u16) -> TradePacketState { TradePacketState { header_id: i
 #[rustfmt::skip]
 fn mk_empty_autotrade(id: u16) -> AutoTradePacketState { AutoTradePacketState { header_id: id, carry_pos: [-1; 12], ..AutoTradePacketState::default() } }
 #[rustfmt::skip]
-const PANEL_WIDGET_MAP: [(i32, u32); 16] = [
+const PANEL_WIDGET_MAP: [(i32, u32); 23] = [
     (589_832, PNL_INVEN), (65_696, PNL_CHAR), (65_567, PNL_SKILL), (65_602, PNL_SKILLM),
     (65_692, PNL_SHOP), (65_686, PNL_CARGO), (576, PNL_TRADE), (646, PNL_AUTOTRADE),
     (65_857, PNL_ITEMMIX), (6_432, PNL_ITEMMIX4), (81_921, PNL_MRMIX), (86_017, PNL_MISSION),
     (6_185, PNL_HELLGATE), (6_400, PNL_GAMBLE), (65_879, PNL_SYSTEM), (475_136, PNL_PARTY),
+    (864, PNL_HELP), (1_054_256, PNL_QUEST), (12_288, PNL_SERVER), (12_544, PNL_PORTAL),
+    (8_705, PNL_FIREWORK), (8_961, PNL_TOTO), (669, PNL_MSG),
 ];
 #[rustfmt::skip]
 fn esc_simple_bit(act: EscCascadeAction) -> u32 {
