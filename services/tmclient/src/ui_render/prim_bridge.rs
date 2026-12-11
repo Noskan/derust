@@ -123,10 +123,18 @@ impl BatchRenderCtx<'_> {
                         b.push_cp1252_text(self.font, tx, start_y + (li as f32) * lh, line, &st);
                     }
                 } else {
-                    let clipped = clip_cp1252_to_width(self.font, text_cp1252, max_w);
+                    // WYD `.rc.bin` stores placeholder widths (`30..50px`) on short single-line labels
+                    // (`Coin`, `Exp`, `"Conectar"`, `"Criar Personagem"`); only clip when a run massively
+                    // overflows its box so classic `.rc.bin` captions are never truncated mid-word.
+                    let clip_limit = (max_w * 1.6).max(96.0);
+                    let clipped = if tw > clip_limit {
+                        clip_cp1252_to_width(self.font, text_cp1252, max_w)
+                    } else {
+                        text_cp1252.as_slice()
+                    };
                     let cw = self.font.measure_cp1252_width(clipped, 1.0);
-                    let tx = aligned_text_x(*r, cw, *align);
-                    let ty = r.y + ((r.height - lh) * 0.5).max(0.0);
+                    let tx = aligned_text_x(*r, cw, *align).round();
+                    let ty = (r.y + ((r.height - lh) * 0.5).max(0.0)).round();
                     b.push_cp1252_text(self.font, tx, ty, clipped, &st);
                 }
             }
@@ -174,7 +182,7 @@ fn aligned_text_x(r: ScreenRect, tw: f32, align: TextAlign) -> f32 {
     match align {
         TextAlign::Left => r.x + 2.0,
         TextAlign::NoMargin => r.x,
-        TextAlign::Center | TextAlign::Battle => r.x + ((r.width - tw) * 0.5).max(0.0),
+        TextAlign::Center | TextAlign::Battle => r.x + (r.width - tw) * 0.5,
         TextAlign::Right => r.x + (r.width - tw - 2.0).max(0.0),
     }
 }

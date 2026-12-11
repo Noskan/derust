@@ -341,7 +341,9 @@ fn rasterize_pen_into_cell(
     for (idx, &count) in hits.iter().enumerate() {
         if count > 0 {
             let (px, py) = ((idx % cell) as u32, (idx / cell) as u32);
-            atlas[((cy + py) * FONT_ATLAS_DIM + cx + px) as usize] = ((u16::from(count) * 255 + 8) / 16) as u8;
+            // Gamma-boost thin Light TTF stems (`powf(0.58)`) so 12px UI glyphs match crisp GDI/ClearType legibility.
+            let cov = (f32::from(count) / 16.0).powf(0.58);
+            atlas[((cy + py) * FONT_ATLAS_DIM + cx + px) as usize] = (cov * 255.0).round().clamp(0.0, 255.0) as u8;
             (x0, y0, x1, y1) = (x0.min(px), y0.min(py), x1.max(px + 1), y1.max(py + 1));
         }
     }

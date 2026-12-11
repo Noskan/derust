@@ -272,16 +272,18 @@ impl WidgetArena {
     }
 
     fn visible_draw_order(&self) -> Vec<usize> {
-        // Pre-order FIFO sibling traversal matching C++ `SControlContainer` (earlier siblings draw
-        // underneath later siblings, and `hit_test()` reverses this order to hit topmost controls first).
+        // Pre-order LIFO sibling traversal matching C++ `TreeNode::AddChild` (`TreeNode.cpp:120-128`,
+        // head-insertion into `m_pDown`): later records in `.rc.bin` (panel backgrounds like
+        // `66436`, `1543`, `1283`, `65890`, `1054274`, `6105`/`6106`) draw FIRST (underneath),
+        // while earlier siblings (buttons, texts, edits) draw LAST (on top) and win `hit_test()`.
         let (mut out, mut stack) = (Vec::with_capacity(self.nodes.len()), Vec::new());
         let top = |r: &usize, t: bool| self.nodes[*r].visible && self.nodes[*r].always_on_top == t;
         for pass_top in [false, true] {
-            stack.extend(self.roots.iter().rev().copied().filter(|r| top(r, pass_top)));
+            stack.extend(self.roots.iter().copied().filter(|r| top(r, pass_top)));
             while let Some(idx) = stack.pop() {
                 if self.nodes[idx].visible {
                     out.push(idx);
-                    stack.extend(self.nodes[idx].children.iter().rev().copied());
+                    stack.extend(self.nodes[idx].children.iter().copied());
                 }
             }
         }

@@ -83,7 +83,7 @@ fn wave_b_rc_bin_sprite_tint_800x600_scaling_panel_anchors_and_fifo_z_order() {
     );
 
     // 1. D5-01: textured `.rc.bin` sprites with `color = 0x0000_0000` or `0x7777_7777` MUST draw with `0xFFFF_FFFF`!
-    let mut invisible_rc = make_rc_record([1, 65_681, 0, 10], [10, 10, 80, 32]);
+    let mut invisible_rc = make_rc_record([2, 65_681, 0, 10], [10, 10, 80, 32]);
     invisible_rc.color = 0x0000_0000;
     let mut dimmed_btn = make_rc_record([2, 131_074, 0, 11], [10, 10, 80, 32]);
     dimmed_btn.color = 0x7777_7777_u32 as i32;
@@ -103,12 +103,17 @@ fn wave_b_rc_bin_sprite_tint_800x600_scaling_panel_anchors_and_fifo_z_order() {
         }
     }
 
-    // 2. D5-02: FIFO z-order — earlier sibling (65_681, tex=1) draws FIRST, later sibling (131_074, tex=2) draws SECOND
-    //    and wins top-down `hit_test()`!
-    assert!(matches!(prims[0], UiDrawPrimitive::SpriteQuad { texture_index: 1, .. }));
-    assert!(matches!(prims[1], UiDrawPrimitive::SpriteQuad { texture_index: 2, .. }));
+    // 2. D5-02: LIFO z-order matching C++ `TreeNode::AddChild` (`m_pDown` head insertion) —
+    //    later sibling (131_074, background, tex=2) draws FIRST underneath, earlier sibling (65_681, tex=1)
+    //    draws SECOND on top and wins top-down `hit_test()`!
+    assert!(matches!(prims[0], UiDrawPrimitive::SpriteQuad { texture_index: 2, .. }));
+    assert!(matches!(prims[1], UiDrawPrimitive::SpriteQuad { texture_index: 1, .. }));
     let hit = arena.hit_test(20.0, 20.0).map(|i| arena.nodes[i].id);
-    assert_eq!(hit, Some(131_074), "later sibling must draw on top and win hit_test");
+    assert_eq!(
+        hit,
+        Some(65_681),
+        "earlier sibling (inserted before background) must draw on top and win hit_test"
+    );
 
     // 3. D5-02: Real `FieldScene2.bin` 800x600 -> 1280x720 scaling & non-overlapping panel anchors!
     let mut eng = boot_field_engine(1_000);
@@ -461,4 +466,55 @@ fn wave_b_target_hp_affects_chat_bubbles_nick_guild_mark_chat_scroll_dropdown_an
         "clicking [TesterN]> row must prefill whisper '/TesterN ', got {:?}",
         String::from_utf8_lossy(&f.ui.hud.chat.edit_line)
     );
+}
+
+#[test]
+fn wave_b_selchar_real_rc_bin_background_draws_under_keypad_and_labels() {
+    let (_, overlay_dir) = locate_assets();
+    let Some(derust) = overlay_dir else { return };
+    let mut eng = TmClientEngine::boot(&ClientLaunchOptions {
+        base_dir: derust,
+        overlay_dir: None,
+        headless: true,
+        headless_ticks: 1,
+        connect_addr: None,
+    })
+    .expect("boot headless Derust");
+    eng.resize_viewport(1024, 768);
+    let mut acc = new_wire_pkt(CNF_ACCOUNT_LOGIN_WIRE_BYTES, MSG_CNF_ACCOUNT_LOGIN_OPCODE, 0, 1_000);
+    acc[12..16].copy_from_slice(&[0x11, 0x22, 0x33, 0x44]);
+    // Slot 0 character name at offset 28 + 16 (`STRUCT_SELCHAR.Name[4][16]`), `PosX/PosY` at 28..44, `Name` at 44..108.
+    acc[28..30].copy_from_slice(&2100_i16.to_le_bytes());
+    acc[36..38].copy_from_slice(&2100_i16.to_le_bytes());
+    acc[44..50].copy_from_slice(b"Noskan");
+    // Face `Equip[0]` at slot 0 (`44 + 64 + 4*48 = 300`).
+    acc[300..302].copy_from_slice(&6_i16.to_le_bytes());
+    eng.inject_server_packet(&acc, 1_000);
+    let _ = eng.step_tick(Some(1_016)).unwrap();
+
+    // Verify Keypad background sprite (`314x228`) draws BEFORE Keypad digit/title `TextLabel`s!
+    let prims = eng.scene_bridge.last_primitives();
+    let bg_idx = prims
+        .iter()
+        .position(|p| matches!(p, UiDrawPrimitive::SpriteQuad { dst_rect, .. } if dst_rect.width >= 300.0 && dst_rect.height >= 220.0))
+        .expect("keypad background panel 66436 must be emitted");
+    let text_after_bg = prims[bg_idx + 1..]
+        .iter()
+        .filter(|p| matches!(p, UiDrawPrimitive::TextLabel { text_cp1252, .. } if !text_cp1252.is_empty()))
+        .count();
+    assert!(
+        text_after_bg >= 10,
+        "Keypad digit/title TextLabels must draw AFTER background panel 66436 (got {text_after_bg} after bg_idx={bg_idx})"
+    );
+
+    if let Ok(diag_dir) = std::env::var("DERUST_SELCHAR_DIAG_DIR") {
+        let dir = PathBuf::from(diag_dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = eng.save_offscreen_png(&dir.join("01_selchar_keypad.png"));
+        // Unlock keypad and select slot 0 to inspect CharInfo labels too!
+        let unlock = new_wire_pkt(12, 0x0FDE, 0, 1_050);
+        eng.inject_server_packet(&unlock, 1_050);
+        let _ = eng.step_tick(Some(1_066)).unwrap();
+        let _ = eng.save_offscreen_png(&dir.join("02_selchar_charinfo.png"));
+    }
 }

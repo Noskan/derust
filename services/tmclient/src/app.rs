@@ -64,7 +64,7 @@ impl TmClientEngine {
         let ((sfx_cb, bgm_cb), c) = (bootstrap.audio_volumes_centibels(), &bootstrap.config);
         // `D1-13` (`NewApp.cpp:240-248`): `Config.bin` level `0` means muted (`> 0`, NOT `>= 0`!).
         let cfg = AudioConfig::from_centibels(c.sound_level > 0, c.music_level > 0, sfx_cb, bgm_cb);
-        let (mut audio, font_atlas) = (AudioEngine::new(cfg), Cp1252FontAtlas::load_best_available(&vfs, 13.0));
+        let (mut audio, font_atlas) = (AudioEngine::new(cfg), Cp1252FontAtlas::load_best_available(&vfs, 12.0));
         let desktop_audio = (!opts.headless)
             .then(DesktopAudioOutput::try_new)
             .flatten()
