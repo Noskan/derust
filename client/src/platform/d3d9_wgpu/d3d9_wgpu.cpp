@@ -849,7 +849,9 @@ public:
 
 		if (using_surface)
 		{
+#if !defined(__EMSCRIPTEN__)
 			wgpuSurfacePresent(surface_);
+#endif
 			wgpuTextureViewRelease(target_view);
 			wgpuTextureRelease(surf_tex.texture);
 		}
