@@ -6,7 +6,9 @@
 #include "platform/sdl_host.h"
 
 #include <SDL2/SDL.h>
+#if !defined(__EMSCRIPTEN__)
 #include <SDL2/SDL_syswm.h>
+#endif
 #include <webgpu/webgpu.h>
 #if !defined(__EMSCRIPTEN__)
 #include <webgpu/wgpu.h>
@@ -26,6 +28,14 @@ namespace
 std::string g_screenshot_path;
 int g_screenshot_frame = -1;
 int g_presented_frames = 0;
+
+#if defined(__EMSCRIPTEN__)
+WGPUInstance g_em_instance = nullptr;
+WGPUSurface g_em_surface = nullptr;
+WGPUAdapter g_em_adapter = nullptr;
+WGPUDevice g_em_device = nullptr;
+void (*g_em_on_ready)(bool) = nullptr;
+#endif
 
 inline WGPUStringView wgpu_str(const char* s)
 {
@@ -1178,6 +1188,18 @@ private:
 
 	void init_webgpu()
 	{
+#if defined(__EMSCRIPTEN__)
+		instance_ = g_em_instance;
+		surface_ = g_em_surface;
+		adapter_ = g_em_adapter;
+		device_ = g_em_device;
+		if (!device_ || !surface_)
+		{
+			std::fprintf(stderr, "[tm_wgpu] browser WebGPU not pre-initialized\n");
+			return;
+		}
+		queue_ = wgpuDeviceGetQueue(device_);
+#else
 		WGPUInstanceDescriptor inst_desc = WGPU_INSTANCE_DESCRIPTOR_INIT;
 		instance_ = wgpuCreateInstance(&inst_desc);
 		if (!instance_)
@@ -1269,6 +1291,7 @@ private:
 			return;
 
 		queue_ = wgpuDeviceGetQueue(device_);
+#endif
 
 		// Surface format (strictly linear Unorm — NOT sRGB — to match D3D9 gamma-space blending)
 		surface_format_ = WGPUTextureFormat_RGBA8Unorm;
@@ -2011,10 +2034,12 @@ private:
 		if (offscreen_view_) wgpuTextureViewRelease(offscreen_view_);
 		if (offscreen_tex_) wgpuTextureRelease(offscreen_tex_);
 		if (queue_) wgpuQueueRelease(queue_);
+#if !defined(__EMSCRIPTEN__)
 		if (device_) wgpuDeviceRelease(device_);
 		if (adapter_) wgpuAdapterRelease(adapter_);
 		if (surface_) wgpuSurfaceRelease(surface_);
 		if (instance_) wgpuInstanceRelease(instance_);
+#endif
 	}
 
 	UINT w_, h_;
@@ -2148,6 +2173,70 @@ void request_screenshot(const char* path, int at_frame)
 	g_screenshot_path = path ? path : "";
 	g_screenshot_frame = at_frame;
 }
+
+#if defined(__EMSCRIPTEN__)
+void async_init_browser(void (*on_ready)(bool ok))
+{
+	if (g_em_device && g_em_surface)
+	{
+		if (on_ready) on_ready(true);
+		return;
+	}
+	g_em_on_ready = on_ready;
+	WGPUInstanceDescriptor inst_desc = WGPU_INSTANCE_DESCRIPTOR_INIT;
+	g_em_instance = wgpuCreateInstance(&inst_desc);
+	if (!g_em_instance)
+	{
+		std::fprintf(stderr, "[tm_wgpu] browser wgpuCreateInstance failed\n");
+		if (on_ready) on_ready(false);
+		return;
+	}
+
+	WGPUEmscriptenSurfaceSourceCanvasHTMLSelector canvas = WGPU_EMSCRIPTEN_SURFACE_SOURCE_CANVAS_HTML_SELECTOR_INIT;
+	canvas.selector = wgpu_str("#canvas");
+	WGPUSurfaceDescriptor sdesc = WGPU_SURFACE_DESCRIPTOR_INIT;
+	sdesc.nextInChain = &canvas.chain;
+	g_em_surface = wgpuInstanceCreateSurface(g_em_instance, &sdesc);
+
+	WGPURequestAdapterOptions aopts = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
+	aopts.compatibleSurface = g_em_surface;
+	aopts.powerPreference = WGPUPowerPreference_HighPerformance;
+	WGPURequestAdapterCallbackInfo acb = WGPU_REQUEST_ADAPTER_CALLBACK_INFO_INIT;
+	acb.mode = WGPUCallbackMode_AllowSpontaneous;
+	acb.callback = [](WGPURequestAdapterStatus st, WGPUAdapter ad, WGPUStringView msg, void*, void*) {
+		if (st != WGPURequestAdapterStatus_Success || !ad)
+		{
+			std::fprintf(stderr, "[tm_wgpu] browser adapter failed: %.*s\n",
+			             static_cast<int>(msg.length), msg.data ? msg.data : "");
+			if (g_em_on_ready) g_em_on_ready(false);
+			return;
+		}
+		g_em_adapter = ad;
+		WGPUDeviceDescriptor ddesc = WGPU_DEVICE_DESCRIPTOR_INIT;
+		ddesc.label = wgpu_str("tm_wgpu_browser");
+		ddesc.uncapturedErrorCallbackInfo.callback = [](WGPUDevice const*, WGPUErrorType type, WGPUStringView emsg, void*, void*) {
+			std::fprintf(stderr, "[tm_wgpu] browser GPU error (%d): %.*s\n",
+			             static_cast<int>(type), static_cast<int>(emsg.length), emsg.data ? emsg.data : "");
+		};
+		WGPURequestDeviceCallbackInfo dcb = WGPU_REQUEST_DEVICE_CALLBACK_INFO_INIT;
+		dcb.mode = WGPUCallbackMode_AllowSpontaneous;
+		dcb.callback = [](WGPURequestDeviceStatus dst, WGPUDevice dev, WGPUStringView dmsg, void*, void*) {
+			if (dst != WGPURequestDeviceStatus_Success || !dev)
+			{
+				std::fprintf(stderr, "[tm_wgpu] browser device failed: %.*s\n",
+				             static_cast<int>(dmsg.length), dmsg.data ? dmsg.data : "");
+				if (g_em_on_ready) g_em_on_ready(false);
+				return;
+			}
+			g_em_device = dev;
+			std::fprintf(stderr, "[tm_wgpu] browser WebGPU adapter+device ready\n");
+			if (g_em_on_ready) g_em_on_ready(true);
+		};
+		wgpuAdapterRequestDevice(g_em_adapter, &ddesc, dcb);
+	};
+	wgpuInstanceRequestAdapter(g_em_instance, &aopts, acb);
+}
+#endif
 } // namespace tm_wgpu
 
 IDirect3D9* Direct3DCreate9(UINT)

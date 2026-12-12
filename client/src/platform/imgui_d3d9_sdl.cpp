@@ -146,13 +146,28 @@ void configure_theme_and_fonts(ImGuiIO& io)
 	if (g_pDevice && g_pDevice->m_dwScreenWidth <= 800)
 		fontSize = 14.0f;
 
+	const char* vfs_fonts[] = { "Font/FreeSans.ttf", "Font/tahoma.ttf", "UI/FreeSans.ttf" };
+	bool loaded = false;
+	for (const char* vp : vfs_fonts)
+	{
+		std::string rp = tm_vfs::resolve_read(vp);
+		if (FILE* f = std::fopen(rp.c_str(), "rb"))
+		{
+			std::fclose(f);
+			if (io.Fonts->AddFontFromFileTTF(rp.c_str(), fontSize, nullptr, io.Fonts->GetGlyphRangesDefault()) != nullptr)
+			{
+				loaded = true;
+				break;
+			}
+		}
+	}
 	const char* font_paths[] = {
 	    "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
 	    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
 	    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"};
-	bool loaded = false;
 	for (const char* p : font_paths)
 	{
+		if (loaded) break;
 		if (FILE* f = std::fopen(p, "rb"))
 		{
 			std::fclose(f);

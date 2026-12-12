@@ -17,4 +17,6 @@ int poll_state(uint32_t handle);
 // Optional CLI override (--connect ip:port)
 void set_connect_override(const char* host, int port);
 bool get_connect_override(const char** out_host, int* out_port);
+// Optional browser WebSocket bridge URL (e.g., "ws://localhost:8282/ws")
+void set_ws_url(const char* url);
 } // namespace tm_net

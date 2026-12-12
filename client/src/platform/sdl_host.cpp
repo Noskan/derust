@@ -14,6 +14,9 @@
 #include "net/CPSock.h"
 
 #include <SDL2/SDL.h>
+#if defined(__EMSCRIPTEN__)
+#include <emscripten/emscripten.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -445,7 +448,11 @@ DWORD timeGetTime()
 DWORD GetTickCount() { return timeGetTime(); }
 void Sleep(DWORD dwMilliseconds)
 {
+#if !defined(__EMSCRIPTEN__)
 	std::this_thread::sleep_for(std::chrono::milliseconds(dwMilliseconds));
+#else
+	(void)dwMilliseconds;
+#endif
 }
 BOOL QueryPerformanceFrequency(LARGE_INTEGER* lpFrequency)
 {
@@ -754,6 +761,55 @@ BOOL PtInRect(const RECT* lprc, POINT pt)
 // ---------------------------------------------------------------------------
 extern int APIENTRY wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int);
 
+#if defined(__EMSCRIPTEN__)
+namespace
+{
+void on_browser_wgpu_ready(bool ok)
+{
+	if (!ok)
+	{
+		std::fprintf(stderr, "[tm_host] WebGPU initialization failed in browser\n");
+		EM_ASM({
+			if (typeof window.onDerustError === 'function')
+				window.onDerustError('WebGPU nao disponivel neste navegador. Use Chrome/Edge/Firefox moderno com WebGPU habilitado.');
+		});
+		return;
+	}
+	EM_ASM({
+		if (typeof window.onDerustBooting === 'function')
+			window.onDerustBooting();
+	});
+	static char win_arg[] = "/w";
+	wWinMain(nullptr, nullptr, reinterpret_cast<LPWSTR>(win_arg), SW_SHOWNORMAL);
+}
+} // namespace
+
+extern "C" EMSCRIPTEN_KEEPALIVE void tm_web_start(const char* root_dir, const char* ws_url, int width, int height)
+{
+	if (width >= 640 && height >= 480)
+	{
+		g_win_w = width;
+		g_win_h = height;
+	}
+	else
+	{
+		g_win_w = 800;
+		g_win_h = 600;
+	}
+	if (ws_url && ws_url[0])
+		tm_net::set_ws_url(ws_url);
+	tm_vfs::init((root_dir && root_dir[0]) ? root_dir : "/wyd");
+	std::fprintf(stderr, "[tm_host] tm_web_start root=%s ws=%s size=%dx%d\n",
+	             tm_vfs::root_dir().c_str(), ws_url ? ws_url : "(auto)", g_win_w, g_win_h);
+	tm_wgpu::async_init_browser(on_browser_wgpu_ready);
+}
+
+int main(int, char**)
+{
+	std::fprintf(stderr, "[tm_host] Derust WASM module loaded — waiting for tm_web_start()\n");
+	return 0;
+}
+#else
 int main(int argc, char** argv)
 {
 	std::string root_dir = ".";
@@ -820,5 +876,6 @@ int main(int argc, char** argv)
 	SDL_Quit();
 	return rc;
 }
+#endif
 
 #endif // !defined(_WIN32)

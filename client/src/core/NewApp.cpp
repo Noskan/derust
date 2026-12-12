@@ -24,7 +24,11 @@
 #include "ui/SControlContainer.h"
 #if !defined(_WIN32)
 #include "platform/sdl_host.h"
+#if defined(__EMSCRIPTEN__)
+#include <emscripten/emscripten.h>
+#else
 #include <thread>
+#endif
 #endif
 
 const char ClassName[4] = "WYD";
@@ -552,6 +556,7 @@ HRESULT NewApp::Finalize()
 	
 	ImGuiOverlay::Shutdown();
 	SAFE_DELETE(g_pObjectManager);
+	m_pObjectManager = nullptr;
 	SAFE_DELETE(m_pTimerManager);
 	SAFE_DELETE(m_pRenderDevice);
 	SAFE_DELETE(m_pSoundManager);
@@ -569,51 +574,73 @@ HRESULT NewApp::Finalize()
 DWORD NewApp::Run()
 {
 #if !defined(_WIN32)
-	int frameCount = 0;
-	const int maxSmoke = tm_host::smoke_max_frames();
-	while (!tm_host::should_quit())
-	{
+	auto step_one_frame = [](NewApp* app) -> bool {
+		if (!app || tm_host::should_quit())
+			return false;
 		tm_host::pump_events();
 		if (tm_host::should_quit())
-			break;
+			return false;
 
-		if (m_bActive == 1)
+		if (app->m_bActive == 1)
 		{
-			unsigned int dwServerTime = m_pTimerManager->GetServerTime();
-			m_pEventTranslator->ReadInputEventData();
-			m_pEventTranslator->CameraEventData();
-			m_pObjectManager->FrameMove(dwServerTime);
+			unsigned int dwServerTime = app->m_pTimerManager->GetServerTime();
+			app->m_pEventTranslator->ReadInputEventData();
+			app->m_pEventTranslator->CameraEventData();
+			app->m_pObjectManager->FrameMove(dwServerTime);
 
-			if (m_pAviPlayer == nullptr || (m_pAviPlayer != nullptr && m_pAviPlayer->m_psCurrent != PLAYSTATE::Running))
+			if (app->m_pAviPlayer == nullptr || (app->m_pAviPlayer != nullptr && app->m_pAviPlayer->m_psCurrent != PLAYSTATE::Running))
 			{
-				RenderScene();
+				app->RenderScene();
 			}
-			if ((m_pAviPlayer == nullptr || (m_pAviPlayer != nullptr && m_pAviPlayer->m_psCurrent != PLAYSTATE::Running)) &&
-				m_pRenderDevice->m_pMeshManager == nullptr)
+			if ((app->m_pAviPlayer == nullptr || (app->m_pAviPlayer != nullptr && app->m_pAviPlayer->m_psCurrent != PLAYSTATE::Running)) &&
+				app->m_pRenderDevice->m_pMeshManager == nullptr)
 			{
-				if (!m_pRenderDevice->InitMeshManager())
+				if (!app->m_pRenderDevice->InitMeshManager())
 				{
-					MessageBoxA(m_hWnd, "Game data crashed. Install game again.", "Error", MB_SYSTEMMODAL);
-					PostMessageA(m_hWnd, WM_CLOSE, 0, 0);
+					MessageBoxA(app->m_hWnd, "Game data crashed. Install game again.", "Error", MB_SYSTEMMODAL);
+					PostMessageA(app->m_hWnd, WM_CLOSE, 0, 0);
 				}
-				SAFE_DELETE(m_pAviPlayer);
-				m_pObjectManager->SetCurrentState(ObjectManager::TM_GAME_STATE::TM_SELECTSERVER_STATE);
+				SAFE_DELETE(app->m_pAviPlayer);
+				app->m_pObjectManager->SetCurrentState(ObjectManager::TM_GAME_STATE::TM_SELECTSERVER_STATE);
 			}
-			if (m_pObjectManager->m_bCleanUp)
-				m_pObjectManager->CleanUp();
+			if (app->m_pObjectManager->m_bCleanUp)
+				app->m_pObjectManager->CleanUp();
+		}
+		return true;
+	};
 
-			++frameCount;
-			if (maxSmoke > 0 && frameCount >= maxSmoke)
-			{
-				std::fprintf(stderr, "[tm_host] smoke-frames=%d reached cleanly (scene=%d)\n",
-				             frameCount, g_pCurrentScene ? static_cast<int>(g_pCurrentScene->m_eSceneType) : -1);
-				Finalize();
-				break;
-			}
+#if defined(__EMSCRIPTEN__)
+	struct EmLoopCtx { NewApp* app; bool (*step)(NewApp*); };
+	static EmLoopCtx s_ctx{};
+	s_ctx.app = this;
+	s_ctx.step = +step_one_frame;
+	emscripten_set_main_loop_arg(
+		[](void* arg) {
+			auto* ctx = static_cast<EmLoopCtx*>(arg);
+			if (!ctx->step(ctx->app))
+				emscripten_cancel_main_loop();
+		},
+		&s_ctx,
+		0,
+		0);
+	return 0;
+#else
+	int frameCount = 0;
+	const int maxSmoke = tm_host::smoke_max_frames();
+	while (step_one_frame(this))
+	{
+		++frameCount;
+		if (maxSmoke > 0 && frameCount >= maxSmoke)
+		{
+			std::fprintf(stderr, "[tm_host] smoke-frames=%d reached cleanly (scene=%d)\n",
+			             frameCount, g_pCurrentScene ? static_cast<int>(g_pCurrentScene->m_eSceneType) : -1);
+			Finalize();
+			break;
 		}
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 	}
 	return 0;
+#endif
 #else
 	HACCEL hAccel = LoadAccelerators(0, MAKEINTRESOURCE(IDC_TMPROJECT));
 
@@ -1405,9 +1432,10 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 		DisableSysKey();
 
 		int nResult = newApp->Run();
+#if !defined(__EMSCRIPTEN__)
 		if (newApp)
 			delete newApp;
-
+#endif
 		return nResult;
 	}
 

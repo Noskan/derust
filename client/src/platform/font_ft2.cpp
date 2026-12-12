@@ -104,8 +104,10 @@ void ensure_freetype()
 		return;
 
 	const char* regular_candidates[] = {
+	    "Font/FreeSans.ttf",
 	    "Font/tahoma.ttf",
 	    "Font/arial.ttf",
+	    "UI/FreeSans.ttf",
 	    "UI/font.ttf",
 	    "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
 	    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",

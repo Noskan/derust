@@ -412,27 +412,59 @@ if(WIN32)
       strmiids
   )
 else()
-  find_package(PkgConfig REQUIRED)
-  pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
-  pkg_check_modules(FREETYPE REQUIRED IMPORTED_TARGET freetype2)
-  target_link_libraries(TMProject
-    PRIVATE
-      w2_shared
-      tm_crypto
-      tmclient_ffi
-      PkgConfig::SDL2
-      PkgConfig::FREETYPE
-      pthread
-      dl
-      m
-  )
-  if(TM_BACKEND STREQUAL "WEBGPU" AND NOT EMSCRIPTEN)
-    target_include_directories(TMProject PRIVATE "${WGPU_NATIVE_DIR}/include")
-    target_link_libraries(TMProject PRIVATE "${WGPU_NATIVE_DIR}/lib/libwgpu_native.so")
-    set_target_properties(TMProject PROPERTIES
-      BUILD_RPATH "${WGPU_NATIVE_DIR}/lib"
-      INSTALL_RPATH "${WGPU_NATIVE_DIR}/lib"
+  if(EMSCRIPTEN)
+    target_compile_options(TMProject
+      PRIVATE
+        --use-port=sdl2
+        --use-port=freetype
+        --use-port=emdawnwebgpu
     )
+    target_link_libraries(TMProject
+      PRIVATE
+        w2_shared
+        tm_crypto
+        tmclient_ffi
+    )
+    target_link_options(TMProject
+      PRIVATE
+        --use-port=sdl2
+        --use-port=freetype
+        --use-port=emdawnwebgpu
+        -lwebsocket.js
+        -sALLOW_MEMORY_GROWTH=1
+        -sINITIAL_MEMORY=268435456
+        -sMAXIMUM_MEMORY=2147483648
+        -sSTACK_SIZE=8388608
+        -sFORCE_FILESYSTEM=1
+        -sMODULARIZE=1
+        -sEXPORT_NAME=createDerustModule
+        "-sEXPORTED_RUNTIME_METHODS=['FS','ccall','cwrap','UTF8ToString','stringToUTF8']"
+        "-sEXPORTED_FUNCTIONS=['_main','_tm_web_start']"
+    )
+    set_target_properties(TMProject PROPERTIES SUFFIX ".js")
+  else()
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
+    pkg_check_modules(FREETYPE REQUIRED IMPORTED_TARGET freetype2)
+    target_link_libraries(TMProject
+      PRIVATE
+        w2_shared
+        tm_crypto
+        tmclient_ffi
+        PkgConfig::SDL2
+        PkgConfig::FREETYPE
+        pthread
+        dl
+        m
+    )
+    if(TM_BACKEND STREQUAL "WEBGPU")
+      target_include_directories(TMProject PRIVATE "${WGPU_NATIVE_DIR}/include")
+      target_link_libraries(TMProject PRIVATE "${WGPU_NATIVE_DIR}/lib/libwgpu_native.so")
+      set_target_properties(TMProject PROPERTIES
+        BUILD_RPATH "${WGPU_NATIVE_DIR}/lib"
+        INSTALL_RPATH "${WGPU_NATIVE_DIR}/lib"
+      )
+    endif()
   endif()
 endif()
 
