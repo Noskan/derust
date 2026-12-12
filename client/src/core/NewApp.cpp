@@ -185,7 +185,7 @@ NewApp::NewApp()
 
 NewApp::~NewApp()
 {
-	if (m_bwFullScreen)
+	if (m_bwFullScreen && m_pRenderDevice)
 		m_pRenderDevice->RestoreWindowMode();
 
 	LOG_FINALIZELOG();
@@ -607,6 +607,7 @@ DWORD NewApp::Run()
 			{
 				std::fprintf(stderr, "[tm_host] smoke-frames=%d reached cleanly (scene=%d)\n",
 				             frameCount, g_pCurrentScene ? static_cast<int>(g_pCurrentScene->m_eSceneType) : -1);
+				Finalize();
 				break;
 			}
 		}

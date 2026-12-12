@@ -30,8 +30,8 @@
 namespace
 {
 SDL_Window* g_window = nullptr;
-int g_win_w = 800;
-int g_win_h = 600;
+int g_win_w = 0;
+int g_win_h = 0;
 bool g_quit = false;
 int g_smoke_frames = -1;
 bool g_headless_smoke = false;
@@ -228,7 +228,7 @@ bool create_window(const char* title, int width, int height, bool fullscreen)
 			return false;
 		}
 	}
-	Uint32 flags = SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE;
+	Uint32 flags = SDL_WINDOW_SHOWN;
 	if (fullscreen && !g_headless_smoke)
 		flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
 	g_window = SDL_CreateWindow(

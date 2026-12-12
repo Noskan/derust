@@ -139,19 +139,19 @@ fn vs_main(in: VsIn) -> VsOut {
 
         if (u.light0_dir.w > 0.5) {
             let n_world = normalize((u.world * vec4<f32>(in.normal, 0.0)).xyz + vec3<f32>(0.0, 0.00001, 0.0));
-            var lit_rgb = u.mat_ambient.rgb;
+            let base_diff = select(u.mat_diffuse, in.color, has_vcolor);
+            var lit_rgb = u.mat_ambient.rgb * select(vec3<f32>(1.0), in.color.rgb, has_vcolor);
             if (u.light0_diff.w > 0.5) {
                 let ndl0 = max(dot(n_world, -normalize(u.light0_dir.xyz)), 0.0);
-                lit_rgb += u.light0_diff.rgb * ndl0;
+                lit_rgb += u.light0_diff.rgb * base_diff.rgb * ndl0;
             }
             if (u.light1_dir.w > 0.5) {
                 let ndl1 = max(dot(n_world, -normalize(u.light1_dir.xyz)), 0.0);
-                lit_rgb += u.light1_diff.rgb * ndl1;
+                lit_rgb += u.light1_diff.rgb * base_diff.rgb * ndl1;
             }
-            let base_alpha = select(u.mat_diffuse.a, in.color.a, has_vcolor);
-            out.diffuse = vec4<f32>(clamp(lit_rgb, vec3<f32>(0.0), vec3<f32>(1.0)), base_alpha);
+            out.diffuse = vec4<f32>(clamp(lit_rgb, vec3<f32>(0.0), vec3<f32>(1.0)), base_diff.a);
         } else {
-            out.diffuse = select(u.mat_diffuse, in.color, has_vcolor);
+            out.diffuse = select(vec4<f32>(1.0), in.color, has_vcolor);
         }
 
         if (u.fog_color.w > 0.5) {
@@ -214,8 +214,11 @@ fn eval_alpha_op(op: u32, a1: vec4<f32>, a2: vec4<f32>) -> f32 {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let t0_raw = textureSample(tex0, samp0, in.uv0);
-    let t1_raw = textureSample(tex1, samp1, in.uv1);
+    let flags = u.stage1_a.z;
+    let uv0_eff = select(in.uv0, in.uv1, (flags & 4u) != 0u);
+    let uv1_eff = select(in.uv0, in.uv1, (flags & 8u) != 0u);
+    let t0_raw = textureSample(tex0, samp0, uv0_eff);
+    let t1_raw = textureSample(tex1, samp1, uv1_eff);
     let has_t0 = (u.stage1_a.w & 1u) != 0u;
     let has_t1 = (u.stage1_a.w & 2u) != 0u;
     let t0 = select(vec4<f32>(1.0), t0_raw, has_t0);
@@ -1118,13 +1121,17 @@ public:
 	{
 		if (!bound_vb_ || !bound_ib_ || primCount == 0 || bound_vb_stride_ == 0 || offscreen_rt_active_)
 			return S_OK;
-		if (bound_vs_ != nullptr)
-			return S_OK; // Hardware vertex shaders (skinmesh/vseffect) implemented in Marco 3
 		const bool is32 = (bound_ib_->format() == D3DFMT_INDEX32);
 		const size_t idx_elem = is32 ? 4 : 2;
 		const size_t idx_off = static_cast<size_t>(startIndex) * idx_elem;
 		if (idx_off >= bound_ib_->byte_size() || bound_vb_offset_ >= bound_vb_->byte_size())
 			return S_OK;
+		if (bound_vs_ != nullptr)
+		{
+			submit_skinned_indexed(pt, primCount, bound_vb_->bytes() + bound_vb_offset_, bound_vb_stride_,
+			                       bound_ib_->bytes() + idx_off, is32, BaseVertexIndex);
+			return S_OK;
+		}
 		submit_vertices(pt, primCount, bound_vb_->bytes() + bound_vb_offset_, bound_vb_stride_,
 		                bound_ib_->bytes() + idx_off, is32, BaseVertexIndex);
 		return S_OK;
@@ -1653,9 +1660,9 @@ private:
 		u.light0_dir[2] = lights_[0].Direction.z;
 		u.light0_dir[3] = rs_[D3DRS_LIGHTING] ? 1.0f : 0.0f;
 
-		u.light0_diff[0] = lights_[0].Diffuse.r * material_.Diffuse.r;
-		u.light0_diff[1] = lights_[0].Diffuse.g * material_.Diffuse.g;
-		u.light0_diff[2] = lights_[0].Diffuse.b * material_.Diffuse.b;
+		u.light0_diff[0] = lights_[0].Diffuse.r;
+		u.light0_diff[1] = lights_[0].Diffuse.g;
+		u.light0_diff[2] = lights_[0].Diffuse.b;
 		u.light0_diff[3] = light_enabled_[0] ? 1.0f : 0.0f;
 
 		u.light1_dir[0] = lights_[1].Direction.x;
@@ -1663,9 +1670,9 @@ private:
 		u.light1_dir[2] = lights_[1].Direction.z;
 		u.light1_dir[3] = light_enabled_[1] ? 1.0f : 0.0f;
 
-		u.light1_diff[0] = lights_[1].Diffuse.r * material_.Diffuse.r;
-		u.light1_diff[1] = lights_[1].Diffuse.g * material_.Diffuse.g;
-		u.light1_diff[2] = lights_[1].Diffuse.b * material_.Diffuse.b;
+		u.light1_diff[0] = lights_[1].Diffuse.r;
+		u.light1_diff[1] = lights_[1].Diffuse.g;
+		u.light1_diff[2] = lights_[1].Diffuse.b;
 		u.light1_diff[3] = light_enabled_[1] ? 1.0f : 0.0f;
 
 		D3DXCOLOR tf(rs_[D3DRS_TEXTUREFACTOR]);
@@ -1686,9 +1693,191 @@ private:
 		u.stage1[3] = tss_[1][D3DTSS_ALPHAOP];
 		u.stage1_a[0] = tss_[1][D3DTSS_ALPHAARG1];
 		u.stage1_a[1] = tss_[1][D3DTSS_ALPHAARG2];
-		u.stage1_a[2] = (is_rhw ? 1u : 0u) | (has_vcolor ? 2u : 0u);
+		const uint32_t tci0 = tss_[0][D3DTSS_TEXCOORDINDEX] & 0xFFFFu;
+		const uint32_t tci1 = tss_[1][D3DTSS_TEXCOORDINDEX] & 0xFFFFu;
+		u.stage1_a[2] = (is_rhw ? 1u : 0u) | (has_vcolor ? 2u : 0u) |
+		                ((tci0 != 0) ? 4u : 0u) | ((tci1 != 0) ? 8u : 0u);
 		u.stage1_a[3] = (bound_tex_[0] ? 1u : 0u) | (bound_tex_[1] ? 2u : 0u);
 		return u;
+	}
+
+	// Exact evaluator for WYD skinmesh1..8.bin D3D9 vertex shaders (disassembled 1:1)
+	void submit_skinned_indexed(D3DPRIMITIVETYPE pt, UINT primCount, const uint8_t* vbase, UINT stride,
+	                            const void* idxData, bool idx32, INT baseVertex)
+	{
+		if (pt != D3DPT_TRIANGLELIST || !bound_decl_ || !bound_vs_)
+			return;
+
+		// Parse element offsets from active VertexDecl1..4
+		int off_pos = -1, off_wt = -1, off_idx = -1, off_norm = -1, off_uv = -1;
+		int wt_count = 0;
+		for (const auto& el : bound_decl_->elements())
+		{
+			if (el.Usage == D3DDECLUSAGE_POSITION) off_pos = el.Offset;
+			else if (el.Usage == D3DDECLUSAGE_BLENDWEIGHT)
+			{
+				off_wt = el.Offset;
+				wt_count = (el.Type == D3DDECLTYPE_FLOAT1) ? 1 :
+				           (el.Type == D3DDECLTYPE_FLOAT2 ? 2 : (el.Type == D3DDECLTYPE_FLOAT3 ? 3 : 4));
+			}
+			else if (el.Usage == D3DDECLUSAGE_BLENDINDICES) off_idx = el.Offset;
+			else if (el.Usage == D3DDECLUSAGE_NORMAL) off_norm = el.Offset;
+			else if (el.Usage == D3DDECLUSAGE_TEXCOORD && el.UsageIndex == 0) off_uv = el.Offset;
+		}
+		if (off_pos < 0 || off_idx < 0)
+			return;
+
+		const int num_bones = std::clamp(wt_count + 1, 1, 4);
+		const int vs_id = bound_vs_->id(); // 1..4 = lit skinmesh1..4; 5..8 = fullbright skinmesh5..8
+		const bool is_fullbright = (vs_id >= 5 && vs_id <= 8);
+		const bool use_view_inv = (vs_id >= 2 && vs_id <= 8);
+
+		auto eval_vert = [&](uint32_t raw_i) -> WgpuVert {
+			uint32_t vi = idx32 ? static_cast<const uint32_t*>(idxData)[raw_i]
+			                    : static_cast<const uint16_t*>(idxData)[raw_i];
+			int64_t final_vi = static_cast<int64_t>(vi) + static_cast<int64_t>(baseVertex);
+			if (final_vi < 0) final_vi = 0;
+			const uint8_t* vp = vbase + static_cast<size_t>(final_vi) * stride;
+
+			float p[3]{};
+			std::memcpy(p, vp + off_pos, 12);
+			float n[3] = {0.0f, 1.0f, 0.0f};
+			if (off_norm >= 0) std::memcpy(n, vp + off_norm, 12);
+			float uv[2]{};
+			if (off_uv >= 0) std::memcpy(uv, vp + off_uv, 8);
+
+			uint8_t bidx[4]{};
+			std::memcpy(bidx, vp + off_idx, 4); // v2.zyxw * 765.01 => natural byte order [0,1,2,3]
+
+			float w[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+			if (num_bones > 1 && off_wt >= 0)
+			{
+				float sum = 0.0f;
+				for (int k = 0; k < num_bones - 1; ++k)
+				{
+					std::memcpy(&w[k], vp + off_wt + k * 4, 4);
+					sum += w[k];
+				}
+				w[num_bones - 1] = 1.0f - sum;
+			}
+
+			float r4x = 0.0f, r4y = 0.0f, r4z = 0.0f;
+			float r5x = 0.0f, r5y = 0.0f, r5z = 0.0f;
+			for (int k = 0; k < num_bones; ++k)
+			{
+				const float wk = w[k];
+				const uint32_t reg = 9u + 3u * static_cast<uint32_t>(bidx[k]);
+				if (reg + 2 >= 256) continue;
+				const float* r0 = vs_consts_[reg + 0];
+				const float* r1 = vs_consts_[reg + 1];
+				const float* r2 = vs_consts_[reg + 2];
+				r4x += wk * (p[0] * r0[0] + p[1] * r0[1] + p[2] * r0[2] + r0[3]);
+				r4y += wk * (p[0] * r1[0] + p[1] * r1[1] + p[2] * r1[2] + r1[3]);
+				r4z += wk * (p[0] * r2[0] + p[1] * r2[1] + p[2] * r2[2] + r2[3]);
+				r5x += wk * (n[0] * r0[0] + n[1] * r0[1] + n[2] * r0[2]);
+				r5y += wk * (n[0] * r1[0] + n[1] * r1[1] + n[2] * r1[2]);
+				r5z += wk * (n[0] * r2[0] + n[1] * r2[1] + n[2] * r2[2]);
+			}
+
+			float nlen = std::sqrt(r5x * r5x + r5y * r5y + r5z * r5z);
+			if (nlen > 1e-6f) { r5x /= nlen; r5y /= nlen; r5z /= nlen; }
+
+			float lx = r5x, ly = r5y, lz = r5z;
+			if (use_view_inv)
+			{
+				lx = r5x * vs_consts_[92][0] + r5y * vs_consts_[92][1] + r5z * vs_consts_[92][2];
+				ly = r5x * vs_consts_[93][0] + r5y * vs_consts_[93][1] + r5z * vs_consts_[93][2];
+				lz = r5x * vs_consts_[94][0] + r5y * vs_consts_[94][1] + r5z * vs_consts_[94][2];
+				float ll = std::sqrt(lx * lx + ly * ly + lz * lz);
+				if (ll > 1e-6f) { lx /= ll; ly /= ll; lz /= ll; }
+			}
+
+			float ndl = std::max(0.0f, lx * vs_consts_[1][0] + ly * vs_consts_[1][1] + lz * vs_consts_[1][2]);
+			float c_r, c_g, c_b, c_a;
+			if (is_fullbright)
+			{
+				c_r = std::min(1.0f, vs_consts_[7][0] + vs_consts_[8][0]);
+				c_g = std::min(1.0f, vs_consts_[7][1] + vs_consts_[8][1]);
+				c_b = std::min(1.0f, vs_consts_[7][2] + vs_consts_[8][2]);
+				c_a = std::min(1.0f, vs_consts_[7][3] + vs_consts_[8][3]);
+			}
+			else
+			{
+				c_r = std::min(1.0f, ndl * vs_consts_[8][0] + vs_consts_[7][0]);
+				c_g = std::min(1.0f, ndl * vs_consts_[8][1] + vs_consts_[7][1]);
+				c_b = std::min(1.0f, ndl * vs_consts_[8][2] + vs_consts_[7][2]);
+				c_a = std::min(1.0f, ndl * vs_consts_[8][3] + vs_consts_[7][3]);
+			}
+
+			auto u8c = [](float x) -> uint32_t {
+				return static_cast<uint32_t>(std::clamp(x, 0.0f, 1.0f) * 255.0f + 0.5f);
+			};
+
+			WgpuVert out{};
+			out.pos[0] = r4x;
+			out.pos[1] = r4y;
+			out.pos[2] = r4z;
+			out.pos[3] = 1.0f;
+			out.normal[0] = r5x;
+			out.normal[1] = r5y;
+			out.normal[2] = r5z;
+			out.color = u8c(c_r) | (u8c(c_g) << 8) | (u8c(c_b) << 16) | (u8c(c_a) << 24);
+			out.uv0[0] = uv[0];
+			out.uv0[1] = uv[1];
+			// Scrolling metallic refine/shine UV1 (exact match to skinmesh*.bin oT1)
+			const float scroll = (vs_id == 1) ? vs_consts_[0][1] : vs_consts_[0][2];
+			out.uv1[0] = r5x + scroll;
+			out.uv1[1] = r4y + scroll;
+			return out;
+		};
+
+		const uint32_t first_v = static_cast<uint32_t>(frame_verts_.size());
+		frame_verts_.reserve(frame_verts_.size() + primCount * 3);
+		for (UINT i = 0; i < primCount * 3; ++i)
+			frame_verts_.push_back(eval_vert(i));
+
+		const uint32_t vcount = static_cast<uint32_t>(frame_verts_.size()) - first_v;
+		if (vcount == 0)
+			return;
+
+		// Vertices are already in view-space (c[9..] = Bone*View) with lighting baked into out.color.
+		// Project using c[2..5]^T == m_matProj and disable FFP lighting so out.color passes straight through.
+		DrawUniforms u = build_uniforms(false, true);
+		D3DXMATRIX ident;
+		D3DXMatrixIdentity(&ident);
+		std::memcpy(u.world, &ident._11, 64);
+		D3DXMATRIX proj_from_c2{};
+		for (int r = 0; r < 4; ++r)
+			for (int c = 0; c < 4; ++c)
+				proj_from_c2.m[c][r] = vs_consts_[2 + r][c]; // un-transpose c[2..5]
+		std::memcpy(u.wvp, &proj_from_c2._11, 64);
+		u.light0_dir[3] = 0.0f; // lighting already evaluated in vertex shader
+
+		// Use shader fog constants c[6] = (1, fEnd, 1/fDist, 0) if fog enabled
+		if (rs_[D3DRS_FOGENABLE] && vs_consts_[6][2] > 1e-6f)
+		{
+			float fEnd = vs_consts_[6][1];
+			float fDist = 1.0f / vs_consts_[6][2];
+			u.screen_fog[2] = fEnd - fDist;
+			u.screen_fog[3] = fEnd;
+		}
+
+		uint32_t ubo_off = static_cast<uint32_t>(frame_ubos_.size() * sizeof(DrawUniforms));
+		frame_ubos_.push_back(u);
+
+		DrawCmd cmd{};
+		cmd.pipe_key = current_pipeline_key(false, false);
+		cmd.first_vertex = first_v;
+		cmd.vertex_count = vcount;
+		cmd.ubo_offset = ubo_off;
+		cmd.tex0 = bound_tex_[0];
+		cmd.tex1 = bound_tex_[1];
+		cmd.samp0_key = sampler_key(0);
+		cmd.samp1_key = sampler_key(1);
+		cmd.viewport = viewport_;
+		cmd.scissor_enable = rs_[D3DRS_SCISSORTESTENABLE] != 0;
+		cmd.scissor = scissor_rect_;
+		frame_cmds_.push_back(cmd);
 	}
 
 	void submit_vertices(D3DPRIMITIVETYPE pt, UINT primCount, const uint8_t* vbase, UINT stride,
