@@ -236,13 +236,20 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     var cur = in.diffuse;
 
+    // D3D9 FFP rule: if stage N has SetTexture(N, NULL) and references D3DTA_TEXTURE,
+    // stage N (and subsequent stages) are disabled and `cur` (diffuse) passes through intact.
+    // This governs RenderRectNoTex (overhead HP bars, chat background) and RenderRectProgress2.
+    let s0_c_uses_tex = ((u.stage0.y & 0xFu) == 2u) || ((u.stage0.x != 2u) && ((u.stage0.z & 0xFu) == 2u));
+    let s0_active = (u.stage0.x != 1u) && (has_t0 || !s0_c_uses_tex);
+
     // Stage 0
-    if (u.stage0.x != 1u) { // != D3DTOP_DISABLE
+    if (s0_active) {
         let c1 = select_arg(u.stage0.y, cur, in.diffuse, t0, u.tfactor);
         let c2 = select_arg(u.stage0.z, cur, in.diffuse, t0, u.tfactor);
         let rgb = eval_color_op(u.stage0.x, c1, c2, t0, in.diffuse, cur, u.tfactor);
         var a = cur.a;
-        if (u.stage0.w != 1u) {
+        let s0_a_uses_tex = ((u.stage0_a.x & 0xFu) == 2u) || ((u.stage0.w != 2u) && ((u.stage0_a.y & 0xFu) == 2u));
+        if (u.stage0.w != 1u && (has_t0 || !s0_a_uses_tex)) {
             let a1 = select_arg(u.stage0_a.x, cur, in.diffuse, t0, u.tfactor);
             let a2 = select_arg(u.stage0_a.y, cur, in.diffuse, t0, u.tfactor);
             a = eval_alpha_op(u.stage0.w, a1, a2);
@@ -251,12 +258,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
 
     // Stage 1
-    if (u.stage1.x != 1u) {
+    let s1_c_uses_tex = ((u.stage1.y & 0xFu) == 2u) || ((u.stage1.x != 2u) && ((u.stage1.z & 0xFu) == 2u));
+    if (s0_active && u.stage1.x != 1u && (has_t1 || !s1_c_uses_tex)) {
         let c1 = select_arg(u.stage1.y, cur, in.diffuse, t1, u.tfactor);
         let c2 = select_arg(u.stage1.z, cur, in.diffuse, t1, u.tfactor);
         let rgb = eval_color_op(u.stage1.x, c1, c2, t1, in.diffuse, cur, u.tfactor);
         var a = cur.a;
-        if (u.stage1.w != 1u) {
+        let s1_a_uses_tex = ((u.stage1_a.x & 0xFu) == 2u) || ((u.stage1.w != 2u) && ((u.stage1_a.y & 0xFu) == 2u));
+        if (u.stage1.w != 1u && (has_t1 || !s1_a_uses_tex)) {
             let a1 = select_arg(u.stage1_a.x, cur, in.diffuse, t1, u.tfactor);
             let a2 = select_arg(u.stage1_a.y, cur, in.diffuse, t1, u.tfactor);
             a = eval_alpha_op(u.stage1.w, a1, a2);
