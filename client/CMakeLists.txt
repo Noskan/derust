@@ -3,9 +3,10 @@ cmake_minimum_required(VERSION 3.24)
 if(WIN32)
   set(_tm_default_backend "D3D9")
 else()
-  set(_tm_default_backend "NULL")
+  set(_tm_default_backend "WEBGPU")
 endif()
 set(TM_BACKEND "${_tm_default_backend}" CACHE STRING "Client GPU backend: D3D9, NULL, or WEBGPU")
+set(WGPU_NATIVE_DIR "$ENV{HOME}/.local/wgpu-native" CACHE PATH "Path to wgpu-native SDK (include/webgpu and lib/)")
 
 if(WIN32 AND TM_BACKEND STREQUAL "D3D9")
   set(_tm_directx_include_dir "${CMAKE_CURRENT_SOURCE_DIR}/third_party/directx/Include")
@@ -298,6 +299,12 @@ else()
   )
   if(TM_BACKEND STREQUAL "NULL")
     list(APPEND TMPROJECT_SOURCES src/platform/d3d9_null.cpp)
+  elseif(TM_BACKEND STREQUAL "WEBGPU")
+    list(APPEND TMPROJECT_SOURCES
+      src/platform/d3d9_wgpu/tex_decode.cpp
+      src/platform/d3d9_wgpu/d3d9_wgpu.cpp
+      src/platform/imgui_d3d9_sdl.cpp
+    )
   endif()
   set(TMPROJECT_IMGUI_SOURCES
     third_party/imgui/imgui.cpp
@@ -351,6 +358,7 @@ else()
     PRIVATE
       $<$<CONFIG:Debug>:_DEBUG>
       $<$<CONFIG:Release>:NDEBUG>
+      $<$<STREQUAL:${TM_BACKEND},WEBGPU>:TM_BACKEND_WEBGPU>
   )
   target_compile_options(TMProject
     PRIVATE
@@ -381,6 +389,8 @@ set_source_files_properties(
   ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/audio_sdl.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/sdl_host.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/d3d9_null.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/d3d9_wgpu/tex_decode.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/d3d9_wgpu/d3d9_wgpu.cpp
   ${TMPROJECT_IMGUI_SOURCES}
   PROPERTIES
     SKIP_PRECOMPILE_HEADERS ON
@@ -416,6 +426,14 @@ else()
       dl
       m
   )
+  if(TM_BACKEND STREQUAL "WEBGPU" AND NOT EMSCRIPTEN)
+    target_include_directories(TMProject PRIVATE "${WGPU_NATIVE_DIR}/include")
+    target_link_libraries(TMProject PRIVATE "${WGPU_NATIVE_DIR}/lib/libwgpu_native.so")
+    set_target_properties(TMProject PROPERTIES
+      BUILD_RPATH "${WGPU_NATIVE_DIR}/lib"
+      INSTALL_RPATH "${WGPU_NATIVE_DIR}/lib"
+    )
+  endif()
 endif()
 
 target_link_options(TMProject

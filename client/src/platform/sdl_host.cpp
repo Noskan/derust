@@ -5,6 +5,9 @@
 #include "platform/compat_inc/d3dx9.h"
 #include "platform/net_transport.h"
 #include "platform/vfs.h"
+#if defined(TM_BACKEND_WEBGPU)
+#include "platform/d3d9_wgpu/d3d9_wgpu.h"
+#endif
 
 #include "core/NewApp.h"
 #include "core/TMGlobal.h"
@@ -781,6 +784,16 @@ int main(int argc, char** argv)
 		else if (std::strcmp(argv[i], "--smoke-frames") == 0 && i + 1 < argc)
 		{
 			g_smoke_frames = std::atoi(argv[++i]);
+		}
+		else if (std::strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc)
+		{
+#if defined(TM_BACKEND_WEBGPU)
+			const char* spath = argv[++i];
+			int sframe = (g_smoke_frames > 2) ? (g_smoke_frames - 2) : 10;
+			tm_wgpu::request_screenshot(spath, sframe);
+#else
+			++i;
+#endif
 		}
 		else if (std::strcmp(argv[i], "--headless") == 0)
 		{

@@ -1,7 +1,7 @@
 #include "core/pch.h"
 #include "ui/ImGuiOverlay.h"
 
-#if !defined(_WIN32) && !defined(TM_IMGUI_WEBGPU)
+#if !defined(_WIN32) && !defined(TM_BACKEND_WEBGPU)
 namespace ImGuiOverlay
 {
 	void Initialize(HWND, IDirect3DDevice9*) {}
@@ -14,7 +14,7 @@ namespace ImGuiOverlay
 	bool WantCaptureMouse() { return false; }
 	bool WantTextInput() { return false; }
 }
-#else
+#elif defined(_WIN32)
 #include "core/TMGlobal.h"
 #include "render/RenderDevice.h"
 #include "scene/TMFieldScene.h"
