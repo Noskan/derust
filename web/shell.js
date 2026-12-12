@@ -180,6 +180,37 @@
     return count;
   }
 
+  function ensureWebAudio() {
+    try {
+      if (window.__tmAudio && window.__tmAudio.ctx && window.__tmAudio.ctx.state !== 'closed') {
+        if (window.__tmAudio.ctx.state === 'suspended') {
+          window.__tmAudio.ctx.resume().catch(() => {});
+        }
+        return window.__tmAudio;
+      }
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return null;
+      const ctx = new AudioCtx();
+      const masterGain = ctx.createGain();
+      masterGain.gain.value = 1.0;
+      masterGain.connect(ctx.destination);
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+      window.__tmAudio = {
+        ctx,
+        masterGain,
+        clips: new Map(),
+        voices: [],
+        unlockBound: false,
+      };
+      return window.__tmAudio;
+    } catch (e) {
+      console.warn('[derust] Web Audio pre-unlock skipped:', e);
+      return null;
+    }
+  }
+
   async function bootGame() {
     if (booted) return;
     btnStart.disabled = true;
@@ -190,6 +221,9 @@
       btnStart.disabled = false;
       return;
     }
+
+    // Unlock Web Audio synchronously inside the user click gesture before async awaits
+    ensureWebAudio();
 
     const [wStr, hStr] = resSelect.value.split('x');
     const width = parseInt(wStr, 10) || 800;

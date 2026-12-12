@@ -2,14 +2,358 @@
 
 #if !defined(_WIN32)
 
-#include <SDL2/SDL.h>
-
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <vector>
+
+#if defined(__EMSCRIPTEN__)
+
+#include <emscripten/emscripten.h>
+
+EM_JS(int, tm_webaudio_init, (float master_gain), {
+	try {
+		if (!window.__tmAudio || !window.__tmAudio.ctx || window.__tmAudio.ctx.state === 'closed') {
+			const AudioCtx = window.AudioContext || window.webkitAudioContext;
+			if (!AudioCtx) return 0;
+			const ctx = new AudioCtx();
+			const masterGain = ctx.createGain();
+			masterGain.gain.value = master_gain;
+			masterGain.connect(ctx.destination);
+			window.__tmAudio = {
+				ctx,
+				masterGain,
+				clips: new Map(),
+				voices: [],
+				unlockBound: false,
+			};
+		}
+		const st = window.__tmAudio;
+		st.masterGain.gain.value = master_gain;
+		if (st.ctx.state === 'suspended') {
+			st.ctx.resume().catch(() => {});
+		}
+		if (!st.unlockBound) {
+			st.unlockBound = true;
+			const unlock = () => {
+				if (st.ctx && st.ctx.state === 'suspended') {
+					st.ctx.resume().catch(() => {});
+				}
+				if (st.ctx && st.ctx.state === 'running') {
+					window.removeEventListener('pointerdown', unlock, true);
+					window.removeEventListener('keydown', unlock, true);
+				}
+			};
+			window.addEventListener('pointerdown', unlock, true);
+			window.addEventListener('keydown', unlock, true);
+		}
+		return st.ctx.sampleRate | 0;
+	} catch (e) {
+		console.warn('[tm_audio] Web Audio init failed:', e);
+		return 0;
+	}
+});
+
+EM_JS(void, tm_webaudio_shutdown, (), {
+	const st = window.__tmAudio;
+	if (!st) return;
+	for (const v of st.voices) {
+		try { v.src.onended = null; v.src.stop(); } catch (_) {}
+		try { v.src.disconnect(); v.gainNode.disconnect(); } catch (_) {}
+	}
+	st.voices.length = 0;
+	st.clips.clear();
+});
+
+EM_JS(int, tm_webaudio_register_clip, (uint32_t clip_id, int channels, int frames, int sample_rate, const float* ch0, const float* ch1), {
+	const st = window.__tmAudio;
+	if (!st || !st.ctx || frames <= 0 || (channels !== 1 && channels !== 2)) return 0;
+	try {
+		const buf = st.ctx.createBuffer(channels, frames, sample_rate);
+		const p0 = ch0 >>> 2;
+		buf.getChannelData(0).set(HEAPF32.subarray(p0, p0 + frames));
+		if (channels === 2 && ch1) {
+			const p1 = ch1 >>> 2;
+			buf.getChannelData(1).set(HEAPF32.subarray(p1, p1 + frames));
+		}
+		st.clips.set(clip_id >>> 0, buf);
+		return 1;
+	} catch (e) {
+		console.warn('[tm_audio] createBuffer failed:', e);
+		return 0;
+	}
+});
+
+EM_JS(void, tm_webaudio_unregister_clip, (uint32_t clip_id), {
+	const st = window.__tmAudio;
+	if (!st) return;
+	const id = clip_id >>> 0;
+	for (let i = st.voices.length - 1; i >= 0; --i) {
+		const v = st.voices[i];
+		if (v.clipId === id) {
+			st.voices.splice(i, 1);
+			try { v.src.onended = null; v.src.stop(); } catch (_) {}
+			try { v.src.disconnect(); v.gainNode.disconnect(); } catch (_) {}
+		}
+	}
+	st.clips.delete(id);
+});
+
+EM_JS(int, tm_webaudio_play, (uint32_t clip_id, int loop, float gain, int max_voices), {
+	const st = window.__tmAudio;
+	if (!st || !st.ctx) return -1;
+	const id = clip_id >>> 0;
+	const buf = st.clips.get(id);
+	if (!buf) return -1;
+	if (st.ctx.state === 'suspended') {
+		st.ctx.resume().catch(() => {});
+	}
+	const isLoop = loop !== 0;
+	if (isLoop) {
+		for (let i = st.voices.length - 1; i >= 0; --i) {
+			const existing = st.voices[i];
+			if (existing.clipId === id && existing.loop) {
+				st.voices.splice(i, 1);
+				try { existing.src.onended = null; existing.src.stop(); } catch (_) {}
+				try { existing.src.disconnect(); existing.gainNode.disconnect(); } catch (_) {}
+			}
+		}
+	}
+	while (st.voices.length >= max_voices) {
+		const oldest = st.voices.shift();
+		if (oldest) {
+			try { oldest.src.onended = null; oldest.src.stop(); } catch (_) {}
+			try { oldest.src.disconnect(); oldest.gainNode.disconnect(); } catch (_) {}
+		}
+	}
+	try {
+		const src = st.ctx.createBufferSource();
+		src.buffer = buf;
+		src.loop = isLoop;
+		const gainNode = st.ctx.createGain();
+		gainNode.gain.value = gain;
+		src.connect(gainNode);
+		gainNode.connect(st.masterGain);
+		const voice = { clipId: id, loop: isLoop, src, gainNode };
+		src.onended = () => {
+			const idx = st.voices.indexOf(voice);
+			if (idx !== -1) st.voices.splice(idx, 1);
+			try { src.disconnect(); gainNode.disconnect(); } catch (_) {}
+		};
+		st.voices.push(voice);
+		src.start(0);
+		return st.voices.length - 1;
+	} catch (e) {
+		console.warn('[tm_audio] play failed:', e);
+		return -1;
+	}
+});
+
+EM_JS(void, tm_webaudio_stop, (uint32_t clip_id), {
+	const st = window.__tmAudio;
+	if (!st) return;
+	const id = clip_id >>> 0;
+	for (let i = st.voices.length - 1; i >= 0; --i) {
+		const v = st.voices[i];
+		if (v.clipId === id) {
+			st.voices.splice(i, 1);
+			try { v.src.onended = null; v.src.stop(); } catch (_) {}
+			try { v.src.disconnect(); v.gainNode.disconnect(); } catch (_) {}
+		}
+	}
+});
+
+EM_JS(void, tm_webaudio_set_clip_gain, (uint32_t clip_id, float gain), {
+	const st = window.__tmAudio;
+	if (!st) return;
+	const id = clip_id >>> 0;
+	for (const v of st.voices) {
+		if (v.clipId === id) {
+			v.gainNode.gain.value = gain;
+		}
+	}
+});
+
+EM_JS(int, tm_webaudio_is_playing, (uint32_t clip_id), {
+	const st = window.__tmAudio;
+	if (!st) return 0;
+	const id = clip_id >>> 0;
+	for (const v of st.voices) {
+		if (v.clipId === id) return 1;
+	}
+	return 0;
+});
+
+EM_JS(void, tm_webaudio_set_master_gain, (float gain), {
+	const st = window.__tmAudio;
+	if (!st || !st.masterGain) return;
+	st.masterGain.gain.value = gain;
+});
+
+namespace tm_audio
+{
+namespace
+{
+constexpr int kMaxVoices = 32;
+bool g_ready = false;
+uint32_t g_next_clip = 1;
+float g_master_gain = 1.0f;
+
+float mb_to_gain(int mb)
+{
+	if (mb <= -9999)
+		return 0.0f;
+	if (mb >= 0)
+		return 1.0f;
+	return std::pow(10.0f, static_cast<float>(mb) / 2000.0f);
+}
+} // namespace
+
+bool init()
+{
+	if (g_ready)
+		return true;
+	int sr = tm_webaudio_init(g_master_gain);
+	if (sr <= 0)
+		return false;
+	g_ready = true;
+	std::fprintf(stderr, "[tm_audio] Web Audio API ready (%d Hz, native off-main-thread graph)\n", sr);
+	return true;
+}
+
+void shutdown()
+{
+	tm_webaudio_shutdown();
+	g_ready = false;
+}
+
+uint32_t register_pcm(const uint8_t* pcm_bytes, size_t byte_len, int sample_rate, int channels, int bits_per_sample)
+{
+	if (!pcm_bytes || byte_len == 0 || sample_rate <= 0 || (channels != 1 && channels != 2) ||
+	    (bits_per_sample != 8 && bits_per_sample != 16))
+		return 0;
+
+	if (!g_ready && !init())
+		return 0;
+
+	const size_t bytes_per_sample = static_cast<size_t>(bits_per_sample / 8);
+	const size_t src_frames = byte_len / (bytes_per_sample * static_cast<size_t>(channels));
+	if (src_frames == 0)
+		return 0;
+
+	auto read_f32 = [&](size_t frame, int ch) -> float {
+		int c = (channels == 1) ? 0 : ch;
+		size_t idx = (frame * static_cast<size_t>(channels) + static_cast<size_t>(c)) * bytes_per_sample;
+		if (bits_per_sample == 8)
+			return (static_cast<float>(pcm_bytes[idx]) - 128.0f) / 128.0f;
+		int16_t s = 0;
+		std::memcpy(&s, pcm_bytes + idx, 2);
+		return static_cast<float>(s) / 32768.0f;
+	};
+
+	// W3C Web Audio guarantees [8000, 96000] Hz; WYD has a few legacy 5512/7350 Hz WAVs.
+	const int dst_rate = (sample_rate < 8000) ? 22050 : (sample_rate > 96000 ? 48000 : sample_rate);
+	size_t dst_frames = src_frames;
+	std::vector<float> ch0;
+	std::vector<float> ch1;
+
+	if (dst_rate == sample_rate)
+	{
+		ch0.resize(dst_frames);
+		if (channels == 2)
+			ch1.resize(dst_frames);
+		for (size_t i = 0; i < dst_frames; ++i)
+		{
+			ch0[i] = read_f32(i, 0);
+			if (channels == 2)
+				ch1[i] = read_f32(i, 1);
+		}
+	}
+	else
+	{
+		const double ratio = static_cast<double>(sample_rate) / static_cast<double>(dst_rate);
+		dst_frames = std::max<size_t>(1, static_cast<size_t>(std::llround(static_cast<double>(src_frames) / ratio)));
+		ch0.resize(dst_frames);
+		if (channels == 2)
+			ch1.resize(dst_frames);
+		for (size_t i = 0; i < dst_frames; ++i)
+		{
+			double pos = static_cast<double>(i) * ratio;
+			size_t i0 = std::min(src_frames - 1, static_cast<size_t>(pos));
+			size_t i1 = std::min(src_frames - 1, i0 + 1);
+			float frac = static_cast<float>(pos - static_cast<double>(i0));
+			float s0 = read_f32(i0, 0);
+			float s1 = read_f32(i1, 0);
+			ch0[i] = s0 + (s1 - s0) * frac;
+			if (channels == 2)
+			{
+				float r0 = read_f32(i0, 1);
+				float r1 = read_f32(i1, 1);
+				ch1[i] = r0 + (r1 - r0) * frac;
+			}
+		}
+	}
+
+	uint32_t id = g_next_clip++;
+	if (id == 0)
+		id = g_next_clip++;
+
+	int ok = tm_webaudio_register_clip(
+	    id,
+	    channels,
+	    static_cast<int>(dst_frames),
+	    dst_rate,
+	    ch0.data(),
+	    channels == 2 ? ch1.data() : nullptr);
+	return ok ? id : 0;
+}
+
+void unregister_pcm(uint32_t clip_id)
+{
+	if (clip_id != 0)
+		tm_webaudio_unregister_clip(clip_id);
+}
+
+int play_clip(uint32_t clip_id, bool loop, int volume_mb)
+{
+	if (clip_id == 0 || !g_ready)
+		return -1;
+	return tm_webaudio_play(clip_id, loop ? 1 : 0, mb_to_gain(volume_mb), kMaxVoices);
+}
+
+void stop_clip(uint32_t clip_id)
+{
+	if (clip_id != 0)
+		tm_webaudio_stop(clip_id);
+}
+
+void set_clip_volume(uint32_t clip_id, int volume_mb)
+{
+	if (clip_id != 0)
+		tm_webaudio_set_clip_gain(clip_id, mb_to_gain(volume_mb));
+}
+
+bool is_clip_playing(uint32_t clip_id)
+{
+	if (clip_id == 0 || !g_ready)
+		return false;
+	return tm_webaudio_is_playing(clip_id) != 0;
+}
+
+void set_master_volume(int volume_mb)
+{
+	g_master_gain = mb_to_gain(volume_mb);
+	tm_webaudio_set_master_gain(g_master_gain);
+}
+} // namespace tm_audio
+
+#else // Native POSIX / Linux SDL2 Audio mixer
+
+#include <SDL2/SDL.h>
+
 #include <mutex>
 #include <unordered_map>
-#include <vector>
 
 namespace tm_audio
 {
@@ -254,5 +598,7 @@ void set_master_volume(int volume_mb)
 	g_master_gain = mb_to_gain(volume_mb);
 }
 } // namespace tm_audio
+
+#endif // defined(__EMSCRIPTEN__)
 
 #endif // !defined(_WIN32)
