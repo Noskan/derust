@@ -6,6 +6,9 @@
 #include "scene/tmclient_session_panels_ffi.h"
 #include "entities/TMHuman.h"
 #include "ui/ImGuiOverlay.h"
+#if !defined(_WIN32)
+#include "platform/sdl_host.h"
+#endif
 
 EventTranslator::EventTranslator()
 {
@@ -58,7 +61,7 @@ int EventTranslator::InitializeIME()
     HIMC hIMC = ImmCreateContext();
     m_hOldIMC = ImmAssociateContext(m_hWnd, hIMC);
 
-    SetWindowLong(m_hWnd, 0, (LONG)m_hOldIMC);
+    SetWindowLong(m_hWnd, 0, static_cast<LONG>(reinterpret_cast<intptr_t>(m_hOldIMC)));
 
     ImmReleaseContext(m_hWnd, hIMC);
     SendMessage(g_pApp->m_hWnd, 641, 0, 0x8000000E);
@@ -72,6 +75,11 @@ int EventTranslator::InitializeIME()
 
 int EventTranslator::InitializeInputDevice(HWND hWnd)
 {
+#if !defined(_WIN32)
+    (void)hWnd;
+    m_bLock = 1;
+    return 1;
+#else
     if (FAILED(DirectInput8Create(GetModuleHandle(0), DIRECTINPUT_VERSION, IID_IDirectInput8A, (LPVOID*)&m_pDI, 0)))
         return 0;
     if (FAILED(m_pDI->CreateDevice(GUID_SysMouse, &m_pMouseDevice, 0)))
@@ -85,6 +93,7 @@ int EventTranslator::InitializeInputDevice(HWND hWnd)
     m_bLock = 1;
 
     return 1;
+#endif
 }
 
 void EventTranslator::Finalize()
@@ -198,10 +207,21 @@ void EventTranslator::Unlock()
 
 int EventTranslator::ReadInputEventData()
 {
+    DIMOUSESTATE2 dims2{};
+#if !defined(_WIN32)
+    int32_t rx = 0, ry = 0, rz = 0;
+    uint8_t btns[3]{};
+    tm_host::read_mouse_sample(rx, ry, rz, btns);
+    dims2.lX = rx;
+    dims2.lY = ry;
+    dims2.lZ = rz;
+    dims2.rgbButtons[0] = btns[0];
+    dims2.rgbButtons[1] = btns[1];
+    dims2.rgbButtons[2] = btns[2];
+#else
     if (m_pMouseDevice == nullptr)
         return 1;
 
-    DIMOUSESTATE2 dims2{};
     if (FAILED(m_pMouseDevice->GetDeviceState(20, &dims2)))
     {
         for (HRESULT hr = m_pMouseDevice->Acquire();
@@ -211,6 +231,7 @@ int EventTranslator::ReadInputEventData()
         }
         return 1;
     }
+#endif
 
     TmW11MouseSampleInput msIn{};
     msIn.raw_lx = dims2.lX;

@@ -22,6 +22,10 @@
 #include "scene/tmclient_session_panels_ffi.h"
 #include "ui/ImGuiOverlay.h"
 #include "ui/SControlContainer.h"
+#if !defined(_WIN32)
+#include "platform/sdl_host.h"
+#include <thread>
+#endif
 
 const char ClassName[4] = "WYD";
 
@@ -281,6 +285,16 @@ HRESULT NewApp::Initialize(HINSTANCE hInstance, int nFull)
 
 	if (m_hWnd == nullptr)
 	{
+#if !defined(_WIN32)
+		if (tm_host::window_width() > 0 && tm_host::window_height() > 0)
+		{
+			m_dwScreenWidth = static_cast<unsigned int>(tm_host::window_width());
+			m_dwScreenHeight = static_cast<unsigned int>(tm_host::window_height());
+		}
+		if (!tm_host::create_window(m_strWindowTitle, static_cast<int>(m_dwScreenWidth), static_cast<int>(m_dwScreenHeight), m_bwFullScreen != 0))
+			return 0;
+		m_hWnd = static_cast<HWND>(tm_host::sdl_window());
+#else
 		WNDCLASS wndClass;
 		wndClass.style = 8;
 		wndClass.lpfnWndProc = WndProc;
@@ -341,6 +355,7 @@ HRESULT NewApp::Initialize(HINSTANCE hInstance, int nFull)
 			0,
 			hInstance,
 			0);
+#endif
 	}
 
 	hWndMain = m_hWnd;
@@ -553,6 +568,52 @@ HRESULT NewApp::Finalize()
 
 DWORD NewApp::Run()
 {
+#if !defined(_WIN32)
+	int frameCount = 0;
+	const int maxSmoke = tm_host::smoke_max_frames();
+	while (!tm_host::should_quit())
+	{
+		tm_host::pump_events();
+		if (tm_host::should_quit())
+			break;
+
+		if (m_bActive == 1)
+		{
+			unsigned int dwServerTime = m_pTimerManager->GetServerTime();
+			m_pEventTranslator->ReadInputEventData();
+			m_pEventTranslator->CameraEventData();
+			m_pObjectManager->FrameMove(dwServerTime);
+
+			if (m_pAviPlayer == nullptr || (m_pAviPlayer != nullptr && m_pAviPlayer->m_psCurrent != PLAYSTATE::Running))
+			{
+				RenderScene();
+			}
+			if ((m_pAviPlayer == nullptr || (m_pAviPlayer != nullptr && m_pAviPlayer->m_psCurrent != PLAYSTATE::Running)) &&
+				m_pRenderDevice->m_pMeshManager == nullptr)
+			{
+				if (!m_pRenderDevice->InitMeshManager())
+				{
+					MessageBoxA(m_hWnd, "Game data crashed. Install game again.", "Error", MB_SYSTEMMODAL);
+					PostMessageA(m_hWnd, WM_CLOSE, 0, 0);
+				}
+				SAFE_DELETE(m_pAviPlayer);
+				m_pObjectManager->SetCurrentState(ObjectManager::TM_GAME_STATE::TM_SELECTSERVER_STATE);
+			}
+			if (m_pObjectManager->m_bCleanUp)
+				m_pObjectManager->CleanUp();
+
+			++frameCount;
+			if (maxSmoke > 0 && frameCount >= maxSmoke)
+			{
+				std::fprintf(stderr, "[tm_host] smoke-frames=%d reached cleanly (scene=%d)\n",
+				             frameCount, g_pCurrentScene ? static_cast<int>(g_pCurrentScene->m_eSceneType) : -1);
+				break;
+			}
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	return 0;
+#else
 	HACCEL hAccel = LoadAccelerators(0, MAKEINTRESOURCE(IDC_TMPROJECT));
 
 	MSG msg;
@@ -635,6 +696,7 @@ DWORD NewApp::Run()
 		DestroyAcceleratorTable(hAccel);
 
 	return msg.wParam;
+#endif
 }
 
 void NewApp::OnCreate(HWND hWnd, DWORD wParam, int lParam)

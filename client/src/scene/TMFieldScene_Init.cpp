@@ -62,8 +62,8 @@
 TMFieldScene::TMFieldScene()
 	: TMScene()
 {
-	g_nTempArray[1] = (int)g_pObjectManager->m_stMobData.MobName;
-	g_nTempArray2[1] = (int)g_pObjectManager->m_stMobData.MobName;
+	g_nTempArray[1] = static_cast<int>(reinterpret_cast<intptr_t>(g_pObjectManager->m_stMobData.MobName));
+	g_nTempArray2[1] = static_cast<int>(reinterpret_cast<intptr_t>(g_pObjectManager->m_stMobData.MobName));
 
 	LOG_WRITELOG(">> New Field Scene\r\n");
 	m_eSceneType = ESCENE_TYPE::ESCENE_FIELD;

@@ -516,8 +516,8 @@ int TMFieldScene::OnPacketCreateMob(MSG_STANDARD* pStd)
 		for (int l = 0; l < 32; ++l)
 			memcpy(&tempAffect[l], &m_pMyHuman->m_stAffect[l], sizeof(STRUCT_AFFECT));
 
-		g_nTempArray[2] = (int)&m_pMyHuman->m_vecPosition;
-		g_nTempArray2[2] = (int)&m_pMyHuman->m_vecPosition;
+		g_nTempArray[2] = static_cast<int>(reinterpret_cast<intptr_t>(&m_pMyHuman->m_vecPosition));
+		g_nTempArray2[2] = static_cast<int>(reinterpret_cast<intptr_t>(&m_pMyHuman->m_vecPosition));
 		if (!m_stMoveStop.NextX)
 		{
 			m_stMoveStop.NextX = pCreateMob->PosX;

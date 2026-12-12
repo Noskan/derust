@@ -1,5 +1,20 @@
 #include "core/pch.h"
 #include "ui/ImGuiOverlay.h"
+
+#if !defined(_WIN32) && !defined(TM_IMGUI_WEBGPU)
+namespace ImGuiOverlay
+{
+	void Initialize(HWND, IDirect3DDevice9*) {}
+	void Shutdown() {}
+	void OnInvalidateDevice() {}
+	void OnRestoreDevice() {}
+	void RenderFrame(unsigned int) {}
+	LRESULT WndProc(HWND, UINT, WPARAM, LPARAM) { return 0; }
+	bool IsInitialized() { return false; }
+	bool WantCaptureMouse() { return false; }
+	bool WantTextInput() { return false; }
+}
+#else
 #include "core/TMGlobal.h"
 #include "render/RenderDevice.h"
 #include "scene/TMFieldScene.h"
@@ -219,3 +234,4 @@ namespace ImGuiOverlay
 		return ImGui::GetIO().WantTextInput;
 	}
 }
+#endif

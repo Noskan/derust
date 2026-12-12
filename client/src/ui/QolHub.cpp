@@ -113,7 +113,11 @@ void QolHub::Init(SControlContainer* /*pContainer*/)
 	if (tmclient_qol_is_initialized(m_pEngine))
 		return;
 
+#if defined(_WIN32)
 	FILE* fp = std::fopen(kLootConfigFile, "rb");
+#else
+	FILE* fp = tm_vfs::fopen_vfs(kLootConfigFile, "rb");
+#endif
 	if (!fp)
 	{
 		tmclient_qol_init(m_pEngine, nullptr, 0);
@@ -180,7 +184,11 @@ void QolHub::DispatchLootMutation(int kind, int arg, int keep, int helpIdx)
 
 	if (cfgLen > 0)
 	{
+#if defined(_WIN32)
 		if (FILE* fp = std::fopen(kLootConfigFile, "wt"))
+#else
+		if (FILE* fp = tm_vfs::fopen_vfs(kLootConfigFile, "wt"))
+#endif
 		{
 			std::fwrite(cfgBuf, 1, cfgLen, fp);
 			std::fclose(fp);
