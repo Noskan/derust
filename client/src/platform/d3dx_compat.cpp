@@ -653,11 +653,73 @@ public:
 	{
 		D3DXMatrixIdentity(&transform_);
 	}
+	~SimpleD3DXSprite() override
+	{
+		release_saved_refs();
+	}
 	ULONG AddRef() override { return ++refs_; }
 	ULONG Release() override { ULONG r = --refs_; if (r == 0) delete this; return r; }
-	HRESULT Begin(DWORD) override
+	HRESULT Begin(DWORD Flags) override
 	{
 		D3DXMatrixIdentity(&transform_);
+		if (!dev_)
+			return E_FAIL;
+
+		release_saved_refs();
+		state_saved_ = true;
+
+		// Save device states touched by ID3DXSprite so RenderDevice's state caches
+		// (m_pTexture[0], m_dwRenderStateList, m_dwTextureStageStateList) stay 100% in sync!
+		dev_->GetTexture(0, &saved_tex0_);
+		dev_->GetVertexDeclaration(&saved_decl_);
+		dev_->GetFVF(&saved_fvf_);
+		dev_->GetVertexShader(&saved_vs_);
+		dev_->GetRenderState(D3DRS_ALPHABLENDENABLE, &saved_alpha_blend_);
+		dev_->GetRenderState(D3DRS_SRCBLEND, &saved_src_blend_);
+		dev_->GetRenderState(D3DRS_DESTBLEND, &saved_dst_blend_);
+		dev_->GetRenderState(D3DRS_ALPHATESTENABLE, &saved_alpha_test_);
+		dev_->GetRenderState(D3DRS_ALPHAFUNC, &saved_alpha_func_);
+		dev_->GetRenderState(D3DRS_ALPHAREF, &saved_alpha_ref_);
+		dev_->GetRenderState(D3DRS_ZENABLE, &saved_zenable_);
+		dev_->GetRenderState(D3DRS_ZWRITEENABLE, &saved_zwrite_);
+		dev_->GetRenderState(D3DRS_CULLMODE, &saved_cull_);
+		dev_->GetRenderState(D3DRS_FOGENABLE, &saved_fog_);
+		dev_->GetRenderState(D3DRS_LIGHTING, &saved_lighting_);
+		dev_->GetTextureStageState(0, D3DTSS_COLOROP, &saved_s0_cop_);
+		dev_->GetTextureStageState(0, D3DTSS_COLORARG1, &saved_s0_ca1_);
+		dev_->GetTextureStageState(0, D3DTSS_COLORARG2, &saved_s0_ca2_);
+		dev_->GetTextureStageState(0, D3DTSS_ALPHAOP, &saved_s0_aop_);
+		dev_->GetTextureStageState(0, D3DTSS_ALPHAARG1, &saved_s0_aa1_);
+		dev_->GetTextureStageState(0, D3DTSS_ALPHAARG2, &saved_s0_aa2_);
+		dev_->GetTextureStageState(0, D3DTSS_TEXCOORDINDEX, &saved_s0_tci_);
+		dev_->GetTextureStageState(1, D3DTSS_COLOROP, &saved_s1_cop_);
+		dev_->GetTextureStageState(1, D3DTSS_ALPHAOP, &saved_s1_aop_);
+
+		dev_->SetVertexShader(nullptr);
+		dev_->SetRenderState(D3DRS_ZENABLE, D3DZB_FALSE);
+		dev_->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+		dev_->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+		dev_->SetRenderState(D3DRS_FOGENABLE, FALSE);
+		dev_->SetRenderState(D3DRS_LIGHTING, FALSE);
+		dev_->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
+		dev_->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+		dev_->SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+		dev_->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_MODULATE);
+		dev_->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+		dev_->SetTextureStageState(0, D3DTSS_ALPHAARG2, D3DTA_DIFFUSE);
+		dev_->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0);
+		dev_->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+		dev_->SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+
+		if (Flags & D3DXSPRITE_ALPHABLEND)
+		{
+			dev_->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+			dev_->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+			dev_->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+			dev_->SetRenderState(D3DRS_ALPHATESTENABLE, TRUE);
+			dev_->SetRenderState(D3DRS_ALPHAFUNC, D3DCMP_GREATER);
+			dev_->SetRenderState(D3DRS_ALPHAREF, 0);
+		}
 		return S_OK;
 	}
 	HRESULT SetTransform(const D3DXMATRIX* pTransform) override
@@ -712,12 +774,64 @@ public:
 		D3DXMatrixTransformation2D(&transform_, nullptr, 0.0f, pScaling, pRotationCenter, Rotation, pTranslation);
 		return Draw(pSrcTexture, pSrcRect, nullptr, nullptr, Color);
 	}
-	HRESULT End() override { return S_OK; }
+	HRESULT End() override
+	{
+		if (dev_ && state_saved_)
+		{
+			dev_->SetTexture(0, saved_tex0_);
+			if (saved_decl_)
+				dev_->SetVertexDeclaration(saved_decl_);
+			else
+				dev_->SetFVF(saved_fvf_);
+			dev_->SetVertexShader(saved_vs_);
+			dev_->SetRenderState(D3DRS_ALPHABLENDENABLE, saved_alpha_blend_);
+			dev_->SetRenderState(D3DRS_SRCBLEND, saved_src_blend_);
+			dev_->SetRenderState(D3DRS_DESTBLEND, saved_dst_blend_);
+			dev_->SetRenderState(D3DRS_ALPHATESTENABLE, saved_alpha_test_);
+			dev_->SetRenderState(D3DRS_ALPHAFUNC, saved_alpha_func_);
+			dev_->SetRenderState(D3DRS_ALPHAREF, saved_alpha_ref_);
+			dev_->SetRenderState(D3DRS_ZENABLE, saved_zenable_);
+			dev_->SetRenderState(D3DRS_ZWRITEENABLE, saved_zwrite_);
+			dev_->SetRenderState(D3DRS_CULLMODE, saved_cull_);
+			dev_->SetRenderState(D3DRS_FOGENABLE, saved_fog_);
+			dev_->SetRenderState(D3DRS_LIGHTING, saved_lighting_);
+			dev_->SetTextureStageState(0, D3DTSS_COLOROP, saved_s0_cop_);
+			dev_->SetTextureStageState(0, D3DTSS_COLORARG1, saved_s0_ca1_);
+			dev_->SetTextureStageState(0, D3DTSS_COLORARG2, saved_s0_ca2_);
+			dev_->SetTextureStageState(0, D3DTSS_ALPHAOP, saved_s0_aop_);
+			dev_->SetTextureStageState(0, D3DTSS_ALPHAARG1, saved_s0_aa1_);
+			dev_->SetTextureStageState(0, D3DTSS_ALPHAARG2, saved_s0_aa2_);
+			dev_->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, saved_s0_tci_);
+			dev_->SetTextureStageState(1, D3DTSS_COLOROP, saved_s1_cop_);
+			dev_->SetTextureStageState(1, D3DTSS_ALPHAOP, saved_s1_aop_);
+		}
+		release_saved_refs();
+		state_saved_ = false;
+		return S_OK;
+	}
 
 private:
+	void release_saved_refs()
+	{
+		if (saved_tex0_) { saved_tex0_->Release(); saved_tex0_ = nullptr; }
+		if (saved_decl_) { saved_decl_->Release(); saved_decl_ = nullptr; }
+		if (saved_vs_) { saved_vs_->Release(); saved_vs_ = nullptr; }
+	}
+
 	LPDIRECT3DDEVICE9 dev_;
 	D3DXMATRIX transform_;
 	std::atomic<ULONG> refs_;
+	bool state_saved_ = false;
+	IDirect3DBaseTexture9* saved_tex0_ = nullptr;
+	IDirect3DVertexDeclaration9* saved_decl_ = nullptr;
+	IDirect3DVertexShader9* saved_vs_ = nullptr;
+	DWORD saved_fvf_ = 0;
+	DWORD saved_alpha_blend_ = 0, saved_src_blend_ = 0, saved_dst_blend_ = 0;
+	DWORD saved_alpha_test_ = 0, saved_alpha_func_ = 0, saved_alpha_ref_ = 0;
+	DWORD saved_zenable_ = 0, saved_zwrite_ = 0, saved_cull_ = 0, saved_fog_ = 0, saved_lighting_ = 0;
+	DWORD saved_s0_cop_ = 0, saved_s0_ca1_ = 0, saved_s0_ca2_ = 0;
+	DWORD saved_s0_aop_ = 0, saved_s0_aa1_ = 0, saved_s0_aa2_ = 0, saved_s0_tci_ = 0;
+	DWORD saved_s1_cop_ = 0, saved_s1_aop_ = 0;
 };
 } // namespace
 

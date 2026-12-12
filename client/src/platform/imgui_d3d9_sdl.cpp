@@ -199,7 +199,18 @@ void render_draw_data(ImDrawData* dd)
 	if (!dd || dd->CmdListsCount <= 0 || !g_imgui_dev)
 		return;
 
+	IDirect3DBaseTexture9* prev_tex0 = nullptr;
+	IDirect3DVertexDeclaration9* prev_decl = nullptr;
+	IDirect3DVertexShader9* prev_vs = nullptr;
+	DWORD prev_fvf = 0;
 	DWORD prev_blend = 0, prev_src = 0, prev_dst = 0, prev_zen = 0, prev_zw = 0, prev_scis = 0, prev_at = 0, prev_cull = 0;
+	DWORD prev_fog = 0, prev_light = 0;
+	DWORD prev_s0_cop = 0, prev_s0_ca1 = 0, prev_s0_ca2 = 0, prev_s0_aop = 0, prev_s0_aa1 = 0, prev_s0_aa2 = 0, prev_s0_tci = 0;
+	DWORD prev_s1_cop = 0, prev_s1_aop = 0;
+	g_imgui_dev->GetTexture(0, &prev_tex0);
+	g_imgui_dev->GetVertexDeclaration(&prev_decl);
+	g_imgui_dev->GetFVF(&prev_fvf);
+	g_imgui_dev->GetVertexShader(&prev_vs);
 	g_imgui_dev->GetRenderState(D3DRS_ALPHABLENDENABLE, &prev_blend);
 	g_imgui_dev->GetRenderState(D3DRS_SRCBLEND, &prev_src);
 	g_imgui_dev->GetRenderState(D3DRS_DESTBLEND, &prev_dst);
@@ -208,7 +219,19 @@ void render_draw_data(ImDrawData* dd)
 	g_imgui_dev->GetRenderState(D3DRS_SCISSORTESTENABLE, &prev_scis);
 	g_imgui_dev->GetRenderState(D3DRS_ALPHATESTENABLE, &prev_at);
 	g_imgui_dev->GetRenderState(D3DRS_CULLMODE, &prev_cull);
+	g_imgui_dev->GetRenderState(D3DRS_FOGENABLE, &prev_fog);
+	g_imgui_dev->GetRenderState(D3DRS_LIGHTING, &prev_light);
+	g_imgui_dev->GetTextureStageState(0, D3DTSS_COLOROP, &prev_s0_cop);
+	g_imgui_dev->GetTextureStageState(0, D3DTSS_COLORARG1, &prev_s0_ca1);
+	g_imgui_dev->GetTextureStageState(0, D3DTSS_COLORARG2, &prev_s0_ca2);
+	g_imgui_dev->GetTextureStageState(0, D3DTSS_ALPHAOP, &prev_s0_aop);
+	g_imgui_dev->GetTextureStageState(0, D3DTSS_ALPHAARG1, &prev_s0_aa1);
+	g_imgui_dev->GetTextureStageState(0, D3DTSS_ALPHAARG2, &prev_s0_aa2);
+	g_imgui_dev->GetTextureStageState(0, D3DTSS_TEXCOORDINDEX, &prev_s0_tci);
+	g_imgui_dev->GetTextureStageState(1, D3DTSS_COLOROP, &prev_s1_cop);
+	g_imgui_dev->GetTextureStageState(1, D3DTSS_ALPHAOP, &prev_s1_aop);
 
+	g_imgui_dev->SetVertexShader(nullptr);
 	g_imgui_dev->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
 	g_imgui_dev->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
 	g_imgui_dev->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
@@ -216,6 +239,8 @@ void render_draw_data(ImDrawData* dd)
 	g_imgui_dev->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
 	g_imgui_dev->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
 	g_imgui_dev->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+	g_imgui_dev->SetRenderState(D3DRS_FOGENABLE, FALSE);
+	g_imgui_dev->SetRenderState(D3DRS_LIGHTING, FALSE);
 	g_imgui_dev->SetRenderState(D3DRS_SCISSORTESTENABLE, TRUE);
 	g_imgui_dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
 	g_imgui_dev->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
@@ -223,7 +248,9 @@ void render_draw_data(ImDrawData* dd)
 	g_imgui_dev->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_MODULATE);
 	g_imgui_dev->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
 	g_imgui_dev->SetTextureStageState(0, D3DTSS_ALPHAARG2, D3DTA_DIFFUSE);
+	g_imgui_dev->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0);
 	g_imgui_dev->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+	g_imgui_dev->SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
 	g_imgui_dev->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
 
 	std::vector<ImGuiRhwVert> verts;
@@ -266,6 +293,15 @@ void render_draw_data(ImDrawData* dd)
 		}
 	}
 
+	g_imgui_dev->SetTexture(0, prev_tex0);
+	if (prev_decl)
+		g_imgui_dev->SetVertexDeclaration(prev_decl);
+	else
+		g_imgui_dev->SetFVF(prev_fvf);
+	g_imgui_dev->SetVertexShader(prev_vs);
+	if (prev_tex0) prev_tex0->Release();
+	if (prev_decl) prev_decl->Release();
+	if (prev_vs) prev_vs->Release();
 	g_imgui_dev->SetRenderState(D3DRS_SCISSORTESTENABLE, prev_scis);
 	g_imgui_dev->SetRenderState(D3DRS_ALPHABLENDENABLE, prev_blend);
 	g_imgui_dev->SetRenderState(D3DRS_SRCBLEND, prev_src);
@@ -274,6 +310,17 @@ void render_draw_data(ImDrawData* dd)
 	g_imgui_dev->SetRenderState(D3DRS_ZWRITEENABLE, prev_zw);
 	g_imgui_dev->SetRenderState(D3DRS_ALPHATESTENABLE, prev_at);
 	g_imgui_dev->SetRenderState(D3DRS_CULLMODE, prev_cull);
+	g_imgui_dev->SetRenderState(D3DRS_FOGENABLE, prev_fog);
+	g_imgui_dev->SetRenderState(D3DRS_LIGHTING, prev_light);
+	g_imgui_dev->SetTextureStageState(0, D3DTSS_COLOROP, prev_s0_cop);
+	g_imgui_dev->SetTextureStageState(0, D3DTSS_COLORARG1, prev_s0_ca1);
+	g_imgui_dev->SetTextureStageState(0, D3DTSS_COLORARG2, prev_s0_ca2);
+	g_imgui_dev->SetTextureStageState(0, D3DTSS_ALPHAOP, prev_s0_aop);
+	g_imgui_dev->SetTextureStageState(0, D3DTSS_ALPHAARG1, prev_s0_aa1);
+	g_imgui_dev->SetTextureStageState(0, D3DTSS_ALPHAARG2, prev_s0_aa2);
+	g_imgui_dev->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, prev_s0_tci);
+	g_imgui_dev->SetTextureStageState(1, D3DTSS_COLOROP, prev_s1_cop);
+	g_imgui_dev->SetTextureStageState(1, D3DTSS_ALPHAOP, prev_s1_aop);
 }
 } // namespace
 

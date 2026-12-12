@@ -242,6 +242,7 @@ public:
 	HRESULT SetRenderState(D3DRENDERSTATETYPE s, DWORD v) override { if (s < 256) rs_[s] = v; return S_OK; }
 	HRESULT GetRenderState(D3DRENDERSTATETYPE s, DWORD* v) override { if (v) *v = (s < 256) ? rs_[s] : 0; return S_OK; }
 	HRESULT SetTexture(DWORD, IDirect3DBaseTexture9*) override { return S_OK; }
+	HRESULT GetTexture(DWORD, IDirect3DBaseTexture9** pp) override { if (pp) *pp = nullptr; return S_OK; }
 	HRESULT SetTextureStageState(DWORD, D3DTEXTURESTAGESTATETYPE, DWORD) override { return S_OK; }
 	HRESULT GetTextureStageState(DWORD, D3DTEXTURESTAGESTATETYPE, DWORD* v) override { if (v) *v = 0; return S_OK; }
 	HRESULT SetSamplerState(DWORD, D3DSAMPLERSTATETYPE, DWORD) override { return S_OK; }
@@ -253,9 +254,12 @@ public:
 	HRESULT DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE, UINT, UINT, UINT, const void*, D3DFORMAT, const void*, UINT) override { return S_OK; }
 	HRESULT CreateVertexDeclaration(const D3DVERTEXELEMENT9*, IDirect3DVertexDeclaration9** pp) override { if (pp) *pp = new NullVertexDecl(); return S_OK; }
 	HRESULT SetVertexDeclaration(IDirect3DVertexDeclaration9*) override { return S_OK; }
+	HRESULT GetVertexDeclaration(IDirect3DVertexDeclaration9** pp) override { if (pp) *pp = nullptr; return S_OK; }
 	HRESULT SetFVF(DWORD) override { return S_OK; }
+	HRESULT GetFVF(DWORD* p) override { if (p) *p = 0; return S_OK; }
 	HRESULT CreateVertexShader(const DWORD*, IDirect3DVertexShader9** pp) override { if (pp) *pp = new NullVertexShader(); return S_OK; }
 	HRESULT SetVertexShader(IDirect3DVertexShader9*) override { return S_OK; }
+	HRESULT GetVertexShader(IDirect3DVertexShader9** pp) override { if (pp) *pp = nullptr; return S_OK; }
 	HRESULT SetVertexShaderConstantF(UINT, const float*, UINT) override { return S_OK; }
 	HRESULT SetStreamSource(UINT, IDirect3DVertexBuffer9*, UINT, UINT) override { return S_OK; }
 	HRESULT SetIndices(IDirect3DIndexBuffer9*) override { return S_OK; }

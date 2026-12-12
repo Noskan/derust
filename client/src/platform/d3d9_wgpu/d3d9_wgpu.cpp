@@ -1006,6 +1006,14 @@ public:
 			bound_tex_[Stage] = static_cast<WgpuTexture*>(pTex);
 		return S_OK;
 	}
+	HRESULT GetTexture(DWORD Stage, IDirect3DBaseTexture9** ppTex) override
+	{
+		if (!ppTex) return E_INVALIDARG;
+		WgpuTexture* t = (Stage < 8) ? bound_tex_[Stage] : nullptr;
+		if (t) t->AddRef();
+		*ppTex = t;
+		return S_OK;
+	}
 	HRESULT SetTextureStageState(DWORD Stage, D3DTEXTURESTAGESTATETYPE Type, DWORD Value) override
 	{
 		if (Stage < 8 && static_cast<uint32_t>(Type) < 36)
@@ -1045,10 +1053,23 @@ public:
 		if (decl) bound_fvf_ = 0;
 		return S_OK;
 	}
+	HRESULT GetVertexDeclaration(IDirect3DVertexDeclaration9** ppDecl) override
+	{
+		if (!ppDecl) return E_INVALIDARG;
+		if (bound_decl_) bound_decl_->AddRef();
+		*ppDecl = bound_decl_;
+		return S_OK;
+	}
 	HRESULT SetFVF(DWORD fvf) override
 	{
 		bound_fvf_ = fvf;
 		bound_decl_ = nullptr;
+		return S_OK;
+	}
+	HRESULT GetFVF(DWORD* pFVF) override
+	{
+		if (!pFVF) return E_INVALIDARG;
+		*pFVF = bound_fvf_;
 		return S_OK;
 	}
 	HRESULT CreateVertexShader(const DWORD*, IDirect3DVertexShader9** pp) override
@@ -1059,6 +1080,13 @@ public:
 	HRESULT SetVertexShader(IDirect3DVertexShader9* vs) override
 	{
 		bound_vs_ = static_cast<WgpuVertexShader*>(vs);
+		return S_OK;
+	}
+	HRESULT GetVertexShader(IDirect3DVertexShader9** ppVs) override
+	{
+		if (!ppVs) return E_INVALIDARG;
+		if (bound_vs_) bound_vs_->AddRef();
+		*ppVs = bound_vs_;
 		return S_OK;
 	}
 	HRESULT SetVertexShaderConstantF(UINT StartRegister, const float* pData, UINT Vector4fCount) override
@@ -1343,7 +1371,11 @@ private:
 		cfg.usage = WGPUTextureUsage_RenderAttachment;
 		cfg.width = w_;
 		cfg.height = h_;
+#if defined(__EMSCRIPTEN__)
+		cfg.alphaMode = WGPUCompositeAlphaMode_Opaque;
+#else
 		cfg.alphaMode = WGPUCompositeAlphaMode_Auto;
+#endif
 		cfg.presentMode = WGPUPresentMode_Fifo;
 		wgpuSurfaceConfigure(surface_, &cfg);
 	}
