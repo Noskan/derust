@@ -1,0 +1,27 @@
+const CACHE_NAME = 'derust-assets-v1';
+
+self.addEventListener('install', (event) => {
+  self.skipWaiting();
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(self.clients.claim());
+});
+
+self.addEventListener('fetch', (event) => {
+  const url = new URL(event.request.url);
+  if (event.request.method !== 'GET') return;
+  if (!url.pathname.startsWith('/assets/')) return;
+
+  event.respondWith(
+    caches.open(CACHE_NAME).then(async (cache) => {
+      const hit = await cache.match(event.request);
+      if (hit) return hit;
+      const resp = await fetch(event.request);
+      if (resp && resp.ok) {
+        cache.put(event.request, resp.clone());
+      }
+      return resp;
+    })
+  );
+});

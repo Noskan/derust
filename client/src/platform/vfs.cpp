@@ -13,6 +13,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
+#if defined(__EMSCRIPTEN__)
+#include <emscripten/emscripten.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -23,6 +26,9 @@ namespace
 std::mutex g_vfs_mutex;
 std::string g_root = ".";
 std::unordered_map<std::string, std::string> g_ci_index;
+#if defined(__EMSCRIPTEN__)
+std::unordered_map<std::string, std::string> g_remote_manifest;
+#endif
 bool g_indexed = false;
 
 std::string to_lower_ascii(const std::string& s)
@@ -162,6 +168,28 @@ std::string resolve_read(const char* raw_path)
 		g_ci_index[key] = direct;
 		return direct;
 	}
+
+#if defined(__EMSCRIPTEN__)
+	// On-demand browser asset streaming: only fetch files known to exist in /manifest.json (zero wasted 404s!)
+	auto mit = g_remote_manifest.find(key);
+	if (mit != g_remote_manifest.end())
+	{
+		const std::string& remote_rel = mit->second;
+		std::string fs_target = g_root + "/" + remote_rel;
+		int ok = EM_ASM_INT({
+			if (typeof Module !== 'undefined' && typeof Module.fetchAssetSync === 'function') {
+				return Module.fetchAssetSync(UTF8ToString($0), UTF8ToString($1)) ? 1 : 0;
+			}
+			return 0;
+		}, remote_rel.c_str(), fs_target.c_str());
+		if (ok)
+		{
+			g_ci_index[key] = fs_target;
+			return fs_target;
+		}
+	}
+	return direct;
+#endif
 
 	// Fallback: walk components case-insensitively.
 	fs::path cur(g_root);
@@ -394,3 +422,20 @@ int commit_vfs(int fd)
 }
 
 } // namespace tm_vfs
+
+#if defined(__EMSCRIPTEN__)
+extern "C" EMSCRIPTEN_KEEPALIVE void tm_vfs_register_manifest_entry(const char* rel_path)
+{
+	if (!rel_path || !rel_path[0])
+		return;
+	std::string rel = tm_vfs::normalize_rel(rel_path);
+	std::string lower = rel;
+	for (char& ch : lower)
+	{
+		if (ch >= 'A' && ch <= 'Z')
+			ch = static_cast<char>(ch - 'A' + 'a');
+	}
+	std::lock_guard<std::mutex> lock(tm_vfs::g_vfs_mutex);
+	tm_vfs::g_remote_manifest[lower] = std::move(rel);
+}
+#endif
