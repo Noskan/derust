@@ -1,4 +1,5 @@
 (() => {
+  const stage = document.getElementById('stage');
   const canvas = document.getElementById('canvas');
   const overlay = document.getElementById('overlay');
   const progressFill = document.getElementById('progressFill');
@@ -10,13 +11,60 @@
   const btnStart = document.getElementById('btnStart');
   const btnClearCache = document.getElementById('btnClearCache');
   const btnFullscreen = document.getElementById('btnFullscreen');
+  const btnMute = document.getElementById('btnMute');
+  const btnPreload = document.getElementById('btnPreload');
 
   const proto = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
-  wsInput.value = `${proto}${window.location.host}/ws`;
+  const defaultWs = `${proto}${window.location.host}/ws`;
+  wsInput.value = localStorage.getItem('derust.wsUrl') || defaultWs;
+  const savedRes = localStorage.getItem('derust.resolution');
+  if (savedRes && Array.from(resSelect.options).some((o) => o.value === savedRes)) {
+    resSelect.value = savedRes;
+  }
 
+  let shellMuted = localStorage.getItem('derust.muted') === '1';
   let lazyFetchedCount = 0;
   let lazyFetchedBytes = 0;
   let booted = false;
+  let activeModule = null;
+  let manifestLazyFiles = [];
+  let preloadRunning = false;
+  let preloadAbort = false;
+  let preloadDoneCount = 0;
+  let opfsWriteChain = Promise.resolve();
+
+  function applyMuteState() {
+    btnMute.textContent = shellMuted ? 'Som: Mudo' : 'Som: ON';
+    const st = window.__tmAudio;
+    if (!st) return;
+    st.shellMuted = shellMuted;
+    if (st.masterGain) {
+      const sfxGain = typeof st.sfxGainValue === 'number' ? st.sfxGainValue : 1.0;
+      st.masterGain.gain.value = shellMuted ? 0.0 : sfxGain;
+    }
+    if (st.bgmEl) {
+      st.bgmEl.muted = shellMuted;
+      const bgmGain = typeof st.bgmGainValue === 'number' ? st.bgmGainValue : 0.7;
+      st.bgmEl.volume = shellMuted ? 0.0 : bgmGain;
+    }
+  }
+  applyMuteState();
+
+  btnMute.addEventListener('click', () => {
+    shellMuted = !shellMuted;
+    localStorage.setItem('derust.muted', shellMuted ? '1' : '0');
+    applyMuteState();
+    canvas.focus();
+  });
+
+  wsInput.addEventListener('change', () => {
+    const val = wsInput.value.trim();
+    if (val) localStorage.setItem('derust.wsUrl', val);
+  });
+
+  resSelect.addEventListener('change', () => {
+    localStorage.setItem('derust.resolution', resSelect.value);
+  });
 
   function setStatus(msg, pct = null) {
     statusLine.textContent = msg;
@@ -31,6 +79,15 @@
     overlay.classList.remove('hidden');
   }
 
+  function toggleFullscreen() {
+    const target = stage || canvas;
+    if (!document.fullscreenElement) {
+      target.requestFullscreen?.().catch(() => {});
+    } else {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  }
+
   window.onDerustError = (msg) => showError(msg);
   window.onDerustBooting = () => {
     setStatus('WebGPU pronto — iniciando cenas do WYD...', 100);
@@ -43,17 +100,19 @@
   // Prevent browser shortcuts from stealing game keys when canvas is active
   window.addEventListener('keydown', (e) => {
     if (!booted) return;
+    if (e.altKey && e.key === 'Enter') {
+      e.preventDefault();
+      toggleFullscreen();
+      return;
+    }
     if (e.key === 'Tab' || e.key === 'Alt' || /^F([1-9]|10)$/.test(e.key)) {
       e.preventDefault();
     }
   }, { passive: false });
 
   btnFullscreen.addEventListener('click', () => {
-    if (!document.fullscreenElement) {
-      canvas.requestFullscreen?.().catch(() => {});
-    } else {
-      document.exitFullscreen?.().catch(() => {});
-    }
+    toggleFullscreen();
+    canvas.focus();
   });
 
   btnClearCache.addEventListener('click', async () => {
@@ -66,7 +125,7 @@
       if ('caches' in window) {
         await caches.delete('derust-assets-v1');
       }
-      setStatus('Cache OPFS + Service Worker limpo.', 0);
+      setStatus('Cache OPFS (core.pack) + Service Worker limpo. Configs preservadas.', 0);
     } catch (e) {
       showError(`Erro ao limpar cache: ${e}`);
     }
@@ -145,6 +204,69 @@
     return merged;
   }
 
+  // Persistent OPFS user_files/ store (Config.bin, QolLootFilter.cfg, etc.)
+  async function restoreUserFilesFromOpfs(FS, rootMount) {
+    let restored = 0;
+    try {
+      if (!navigator.storage?.getDirectory) return 0;
+      const root = await navigator.storage.getDirectory();
+      const userDir = await root.getDirectoryHandle('user_files', { create: true });
+      for await (const [name, handle] of userDir.entries()) {
+        if (handle.kind !== 'file') continue;
+        const file = await handle.getFile();
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const rel = name.replace(/__/g, '/');
+        const full = `${rootMount}/${rel}`;
+        mkdirp(FS, full);
+        FS.writeFile(full, bytes);
+        restored++;
+      }
+      if (restored > 0) {
+        console.log(`[derust] Restaurados ${restored} arquivo(s) de configuração do OPFS`);
+      }
+    } catch (e) {
+      console.warn('[derust] OPFS restoreUserFiles skipped:', e);
+    }
+    return restored;
+  }
+
+  function queuePersistUserFile(relPath, bytesCopy) {
+    if (!navigator.storage?.getDirectory) return;
+    const safeName = relPath.replace(/\\/g, '/').replace(/^\/+/, '').replace(/\//g, '__');
+    if (!safeName) return;
+    opfsWriteChain = opfsWriteChain.then(async () => {
+      try {
+        const root = await navigator.storage.getDirectory();
+        const userDir = await root.getDirectoryHandle('user_files', { create: true });
+        const fh = await userDir.getFileHandle(safeName, { create: true });
+        const w = await fh.createWritable();
+        await w.write(bytesCopy);
+        await w.close();
+      } catch (e) {
+        console.warn('[derust] OPFS persist failed for', relPath, e);
+      }
+    });
+  }
+
+  function flushKnownConfigsToOpfs() {
+    if (!activeModule || !activeModule.FS) return;
+    for (const rel of ['QolLootFilter.cfg', 'Config.bin']) {
+      try {
+        const data = activeModule.FS.readFile(`/wyd/${rel}`);
+        if (data && data.byteLength > 0) {
+          queuePersistUserFile(rel, new Uint8Array(data));
+        }
+      } catch (_) {}
+    }
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      flushKnownConfigsToOpfs();
+    }
+  });
+  window.addEventListener('pagehide', flushKnownConfigsToOpfs);
+
   function mkdirp(FS, fullPath) {
     const parts = fullPath.split('/').filter(Boolean);
     let cur = '';
@@ -186,13 +308,14 @@
         if (window.__tmAudio.ctx.state === 'suspended') {
           window.__tmAudio.ctx.resume().catch(() => {});
         }
+        applyMuteState();
         return window.__tmAudio;
       }
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) return null;
       const ctx = new AudioCtx();
       const masterGain = ctx.createGain();
-      masterGain.gain.value = 1.0;
+      masterGain.gain.value = shellMuted ? 0.0 : 1.0;
       masterGain.connect(ctx.destination);
       if (ctx.state === 'suspended') {
         ctx.resume().catch(() => {});
@@ -203,6 +326,13 @@
         clips: new Map(),
         voices: [],
         unlockBound: false,
+        shellMuted,
+        sfxGainValue: 1.0,
+        bgmGainValue: 0.7,
+        bgmEl: null,
+        bgmUrl: '',
+        bgmWantPlay: false,
+        bgmUserPaused: false,
       };
       return window.__tmAudio;
     } catch (e) {
@@ -210,6 +340,61 @@
       return null;
     }
   }
+
+  async function runBackgroundPreload() {
+    if (!('caches' in window) || manifestLazyFiles.length === 0) return;
+    preloadRunning = true;
+    preloadAbort = false;
+    btnPreload.textContent = 'Pausar Cache';
+
+    const cache = await caches.open('derust-assets-v1');
+    const total = manifestLazyFiles.length;
+    let idx = preloadDoneCount;
+    const workers = 4;
+
+    async function worker() {
+      while (!preloadAbort && idx < total) {
+        const myIdx = idx++;
+        const rel = manifestLazyFiles[myIdx];
+        const encoded = rel.split('/').map(encodeURIComponent).join('/');
+        const url = `/assets/${encoded}`;
+        try {
+          const existing = await cache.match(url);
+          if (!existing) {
+            const resp = await fetch(url);
+            if (resp && resp.status === 200) {
+              await cache.put(url, resp);
+            }
+          }
+        } catch (_) {}
+        preloadDoneCount++;
+        if (preloadDoneCount % 25 === 0 || preloadDoneCount === total) {
+          const pct = Math.floor((preloadDoneCount / total) * 100);
+          statsEl.textContent = `cache: ${preloadDoneCount}/${total} (${pct}%) | sob demanda: ${lazyFetchedCount}`;
+        }
+      }
+    }
+
+    await Promise.all(Array.from({ length: workers }, () => worker()));
+    preloadRunning = false;
+    if (preloadDoneCount >= total) {
+      btnPreload.textContent = 'Cache 100%';
+      btnPreload.disabled = true;
+      statsEl.textContent = `cache local completo (${total} assets)`;
+    } else {
+      btnPreload.textContent = 'Retomar Cache';
+    }
+  }
+
+  btnPreload.addEventListener('click', () => {
+    if (preloadRunning) {
+      preloadAbort = true;
+      btnPreload.textContent = 'Pausando...';
+    } else {
+      runBackgroundPreload();
+    }
+    canvas.focus();
+  });
 
   async function bootGame() {
     if (booted) return;
@@ -230,6 +415,14 @@
     const height = parseInt(hStr, 10) || 600;
     canvas.width = width;
     canvas.height = height;
+    if (stage) {
+      stage.style.setProperty('--game-w', String(width));
+      stage.style.setProperty('--game-h', String(height));
+    }
+
+    const wsVal = wsInput.value.trim();
+    if (wsVal) localStorage.setItem('derust.wsUrl', wsVal);
+    localStorage.setItem('derust.resolution', resSelect.value);
 
     try {
       setStatus('Carregando manifesto de assets...', 5);
@@ -242,11 +435,12 @@
       setStatus('Instanciando modulo WebAssembly (TMProject.wasm)...', 70);
       const Module = await createDerustModule({
         canvas,
-        wsUrl: wsInput.value.trim(),
+        wsUrl: wsVal,
         locateFile: (path) => `/dist/${path}`,
         print: (txt) => console.log('[wyd]', txt),
         printErr: (txt) => console.log('[wyd]', txt),
       });
+      activeModule = Module;
 
       // On-demand synchronous asset fetcher (backed by Service Worker Cache Storage)
       Module.fetchAssetSync = (relPath, fsPath) => {
@@ -266,7 +460,9 @@
           Module.FS.writeFile(fsPath, bytes);
           lazyFetchedCount++;
           lazyFetchedBytes += bytes.byteLength;
-          statsEl.textContent = `streamed: ${lazyFetchedCount} arquivos (${(lazyFetchedBytes / 1048576).toFixed(1)} MB)`;
+          if (!preloadRunning) {
+            statsEl.textContent = `streamed: ${lazyFetchedCount} arquivos (${(lazyFetchedBytes / 1048576).toFixed(1)} MB)`;
+          }
           return true;
         } catch (e) {
           console.warn('[derust] fetchAssetSync failed for', relPath, e);
@@ -274,30 +470,52 @@
         }
       };
 
+      // Asynchronous OPFS persistence hook called by C++ tm_vfs::persist_file()
+      Module.persistUserFile = (relPath, fsPath) => {
+        try {
+          const data = Module.FS.readFile(fsPath);
+          queuePersistUserFile(relPath, new Uint8Array(data));
+        } catch (e) {
+          console.warn('[derust] persistUserFile read failed:', fsPath, e);
+        }
+      };
+
       setStatus('Montando Core Pack no VFS (/wyd)...', 82);
       const unpacked = unpackCorePack(Module.FS, '/wyd', corePack);
+      await restoreUserFilesFromOpfs(Module.FS, '/wyd');
 
       setStatus(`Registrando manifesto (${manifest.files.length} assets sob demanda)...`, 90);
       const regEntry = Module.cwrap('tm_vfs_register_manifest_entry', null, ['string']);
+      manifestLazyFiles = [];
       for (const item of manifest.files) {
         if (!item.c) {
           regEntry(item.p);
+          // Skip music/*.mp3 from SW pre-cache since <audio> streams them via HTTP Range
+          if (!item.p.toLowerCase().startsWith('music/')) {
+            manifestLazyFiles.push(item.p);
+          }
         }
+      }
+
+      if (manifestLazyFiles.length > 0 && 'caches' in window) {
+        btnPreload.disabled = false;
       }
 
       statsEl.textContent = `core: ${unpacked} arquivos | sob demanda: 0`;
       setStatus('Inicializando WebGPU no navegador...', 96);
       booted = true;
+      resSelect.disabled = true;
 
       Module.ccall(
         'tm_web_start',
         null,
         ['string', 'string', 'number', 'number'],
-        ['/wyd', wsInput.value.trim(), width, height]
+        ['/wyd', wsVal, width, height]
       );
     } catch (e) {
       booted = false;
       btnStart.disabled = false;
+      resSelect.disabled = false;
       console.error(e);
       showError(String(e && e.stack ? e.stack : e));
     }

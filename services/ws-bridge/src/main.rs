@@ -249,7 +249,6 @@ fn should_skip_asset(rel: &str) -> bool {
         || lower.ends_with(".pdb")
         || lower.ends_with(".avi")
         || lower.ends_with(".log")
-        || lower.starts_with("music/")
 }
 
 fn is_core_asset(rel: &str) -> bool {
@@ -382,6 +381,12 @@ fn mime_for(path: &str) -> &'static str {
         "image/png"
     } else if lower.ends_with(".svg") {
         "image/svg+xml"
+    } else if lower.ends_with(".mp3") {
+        "audio/mpeg"
+    } else if lower.ends_with(".wav") {
+        "audio/wav"
+    } else if lower.ends_with(".ico") {
+        "image/x-icon"
     } else {
         "application/octet-stream"
     }
@@ -433,6 +438,70 @@ fn send_http(
          Access-Control-Allow-Origin: *\r\n\
          Connection: close\r\n\r\n",
         body.len()
+    );
+    stream.write_all(hdr.as_bytes())?;
+    stream.write_all(body)?;
+    stream.flush()
+}
+
+fn send_http_range(
+    stream: &mut TcpStream,
+    content_type: &str,
+    cache_ctrl: &str,
+    body: &[u8],
+    range_hdr: Option<&String>,
+) -> io::Result<()> {
+    let total = body.len();
+    if let Some(rh) = range_hdr
+        && let Some(spec) = rh.strip_prefix("bytes=")
+        && !spec.contains(',')
+        && let Some((s_str, e_str)) = spec.split_once('-')
+    {
+        let parsed = if s_str.is_empty() {
+            e_str
+                .parse::<usize>()
+                .ok()
+                .filter(|&suffix| suffix > 0 && total > 0)
+                .map(|suffix| (total.saturating_sub(suffix), total - 1))
+        } else {
+            s_str.parse::<usize>().ok().and_then(|start| {
+                if start >= total {
+                    return None;
+                }
+                let end = if e_str.is_empty() {
+                    total - 1
+                } else {
+                    e_str.parse::<usize>().ok()?.min(total - 1)
+                };
+                (start <= end).then_some((start, end))
+            })
+        };
+        if let Some((start, end)) = parsed {
+            let slice = &body[start..=end];
+            let hdr = format!(
+                "HTTP/1.1 206 Partial Content\r\n\
+                 Content-Type: {content_type}\r\n\
+                 Content-Length: {}\r\n\
+                 Content-Range: bytes {start}-{end}/{total}\r\n\
+                 Accept-Ranges: bytes\r\n\
+                 Cache-Control: {cache_ctrl}\r\n\
+                 Access-Control-Allow-Origin: *\r\n\
+                 Connection: close\r\n\r\n",
+                slice.len()
+            );
+            stream.write_all(hdr.as_bytes())?;
+            stream.write_all(slice)?;
+            return stream.flush();
+        }
+    }
+    let hdr = format!(
+        "HTTP/1.1 200 OK\r\n\
+         Content-Type: {content_type}\r\n\
+         Content-Length: {total}\r\n\
+         Accept-Ranges: bytes\r\n\
+         Cache-Control: {cache_ctrl}\r\n\
+         Access-Control-Allow-Origin: *\r\n\
+         Connection: close\r\n\r\n"
     );
     stream.write_all(hdr.as_bytes())?;
     stream.write_all(body)?;
@@ -523,18 +592,19 @@ fn handle_client(stream: TcpStream, cfg: Arc<Config>) -> io::Result<()> {
                 b"dist asset not found",
             )
         }
+        "/favicon.ico" => send_http(stream, "204 No Content", "image/x-icon", "public, max-age=86400", &[]),
         p if p.starts_with("/assets/") => {
             let rel = url_decode(&p[8..]).replace('\\', "/");
             let key = rel.trim_start_matches('/').to_ascii_lowercase();
             if let Some(full) = cfg.ci_assets.get(&key)
                 && let Ok(b) = fs::read(full)
             {
-                return send_http(
+                return send_http_range(
                     stream,
-                    "200 OK",
-                    "application/octet-stream",
+                    mime_for(&rel),
                     "public, max-age=86400",
                     &b,
+                    headers.get("range"),
                 );
             }
             send_http(stream, "404 Not Found", "text/plain", "no-cache", b"asset not found")

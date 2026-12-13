@@ -26,4 +26,5 @@ int read_vfs(int fd, void* dst, unsigned int count);
 int write_vfs(int fd, const void* src, unsigned int count);
 int close_vfs(int fd);
 int commit_vfs(int fd);
+void persist_file(const char* raw_path);
 } // namespace tm_vfs

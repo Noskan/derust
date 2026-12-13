@@ -421,6 +421,25 @@ int commit_vfs(int fd)
 #endif
 }
 
+void persist_file(const char* raw_path)
+{
+#if defined(__EMSCRIPTEN__)
+	if (!raw_path || !raw_path[0])
+		return;
+	std::string rel = normalize_rel(raw_path);
+	std::string full = resolve_read(raw_path);
+	if (rel.empty() || full.empty())
+		return;
+	EM_ASM({
+		if (typeof Module !== 'undefined' && typeof Module.persistUserFile === 'function') {
+			Module.persistUserFile(UTF8ToString($0), UTF8ToString($1));
+		}
+	}, rel.c_str(), full.c_str());
+#else
+	(void)raw_path;
+#endif
+}
+
 } // namespace tm_vfs
 
 #if defined(__EMSCRIPTEN__)

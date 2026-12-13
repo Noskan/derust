@@ -258,8 +258,45 @@ void CSoundManager::SetSoundVolume(int nVolume)
 // ---------------------------------------------------------------------------
 int DS_SOUND_MANAGER::m_nMusicIndex = -1;
 int DS_SOUND_MANAGER::m_nCastleIndex = -1;
-char DS_SOUND_MANAGER::m_szMusicPathOrigin[15][256]{};
-char DS_SOUND_MANAGER::m_szMusicPath[15][256]{};
+char DS_SOUND_MANAGER::m_szMusicPathOrigin[15][256] = {
+    "music\\login.mp3",
+    "music\\town01.mp3",
+    "music\\field01.mp3",
+    "music\\town02.mp3",
+    "music\\field02.mp3",
+    "music\\dungeon01.mp3",
+    "music\\kingdom.mp3",
+    "music\\dungeon02.mp3",
+    "music\\town03.mp3",
+    "music\\field03.mp3",
+    "music\\CastleWar.mp3",
+    "music\\kepra.mp3",
+    "music\\khepraBoss.mp3",
+    "",
+    ""
+};
+char DS_SOUND_MANAGER::m_szMusicPath[15][256] = {
+    "music\\login.mp3",
+    "music\\town01.mp3",
+    "music\\field01.mp3",
+    "music\\town02.mp3",
+    "music\\field02.mp3",
+    "music\\dungeon01.mp3",
+    "music\\kingdom.mp3",
+    "music\\dungeon02.mp3",
+    "music\\town03.mp3",
+    "music\\field03.mp3",
+    "music\\CastleWar.mp3",
+    "music\\kepra.mp3",
+    "music\\khepraBoss.mp3",
+    "",
+    ""
+};
+
+namespace
+{
+int g_bgm_live_vol_mb = 0;
+} // namespace
 
 DS_SOUND_CHANNEL::DS_SOUND_CHANNEL()
     : graph_builder(nullptr), media_control(nullptr), media_seeking(nullptr),
@@ -271,22 +308,30 @@ bool DS_SOUND_CHANNEL::HasFilter(IBaseFilter*) { return false; }
 FILTER_STATE DS_SOUND_CHANNEL::GetState() { return State_Stopped; }
 void DS_SOUND_CHANNEL::OnEvent() {}
 IGraphBuilder* DS_SOUND_CHANNEL::GetGraphBuilder() { return nullptr; }
-HRESULT DS_SOUND_CHANNEL::GetVolume(long* vol) { if (vol) *vol = 0; return S_OK; }
-HRESULT DS_SOUND_CHANNEL::SetVolume(long) { return S_OK; }
+HRESULT DS_SOUND_CHANNEL::GetVolume(long* vol) { if (vol) *vol = g_bgm_live_vol_mb; return S_OK; }
+HRESULT DS_SOUND_CHANNEL::SetVolume(long vol)
+{
+	g_bgm_live_vol_mb = tmclient_audio_clamp_volume(static_cast<int>(vol));
+	tm_audio::set_bgm_volume(g_bgm_live_vol_mb);
+	return S_OK;
+}
 HRESULT DS_SOUND_CHANNEL::SetBalance(long) { return S_OK; }
-HRESULT DS_SOUND_CHANNEL::Run() { return S_OK; }
-HRESULT DS_SOUND_CHANNEL::Stop() { return S_OK; }
-HRESULT DS_SOUND_CHANNEL::Pause() { return S_OK; }
+HRESULT DS_SOUND_CHANNEL::Run() { tm_audio::pause_bgm(false); return S_OK; }
+HRESULT DS_SOUND_CHANNEL::Stop() { tm_audio::stop_bgm(); return S_OK; }
+HRESULT DS_SOUND_CHANNEL::Pause() { tm_audio::pause_bgm(true); return S_OK; }
 HRESULT DS_SOUND_CHANNEL::SetPosition(long long) { return S_OK; }
 
 DS_SOUND_MANAGER::DS_SOUND_MANAGER(int num, int vol)
     : m_lBGMVolume(tmclient_audio_clamp_volume(vol)), channels(nullptr), init_flag(false),
       cur_channel(0), channel_num(num > 0 ? num : 1), m_hwndASFPlayer(nullptr)
 {
+	g_bgm_live_vol_mb = m_lBGMVolume;
+	tm_audio::set_bgm_volume(g_bgm_live_vol_mb);
 	InitClass(channel_num);
 }
 DS_SOUND_MANAGER::~DS_SOUND_MANAGER()
 {
+	tm_audio::stop_bgm();
 	delete[] channels;
 	channels = nullptr;
 }
@@ -297,31 +342,71 @@ void DS_SOUND_MANAGER::InitClass(int num)
 	channels = new DS_SOUND_CHANNEL[channel_num];
 	init_flag = true;
 }
-int DS_SOUND_MANAGER::PlaySoundA(const char*, const bool) { return 0; }
-int DS_SOUND_MANAGER::PlayBGM(const char*) { return 0; }
-void DS_SOUND_MANAGER::PlayMusic(int nIndex) { m_nMusicIndex = nIndex; }
-void DS_SOUND_MANAGER::PlayMusic2(int nIndex) { m_nCastleIndex = nIndex; }
+int DS_SOUND_MANAGER::PlaySoundA(const char* path, const bool BGM_flag)
+{
+	if (!BGM_flag || !path || !path[0])
+		return 0;
+	tm_audio::play_bgm(path, g_bgm_live_vol_mb);
+	return 1;
+}
+int DS_SOUND_MANAGER::PlayBGM(const char* path)
+{
+	return PlaySoundA(path, true);
+}
+void DS_SOUND_MANAGER::PlayMusic(int nIndex)
+{
+	m_nMusicIndex = nIndex;
+	if (nIndex < 0 || nIndex >= 15)
+		return;
+	const char* path = (m_szMusicPath[nIndex][0] != '\0') ? m_szMusicPath[nIndex] : m_szMusicPathOrigin[nIndex];
+	if (!path || !path[0])
+		return;
+	PlayBGM(path);
+	if (GetVolume(0) != -10000)
+		SetVolume(0, m_lBGMVolume);
+}
+void DS_SOUND_MANAGER::PlayMusic2(int nIndex)
+{
+	m_nCastleIndex = nIndex;
+	if (nIndex < 0 || nIndex >= 15)
+		return;
+	const char* path = (m_szMusicPath[nIndex][0] != '\0') ? m_szMusicPath[nIndex] : m_szMusicPathOrigin[nIndex];
+	if (!path || !path[0])
+		return;
+	PlayBGM(path);
+	if (GetVolume(0) != -10000)
+		SetVolume(0, m_lBGMVolume);
+}
 void DS_SOUND_MANAGER::PlayASF(char*) {}
 void DS_SOUND_MANAGER::StopASF() {}
 void DS_SOUND_MANAGER::OnEvent() {}
-HRESULT DS_SOUND_MANAGER::RunAll() { return S_OK; }
-HRESULT DS_SOUND_MANAGER::StopAll() { return S_OK; }
-HRESULT DS_SOUND_MANAGER::PauseAll() { return S_OK; }
+HRESULT DS_SOUND_MANAGER::RunAll() { tm_audio::pause_bgm(false); return S_OK; }
+HRESULT DS_SOUND_MANAGER::StopAll() { tm_audio::stop_bgm(); return S_OK; }
+HRESULT DS_SOUND_MANAGER::PauseAll() { tm_audio::pause_bgm(true); return S_OK; }
 HRESULT DS_SOUND_MANAGER::RunSounds() { return S_OK; }
 HRESULT DS_SOUND_MANAGER::StopSounds() { return S_OK; }
 HRESULT DS_SOUND_MANAGER::PauseSounds() { return S_OK; }
-HRESULT DS_SOUND_MANAGER::StopBGM() { return S_OK; }
-HRESULT DS_SOUND_MANAGER::Run() { return S_OK; }
-HRESULT DS_SOUND_MANAGER::Stop() { return S_OK; }
-HRESULT DS_SOUND_MANAGER::Pause() { return S_OK; }
+HRESULT DS_SOUND_MANAGER::StopBGM() { tm_audio::stop_bgm(); return S_OK; }
+HRESULT DS_SOUND_MANAGER::Run() { tm_audio::pause_bgm(false); return S_OK; }
+HRESULT DS_SOUND_MANAGER::Stop() { tm_audio::stop_bgm(); return S_OK; }
+HRESULT DS_SOUND_MANAGER::Pause() { tm_audio::pause_bgm(true); return S_OK; }
 HRESULT DS_SOUND_MANAGER::SetEntVolume() { return S_OK; }
 HRESULT DS_SOUND_MANAGER::SetEntBalance() { return S_OK; }
-HRESULT DS_SOUND_MANAGER::SetVolume(const int, const int vol)
+HRESULT DS_SOUND_MANAGER::SetVolume(const int which, const int vol)
 {
-	m_lBGMVolume = tmclient_audio_clamp_volume(vol);
-	return S_OK;
+	if (!channels || which < 0 || which >= channel_num)
+		return E_INVALIDARG;
+	return channels[which].SetVolume(tmclient_audio_clamp_volume(vol));
 }
-int DS_SOUND_MANAGER::GetVolume(const int) { return m_lBGMVolume; }
+int DS_SOUND_MANAGER::GetVolume(const int which)
+{
+	if (!channels || which < 0 || which >= channel_num)
+		return -10000;
+	long vol = -10000;
+	if (FAILED(channels[which].GetVolume(&vol)))
+		return -10000;
+	return static_cast<int>(vol);
+}
 
 TMVideoWnd::TMVideoWnd(int bFull)
     : m_szFileName{}, m_bFullscreen(bFull), m_psCurrent(PLAYSTATE::Stopped),

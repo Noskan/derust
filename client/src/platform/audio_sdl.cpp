@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #if defined(__EMSCRIPTEN__)
@@ -40,9 +41,13 @@ EM_JS(int, tm_webaudio_init, (float master_gain), {
 				if (st.ctx && st.ctx.state === 'suspended') {
 					st.ctx.resume().catch(() => {});
 				}
-				if (st.ctx && st.ctx.state === 'running') {
+				if (st.bgmEl && st.bgmWantPlay && st.bgmEl.paused && !st.bgmUserPaused) {
+					st.bgmEl.play().catch(() => {});
+				}
+				if (st.ctx && st.ctx.state === 'running' && (!st.bgmWantPlay || !st.bgmEl || !st.bgmEl.paused)) {
 					window.removeEventListener('pointerdown', unlock, true);
 					window.removeEventListener('keydown', unlock, true);
+					st.unlockBound = false;
 				}
 			};
 			window.addEventListener('pointerdown', unlock, true);
@@ -188,7 +193,96 @@ EM_JS(int, tm_webaudio_is_playing, (uint32_t clip_id), {
 EM_JS(void, tm_webaudio_set_master_gain, (float gain), {
 	const st = window.__tmAudio;
 	if (!st || !st.masterGain) return;
-	st.masterGain.gain.value = gain;
+	st.sfxGainValue = gain;
+	st.masterGain.gain.value = st.shellMuted ? 0.0 : gain;
+});
+
+EM_JS(void, tm_webaudio_play_bgm, (const char* path_ptr, float gain), {
+	try {
+		const norm = UTF8ToString(path_ptr);
+		if (!norm) return;
+		if (!window.__tmAudio) {
+			window.__tmAudio = { ctx: null, masterGain: null, clips: new Map(), voices: [], unlockBound: false };
+		}
+		const st = window.__tmAudio;
+		const encoded = norm.split("/").map(encodeURIComponent).join("/");
+		const url = "/assets/" + encoded;
+		if (!st.bgmEl) {
+			const el = new Audio();
+			el.loop = true;
+			el.preload = "auto";
+			st.bgmEl = el;
+		}
+		const el = st.bgmEl;
+		st.bgmGainValue = Math.max(0.0, Math.min(1.0, gain));
+		el.volume = st.shellMuted ? 0.0 : st.bgmGainValue;
+		el.muted = !!st.shellMuted;
+		st.bgmWantPlay = true;
+		st.bgmUserPaused = false;
+		if (st.bgmUrl !== url) {
+			st.bgmUrl = url;
+			el.src = url;
+			el.currentTime = 0;
+		}
+		const p = el.play();
+		if (p && typeof p.catch === "function") {
+			p.catch(() => {
+				if (!st.unlockBound) {
+					st.unlockBound = true;
+					const resumeBgm = () => {
+						if (st.ctx && st.ctx.state === "suspended") st.ctx.resume().catch(() => {});
+						if (st.bgmEl && st.bgmWantPlay && !st.bgmUserPaused && st.bgmEl.paused) {
+							st.bgmEl.play().catch(() => {});
+						}
+						if (!st.bgmEl || !st.bgmEl.paused) {
+							window.removeEventListener("pointerdown", resumeBgm, true);
+							window.removeEventListener("keydown", resumeBgm, true);
+							st.unlockBound = false;
+						}
+					};
+					window.addEventListener("pointerdown", resumeBgm, true);
+					window.addEventListener("keydown", resumeBgm, true);
+				}
+			});
+		}
+	} catch (e) {
+		console.warn("[tm_audio] play_bgm failed:", e);
+	}
+});
+
+EM_JS(void, tm_webaudio_stop_bgm, (), {
+	const st = window.__tmAudio;
+	if (!st || !st.bgmEl) return;
+	st.bgmWantPlay = false;
+	st.bgmUserPaused = false;
+	st.bgmUrl = "";
+	try {
+		st.bgmEl.pause();
+		st.bgmEl.currentTime = 0;
+	} catch (_) {}
+});
+
+EM_JS(void, tm_webaudio_pause_bgm, (int paused), {
+	const st = window.__tmAudio;
+	if (!st || !st.bgmEl) return;
+	if (paused) {
+		st.bgmUserPaused = true;
+		try { st.bgmEl.pause(); } catch (_) {}
+	} else {
+		st.bgmUserPaused = false;
+		if (st.bgmWantPlay) {
+			st.bgmEl.play().catch(() => {});
+		}
+	}
+});
+
+EM_JS(void, tm_webaudio_set_bgm_gain, (float gain), {
+	const st = window.__tmAudio;
+	if (!st) return;
+	st.bgmGainValue = Math.max(0.0, Math.min(1.0, gain));
+	if (st.bgmEl) {
+		st.bgmEl.volume = st.shellMuted ? 0.0 : st.bgmGainValue;
+	}
 });
 
 namespace tm_audio
@@ -224,6 +318,7 @@ bool init()
 
 void shutdown()
 {
+	tm_webaudio_stop_bgm();
 	tm_webaudio_shutdown();
 	g_ready = false;
 }
@@ -345,6 +440,54 @@ void set_master_volume(int volume_mb)
 {
 	g_master_gain = mb_to_gain(volume_mb);
 	tm_webaudio_set_master_gain(g_master_gain);
+}
+
+void play_bgm(const char* rel_path, int volume_mb)
+{
+	if (!rel_path || !rel_path[0])
+		return;
+	std::string s = rel_path;
+	for (char& ch : s)
+	{
+		if (ch == '\\')
+			ch = '/';
+	}
+	while (s.size() >= 2 && s[0] == '.' && s[1] == '/')
+		s.erase(0, 2);
+	std::string clean;
+	clean.reserve(s.size());
+	bool prev_slash = false;
+	for (char ch : s)
+	{
+		if (ch == '/')
+		{
+			if (!prev_slash && !clean.empty())
+				clean.push_back('/');
+			prev_slash = true;
+		}
+		else
+		{
+			clean.push_back(ch);
+			prev_slash = false;
+		}
+	}
+	if (!clean.empty())
+		tm_webaudio_play_bgm(clean.c_str(), mb_to_gain(volume_mb));
+}
+
+void stop_bgm()
+{
+	tm_webaudio_stop_bgm();
+}
+
+void pause_bgm(bool paused)
+{
+	tm_webaudio_pause_bgm(paused ? 1 : 0);
+}
+
+void set_bgm_volume(int volume_mb)
+{
+	tm_webaudio_set_bgm_gain(mb_to_gain(volume_mb));
 }
 } // namespace tm_audio
 
@@ -597,6 +740,11 @@ void set_master_volume(int volume_mb)
 	std::lock_guard<std::mutex> lock(g_mutex);
 	g_master_gain = mb_to_gain(volume_mb);
 }
+
+void play_bgm(const char*, int) {}
+void stop_bgm() {}
+void pause_bgm(bool) {}
+void set_bgm_volume(int) {}
 } // namespace tm_audio
 
 #endif // defined(__EMSCRIPTEN__)

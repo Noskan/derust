@@ -192,6 +192,9 @@ void QolHub::DispatchLootMutation(int kind, int arg, int keep, int helpIdx)
 		{
 			std::fwrite(cfgBuf, 1, cfgLen, fp);
 			std::fclose(fp);
+#if !defined(_WIN32)
+			tm_vfs::persist_file(kLootConfigFile);
+#endif
 		}
 	}
 	if (hasPkt)

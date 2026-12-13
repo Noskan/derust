@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23131722'/%3E%3Cpath d='M32 8l20 8v16c0 12.5-8.5 21.5-20 25C20.5 53.5 12 44.5 12 32V16l20-8z' fill='%23d8a648'/%3E%3Cpath d='M32 14l14 5.5v12.5c0 9.2-6 16-14 18.8-8-2.8-14-9.6-14-18.8V19.5L32 14z' fill='%23131722'/%3E%3Ctext x='32' y='40' text-anchor='middle' font-family='sans-serif' font-weight='800' font-size='20' fill='%23f0c975'%3EW%3C/text%3E%3C/svg%3E" />
   <title>Derust WYD — WebGPU Browser Client</title>
   <style>
     :root {
@@ -80,13 +81,16 @@
     }
     button:hover { filter: brightness(1.08); }
     button:disabled { opacity: 0.5; cursor: not-allowed; }
-    main {
+    main#stage {
       flex: 1;
       position: relative;
       display: flex;
       align-items: center;
       justify-content: center;
       overflow: hidden;
+      background: #000;
+      --game-w: 800;
+      --game-h: 600;
     }
     #canvas {
       display: block;
@@ -95,6 +99,16 @@
       outline: none;
       max-width: 100%;
       max-height: 100%;
+      aspect-ratio: var(--game-w) / var(--game-h);
+      width: auto;
+      height: auto;
+    }
+    #stage:fullscreen #canvas {
+      width: min(100vw, calc(100vh * var(--game-w) / var(--game-h)));
+      height: min(100vh, calc(100vw * var(--game-h) / var(--game-w)));
+      max-width: none;
+      max-height: none;
+      box-shadow: none;
     }
     #overlay {
       position: absolute;
@@ -185,12 +199,14 @@
         <option value="1024x768">1024 × 768</option>
         <option value="1280x720">1280 × 720</option>
       </select>
-      <button id="btnFullscreen" title="Tela cheia">Tela cheia</button>
+      <button id="btnMute" title="Silenciar ou ativar áudio (SFX + BGM)">Som: ON</button>
+      <button id="btnPreload" title="Pré-carregar assets restantes em segundo plano no cache local" disabled>Pré-carregar</button>
+      <button id="btnFullscreen" title="Tela cheia (Alt+Enter)">Tela cheia</button>
       <span id="stats">aguardando...</span>
     </div>
   </header>
 
-  <main>
+  <main id="stage">
     <canvas id="canvas" width="800" height="600" tabindex="0" oncontextmenu="event.preventDefault()"></canvas>
     <div id="overlay">
       <div class="card">
