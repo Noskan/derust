@@ -1064,12 +1064,28 @@ void TMFieldScene::InitBoard()
 		}
 	}
 
+	auto asText = [&](unsigned int id) -> SText* {
+		SControl* c = m_pControlContainer->FindControl(id);
+		return (c && c->m_eCtrlType == CONTROL_TYPE::CTRL_TYPE_TEXT) ? static_cast<SText*>(c) : nullptr;
+	};
 	m_pPotalPanel = (SPanel*)m_pControlContainer->FindControl(12544);
 	m_pPotalList = (SListBox*)m_pControlContainer->FindControl(12545);
-	m_pPotalText = (SText*)m_pControlContainer->FindControl(12549);
-	m_pPotalText1 = (SText*)m_pControlContainer->FindControl(12550);
-	m_pPotalText2 = (SText*)m_pControlContainer->FindControl(12551);
-	m_pPotalText3 = (SText*)m_pControlContainer->FindControl(12552);
+	if (asText(12549) != nullptr)
+	{
+		// Legacy layout (12549..12552 = SText)
+		m_pPotalText = asText(12549);
+		m_pPotalText1 = asText(12550);
+		m_pPotalText2 = asText(12551);
+		m_pPotalText3 = asText(12552);
+	}
+	else
+	{
+		// Global FieldScene2.bin layout (12548/12549=SButton, 12550=SPanel, 12551/12552/12553/12560=SText)
+		m_pPotalText = asText(12551);
+		m_pPotalText1 = asText(12552);
+		m_pPotalText2 = asText(12553);
+		m_pPotalText3 = asText(12560);
+	}
 
 	m_pPotalPanel->SetPos(((float)g_pDevice->m_dwScreenWidth * 0.5f) - (m_pQuestPanel->m_nWidth * 0.5f),
 		((float)g_pDevice->m_dwScreenHeight * 0.5f) - (m_pQuestPanel->m_nHeight * 0.6f));

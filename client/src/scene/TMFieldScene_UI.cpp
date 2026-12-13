@@ -660,9 +660,9 @@ int TMFieldScene::OnControlEvent(unsigned int idwControlID, unsigned int idwEven
 			SetVisiblePotal(0, 0);
 		return 1;
 	}
-	if (idwControlID == 12546)
+	if (idwControlID == 12546 || idwControlID == 12548)
 		return OnControl_AirMoveStart(idwControlID, idwEvent);
-	if (idwControlID == 12547)
+	if (idwControlID == 12547 || idwControlID == 12549)
 	{
 		if (m_bAirmove_ShowUI == 1)
 			AirMove_ShowUI(0);
