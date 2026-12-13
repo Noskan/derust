@@ -1045,7 +1045,12 @@ def main():
     for exe in required:
         if not (exe_dir / exe).is_file():
             raise SystemExit(f"falta {exe_dir / exe}")
-    client = Path(args.login_client).resolve() if args.login_client else exe_dir / "LoginClient.exe"
+    if args.login_client:
+        client = Path(args.login_client).resolve()
+    elif (exe_dir / "LoginClient").exists():
+        client = exe_dir / "LoginClient"
+    else:
+        client = exe_dir / "LoginClient.exe"
     if client.exists():
         args.login_client = client
     elif args.require_login or args.login_client:

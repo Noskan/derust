@@ -220,6 +220,11 @@ int poll_state(uint32_t handle)
 		mask |= 2;
 	return mask;
 }
+
+int wait_state(uint32_t handle, int)
+{
+	return poll_state(handle);
+}
 } // namespace tm_net
 
 #elif !defined(_WIN32)
@@ -382,6 +387,25 @@ int poll_state(uint32_t handle)
 	pfd.fd = it->second;
 	pfd.events = POLLIN;
 	int r = ::poll(&pfd, 1, 0);
+	if (r <= 0)
+		return 0;
+	int mask = 0;
+	if (pfd.revents & POLLIN)
+		mask |= 1;
+	if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))
+		mask |= 2;
+	return mask;
+}
+
+int wait_state(uint32_t handle, int timeout_ms)
+{
+	auto it = g_fds.find(handle);
+	if (it == g_fds.end())
+		return 0;
+	struct pollfd pfd{};
+	pfd.fd = it->second;
+	pfd.events = POLLIN;
+	int r = ::poll(&pfd, 1, timeout_ms);
 	if (r <= 0)
 		return 0;
 	int mask = 0;

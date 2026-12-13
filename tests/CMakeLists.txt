@@ -3,7 +3,6 @@ cmake_minimum_required(VERSION 3.24)
 # Os dados reais do jogo (data/, conferidos pelo data/MANIFEST) passam pelos mesmos geradores do
 # deploy, e os testes de caracterização rodam na saída deles. Refeitos quando data/ ou um gerador
 # mudam.
-# Os geradores rodam com PYTHONUTF8=1: no Windows o console é cp1252 e eles imprimem em UTF-8.
 if(DERUST_BUILD_CLIENT)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   set(_gen_deps
@@ -44,12 +43,7 @@ if(DERUST_BUILD_CLIENT)
     VERBATIM
   )
   add_custom_target(client_mixlist ALL DEPENDS "${DERUST_CLIENT_MIXLIST}")
-endif()
 
-# Testes de caracterização das funções BASE_* do cliente (TMProject). Compila só o que esses
-# fontes usam (client/src/common/Base*.cpp e as variáveis globais de TMGlobal/TMLog), sem o
-# restante do cliente.
-if(DERUST_BUILD_CLIENT)
   # A camada do cliente (tools/global_client_data.py build): o ItemList.bin no layout do 7662, o
   # SkillData.bin e o AttributeMap.dat com a soma, como no pacote dos jogadores.
   set(DERUST_CLIENT_LAYER "${CMAKE_BINARY_DIR}/client-layer")
@@ -67,8 +61,23 @@ if(DERUST_BUILD_CLIENT)
   add_custom_target(client_layer ALL DEPENDS "${DERUST_CLIENT_LAYER}.stamp")
 
   set(_tm_src "${CMAKE_SOURCE_DIR}/client/src")
+  set(_tm_compat_inc "${_tm_src}/platform/compat_inc")
+  set(_tm_test_compile_opts
+    -fno-strict-aliasing
+    -Wno-unknown-pragmas
+    -Wno-format-security
+    -Wno-switch
+    -Wno-unused-value
+    -Wno-deprecated-declarations
+    $<$<CXX_COMPILER_ID:Clang>:-Wno-writable-strings -Wno-invalid-source-encoding -Wno-c++11-narrowing>
+    $<$<CXX_COMPILER_ID:GNU>:-Wno-write-strings -Wno-narrowing>
+  )
+
+  # Testes de caracterização das funções BASE_* do cliente (TMProject), nativo no Linux.
   add_executable(tmproject_characterization_tests
     tmproject_characterization_tests.cpp
+    linux_test_stubs.cpp
+    ${_tm_src}/platform/vfs.cpp
     ${_tm_src}/common/Basedef.cpp
     ${_tm_src}/common/BaseItem.cpp
     ${_tm_src}/common/BaseCombat.cpp
@@ -76,28 +85,23 @@ if(DERUST_BUILD_CLIENT)
     ${_tm_src}/core/TMGlobal.cpp
     ${_tm_src}/core/TMLog.cpp
   )
-  # Mesmo DirectX SDK legado e mesmas definições do TMProject (client/CMakeLists.txt).
-  set_target_properties(tmproject_characterization_tests PROPERTIES
-    VS_USER_PROPS "${CMAKE_BINARY_DIR}/client/tm_directx.props"
-  )
+  target_include_directories(tmproject_characterization_tests BEFORE PRIVATE ${_tm_compat_inc})
   target_include_directories(tmproject_characterization_tests PRIVATE ${_tm_src})
   target_compile_features(tmproject_characterization_tests PRIVATE cxx_std_17)
-  target_compile_definitions(tmproject_characterization_tests PRIVATE
-    WIN32 _WINDOWS _MBCS _CRT_SECURE_NO_WARNINGS _WINSOCK_DEPRECATED_NO_WARNINGS
-  )
-  target_compile_options(tmproject_characterization_tests PRIVATE
-    $<$<CXX_COMPILER_ID:MSVC>:/W3 /permissive->
-  )
-  target_link_libraries(tmproject_characterization_tests PRIVATE w2_shared tm_directx tmclient_ffi wininet)
+  target_compile_options(tmproject_characterization_tests PRIVATE ${_tm_test_compile_opts})
+  target_link_libraries(tmproject_characterization_tests PRIVATE w2_shared tmclient_ffi pthread dl m)
   add_dependencies(tmproject_characterization_tests client_layer game_tree)
   add_test(NAME tmproject_characterization_tests COMMAND tmproject_characterization_tests
     "${DERUST_CLIENT_LAYER}" "${CMAKE_SOURCE_DIR}/data/global" "${DERUST_GAME_TREE}")
 
-  # Cliente de teste do login e do jogo (tools/login_client), com o CPSock e as estruturas do cliente. Não
-  # é um teste do CTest: precisa do DBSrv e do TMSrv no ar, e quem o roda é
+  # Cliente de teste do login e do jogo (tools/login_client), nativo no Linux (sem Wine/MinGW).
+  # Não é um teste do CTest: precisa do DBSrv e do TMSrv no ar, e quem o roda é
   # tools/server_boot_smoke.py.
   add_executable(LoginClient
     ${CMAKE_SOURCE_DIR}/tools/login_client/LoginClient.cpp
+    linux_test_stubs.cpp
+    ${_tm_src}/platform/vfs.cpp
+    ${_tm_src}/platform/net_transport.cpp
     ${_tm_src}/net/CPSock.cpp
     ${_tm_src}/common/Basedef.cpp
     ${_tm_src}/common/BaseItem.cpp
@@ -106,19 +110,9 @@ if(DERUST_BUILD_CLIENT)
     ${_tm_src}/core/TMGlobal.cpp
     ${_tm_src}/core/TMLog.cpp
   )
-  set_target_properties(LoginClient PROPERTIES
-    VS_USER_PROPS "${CMAKE_BINARY_DIR}/client/tm_directx.props"
-  )
+  target_include_directories(LoginClient BEFORE PRIVATE ${_tm_compat_inc})
   target_include_directories(LoginClient PRIVATE ${_tm_src})
   target_compile_features(LoginClient PRIVATE cxx_std_17)
-  target_compile_definitions(LoginClient PRIVATE
-    WIN32 _WINDOWS _MBCS _CRT_SECURE_NO_WARNINGS _WINSOCK_DEPRECATED_NO_WARNINGS
-  )
-  target_compile_options(LoginClient PRIVATE
-    $<$<CXX_COMPILER_ID:MSVC>:/W3 /permissive->
-  )
-  target_link_options(LoginClient PRIVATE
-    $<$<AND:$<CXX_COMPILER_ID:MSVC>,$<CONFIG:Debug>>:/NODEFAULTLIB:msvcrt>
-  )
-  target_link_libraries(LoginClient PRIVATE w2_shared tm_directx tmclient_ffi wininet ws2_32 iphlpapi winmm)
+  target_compile_options(LoginClient PRIVATE ${_tm_test_compile_opts})
+  target_link_libraries(LoginClient PRIVATE w2_shared tmclient_ffi pthread dl m)
 endif()

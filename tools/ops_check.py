@@ -29,7 +29,7 @@ DEPLOY = ROOT / "deploy"
 
 # Nomes que as regras e o painel podem usar sem estarem no código do derust.
 EXTERNAL = re.compile(r"^(node_|up$|ALERTS)")
-OURS = re.compile(r"\b(w2db_[a-z0-9_]+|w2_[a-z0-9_]+)\b")
+OURS = re.compile(r"\b(w2db_[a-z0-9_]+|w2_[a-z0-9_]+|derust_ws_bridge_[a-z0-9_]+)\b")
 
 
 def defined_metrics():
@@ -52,6 +52,7 @@ def defined_metrics():
     for base in re.findall(r'"(w2db_[a-z0-9_]+)", "summary"', rs):
         names |= {f"{base}_sum", f"{base}_count"}
     names |= set(re.findall(r"^(w2_[a-z0-9_]+)\{", (DEPLOY / "bin/w2-backup-metric").read_text(), re.M))
+    names |= set(re.findall(r"# TYPE (derust_ws_bridge_[a-z0-9_]+) ", (ROOT / "services/ws-bridge/src/main.rs").read_text()))
     return names
 
 

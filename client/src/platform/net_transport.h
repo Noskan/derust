@@ -14,6 +14,8 @@ int send_bytes(uint32_t handle, const char* data, int len);
 int recv_bytes(uint32_t handle, char* dst, int max_len);
 // Returns bitmask: 1 = readable, 2 = closed/error.
 int poll_state(uint32_t handle);
+// Waits up to timeout_ms for readable/closed events; returns same bitmask as poll_state.
+int wait_state(uint32_t handle, int timeout_ms);
 // Optional CLI override (--connect ip:port)
 void set_connect_override(const char* host, int port);
 bool get_connect_override(const char** out_host, int* out_port);

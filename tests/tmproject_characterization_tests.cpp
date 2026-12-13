@@ -26,6 +26,9 @@
 
 // Os headers do cliente dependem do header pré-compilado (Windows, D3D9), como nos fontes do cliente.
 #include "core/pch.h"
+#if !defined(_WIN32)
+#include "platform/vfs.h"
+#endif
 #include "common/Basedef.h"
 #include "common/ItemEffect.h"
 #include "core/TMGlobal.h"
@@ -143,6 +146,9 @@ bool Load(const char* layer, const char* global, const char* tree)
 	fs::current_path(fs::u8path(layer), ec);
 	if (ec)
 		return Fail("camada inexistente:", layer);
+#if !defined(_WIN32)
+	tm_vfs::init(".");
+#endif
 	if (!BASE_ReadItemList())
 		return Fail("BASE_ReadItemList falhou em", layer);
 	if (!BASE_ReadSkillBin())

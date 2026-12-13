@@ -51,7 +51,12 @@
 /// A conta B usa a mesma senha e a mesma senha numérica. Código de saída 0 quando tudo confere.
 
 #include "core/pch.h"
+#if defined(_WIN32)
 #include <WinSock2.h>
+#else
+#include "platform/net_transport.h"
+#include <netinet/in.h>
+#endif
 #include "common/Basedef.h"
 #include "net/CPSock.h"
 
@@ -129,7 +134,7 @@ const Expected& ExpectedFor(int cls)
 	if (!e.loaded)
 	{
 		char path[32];
-		std::snprintf(path, sizeof(path), "BaseMob\\%s", kNames[cls]);
+		std::snprintf(path, sizeof(path), "BaseMob/%s", kNames[cls]);
 		FILE* f = std::fopen(path, "rb");
 		const size_t n = f ? std::fread(&e.mob, 1, sizeof(e.mob), f) : 0;
 		if (f)
@@ -175,9 +180,11 @@ public:
 			Fail("%s: conexão com %s:%d recusada", name_, ip, port);
 			return false;
 		}
+#if defined(_WIN32)
 		WSAAsyncSelect(sock_.Sock, nullptr, 0, 0);
 		u_long blocking = 0;
 		ioctlsocket(sock_.Sock, FIONBIO, &blocking);
+#endif
 		return true;
 	}
 
@@ -317,6 +324,7 @@ private:
 			return false;
 		}
 
+#if defined(_WIN32)
 		fd_set rd;
 		FD_ZERO(&rd);
 		FD_SET(sock_.Sock, &rd);
@@ -325,6 +333,11 @@ private:
 			return true;
 		const int before = sock_.nRecvPosition;
 		if (sock_.Receive() != 1 || sock_.nRecvPosition == before)
+#else
+		if (tm_net::wait_state(sock_.Sock, 200) == 0)
+			return true;
+		if (sock_.Receive() != 1)
+#endif
 		{
 			Fail("%s: o servidor fechou a conexão esperando 0x%X", name_, waiting);
 			closed_ = true;
@@ -1056,6 +1069,7 @@ bool BannedLogin(Session& s, const char* account, const char* password)
 				panel = true;
 			}
 		}
+#if defined(_WIN32)
 		fd_set rd;
 		FD_ZERO(&rd);
 		FD_SET(s.sock_.Sock, &rd);
@@ -1064,6 +1078,11 @@ bool BannedLogin(Session& s, const char* account, const char* password)
 			continue;
 		const int before = s.sock_.nRecvPosition;
 		if (s.sock_.Receive() != 1 || s.sock_.nRecvPosition == before)
+#else
+		if (tm_net::wait_state(s.sock_.Sock, 200) == 0)
+			continue;
+		if (s.sock_.Receive() != 1)
+#endif
 		{
 			// Fim da conexão: o que chegou antes já foi lido acima.
 			while (char* msg = s.sock_.ReadMessage(&err, &errType))
