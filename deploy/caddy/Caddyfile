@@ -1,30 +1,40 @@
-# Caddy na VPS (docs/GM.md, docs/OPS.md): HTTPS com certificado automático (Let's Encrypt) na frente
-# do w2gm, que ouve só em 127.0.0.1:8730. Troque gm.exemplo.invalid pelo domínio do servidor (o DNS
-# precisa apontar para a VPS e as portas 80 e 443 precisam estar abertas para o certificado).
+# Caddy na VPS (docs/GM.md, docs/OPS.md, docs/WEBGPU_BROWSER_PORT.md):
+# HTTPS com certificado automático (Let's Encrypt) na frente do cliente Web (ws-bridge em
+# 127.0.0.1:8080) e do painel GM (w2gm em 127.0.0.1:8730).
+# Troque play.exemplo.invalid e gm.exemplo.invalid pelos domínios reais do servidor (DNS apontando
+# para a VPS e portas 80/443 abertas no firewall).
 # Instale em /etc/caddy/Caddyfile e rode: sudo systemctl reload caddy
 #
-# O Caddy redireciona o HTTP para o HTTPS e põe o IP do cliente no X-Forwarded-For (descartando o
-# que o cliente mandou), que é o que o w2gm usa no limite de tentativas de login.
+# O Caddy redireciona HTTP para HTTPS, faz upgrade automático de WebSocket (wss://) e define
+# X-Forwarded-For confiável (descartando o enviado pelo cliente), usado pelo ws-bridge (--trust-proxy)
+# e pelo w2gm para limites por IP.
+
+play.exemplo.invalid {
+	header -Server
+
+	# Métricas do ws-bridge ficam restritas a 127.0.0.1 (Prometheus local).
+	@metrics path /metrics
+	respond @metrics 403
+
+	# Cliente WebGPU/WASM, Core Pack, assets sob demanda e túnel binário /ws -> TMSrv.
+	reverse_proxy 127.0.0.1:8080 {
+		flush_interval -1
+	}
+
+	log {
+		output file /var/log/caddy/play.log
+	}
+}
+
 gm.exemplo.invalid {
 	encode zstd gzip
 	header -Server
 
-	# A página de status do DBSrv (serv00.htm), que o cliente lê na seleção de servidor.
+	# A página de status do DBSrv (serv00.htm).
 	handle_path /status/* {
 		root * /srv/derust/Common/status
 		header Cache-Control "no-store"
 		header Content-Type "text/plain; charset=utf-8"
-		file_server
-	}
-
-	# Atualização do cliente (docs/LAUNCHER.md): o manifest muda a cada publicação; os objetos
-	# têm o hash no nome e nunca mudam.
-	handle_path /update/* {
-		root * /srv/derust/update
-		@manifest path /manifest.txt
-		header @manifest Cache-Control "no-cache"
-		@objects path /objects/*
-		header @objects Cache-Control "public, max-age=31536000, immutable"
 		file_server
 	}
 
