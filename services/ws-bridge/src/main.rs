@@ -1,28 +1,170 @@
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+use flate2::Compression;
+use flate2::write::GzEncoder;
 
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+const MAX_HTTP_LINE_BYTES: usize = 8192;
+const MAX_HTTP_HEADERS: usize = 64;
+const MAX_WS_FRAME_BYTES: usize = 256 * 1024; // WYD packets are <= 64 KiB
+const RATE_WINDOW: Duration = Duration::from_secs(10);
+const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(15);
+const TMSRV_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+struct CachedFile {
+    mtime_nanos: u128,
+    size: u64,
+    raw: Vec<u8>,
+    gz: Option<Vec<u8>>,
+    etag: String,
+}
+
+struct Limits {
+    max_ws: usize,
+    max_ws_per_ip: usize,
+    ws_rate_per_10s: usize,
+    ws_idle_timeout: Duration,
+    active_ws: AtomicUsize,
+    per_ip_active: Mutex<HashMap<String, usize>>,
+    per_ip_rates: Mutex<HashMap<String, VecDeque<Instant>>>,
+}
+
+impl Limits {
+    fn new(
+        max_ws: usize,
+        max_ws_per_ip: usize,
+        ws_rate_per_10s: usize,
+        ws_idle_secs: u64,
+    ) -> Self {
+        Self {
+            max_ws,
+            max_ws_per_ip,
+            ws_rate_per_10s,
+            ws_idle_timeout: Duration::from_secs(ws_idle_secs),
+            active_ws: AtomicUsize::new(0),
+            per_ip_active: Mutex::new(HashMap::new()),
+            per_ip_rates: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn check_rate(&self, ip: &str) -> bool {
+        if self.ws_rate_per_10s == 0 {
+            return true;
+        }
+        let now = Instant::now();
+        let Ok(mut map) = self.per_ip_rates.lock() else {
+            return true;
+        };
+        if map.len() > 4096 {
+            map.retain(|_, q| {
+                q.back()
+                    .is_some_and(|&t| now.saturating_duration_since(t) <= RATE_WINDOW)
+            });
+        }
+        let q = map.entry(ip.to_string()).or_default();
+        while let Some(&front) = q.front() {
+            if now.saturating_duration_since(front) > RATE_WINDOW {
+                q.pop_front();
+            } else {
+                break;
+            }
+        }
+        if q.len() >= self.ws_rate_per_10s {
+            return false;
+        }
+        q.push_back(now);
+        true
+    }
+
+    fn try_acquire_ws(self: &Arc<Self>, ip: &str) -> Result<WsSlotGuard, &'static str> {
+        // Reserve global slot atomically
+        let mut cur = self.active_ws.load(Ordering::Relaxed);
+        loop {
+            if cur >= self.max_ws {
+                return Err("global websocket limit reached");
+            }
+            match self.active_ws.compare_exchange_weak(
+                cur,
+                cur + 1,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(actual) => cur = actual,
+            }
+        }
+
+        // Reserve per-IP slot
+        let mut ok_ip = true;
+        if let Ok(mut map) = self.per_ip_active.lock() {
+            let entry = map.entry(ip.to_string()).or_insert(0);
+            if *entry >= self.max_ws_per_ip {
+                ok_ip = false;
+            } else {
+                *entry += 1;
+            }
+        }
+        if !ok_ip {
+            self.active_ws.fetch_sub(1, Ordering::AcqRel);
+            return Err("per-ip websocket limit reached");
+        }
+
+        Ok(WsSlotGuard {
+            limits: Arc::clone(self),
+            ip: ip.to_string(),
+        })
+    }
+}
+
+struct WsSlotGuard {
+    limits: Arc<Limits>,
+    ip: String,
+}
+
+impl Drop for WsSlotGuard {
+    fn drop(&mut self) {
+        self.limits.active_ws.fetch_sub(1, Ordering::AcqRel);
+        if let Ok(mut map) = self.limits.per_ip_active.lock()
+            && let Some(cnt) = map.get_mut(&self.ip)
+        {
+            *cnt = cnt.saturating_sub(1);
+            if *cnt == 0 {
+                map.remove(&self.ip);
+            }
+        }
+    }
+}
 
 struct Config {
     tmsrv_addr: String,
     web_dir: PathBuf,
     dist_dir: PathBuf,
-    manifest_json: String,
+    manifest_json: Vec<u8>,
+    manifest_json_gz: Option<Vec<u8>>,
+    manifest_etag: String,
     core_pack: Vec<u8>,
+    core_pack_gz: Option<Vec<u8>>,
+    core_pack_etag: String,
     ci_assets: HashMap<String, PathBuf>,
+    file_cache: RwLock<HashMap<PathBuf, CachedFile>>,
+    allowed_origins: Vec<String>,
+    trust_proxy: bool,
+    limits: Arc<Limits>,
 }
 
 // ---------------------------------------------------------------------------
-// Minimal RFC 3174 SHA-1 + Base64 (for RFC 6455 Sec-WebSocket-Accept)
+// Minimal RFC 3174 SHA-1 + Base64 + Hex + Gzip helpers
 // ---------------------------------------------------------------------------
 fn sha1(input: &[u8]) -> [u8; 20] {
     let mut h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
@@ -37,12 +179,17 @@ fn sha1(input: &[u8]) -> [u8; 20] {
     for chunk in msg.as_chunks::<64>().0 {
         let mut w = [0u32; 80];
         for i in 0..16 {
-            w[i] = u32::from_be_bytes([chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3]]);
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
         }
         for i in 16..80 {
             w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
         }
-        let (mut a, mut b, mut c, mut d, mut e) = (h[0], h[1], h[2], h[3], h[4]);
+        let [mut a, mut b, mut c, mut d, mut e] = h;
         for (i, &wi) in w.iter().enumerate() {
             let (f, k) = match i {
                 0..=19 => ((b & c) | ((!b) & d), 0x5A827999u32),
@@ -76,47 +223,92 @@ fn sha1(input: &[u8]) -> [u8; 20] {
     out
 }
 
+fn hex_etag(data: &[u8]) -> String {
+    let digest = sha1(data);
+    let mut s = String::with_capacity(42);
+    s.push('"');
+    for b in &digest[..12] {
+        use std::fmt::Write as _;
+        let _ = write!(s, "{b:02x}");
+    }
+    s.push('"');
+    s
+}
+
 fn base64_encode(data: &[u8]) -> String {
-    const LUT: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(LUT[((triple >> 18) & 0x3F) as usize] as char);
-        out.push(LUT[((triple >> 12) & 0x3F) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            LUT[((triple >> 6) & 0x3F) as usize] as char
+    let mut i = 0;
+    while i < data.len() {
+        let b0 = data[i];
+        let b1 = if i + 1 < data.len() { data[i + 1] } else { 0 };
+        let b2 = if i + 2 < data.len() { data[i + 2] } else { 0 };
+        out.push(TABLE[(b0 >> 2) as usize] as char);
+        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+        out.push(if i + 1 < data.len() {
+            TABLE[(((b1 & 0x0F) << 2) | (b2 >> 6)) as usize] as char
         } else {
             '='
         });
-        out.push(if chunk.len() > 2 {
-            LUT[(triple & 0x3F) as usize] as char
+        out.push(if i + 2 < data.len() {
+            TABLE[(b2 & 0x3F) as usize] as char
         } else {
             '='
         });
+        i += 3;
     }
     out
 }
 
+fn gzip_bytes(raw: &[u8], level: Compression) -> Option<Vec<u8>> {
+    if raw.len() < 256 {
+        return None;
+    }
+    let mut enc = GzEncoder::new(Vec::with_capacity(raw.len() / 2), level);
+    enc.write_all(raw).ok()?;
+    let gz = enc.finish().ok()?;
+    // Only keep compressed representation if it meaningfully reduces wire size
+    (gz.len() + 32 < raw.len()).then_some(gz)
+}
+
+fn is_compressible_mime(mime: &str) -> bool {
+    !matches!(
+        mime,
+        "audio/mpeg" | "image/png" | "image/jpeg" | "image/x-icon"
+    )
+}
+
+fn accepts_gzip(headers: &HashMap<String, String>) -> bool {
+    headers
+        .get("accept-encoding")
+        .is_some_and(|v| {
+            v.split(',')
+                .any(|tok| tok.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("gzip"))
+        })
+}
+
 // ---------------------------------------------------------------------------
-// RFC 6455 Binary WebSocket Framing
+// RFC 6455 Binary WebSocket Framing & Tunnel
 // ---------------------------------------------------------------------------
 fn write_ws_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> io::Result<()> {
-    let mut hdr = Vec::with_capacity(10);
-    hdr.push(0x80 | (opcode & 0x0F));
-    let len = payload.len();
-    if len <= 125 {
-        hdr.push(len as u8);
-    } else if len <= 65535 {
-        hdr.push(126);
-        hdr.extend_from_slice(&(len as u16).to_be_bytes());
+    let mut hdr = [0u8; 10];
+    hdr[0] = 0x80 | (opcode & 0x0F);
+    let hdr_len = if payload.len() <= 125 {
+        hdr[1] = payload.len() as u8;
+        2
+    } else if payload.len() <= 65535 {
+        hdr[1] = 126;
+        let len_bytes = (payload.len() as u16).to_be_bytes();
+        hdr[2] = len_bytes[0];
+        hdr[3] = len_bytes[1];
+        4
     } else {
-        hdr.push(127);
-        hdr.extend_from_slice(&(len as u64).to_be_bytes());
-    }
-    stream.write_all(&hdr)?;
+        hdr[1] = 127;
+        let len_bytes = (payload.len() as u64).to_be_bytes();
+        hdr[2..10].copy_from_slice(&len_bytes);
+        10
+    };
+    stream.write_all(&hdr[..hdr_len])?;
     if !payload.is_empty() {
         stream.write_all(payload)?;
     }
@@ -124,18 +316,24 @@ fn write_ws_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> io::Res
 }
 
 fn read_ws_frame(reader: &mut BufReader<TcpStream>) -> io::Result<Option<(u8, Vec<u8>)>> {
-    let mut b2 = [0u8; 2];
-    if let Err(e) = reader.read_exact(&mut b2) {
-        if e.kind() == io::ErrorKind::UnexpectedEof || e.kind() == io::ErrorKind::ConnectionReset {
-            return Ok(None);
-        }
-        return Err(e);
+    let mut b = [0u8; 2];
+    match reader.read_exact(&mut b) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e),
     }
-    let opcode = b2[0] & 0x0F;
-    let masked = (b2[1] & 0x80) != 0;
-    let len7 = (b2[1] & 0x7F) as u64;
-    let payload_len: usize = match len7 {
-        0..=125 => len7 as usize,
+    let opcode = b[0] & 0x0F;
+    let masked = (b[1] & 0x80) != 0;
+    if !masked {
+        // RFC 6455 §5.1: all frames sent from client to server MUST be masked
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unmasked client websocket frame",
+        ));
+    }
+    let len7 = (b[1] & 0x7F) as usize;
+    let payload_len = match len7 {
+        0..=125 => len7,
         126 => {
             let mut ext = [0u8; 2];
             reader.read_exact(&mut ext)?;
@@ -144,38 +342,60 @@ fn read_ws_frame(reader: &mut BufReader<TcpStream>) -> io::Result<Option<(u8, Ve
         _ => {
             let mut ext = [0u8; 8];
             reader.read_exact(&mut ext)?;
-            u64::from_be_bytes(ext) as usize
+            let v = u64::from_be_bytes(ext);
+            usize::try_from(v)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "ws frame len overflow"))?
         }
     };
-    if payload_len > 16 * 1024 * 1024 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "ws frame too large"));
+    if payload_len > MAX_WS_FRAME_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "ws frame too large",
+        ));
     }
     let mut mask = [0u8; 4];
-    if masked {
-        reader.read_exact(&mut mask)?;
-    }
+    reader.read_exact(&mut mask)?;
     let mut payload = vec![0u8; payload_len];
     if payload_len > 0 {
         reader.read_exact(&mut payload)?;
     }
-    if masked {
-        for (i, byte) in payload.iter_mut().enumerate() {
-            *byte ^= mask[i & 3];
-        }
+    for (i, byte) in payload.iter_mut().enumerate() {
+        *byte ^= mask[i & 3];
     }
     Ok(Some((opcode, payload)))
 }
 
-fn handle_websocket(mut reader: BufReader<TcpStream>, ws_key: &str, tmsrv_addr: &str) -> io::Result<()> {
+fn connect_tmsrv(tmsrv_addr: &str) -> io::Result<TcpStream> {
+    let addrs: Vec<_> = tmsrv_addr.to_socket_addrs()?.collect();
+    let mut last_err = io::Error::new(io::ErrorKind::AddrNotAvailable, "no resolved TMSrv address");
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, TMSRV_CONNECT_TIMEOUT) {
+            Ok(s) => return Ok(s),
+            Err(e) => last_err = e,
+        }
+    }
+    Err(last_err)
+}
+
+fn handle_websocket(
+    mut reader: BufReader<TcpStream>,
+    ws_key: &str,
+    client_ip: &str,
+    cfg: &Config,
+    _guard: WsSlotGuard,
+) -> io::Result<()> {
     let mut accept_in = String::with_capacity(ws_key.len() + WS_GUID.len());
     accept_in.push_str(ws_key.trim());
     accept_in.push_str(WS_GUID);
     let accept = base64_encode(&sha1(accept_in.as_bytes()));
 
-    let mut tcp = match TcpStream::connect(tmsrv_addr) {
+    let mut tcp = match connect_tmsrv(&cfg.tmsrv_addr) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("[ws-bridge] failed to connect to TMSrv {tmsrv_addr}: {e}");
+            eprintln!(
+                "[ws-bridge] failed to connect to TMSrv {} for {}: {e}",
+                cfg.tmsrv_addr, client_ip
+            );
             let resp = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
             let _ = reader.get_mut().write_all(resp.as_bytes());
             return Ok(());
@@ -183,6 +403,9 @@ fn handle_websocket(mut reader: BufReader<TcpStream>, ws_key: &str, tmsrv_addr: 
     };
     let _ = tcp.set_nodelay(true);
     let _ = reader.get_ref().set_nodelay(true);
+    let idle = (cfg.limits.ws_idle_timeout.as_secs() > 0).then_some(cfg.limits.ws_idle_timeout);
+    let _ = reader.get_ref().set_read_timeout(idle);
+    let _ = tcp.set_read_timeout(idle);
 
     let handshake = format!(
         "HTTP/1.1 101 Switching Protocols\r\n\
@@ -193,7 +416,11 @@ fn handle_websocket(mut reader: BufReader<TcpStream>, ws_key: &str, tmsrv_addr: 
     reader.get_mut().write_all(handshake.as_bytes())?;
     reader.get_mut().flush()?;
 
-    eprintln!("[ws-bridge] tunnel opened <-> {tmsrv_addr}");
+    let active_now = cfg.limits.active_ws.load(Ordering::Relaxed);
+    eprintln!(
+        "[ws-bridge] tunnel opened ({client_ip} <-> {}, active={active_now}/{})",
+        cfg.tmsrv_addr, cfg.limits.max_ws
+    );
 
     let mut ws_writer = reader.get_ref().try_clone()?;
     let mut tcp_reader = tcp.try_clone()?;
@@ -235,7 +462,7 @@ fn handle_websocket(mut reader: BufReader<TcpStream>, ws_key: &str, tmsrv_addr: 
 
     let _ = tcp.shutdown(Shutdown::Both);
     let _ = t_down.join();
-    eprintln!("[ws-bridge] tunnel closed");
+    eprintln!("[ws-bridge] tunnel closed ({client_ip})");
     Ok(())
 }
 
@@ -259,7 +486,6 @@ fn is_core_asset(rel: &str) -> bool {
     if lower.starts_with("shader/") {
         return true;
     }
-    // Root tables (ItemList.bin, SkillData.bin, HeightMap.dat, object.bin, sn*.bin, serverlist.bin, etc.)
     if !lower.contains('/') {
         return !lower.ends_with(".exe")
             && !lower.ends_with(".dll")
@@ -267,7 +493,6 @@ fn is_core_asset(rel: &str) -> bool {
             && !lower.ends_with(".log")
             && lower != "missionitems.bin";
     }
-    // Essential metadata tables & .rc.bin layouts in subfolders
     if lower.starts_with("ui/") && (lower.ends_with(".bin") || lower.ends_with(".txt")) {
         return true;
     }
@@ -312,64 +537,91 @@ fn walk_assets(root: &Path, cur: &Path, out: &mut Vec<(String, PathBuf, u64)>) {
     }
 }
 
-fn build_index(assets_dir: &Path, font_path: &Path) -> (String, Vec<u8>, HashMap<String, PathBuf>) {
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn build_index(
+    assets_dir: &Path,
+    font_path: &Path,
+) -> (Vec<u8>, Vec<u8>, HashMap<String, PathBuf>) {
     let mut files = Vec::new();
     walk_assets(assets_dir, assets_dir, &mut files);
     if font_path.is_file()
         && let Ok(meta) = fs::metadata(font_path)
     {
-        files.push(("Font/FreeSans.ttf".to_string(), font_path.to_path_buf(), meta.len()));
+        files.push((
+            String::from("Font/FreeSans.ttf"),
+            font_path.to_path_buf(),
+            meta.len(),
+        ));
     }
-    files.sort_by(|a, b| a.0.cmp(&b.0));
+    files.sort_by_key(|a| a.0.to_ascii_lowercase());
 
-    let mut ci_map = HashMap::with_capacity(files.len());
-    let mut manifest = String::from("{\"files\":[");
-    let mut core_pack = Vec::new();
+    let mut ci_assets = HashMap::with_capacity(files.len());
+    let mut core_pack = Vec::with_capacity(32 * 1024 * 1024);
     let mut core_count = 0usize;
 
-    for (idx, (rel, full_path, size)) in files.iter().enumerate() {
-        ci_map.insert(rel.to_ascii_lowercase(), full_path.clone());
-        if idx > 0 {
-            manifest.push(',');
-        }
-        let escaped = rel.replace('\\', "\\\\").replace('"', "\\\"");
-        let core_flag = if is_core_asset(rel) { "true" } else { "false" };
-        manifest.push_str(&format!("{{\"p\":\"{escaped}\",\"s\":{size},\"c\":{core_flag}}}"));
+    let mut manifest = String::with_capacity(files.len() * 48);
+    manifest.push_str("{\"corePackBytes\":");
+    let mut entries_json = String::with_capacity(files.len() * 48);
+    entries_json.push_str(",\"files\":[");
 
-        if is_core_asset(rel)
-            && let Ok(bytes) = fs::read(full_path)
-        {
-            let pbytes = rel.as_bytes();
-            core_pack.extend_from_slice(&(pbytes.len() as u32).to_le_bytes());
-            core_pack.extend_from_slice(pbytes);
-            core_pack.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-            core_pack.extend_from_slice(&bytes);
+    for (idx, (rel, full, size)) in files.iter().enumerate() {
+        ci_assets.insert(rel.to_ascii_lowercase(), full.clone());
+        let is_core = is_core_asset(rel);
+        if is_core && let Ok(data) = fs::read(full) {
+            let rel_b = rel.as_bytes();
+            core_pack.extend_from_slice(&(rel_b.len() as u32).to_le_bytes());
+            core_pack.extend_from_slice(rel_b);
+            core_pack.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            core_pack.extend_from_slice(&data);
             core_count += 1;
         }
+        if idx > 0 {
+            entries_json.push(',');
+        }
+        entries_json.push_str("{\"p\":\"");
+        entries_json.push_str(&json_escape(rel));
+        entries_json.push_str("\",\"s\":");
+        entries_json.push_str(&size.to_string());
+        if is_core {
+            entries_json.push_str(",\"c\":1");
+        }
+        entries_json.push('}');
     }
-    manifest.push_str(&format!(
-        "],\"corePackBytes\":{},\"coreCount\":{}}}",
-        core_pack.len(),
-        core_count
-    ));
+    entries_json.push_str("]}");
+    manifest.push_str(&core_pack.len().to_string());
+    manifest.push_str(&entries_json);
 
     eprintln!(
-        "[ws-bridge] indexed {} assets; core.pack = {} files ({:.2} MiB)",
+        "[ws-bridge] indexed {} assets; core.pack = {} files ({:.2} MiB raw)",
         files.len(),
         core_count,
         core_pack.len() as f64 / (1024.0 * 1024.0)
     );
-    (manifest, core_pack, ci_map)
+    (manifest.into_bytes(), core_pack, ci_assets)
 }
 
 // ---------------------------------------------------------------------------
-// HTTP Static / Asset Handler
+// HTTP Helpers (Gzip, ETag 304, Range 206, Security Headers & Origin Policy)
 // ---------------------------------------------------------------------------
 fn mime_for(path: &str) -> &'static str {
     let lower = path.to_ascii_lowercase();
     if lower.ends_with(".html") {
         "text/html; charset=utf-8"
-    } else if lower.ends_with(".js") {
+    } else if lower.ends_with(".js") || lower.ends_with(".mjs") {
         "application/javascript; charset=utf-8"
     } else if lower.ends_with(".wasm") {
         "application/wasm"
@@ -423,111 +675,387 @@ fn safe_join(base: &Path, rel: &str) -> Option<PathBuf> {
     Some(out)
 }
 
-fn send_http(
+fn normalize_origin(origin: &str) -> String {
+    origin.trim().trim_end_matches('/').to_ascii_lowercase()
+}
+
+fn is_origin_allowed(allowed: &[String], origin_hdr: Option<&String>) -> bool {
+    if allowed.is_empty() {
+        return true;
+    }
+    let Some(orig) = origin_hdr else {
+        return false;
+    };
+    let norm = normalize_origin(orig);
+    allowed.iter().any(|a| a == &norm)
+}
+
+fn cors_header_value(allowed: &[String], origin_hdr: Option<&String>) -> Option<String> {
+    if allowed.is_empty() {
+        return Some(String::from("*"));
+    }
+    let orig = origin_hdr?;
+    let norm = normalize_origin(orig);
+    if allowed.iter().any(|a| a == &norm) {
+        Some(orig.trim().to_string())
+    } else {
+        None
+    }
+}
+
+fn client_ip(stream: &TcpStream, headers: &HashMap<String, String>, trust_proxy: bool) -> String {
+    if trust_proxy {
+        if let Some(xff) = headers.get("x-forwarded-for")
+            && let Some(first) = xff.split(',').next().map(str::trim)
+            && !first.is_empty()
+        {
+            return first.to_string();
+        }
+        if let Some(xri) = headers.get("x-real-ip") {
+            let trimmed = xri.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+    }
+    stream
+        .peer_addr()
+        .map(|a| a.ip().to_string())
+        .unwrap_or_else(|_| String::from("unknown"))
+}
+
+fn read_line_bounded(
+    reader: &mut BufReader<TcpStream>,
+    max_len: usize,
+) -> io::Result<Option<String>> {
+    let mut buf = String::new();
+    let n = reader.take((max_len + 1) as u64).read_line(&mut buf)?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if buf.len() > max_len {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "http header line exceeds limit",
+        ));
+    }
+    Ok(Some(buf))
+}
+
+fn parse_range(rh: &str, total: usize) -> Option<(usize, usize)> {
+    let spec = rh.strip_prefix("bytes=")?;
+    if spec.contains(',') || total == 0 {
+        return None;
+    }
+    let (s_str, e_str) = spec.split_once('-')?;
+    if s_str.is_empty() {
+        let suffix = e_str.parse::<usize>().ok()?;
+        (suffix > 0).then(|| (total.saturating_sub(suffix), total - 1))
+    } else {
+        let start = s_str.parse::<usize>().ok()?;
+        if start >= total {
+            return None;
+        }
+        let end = if e_str.is_empty() {
+            total - 1
+        } else {
+            e_str.parse::<usize>().ok()?.min(total - 1)
+        };
+        (start <= end).then_some((start, end))
+    }
+}
+
+struct ResponseOpts<'a> {
+    status: &'a str,
+    content_type: &'a str,
+    cache_ctrl: &'a str,
+    etag: Option<&'a str>,
+    is_head: bool,
+    cors_origin: Option<&'a str>,
+    use_gzip: bool,
+}
+
+fn send_http_full(
     stream: &mut TcpStream,
-    status: &str,
-    content_type: &str,
-    cache_ctrl: &str,
-    body: &[u8],
+    opts: &ResponseOpts<'_>,
+    raw: &[u8],
+    gz: Option<&[u8]>,
+    if_none_match: Option<&String>,
 ) -> io::Result<()> {
-    let hdr = format!(
-        "HTTP/1.1 {status}\r\n\
-         Content-Type: {content_type}\r\n\
+    if let Some(etag) = opts.etag
+        && let Some(inm) = if_none_match
+        && inm.split(',').any(|t| t.trim() == etag || t.trim() == "*")
+    {
+        let mut hdr = format!(
+            "HTTP/1.1 304 Not Modified\r\n\
+             ETag: {etag}\r\n\
+             Cache-Control: {}\r\n\
+             Vary: Accept-Encoding, Origin\r\n\
+             X-Content-Type-Options: nosniff\r\n\
+             Referrer-Policy: same-origin\r\n",
+            opts.cache_ctrl
+        );
+        if let Some(co) = opts.cors_origin {
+            hdr.push_str("Access-Control-Allow-Origin: ");
+            hdr.push_str(co);
+            hdr.push_str("\r\n");
+        }
+        hdr.push_str("Connection: close\r\n\r\n");
+        stream.write_all(hdr.as_bytes())?;
+        return stream.flush();
+    }
+
+    let (body, encoded_gz) = match (opts.use_gzip, gz) {
+        (true, Some(compressed)) => (compressed, true),
+        _ => (raw, false),
+    };
+
+    let mut hdr = format!(
+        "HTTP/1.1 {}\r\n\
+         Content-Type: {}\r\n\
          Content-Length: {}\r\n\
-         Cache-Control: {cache_ctrl}\r\n\
-         Access-Control-Allow-Origin: *\r\n\
-         Connection: close\r\n\r\n",
-        body.len()
+         Cache-Control: {}\r\n\
+         Vary: Accept-Encoding, Origin\r\n\
+         X-Content-Type-Options: nosniff\r\n\
+         Referrer-Policy: same-origin\r\n\
+         Cross-Origin-Resource-Policy: same-origin\r\n",
+        opts.status,
+        opts.content_type,
+        body.len(),
+        opts.cache_ctrl
     );
+    if encoded_gz {
+        hdr.push_str("Content-Encoding: gzip\r\n");
+    }
+    if let Some(etag) = opts.etag {
+        hdr.push_str("ETag: ");
+        hdr.push_str(etag);
+        hdr.push_str("\r\n");
+    }
+    if let Some(co) = opts.cors_origin {
+        hdr.push_str("Access-Control-Allow-Origin: ");
+        hdr.push_str(co);
+        hdr.push_str("\r\n");
+    }
+    hdr.push_str("Connection: close\r\n\r\n");
     stream.write_all(hdr.as_bytes())?;
-    stream.write_all(body)?;
+    if !opts.is_head && !body.is_empty() {
+        stream.write_all(body)?;
+    }
     stream.flush()
 }
 
-fn send_http_range(
+fn send_plain_error(stream: &mut TcpStream, status: &str, msg: &str, is_head: bool) -> io::Result<()> {
+    let opts = ResponseOpts {
+        status,
+        content_type: "text/plain; charset=utf-8",
+        cache_ctrl: "no-store",
+        etag: None,
+        is_head,
+        cors_origin: None,
+        use_gzip: false,
+    };
+    send_http_full(stream, &opts, msg.as_bytes(), None, None)
+}
+
+fn send_http_asset(
     stream: &mut TcpStream,
     content_type: &str,
     cache_ctrl: &str,
     body: &[u8],
-    range_hdr: Option<&String>,
+    headers: &HashMap<String, String>,
+    is_head: bool,
+    cors_origin: Option<&str>,
 ) -> io::Result<()> {
     let total = body.len();
-    if let Some(rh) = range_hdr
-        && let Some(spec) = rh.strip_prefix("bytes=")
-        && !spec.contains(',')
-        && let Some((s_str, e_str)) = spec.split_once('-')
-    {
-        let parsed = if s_str.is_empty() {
-            e_str
-                .parse::<usize>()
-                .ok()
-                .filter(|&suffix| suffix > 0 && total > 0)
-                .map(|suffix| (total.saturating_sub(suffix), total - 1))
-        } else {
-            s_str.parse::<usize>().ok().and_then(|start| {
-                if start >= total {
-                    return None;
-                }
-                let end = if e_str.is_empty() {
-                    total - 1
-                } else {
-                    e_str.parse::<usize>().ok()?.min(total - 1)
-                };
-                (start <= end).then_some((start, end))
-            })
-        };
-        if let Some((start, end)) = parsed {
+    if let Some(rh) = headers.get("range") {
+        if let Some((start, end)) = parse_range(rh, total) {
             let slice = &body[start..=end];
-            let hdr = format!(
+            let mut hdr = format!(
                 "HTTP/1.1 206 Partial Content\r\n\
                  Content-Type: {content_type}\r\n\
                  Content-Length: {}\r\n\
                  Content-Range: bytes {start}-{end}/{total}\r\n\
                  Accept-Ranges: bytes\r\n\
                  Cache-Control: {cache_ctrl}\r\n\
-                 Access-Control-Allow-Origin: *\r\n\
-                 Connection: close\r\n\r\n",
+                 X-Content-Type-Options: nosniff\r\n",
                 slice.len()
             );
+            if let Some(co) = cors_origin {
+                hdr.push_str("Access-Control-Allow-Origin: ");
+                hdr.push_str(co);
+                hdr.push_str("\r\n");
+            }
+            hdr.push_str("Connection: close\r\n\r\n");
             stream.write_all(hdr.as_bytes())?;
-            stream.write_all(slice)?;
+            if !is_head {
+                stream.write_all(slice)?;
+            }
             return stream.flush();
         }
+        let hdr = format!(
+            "HTTP/1.1 416 Range Not Satisfiable\r\n\
+             Content-Range: bytes */{total}\r\n\
+             Content-Length: 0\r\n\
+             Connection: close\r\n\r\n"
+        );
+        stream.write_all(hdr.as_bytes())?;
+        return stream.flush();
     }
-    let hdr = format!(
+
+    let want_gz = accepts_gzip(headers) && is_compressible_mime(content_type);
+    let gz_owned = if want_gz {
+        gzip_bytes(body, Compression::fast())
+    } else {
+        None
+    };
+    let (wire, encoded_gz) = match gz_owned.as_deref() {
+        Some(c) => (c, true),
+        None => (body, false),
+    };
+
+    let mut hdr = format!(
         "HTTP/1.1 200 OK\r\n\
          Content-Type: {content_type}\r\n\
-         Content-Length: {total}\r\n\
+         Content-Length: {}\r\n\
          Accept-Ranges: bytes\r\n\
          Cache-Control: {cache_ctrl}\r\n\
-         Access-Control-Allow-Origin: *\r\n\
-         Connection: close\r\n\r\n"
+         Vary: Accept-Encoding, Origin\r\n\
+         X-Content-Type-Options: nosniff\r\n",
+        wire.len()
     );
+    if encoded_gz {
+        hdr.push_str("Content-Encoding: gzip\r\n");
+    }
+    if let Some(co) = cors_origin {
+        hdr.push_str("Access-Control-Allow-Origin: ");
+        hdr.push_str(co);
+        hdr.push_str("\r\n");
+    }
+    hdr.push_str("Connection: close\r\n\r\n");
     stream.write_all(hdr.as_bytes())?;
-    stream.write_all(body)?;
+    if !is_head && !wire.is_empty() {
+        stream.write_all(wire)?;
+    }
     stream.flush()
 }
 
-fn handle_client(stream: TcpStream, cfg: Arc<Config>) -> io::Result<()> {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
-    let mut reader = BufReader::new(stream);
-    let mut req_line = String::new();
-    if reader.read_line(&mut req_line)? == 0 {
-        return Ok(());
+struct ReqCtx<'a> {
+    headers: &'a HashMap<String, String>,
+    is_head: bool,
+    cors_origin: Option<&'a str>,
+}
+
+fn serve_cached_file(
+    cfg: &Config,
+    full: &Path,
+    content_type: &str,
+    cache_ctrl: &str,
+    stream: &mut TcpStream,
+    ctx: &ReqCtx<'_>,
+) -> io::Result<bool> {
+    let Ok(meta) = fs::metadata(full) else {
+        return Ok(false);
+    };
+    if !meta.is_file() {
+        return Ok(false);
     }
+    let mtime_nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    let size = meta.len();
+
+    let want_gz = accepts_gzip(ctx.headers) && is_compressible_mime(content_type);
+    let inm = ctx.headers.get("if-none-match");
+
+    if let Ok(guard) = cfg.file_cache.read()
+        && let Some(entry) = guard.get(full)
+        && entry.mtime_nanos == mtime_nanos
+        && entry.size == size
+    {
+        let opts = ResponseOpts {
+            status: "200 OK",
+            content_type,
+            cache_ctrl,
+            etag: Some(&entry.etag),
+            is_head: ctx.is_head,
+            cors_origin: ctx.cors_origin,
+            use_gzip: want_gz,
+        };
+        send_http_full(stream, &opts, &entry.raw, entry.gz.as_deref(), inm)?;
+        return Ok(true);
+    }
+
+    let Ok(raw) = fs::read(full) else {
+        return Ok(false);
+    };
+    let gz = if is_compressible_mime(content_type) {
+        gzip_bytes(&raw, Compression::default())
+    } else {
+        None
+    };
+    let etag = hex_etag(&raw);
+
+    let opts = ResponseOpts {
+        status: "200 OK",
+        content_type,
+        cache_ctrl,
+        etag: Some(&etag),
+        is_head: ctx.is_head,
+        cors_origin: ctx.cors_origin,
+        use_gzip: want_gz,
+    };
+    send_http_full(stream, &opts, &raw, gz.as_deref(), inm)?;
+
+    if let Ok(mut guard) = cfg.file_cache.write() {
+        if guard.len() > 128 {
+            guard.clear();
+        }
+        guard.insert(
+            full.to_path_buf(),
+            CachedFile {
+                mtime_nanos,
+                size,
+                raw,
+                gz,
+                etag,
+            },
+        );
+    }
+    Ok(true)
+}
+
+fn handle_client(stream: TcpStream, cfg: Arc<Config>) -> io::Result<()> {
+    let _ = stream.set_read_timeout(Some(HTTP_READ_TIMEOUT));
+    let mut reader = BufReader::new(stream);
+    let Some(req_line) = read_line_bounded(&mut reader, MAX_HTTP_LINE_BYTES)? else {
+        return Ok(());
+    };
     let parts: Vec<&str> = req_line.split_whitespace().collect();
     if parts.len() < 2 {
-        return Ok(());
+        return send_plain_error(reader.get_mut(), "400 Bad Request", "bad request", false);
     }
-    let raw_target = parts[1];
-    let path_only = raw_target.split('?').next().unwrap_or("/");
+    let method = parts[0];
+    let is_head = method == "HEAD";
+    if method != "GET" && !is_head {
+        return send_plain_error(
+            reader.get_mut(),
+            "405 Method Not Allowed",
+            "only GET and HEAD allowed",
+            false,
+        );
+    }
+    // Note: query parameters (including any legacy ?host=&port=) are strictly ignored
+    // so the bridge NEVER acts as an open SSRF proxy.
+    let path_only = parts[1].split('?').next().unwrap_or("/");
 
     let mut headers = HashMap::new();
-    loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line)? == 0 {
+    for _ in 0..MAX_HTTP_HEADERS {
+        let Some(line) = read_line_bounded(&mut reader, MAX_HTTP_LINE_BYTES)? else {
             break;
-        }
+        };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             break;
@@ -537,87 +1065,218 @@ fn handle_client(stream: TcpStream, cfg: Arc<Config>) -> io::Result<()> {
         }
     }
 
-    // Check WebSocket upgrade on /ws
+    let ip = client_ip(reader.get_ref(), &headers, cfg.trust_proxy);
+    let cors_origin = cors_header_value(&cfg.allowed_origins, headers.get("origin"));
+
+    // WebSocket upgrade on /ws (strictly pinned to cfg.tmsrv_addr)
     if path_only == "/ws" {
         let is_ws = headers
             .get("upgrade")
             .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
-        if is_ws && let Some(key) = headers.get("sec-websocket-key") {
-            let _ = reader.get_ref().set_read_timeout(None);
-            return handle_websocket(reader, key, &cfg.tmsrv_addr);
+        if !is_ws {
+            return send_plain_error(
+                reader.get_mut(),
+                "426 Upgrade Required",
+                "websocket upgrade required",
+                is_head,
+            );
         }
+        if !is_origin_allowed(&cfg.allowed_origins, headers.get("origin")) {
+            eprintln!(
+                "[ws-bridge] rejected WS origin {:?} from {ip}",
+                headers.get("origin")
+            );
+            return send_plain_error(
+                reader.get_mut(),
+                "403 Forbidden",
+                "origin not allowed",
+                is_head,
+            );
+        }
+        let ver_ok = headers
+            .get("sec-websocket-version")
+            .is_none_or(|v| v.trim() == "13");
+        let Some(key) = headers.get("sec-websocket-key").filter(|k| k.trim().len() == 24) else {
+            return send_plain_error(
+                reader.get_mut(),
+                "400 Bad Request",
+                "invalid sec-websocket-key",
+                is_head,
+            );
+        };
+        if !ver_ok {
+            return send_plain_error(
+                reader.get_mut(),
+                "400 Bad Request",
+                "unsupported websocket version",
+                is_head,
+            );
+        }
+        if !cfg.limits.check_rate(&ip) {
+            eprintln!("[ws-bridge] rate-limited WS upgrade from {ip}");
+            return send_plain_error(
+                reader.get_mut(),
+                "429 Too Many Requests",
+                "too many websocket upgrade attempts",
+                is_head,
+            );
+        }
+        let guard = match cfg.limits.try_acquire_ws(&ip) {
+            Ok(g) => g,
+            Err(reason) => {
+                eprintln!("[ws-bridge] rejected WS from {ip}: {reason}");
+                return send_plain_error(
+                    reader.get_mut(),
+                    "503 Service Unavailable",
+                    reason,
+                    is_head,
+                );
+            }
+        };
+        let key_owned = key.clone();
+        return handle_websocket(reader, &key_owned, &ip, &cfg, guard);
     }
 
     let stream = reader.get_mut();
+    let want_gz = accepts_gzip(&headers);
+    let inm = headers.get("if-none-match");
+    let cors_ref = cors_origin.as_deref();
+    let req_ctx = ReqCtx {
+        headers: &headers,
+        is_head,
+        cors_origin: cors_ref,
+    };
+
     match path_only {
+        "/healthz" => {
+            let body = format!(
+                "{{\"status\":\"ok\",\"active_ws\":{},\"max_ws\":{},\"assets\":{}}}",
+                cfg.limits.active_ws.load(Ordering::Relaxed),
+                cfg.limits.max_ws,
+                cfg.ci_assets.len()
+            );
+            let opts = ResponseOpts {
+                status: "200 OK",
+                content_type: "application/json; charset=utf-8",
+                cache_ctrl: "no-store",
+                etag: None,
+                is_head,
+                cors_origin: cors_ref,
+                use_gzip: false,
+            };
+            send_http_full(stream, &opts, body.as_bytes(), None, None)
+        }
         "/" | "/index.html" => {
             let p = cfg.web_dir.join("index.html");
-            match fs::read(&p) {
-                Ok(b) => send_http(stream, "200 OK", "text/html; charset=utf-8", "no-cache", &b),
-                Err(_) => send_http(
-                    stream,
-                    "404 Not Found",
-                    "text/plain",
-                    "no-cache",
-                    b"index.html not found",
-                ),
+            if serve_cached_file(
+                &cfg,
+                &p,
+                "text/html; charset=utf-8",
+                "no-cache",
+                stream,
+                &req_ctx,
+            )? {
+                return Ok(());
             }
+            send_plain_error(stream, "404 Not Found", "index.html not found", is_head)
         }
-        "/manifest.json" => send_http(
-            stream,
-            "200 OK",
-            "application/json; charset=utf-8",
-            "no-cache",
-            cfg.manifest_json.as_bytes(),
-        ),
-        "/pack/core.pack" => send_http(
-            stream,
-            "200 OK",
-            "application/octet-stream",
-            "public, max-age=3600",
-            &cfg.core_pack,
-        ),
+        "/manifest.json" => {
+            let opts = ResponseOpts {
+                status: "200 OK",
+                content_type: "application/json; charset=utf-8",
+                cache_ctrl: "no-cache",
+                etag: Some(&cfg.manifest_etag),
+                is_head,
+                cors_origin: cors_ref,
+                use_gzip: want_gz,
+            };
+            send_http_full(
+                stream,
+                &opts,
+                &cfg.manifest_json,
+                cfg.manifest_json_gz.as_deref(),
+                inm,
+            )
+        }
+        "/pack/core.pack" => {
+            let opts = ResponseOpts {
+                status: "200 OK",
+                content_type: "application/octet-stream",
+                cache_ctrl: "public, max-age=3600",
+                etag: Some(&cfg.core_pack_etag),
+                is_head,
+                cors_origin: cors_ref,
+                use_gzip: want_gz,
+            };
+            send_http_full(
+                stream,
+                &opts,
+                &cfg.core_pack,
+                cfg.core_pack_gz.as_deref(),
+                inm,
+            )
+        }
+        "/favicon.ico" => {
+            let opts = ResponseOpts {
+                status: "204 No Content",
+                content_type: "image/x-icon",
+                cache_ctrl: "public, max-age=86400",
+                etag: None,
+                is_head: true,
+                cors_origin: cors_ref,
+                use_gzip: false,
+            };
+            send_http_full(stream, &opts, &[], None, None)
+        }
         p if p.starts_with("/dist/") => {
             let rel = url_decode(&p[6..]);
             if let Some(full) = safe_join(&cfg.dist_dir, &rel)
-                && let Ok(b) = fs::read(&full)
+                && serve_cached_file(
+                    &cfg,
+                    &full,
+                    mime_for(&rel),
+                    "no-cache",
+                    stream,
+                    &req_ctx,
+                )?
             {
-                return send_http(stream, "200 OK", mime_for(&rel), "no-cache", &b);
+                return Ok(());
             }
-            send_http(
-                stream,
-                "404 Not Found",
-                "text/plain",
-                "no-cache",
-                b"dist asset not found",
-            )
+            send_plain_error(stream, "404 Not Found", "dist asset not found", is_head)
         }
-        "/favicon.ico" => send_http(stream, "204 No Content", "image/x-icon", "public, max-age=86400", &[]),
         p if p.starts_with("/assets/") => {
             let rel = url_decode(&p[8..]).replace('\\', "/");
             let key = rel.trim_start_matches('/').to_ascii_lowercase();
             if let Some(full) = cfg.ci_assets.get(&key)
                 && let Ok(b) = fs::read(full)
             {
-                return send_http_range(
+                return send_http_asset(
                     stream,
                     mime_for(&rel),
                     "public, max-age=86400",
                     &b,
-                    headers.get("range"),
+                    &headers,
+                    is_head,
+                    cors_ref,
                 );
             }
-            send_http(stream, "404 Not Found", "text/plain", "no-cache", b"asset not found")
+            send_plain_error(stream, "404 Not Found", "asset not found", is_head)
         }
         p => {
             let rel = url_decode(p.trim_start_matches('/'));
             if let Some(full) = safe_join(&cfg.web_dir, &rel)
-                && full.is_file()
-                && let Ok(b) = fs::read(&full)
+                && serve_cached_file(
+                    &cfg,
+                    &full,
+                    mime_for(&rel),
+                    "no-cache",
+                    stream,
+                    &req_ctx,
+                )?
             {
-                return send_http(stream, "200 OK", mime_for(&rel), "no-cache", &b);
+                return Ok(());
             }
-            send_http(stream, "404 Not Found", "text/plain", "no-cache", b"not found")
+            send_plain_error(stream, "404 Not Found", "not found", is_head)
         }
     }
 }
@@ -629,6 +1288,12 @@ fn main() -> io::Result<()> {
     let mut dist_dir = PathBuf::from("build/wasm-webgpu/client");
     let mut assets_dir = PathBuf::from("build/derust-cliente/Derust");
     let mut font_path = PathBuf::from("/usr/share/fonts/truetype/freefont/FreeSans.ttf");
+    let mut allowed_origins: Vec<String> = Vec::new();
+    let mut trust_proxy = false;
+    let mut max_ws: usize = 512;
+    let mut max_ws_per_ip: usize = 8;
+    let mut ws_rate_per_10s: usize = 20;
+    let mut ws_idle_secs: u64 = 300;
 
     let args: Vec<String> = env::args().collect();
     let mut i = 1;
@@ -658,22 +1323,93 @@ fn main() -> io::Result<()> {
                 font_path = PathBuf::from(&args[i + 1]);
                 i += 2;
             }
+            "--allowed-origin" if i + 1 < args.len() => {
+                for part in args[i + 1].split(',') {
+                    let norm = normalize_origin(part);
+                    if !norm.is_empty() {
+                        allowed_origins.push(norm);
+                    }
+                }
+                i += 2;
+            }
+            "--trust-proxy" => {
+                trust_proxy = true;
+                i += 1;
+            }
+            "--max-ws" if i + 1 < args.len() => {
+                if let Ok(v) = args[i + 1].parse::<usize>()
+                    && v > 0
+                {
+                    max_ws = v;
+                }
+                i += 2;
+            }
+            "--max-ws-per-ip" if i + 1 < args.len() => {
+                if let Ok(v) = args[i + 1].parse::<usize>()
+                    && v > 0
+                {
+                    max_ws_per_ip = v;
+                }
+                i += 2;
+            }
+            "--ws-rate-limit" if i + 1 < args.len() => {
+                if let Ok(v) = args[i + 1].parse::<usize>() {
+                    ws_rate_per_10s = v;
+                }
+                i += 2;
+            }
+            "--ws-idle-secs" if i + 1 < args.len() => {
+                if let Ok(v) = args[i + 1].parse::<u64>() {
+                    ws_idle_secs = v;
+                }
+                i += 2;
+            }
             _ => i += 1,
         }
     }
 
+    let t0 = Instant::now();
     let (manifest_json, core_pack, ci_assets) = build_index(&assets_dir, &font_path);
+    let manifest_json_gz = gzip_bytes(&manifest_json, Compression::default());
+    let manifest_etag = hex_etag(&manifest_json);
+    let core_pack_gz = gzip_bytes(&core_pack, Compression::fast());
+    let core_pack_etag = hex_etag(&core_pack);
+
+    eprintln!(
+        "[ws-bridge] gzip ready in {:.2}s: core.pack {:.2} -> {:.2} MiB, manifest {:.0} -> {:.0} KiB",
+        t0.elapsed().as_secs_f64(),
+        core_pack.len() as f64 / (1024.0 * 1024.0),
+        core_pack_gz.as_ref().map_or(core_pack.len(), Vec::len) as f64 / (1024.0 * 1024.0),
+        manifest_json.len() as f64 / 1024.0,
+        manifest_json_gz.as_ref().map_or(manifest_json.len(), Vec::len) as f64 / 1024.0,
+    );
+
     let cfg = Arc::new(Config {
         tmsrv_addr: tmsrv_addr.clone(),
         web_dir,
         dist_dir,
         manifest_json,
+        manifest_json_gz,
+        manifest_etag,
         core_pack,
+        core_pack_gz,
+        core_pack_etag,
         ci_assets,
+        file_cache: RwLock::new(HashMap::new()),
+        allowed_origins: allowed_origins.clone(),
+        trust_proxy,
+        limits: Arc::new(Limits::new(max_ws, max_ws_per_ip, ws_rate_per_10s, ws_idle_secs)),
     });
 
     let listener = TcpListener::bind(&listen_addr)?;
-    eprintln!("[ws-bridge] HTTP + WS listening on http://{listen_addr} (WS /ws -> {tmsrv_addr})");
+    let origin_mode = if allowed_origins.is_empty() {
+        String::from("dev-any")
+    } else {
+        allowed_origins.join(",")
+    };
+    eprintln!(
+        "[ws-bridge] HTTP + WS listening on http://{listen_addr} (WS /ws -> {tmsrv_addr} pinned, max_ws={max_ws}, per_ip={max_ws_per_ip}, rate={ws_rate_per_10s}/10s, origins={origin_mode}, trust_proxy={trust_proxy})"
+    );
 
     for incoming in listener.incoming() {
         match incoming {
@@ -692,6 +1428,7 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flate2::read::GzDecoder;
 
     #[test]
     fn rfc6455_websocket_accept_vector() {
@@ -699,5 +1436,61 @@ mod tests {
         s.push_str(WS_GUID);
         let accept = base64_encode(&sha1(s.as_bytes()));
         assert_eq!(accept, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+    }
+
+    #[test]
+    fn gzip_roundtrip_and_shrink() {
+        let sample = "Derust WYD WebGPU browser client payload ".repeat(64);
+        let gz = gzip_bytes(sample.as_bytes(), Compression::default()).expect("should compress");
+        assert!(gz.len() < sample.len() / 4);
+        assert_eq!(&gz[..2], &[0x1f, 0x8b]);
+        let mut dec = GzDecoder::new(&gz[..]);
+        let mut out = Vec::new();
+        dec.read_to_end(&mut out).expect("valid gzip");
+        assert_eq!(out, sample.as_bytes());
+    }
+
+    #[test]
+    fn range_parsing_edge_cases() {
+        assert_eq!(parse_range("bytes=0-1023", 10000), Some((0, 1023)));
+        assert_eq!(parse_range("bytes=500-", 1000), Some((500, 999)));
+        assert_eq!(parse_range("bytes=-100", 1000), Some((900, 999)));
+        assert_eq!(parse_range("bytes=0-99999", 1000), Some((0, 999)));
+        assert_eq!(parse_range("bytes=1000-1005", 1000), None);
+        assert_eq!(parse_range("bytes=500-400", 1000), None);
+        assert_eq!(parse_range("bytes=0-10,20-30", 1000), None);
+    }
+
+    #[test]
+    fn origin_allowlist_enforcement() {
+        assert!(is_origin_allowed(&[], None));
+        let allowed = vec![String::from("https://wyd.example.com")];
+        assert!(!is_origin_allowed(&allowed, None));
+        assert!(is_origin_allowed(
+            &allowed,
+            Some(&String::from("https://WYD.EXAMPLE.COM/"))
+        ));
+        assert!(!is_origin_allowed(
+            &allowed,
+            Some(&String::from("https://evil.example.com"))
+        ));
+    }
+
+    #[test]
+    fn ws_limits_raii_and_rate_limiter() {
+        let lim = Arc::new(Limits::new(2, 1, 2, 60));
+        assert!(lim.check_rate("10.0.0.1"));
+        assert!(lim.check_rate("10.0.0.1"));
+        assert!(!lim.check_rate("10.0.0.1"));
+        assert!(lim.check_rate("10.0.0.2"));
+
+        let g1 = lim.try_acquire_ws("10.0.0.1").expect("slot 1");
+        assert!(lim.try_acquire_ws("10.0.0.1").is_err()); // per-ip cap
+        let g2 = lim.try_acquire_ws("10.0.0.2").expect("slot 2");
+        assert!(lim.try_acquire_ws("10.0.0.3").is_err()); // global cap
+        drop(g1);
+        assert!(lim.try_acquire_ws("10.0.0.1").is_ok());
+        drop(g2);
+        assert_eq!(lim.active_ws.load(Ordering::Relaxed), 0);
     }
 }

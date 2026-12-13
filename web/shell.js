@@ -163,7 +163,8 @@
     const resp = await fetch('/pack/core.pack');
     if (!resp.ok) throw new Error(`HTTP ${resp.status} ao baixar /pack/core.pack`);
 
-    const total = Number(resp.headers.get('content-length')) || expectedBytes || 1;
+    // Prefer uncompressed expectedBytes because Fetch reader yields decompressed chunks even when gzip is active
+    const total = expectedBytes || Number(resp.headers.get('content-length')) || 1;
     const reader = resp.body.getReader();
     const chunks = [];
     let received = 0;
