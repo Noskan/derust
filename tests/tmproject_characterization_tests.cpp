@@ -277,7 +277,9 @@ uint64_t CaseItemSancAndColor()
 		unsigned int color = BASE_GetItemColor(&it);
 		h.Int(color);
 		h.Int(BASE_GetColorCount(color));
-		h.Int(BASE_GetColorCount(r.Next() | (r.Next() << 24)));
+		uint32_t c_lo = r.Next();
+		uint32_t c_hi = r.Next();
+		h.Int(BASE_GetColorCount(c_lo | (c_hi << 24)));
 		h.Int(BASE_GetItemSancSuccess(&it));
 		h.Int(BASE_GetSancEffValue(it));
 		h.Int(BASE_HasSancAdd(it.stEffect[r.Range(0, 2)]));
@@ -286,14 +288,18 @@ uint64_t CaseItemSancAndColor()
 		h.Int(BASE_GetEffectValue(&it, kEffects[r.Range(0, (int)sizeof(kEffects) - 1)]));
 		h.Int(BASE_GetSubGuild(r.Range(-2, 12)));
 		h.Int(BASE_GetMeshIndex(it.sIndex));
-		h.Int(BASE_GetOptionColor(r.Range(0, 255), (unsigned int)kEffects[r.Range(0, (int)sizeof(kEffects) - 1)],
-			r.Range(0, 255)));
+		int oc_c = r.Range(0, 255);
+		unsigned int oc_b = (unsigned int)kEffects[r.Range(0, (int)sizeof(kEffects) - 1)];
+		int oc_a = r.Range(0, 255);
+		h.Int(BASE_GetOptionColor(oc_a, oc_b, oc_c));
 
 		STRUCT_ITEM copy = it;
 		BASE_SetItemAmount(&copy, r.Range(0, 300));
 		h.Bytes(&copy, sizeof(copy));
 		copy = it;
-		BASE_ChangeOrAddEffectValue(&copy, kEffects[r.Range(0, (int)sizeof(kEffects) - 1)], r.Range(0, 300));
+		int ch_val = r.Range(0, 300);
+		unsigned char ch_eff = kEffects[r.Range(0, (int)sizeof(kEffects) - 1)];
+		BASE_ChangeOrAddEffectValue(&copy, ch_eff, ch_val);
 		h.Bytes(&copy, sizeof(copy));
 		copy = it;
 		BASE_RemoveEffect(&copy, it.stEffect[r.Range(0, 2)].cEffect);
@@ -336,7 +342,9 @@ uint64_t CaseEquipCarryTrade()
 			STRUCT_ITEM cargo[MAX_CARGO]{};
 			for (int i = 0; i < MAX_CARGO; ++i)
 				cargo[i] = r.Range(0, 2) ? RandomItem(r) : STRUCT_ITEM{};
-			h.Int(BASE_CanCargo(&it, cargo, r.Range(0, 8), r.Range(0, 13)));
+			int cargo_y = r.Range(0, 13);
+			int cargo_x = r.Range(0, 8);
+			h.Int(BASE_CanCargo(&it, cargo, cargo_x, cargo_y));
 
 			// Domínio do jogo: cada entrada de MyTrade é um slot do inventário (CanTrade não valida).
 			char myTrade[MAX_TRADE];
@@ -386,8 +394,13 @@ uint64_t CaseCombat()
 		for (int k = 0; k < 4; ++k)
 		{
 			STRUCT_MOB mob = RandomMob(r);
-			h.Int(BASE_GetManaSpent(skill, r.Range(0, 100), r.Range(0, 255)));
-			h.Int(BASE_GetSkillDamage(skill, &mob, r.Range(0, 3), r.Range(0, 3000), r.Range(0, 40)));
+			int ms_b = r.Range(0, 255);
+			int ms_a = r.Range(0, 100);
+			h.Int(BASE_GetManaSpent(skill, ms_a, ms_b));
+			int sd_c = r.Range(0, 40);
+			int sd_b = r.Range(0, 3000);
+			int sd_a = r.Range(0, 3);
+			h.Int(BASE_GetSkillDamage(skill, &mob, sd_a, sd_b, sd_c));
 		}
 	}
 	return h.h;
@@ -402,21 +415,39 @@ uint64_t CaseWorld()
 	for (int n = 0; n < 12000; ++n)
 	{
 		h.Int(BASE_DefineSkinMeshType(r.Range(-1, 40)));
-		h.Float(BASE_GetMountScale(r.Range(0, 40), r.Range(0, 10)));
-		h.Int(BASE_GetDistance(r.Range(0, 4095), r.Range(0, 4095), r.Range(0, 4095), r.Range(0, 4095)));
+		int ms_b = r.Range(0, 10);
+		int ms_a = r.Range(0, 40);
+		h.Float(BASE_GetMountScale(ms_a, ms_b));
+		int d_y2 = r.Range(0, 4095);
+		int d_x2 = r.Range(0, 4095);
+		int d_y1 = r.Range(0, 4095);
+		int d_x1 = r.Range(0, 4095);
+		h.Int(BASE_GetDistance(d_x1, d_y1, d_x2, d_y2));
 		int x1 = r.Range(0, 4095), y1 = r.Range(0, 4095);
-		h.Int(BASE_GetDistance(x1, y1, x1 + r.Range(-8, 8), y1 + r.Range(-8, 8)));
-		h.Int(BASE_GetVillage(r.Range(0, 4095), r.Range(0, 4095)));
-		h.Int(BASE_GetAttribute(r.Range(-10, 4200), r.Range(-10, 4200)));
+		int d_dy = r.Range(-8, 8);
+		int d_dx = r.Range(-8, 8);
+		h.Int(BASE_GetDistance(x1, y1, x1 + d_dx, y1 + d_dy));
+		int v_y = r.Range(0, 4095);
+		int v_x = r.Range(0, 4095);
+		h.Int(BASE_GetVillage(v_x, v_y));
+		int a_y = r.Range(-10, 4200);
+		int a_x = r.Range(-10, 4200);
+		h.Int(BASE_GetAttribute(a_x, a_y));
 		// Domínio: GetAttr não valida e coordenadas negativas leem fora de g_pAttribute.
-		h.Int(BASE_GetAttr(r.Range(0, 8191), r.Range(0, 8191)));
-		h.Int(BASE_IsInLowZone(r.Range(0, 4095), r.Range(0, 4095)));
+		int at_y = r.Range(0, 8191);
+		int at_x = r.Range(0, 8191);
+		h.Int(BASE_GetAttr(at_x, at_y));
+		int lz_y = r.Range(0, 4095);
+		int lz_x = r.Range(0, 4095);
+		h.Int(BASE_IsInLowZone(lz_x, lz_y));
 
 		int sx = r.Range(lo, hi), sy = r.Range(lo, hi);
 		int tx = sx + r.Range(-30, 30), ty = sy + r.Range(-30, 30);
 		char route[24];
 		int rtx = tx, rty = ty;
-		h.Int(BASE_GetRoute(sx, sy, &rtx, &rty, route, r.Range(0, 30), g_height.data(), r.Range(1, 30)));
+		int rt_b = r.Range(1, 30);
+		int rt_a = r.Range(0, 30);
+		h.Int(BASE_GetRoute(sx, sy, &rtx, &rty, route, rt_a, g_height.data(), rt_b));
 		h.Bytes(route, sizeof(route));
 		h.Int(rtx);
 		h.Int(rty);
@@ -439,8 +470,16 @@ uint64_t CaseWorld()
 
 	std::vector<char> height = g_height;
 	for (int n = 0; n < 3000; ++n)
-		h.Int(BASE_UpdateItem2(r.Range(-1, 10), r.Range(0, 3), r.Range(0, 3), r.Range(kHeightPos - 4, kHeightPos + kHeightSize + 4),
-			r.Range(kHeightPos - 4, kHeightPos + kHeightSize + 4), height.data(), r.Range(0, 3), r.Range(-20, 60)));
+	{
+		int u_g = r.Range(-20, 60);
+		int u_f = r.Range(0, 3);
+		int u_e = r.Range(kHeightPos - 4, kHeightPos + kHeightSize + 4);
+		int u_d = r.Range(kHeightPos - 4, kHeightPos + kHeightSize + 4);
+		int u_c = r.Range(0, 3);
+		int u_b = r.Range(0, 3);
+		int u_a = r.Range(-1, 10);
+		h.Int(BASE_UpdateItem2(u_a, u_b, u_c, u_d, u_e, height.data(), u_f, u_g));
+	}
 	h.Bytes(height.data(), height.size());
 	return h.h;
 }
