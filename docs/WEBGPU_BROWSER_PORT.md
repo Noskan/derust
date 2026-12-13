@@ -85,7 +85,7 @@ ctest --test-dir build/linux-tests --output-on-failure
 cmake --preset linux-webgpu
 ninja -C build/linux-webgpu -j 4
 ./build/linux-webgpu/client/TMProject \
-  --root build/derust-cliente/Derust \
+  --dir build/derust-cliente/Derust \
   --headless --smoke-frames 5
 ```
 
