@@ -1,4 +1,4 @@
-name: Build (Linux x86_64 servers, Windows Win32 client)
+name: Build (Linux x86_64 servers, WebGPU/WASM client)
 
 on:
   push:
@@ -54,52 +54,23 @@ jobs:
       - name: Self-test the scenario coverage map (dispatch table, DB replies, _NN_ messages)
         run: python3 tools/coverage_map.py selftest
 
-  mingw-check:
-    name: MinGW i686 Cross Check (Linux + wine)
+  linux-client-smoke:
+    name: Linux Client Tests & End-to-End Login Smoke
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # O espelho do Ubuntu às vezes entrega os ~290 MB de pacotes (mingw + wine32 i386) a ~1 MB/s,
-      # o que já levou o passo a mais de 10 min. Os .deb ficam em cache: só a primeira execução
-      # (ou uma mudança na lista de pacotes) baixa do espelho.
-      - name: Cache apt packages (mingw-w64, wine32, xvfb)
-        uses: actions/cache@v4
-        with:
-          path: ~/apt-archives
-          key: apt-mingw-wine32-xvfb-${{ runner.os }}-ubuntu24.04-v3
-          restore-keys: |
-            apt-mingw-wine32-xvfb-grpc-${{ runner.os }}-ubuntu24.04-v2
-            apt-mingw-wine32-xvfb-
-
-      - name: Install mingw-w64, wine32 and xvfb
-        timeout-minutes: 25
+      - name: Install build dependencies (ninja, SDL2, FreeType)
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
-          sudo dpkg --add-architecture i386
-          mkdir -p ~/apt-archives/partial
-          apt_opts="-q -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Dpkg::Use-Pty=0 -o Dir::Cache::Archives=$HOME/apt-archives"
-          for attempt in 1 2 3; do
-            echo "tentativa $attempt"
-            if sudo -E timeout 600 apt-get $apt_opts update &&
-               sudo -E timeout 600 apt-get $apt_opts install -y --no-install-recommends g++-mingw-w64-i686 wine wine32:i386 xvfb; then
-              break
-            fi
-            [ "$attempt" = 3 ] && exit 1
-            sleep 10
-          done
-          sudo chown -R "$(id -u):$(id -g)" ~/apt-archives
-          du -sh ~/apt-archives
-          i686-w64-mingw32-g++ --version | head -n1
-          wine --version
+          sudo apt-get -q update
+          sudo apt-get -q install -y --no-install-recommends ninja-build pkg-config libsdl2-dev libfreetype-dev
 
-      - name: Install Rust (stable + i686-pc-windows-gnu for tmclient-ffi)
+      - name: Install Rust (stable)
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: i686-pc-windows-gnu
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
@@ -107,11 +78,16 @@ jobs:
           workspaces: services
           key: smoke
 
-      - name: Cross-compile the client, link LoginClient and run the client tests under wine
-        env:
-          WINEDEBUG: -all
-          WINEPREFIX: ${{ runner.temp }}/wineprefix
-        run: python3 tools/mingw_check.py --jobs 4 --keep "$RUNNER_TEMP/mingw"
+      - name: Configure and build Linux client, characterization tests, and LoginClient
+        run: |
+          cmake -S . -B build/linux-tests -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DTM_BACKEND=NULL \
+            -DDERUST_BUILD_TESTS=ON
+          ninja -C build/linux-tests -j 4 tmproject_characterization_tests LoginClient TMProject
+
+      - name: Run client characterization tests (CTest)
+        run: ctest --test-dir build/linux-tests --output-on-failure
 
       - name: Build the w2db, Rust DBSrv, and Rust TMSrv services
         working-directory: services
@@ -122,18 +98,14 @@ jobs:
           cargo build --locked -p tmsrv --features test-hooks
 
       # Servidores Linux em Rust (DBSrv e TMSrv com `--features test-hooks` para a duplicação
-      # forçada com o w2db) contra o LoginClient.exe no wine; o build da hospedagem (linux-native)
-      # é compilado sem os ganchos de teste.
-      - name: Stage Rust DBSrv, TMSrv, and LoginClient.exe
+      # forçada com o w2db) contra o LoginClient nativo Linux (sem Wine/MinGW).
+      - name: Stage Rust DBSrv, TMSrv, and native LoginClient
         run: |
           mkdir -p "$RUNNER_TEMP/linux-bin"
-          cp services/target/debug/DBSrv services/target/debug/TMSrv "$RUNNER_TEMP/mingw/LoginClient.exe" "$RUNNER_TEMP/linux-bin/"
+          cp services/target/debug/DBSrv services/target/debug/TMSrv build/linux-tests/tests/LoginClient "$RUNNER_TEMP/linux-bin/"
 
-      - name: Boot Rust DBSrv + Rust TMSrv and log in with the Windows client
+      - name: Boot Rust DBSrv + Rust TMSrv and log in with native LoginClient
         timeout-minutes: 10
-        env:
-          ASAN_OPTIONS: detect_leaks=0
-          UBSAN_OPTIONS: print_stacktrace=1
         run: |
           python3 tools/server_boot_smoke.py "$RUNNER_TEMP/linux-bin" --keep "$RUNNER_TEMP/server_boot_linux" --require-login
           # A árvore do teste é a da produção, montada de data/: os nomes batem com os que o código abre.
@@ -144,9 +116,6 @@ jobs:
       # unidades transitórias do systemd com o isolamento das unidades de produção (--sandbox).
       - name: Boot with the accounts in the w2db (Postgres), trade by serial and a forced dupe, sandboxed
         timeout-minutes: 10
-        env:
-          ASAN_OPTIONS: detect_leaks=0
-          UBSAN_OPTIONS: print_stacktrace=1
         run: |
           python3 tools/server_boot_smoke.py "$RUNNER_TEMP/linux-bin" --keep "$RUNNER_TEMP/server_boot_w2db" --require-login \
             --w2db services/target/debug/w2db --forced-dupe --sandbox system
@@ -163,6 +132,66 @@ jobs:
             ${{ runner.temp }}/server_boot_w2db/*/*/Run/stderr.log
             ${{ runner.temp }}/server_boot_w2db/*/w2db/*.log
           if-no-files-found: ignore
+
+  web-client:
+    name: Web Client (Emscripten WASM + WebGPU + ws-bridge)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build tools (ninja)
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: sudo apt-get -q update && sudo apt-get -q install -y --no-install-recommends ninja-build
+
+      - name: Setup Emscripten SDK
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+
+      - name: Install Rust (stable + wasm32-unknown-emscripten + clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: wasm32-unknown-emscripten
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: services
+          key: web-client-wasm
+
+      - name: Build WASM WebGPU client (TMProject.js + TMProject.wasm)
+        run: |
+          emcmake cmake -S . -B build/wasm-webgpu -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DTM_BACKEND=WEBGPU \
+            -DDERUST_BUILD_TESTS=OFF
+          ninja -C build/wasm-webgpu -j 4
+
+      - name: Syntax-check Web shell scripts
+        run: |
+          node --check web/shell.js
+          node --check web/sw.js
+
+      - name: Lint, test, and build ws-bridge (Release)
+        working-directory: services
+        run: |
+          cargo clippy -p ws-bridge --all-targets --locked -- -D warnings
+          cargo test -p ws-bridge --locked
+          cargo build --release --locked -p ws-bridge
+
+      - name: Upload Web client & ws-bridge artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: derust-web-client
+          path: |
+            build/wasm-webgpu/client/TMProject.js
+            build/wasm-webgpu/client/TMProject.wasm
+            web/
+            services/target/release/ws-bridge
 
   linux-native:
     name: Linux x86_64 servers (Rust, Release)
@@ -181,9 +210,9 @@ jobs:
           workspaces: services
           key: linux-native-rust-servers
 
-      - name: Build Rust DBSrv and TMSrv (Release)
+      - name: Build Rust DBSrv, TMSrv, and ws-bridge (Release)
         working-directory: services
-        run: cargo build --locked --release -p dbsrv --bin DBSrv -p tmsrv --bin TMSrv
+        run: cargo build --locked --release -p dbsrv --bin DBSrv -p tmsrv --bin TMSrv -p ws-bridge --bin ws-bridge
 
       # Os servidores em Rust não dependem de libgrpc++ em runtime e possuem autoteste determinístico.
       - name: Check the Rust DBSrv and TMSrv binaries (no libgrpc++, deterministic self-check)
@@ -201,18 +230,27 @@ jobs:
           D="$RUNNER_TEMP/deploy"
           # O binário do w2db não importa aqui (é testado no job w2db): só a unit.
           install -m 0755 /dev/null "$RUNNER_TEMP/w2db-dummy"
-          python3 tools/linux_deploy.py "$D" --dbsrv services/target/release/DBSrv --tmsrv services/target/release/TMSrv --w2db "$RUNNER_TEMP/w2db-dummy"
+          mkdir -p "$RUNNER_TEMP/wasm-dummy"
+          touch "$RUNNER_TEMP/wasm-dummy/TMProject.js" "$RUNNER_TEMP/wasm-dummy/TMProject.wasm"
+          python3 tools/linux_deploy.py "$D" \
+            --dbsrv services/target/release/DBSrv \
+            --tmsrv services/target/release/TMSrv \
+            --w2db "$RUNNER_TEMP/w2db-dummy" \
+            --ws-bridge services/target/release/ws-bridge \
+            --web-dir web \
+            --wasm-dist "$RUNNER_TEMP/wasm-dummy"
           cmp -s "$D/DBSRV/Run/DBSrv" services/target/release/DBSrv
           cmp -s "$D/TMSRV/Run/TMSrv" services/target/release/TMSrv
-          systemd-analyze verify "$D/systemd/w2-dbsrv.service" "$D/systemd/w2-tmsrv.service" "$D/systemd/w2-notify@.service"
+          cmp -s "$D/WebClient/ws-bridge" services/target/release/ws-bridge
+          systemd-analyze verify "$D/systemd/w2-dbsrv.service" "$D/systemd/w2-tmsrv.service" "$D/systemd/w2-ws-bridge.service" "$D/systemd/w2-notify@.service"
           # Sem pipe: o código de saída do --threshold é o que reprova.
-          for u in w2-dbsrv w2-tmsrv w2-w2db; do
+          for u in w2-dbsrv w2-tmsrv w2-w2db w2-ws-bridge; do
             out=$(systemd-analyze security --offline=yes --threshold=20 --no-pager "$D/systemd/$u.service")
             echo "$out" | tail -1
           done
 
       # O build da hospedagem sobe com o isolamento das unidades de produção (systemd-run pelo
-      # gerenciador do sistema): sem o login, que precisa do wine (job mingw-check).
+      # gerenciador do sistema): sem o login, que é coberto pelo job linux-client-smoke.
       - name: Boot the Release servers sandboxed like the production units
         timeout-minutes: 5
         run: |
@@ -233,6 +271,7 @@ jobs:
           path: |
             ${{ runner.temp }}/release-bin/DBSrv
             ${{ runner.temp }}/release-bin/TMSrv
+            services/target/release/ws-bridge
 
   # Fuzzing da borda de rede (services/tmfuzz, Rust seguro): reexecuta as entradas de regressão
   # versionadas (tests/fuzz/regress) e roda 60s por alvo contra o PacketFramer e o TmWorld reais.
@@ -326,7 +365,6 @@ jobs:
 
   # Serviço de persistência (services/w2db, docs/W2DB.md): formato, clippy, consultas do sqlx
   # conferidas contra o esquema (.sqlx em modo offline) e os testes com um Postgres de verdade.
-  # O mesmo workspace tem o launcher do cliente (services/launcher, docs/LAUNCHER.md).
   w2db:
     name: Persistence service (Rust, Postgres 17)
     runs-on: ubuntu-24.04
@@ -352,15 +390,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Rust (stable, clippy, rustfmt, Windows 32-bit target for the launcher)
+      - name: Install Rust (stable, clippy, rustfmt)
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
-          targets: i686-pc-windows-gnu
-
-      # Linker do Launcher.exe (services/launcher) e compilador C do ring (TLS).
-      - name: Install mingw-w64 (i686)
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-mingw-w64-i686
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
@@ -387,18 +420,6 @@ jobs:
           command -v sqlx >/dev/null || cargo install sqlx-cli --version "^0.8" --no-default-features --features postgres,rustls --locked
           sqlx migrate run --source w2db/migrations
           SQLX_OFFLINE=false cargo sqlx prepare --workspace --check -- --all-targets
-
-      # A janela do launcher só compila no Windows: clippy e build no alvo i686-pc-windows-gnu.
-      - name: Launcher.exe (clippy and release build for Windows)
-        run: |
-          cargo clippy -p derust-launcher --target i686-pc-windows-gnu --bins --locked -- -D warnings
-          cargo build -p derust-launcher --release --target i686-pc-windows-gnu --bin Launcher --locked
-
-      - name: Upload Launcher.exe
-        uses: actions/upload-artifact@v4
-        with:
-          name: derust-launcher-win32
-          path: services/target/i686-pc-windows-gnu/release/Launcher.exe
 
       # O binário dos testes vai para o job ops (backup e restauração, unidades do systemd).
       - name: Upload the w2db binary
@@ -464,86 +485,27 @@ jobs:
             grep -qx "$want" /tmp/sshd.txt || { echo "::error::sshd -T sem '$want'"; exit 1; }
           done
 
-      - name: Deploy tree with the w2db and the GM panel and verify every systemd unit
+      - name: Deploy tree with w2db, GM panel, and ws-bridge and verify every systemd unit
         run: |
           D="$RUNNER_TEMP/deploy"
-          # O binário do w2gm não importa aqui: o verify só confere a unit (o w2gm é testado no job w2db).
+          # Os binários de w2gm e ws-bridge não importam aqui: o verify só confere as units.
           install -m 0755 /dev/null "$RUNNER_TEMP/w2gm"
-          python3 tools/linux_deploy.py "$D" --no-binaries --w2db "$RUNNER_TEMP/w2db/w2db" --w2gm "$RUNNER_TEMP/w2gm" --user ci
+          install -m 0755 /dev/null "$RUNNER_TEMP/ws-bridge"
+          mkdir -p "$RUNNER_TEMP/wasm-dist"
+          touch "$RUNNER_TEMP/wasm-dist/TMProject.js" "$RUNNER_TEMP/wasm-dist/TMProject.wasm"
+          python3 tools/linux_deploy.py "$D" --no-binaries \
+            --w2db "$RUNNER_TEMP/w2db/w2db" \
+            --w2gm "$RUNNER_TEMP/w2gm" \
+            --ws-bridge "$RUNNER_TEMP/ws-bridge" \
+            --web-dir web \
+            --wasm-dist "$RUNNER_TEMP/wasm-dist" \
+            --user ci
           test -f "$D/systemd/w2-w2gm.service"
+          test -f "$D/systemd/w2-ws-bridge.service"
           # Só o ExecStart precisa existir para o verify; os binários do jogo estão no job linux-native.
           for exe in DBSRV/Run/DBSrv TMSRV/Run/TMSrv; do install -m 0755 /dev/null "$D/$exe"; done
           systemd-analyze verify "$D"/systemd/*.service "$D"/systemd/*.timer
-          out=$(systemd-analyze security --offline=yes --threshold=20 --no-pager "$D/systemd/w2-w2gm.service")
-          echo "$out" | tail -1
-
-  # Só o cliente: TMProject, o patch do cliente, os testes do cliente e o LoginClient. Os
-  # servidores são só Linux (jobs linux-native e mingw-check).
-  build-windows:
-    name: MSVC Win32 client (${{ matrix.config }})
-    runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        config: [Debug, Release]
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install Rust (stable + i686-pc-windows-msvc for tmclient-ffi)
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: i686-pc-windows-msvc
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: services
-          key: win32-msvc-tmclient-ffi
-
-      - name: Configure CMake (Win32)
-        run: cmake -S . -B build/win32-msvc -A Win32 -DW2PP_BUILD_CLIENT_PATCH=ON
-
-      - name: Build targets (${{ matrix.config }})
-        shell: pwsh
-        run: |
-          $targets = @("ClientPatch_v7662", "TMProject", "tmproject_characterization_tests", "LoginClient")
-          $failed = @()
-          foreach ($t in $targets) {
-            Write-Host "=== Building $t (${{ matrix.config }}) ==="
-            $out = & cmake --build build/win32-msvc --config ${{ matrix.config }} --target $t --parallel 2>&1
-            $code = $LASTEXITCODE
-            $out | ForEach-Object { Write-Host $_ }
-            if ($code -ne 0) {
-              $failed += $t
-              $errs = $out | Where-Object { $_ -match "(error [A-Z]+\d+|fatal error)" } | Select-Object -First 10
-              foreach ($e in $errs) {
-                Write-Host "::error title=$t ($($env:RUNNER_OS))::$e"
-              }
-              if (-not $errs) {
-                Write-Host "::error title=$t::Build exited with code $code"
-              }
-            }
-          }
-          if ($failed.Count -gt 0) {
-            throw "Failed targets: $($failed -join ', ')"
-          }
-
-      - name: Run unit tests (${{ matrix.config }})
-        run: ctest --test-dir build/win32-msvc -C ${{ matrix.config }} --output-on-failure
-
-      - name: Collect artifacts
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path dist/${{ matrix.config }} | Out-Null
-          Get-ChildItem -Path build/win32-msvc -Recurse -Include *.exe,*.dll |
-            Where-Object { $_.DirectoryName -match "\\${{ matrix.config }}$" -and $_.FullName -notmatch "\\CMakeFiles\\" -and $_.Name -notmatch "_tests\.exe$" } |
-            Copy-Item -Destination dist/${{ matrix.config }} -Force
-          Get-ChildItem dist/${{ matrix.config }}
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: derust-win32-${{ matrix.config }}
-          path: dist/${{ matrix.config }}/*
+          for u in w2-w2gm w2-ws-bridge; do
+            out=$(systemd-analyze security --offline=yes --threshold=20 --no-pager "$D/systemd/$u.service")
+            echo "$out" | tail -1
+          done

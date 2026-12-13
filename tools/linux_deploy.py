@@ -285,6 +285,41 @@ W2GM_PUBLIC_URL=https://gm.exemplo.invalid
 #W2GM_DISCORD_GM_ROLE=<id do cargo que cria convites>
 """
 
+WS_BRIDGE_UNIT = """# Gerado por tools/linux_deploy.py (docs/WEBGPU_BROWSER_PORT.md): gateway HTTP/WebSocket do
+# cliente WebGPU/WASM. Ouve só em 127.0.0.1:8080; o Caddy (deploy/caddy/Caddyfile) põe HTTPS/WSS.
+# /etc/derust/ws-bridge.env (modo 0600) define origem permitida e limites.
+[Unit]
+Description=Derust ws-bridge (cliente Web WebGPU/WASM + túnel WebSocket para o TMSrv)
+After=network-online.target w2-tmsrv.service
+Wants=network-online.target w2-tmsrv.service
+OnFailure=w2-notify@%n.service
+
+[Service]
+Type=simple
+User={user}
+WorkingDirectory={run}
+EnvironmentFile=/etc/derust/ws-bridge.env
+ExecStart={run}/ws-bridge --listen ${{WS_BRIDGE_LISTEN}} --tmsrv ${{WS_BRIDGE_TMSRV}} --web ${{WS_BRIDGE_WEB}} --dist ${{WS_BRIDGE_DIST}} --assets ${{WS_BRIDGE_ASSETS}} --allowed-origin ${{WS_BRIDGE_ALLOWED_ORIGIN}} --trust-proxy --max-ws ${{WS_BRIDGE_MAX_WS}} --max-ws-per-ip ${{WS_BRIDGE_MAX_WS_PER_IP}} --ws-rate-limit ${{WS_BRIDGE_RATE_LIMIT}} --ws-idle-secs ${{WS_BRIDGE_IDLE_SECS}}
+# Só lê os assets e faz ponte TCP/WS: nenhuma gravação em disco.
+{hardening}{common}
+[Install]
+WantedBy=multi-user.target
+"""
+
+WS_BRIDGE_ENV = """# /etc/derust/ws-bridge.env (sudo install -m 0600 -o {user} ...): lido pela w2-ws-bridge.service.
+WS_BRIDGE_LISTEN=127.0.0.1:8080
+WS_BRIDGE_TMSRV=127.0.0.1:8281
+WS_BRIDGE_WEB={run}/web
+WS_BRIDGE_DIST={run}/dist
+WS_BRIDGE_ASSETS={run}/assets
+# Domínio público configurado no deploy/caddy/Caddyfile (evita cross-site WS hijacking).
+WS_BRIDGE_ALLOWED_ORIGIN=https://play.exemplo.invalid
+WS_BRIDGE_MAX_WS=512
+WS_BRIDGE_MAX_WS_PER_IP=8
+WS_BRIDGE_RATE_LIMIT=20
+WS_BRIDGE_IDLE_SECS=300
+"""
+
 NOTIFY_UNIT = """# Gerado por tools/linux_deploy.py: o OnFailure= das unidades do derust (docs/OPS.md).
 # O endereço do webhook fica em /etc/derust/discord-alerts-webhook (dono {user}, modo 0600).
 [Unit]
@@ -331,7 +366,7 @@ WantedBy=timers.target
 """
 
 
-def write_units(dest, user, w2db=False, metrics=None, pg_user="postgres", w2gm=False):
+def write_units(dest, user, w2db=False, metrics=None, pg_user="postgres", w2gm=False, ws_bridge=False):
     if metrics is None:
         metrics = dest / "metrics"
         metrics.mkdir(exist_ok=True)
@@ -360,6 +395,10 @@ def write_units(dest, user, w2db=False, metrics=None, pg_user="postgres", w2gm=F
         files["w2-w2gm.service"] = W2GM_UNIT.format(user=user, run=dest / "W2GM", common=SERVICE_COMMON,
                                                     hardening=hardening())
         files["w2gm.env.example"] = W2GM_ENV.format(user=user)
+    if ws_bridge:
+        files["w2-ws-bridge.service"] = WS_BRIDGE_UNIT.format(user=user, run=dest / "WebClient", common=SERVICE_COMMON,
+                                                              hardening=hardening())
+        files["ws-bridge.env.example"] = WS_BRIDGE_ENV.format(user=user, run=dest / "WebClient")
     files["w2-notify@.service"] = NOTIFY_UNIT.format(user=user, bin=bindir)
     files["w2-backup@.service"] = BACKUP_UNIT.format(pg_user=pg_user, bin=bindir, metrics=metrics)
     files["w2-backup-full.timer"] = TIMER.format(desc="Backup completo semanal do w2db", when="Sun *-*-* 04:00:00",
@@ -417,6 +456,11 @@ def main():
                     "(o DBSrv passa a usar o w2db)")
     ap.add_argument("--w2gm", metavar="BIN", help="binário do w2gm: copia para <destino>/W2GM e gera a w2-w2gm.service "
                     "(painel de GM e bot; precisa do --w2db)")
+    ap.add_argument("--ws-bridge", metavar="BIN", help="binário do ws-bridge: copia para <destino>/WebClient e gera "
+                    "a w2-ws-bridge.service (cliente Web WebGPU/WASM)")
+    ap.add_argument("--web-dir", metavar="DIR", help="pasta web/ (index.html, shell.js, sw.js) para copiar em <destino>/WebClient/web")
+    ap.add_argument("--wasm-dist", metavar="DIR", help="pasta com TMProject.js e TMProject.wasm para copiar em <destino>/WebClient/dist")
+    ap.add_argument("--client-assets", metavar="DIR", help="pasta de assets do cliente (Derust/) para linkar/copiar em <destino>/WebClient/assets")
     ap.add_argument("--metrics-dir", help="pasta dos arquivos .prom para o node_exporter (padrão: <destino>/metrics)")
     ap.add_argument("--pg-user", default="postgres", help="usuário do Postgres, que roda o pgBackRest (padrão: postgres)")
     args = ap.parse_args()
@@ -432,9 +476,6 @@ def main():
         metrics.mkdir(parents=True, exist_ok=True)
         os.chmod(metrics, 0o755)
         print(f"árvore em {dest}: Common, DBSRV/Run, TMSRV/Run e os diretórios de gravação; métricas em {metrics}")
-        # Atualização do cliente (docs/LAUNCHER.md): o Caddy serve, o operador publica com o
-        # tools/publish_client_update.sh. Os servidores não escrevem nela.
-        (dest / "update" / "objects").mkdir(parents=True, exist_ok=True)
 
         # Os scripts das unidades (aviso no Discord, registro do backup).
         (dest / "bin").mkdir(exist_ok=True)
@@ -452,6 +493,28 @@ def main():
             shutil.copy2(args.w2gm, dest / "W2GM/w2gm")
             os.chmod(dest / "W2GM/w2gm", 0o755)
             print(f"w2gm: {args.w2gm} -> {dest / 'W2GM/w2gm'}")
+        if args.ws_bridge:
+            wc = dest / "WebClient"
+            (wc / "web").mkdir(parents=True, exist_ok=True)
+            (wc / "dist").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(args.ws_bridge, wc / "ws-bridge")
+            os.chmod(wc / "ws-bridge", 0o755)
+            print(f"ws-bridge: {args.ws_bridge} -> {wc / 'ws-bridge'}")
+            web_src = Path(args.web_dir).resolve() if args.web_dir else (ROOT / "web")
+            if web_src.is_dir():
+                for f in ("index.html", "shell.js", "sw.js"):
+                    if (web_src / f).is_file():
+                        shutil.copy2(web_src / f, wc / "web" / f)
+            if args.wasm_dist:
+                dist_src = Path(args.wasm_dist).resolve()
+                for f in ("TMProject.js", "TMProject.wasm"):
+                    if (dist_src / f).is_file():
+                        shutil.copy2(dist_src / f, wc / "dist" / f)
+            if args.client_assets:
+                assets_src = Path(args.client_assets).resolve()
+                assets_dst = wc / "assets"
+                if assets_src.is_dir() and not assets_dst.exists():
+                    assets_dst.symlink_to(assets_src)
 
         if not args.no_binaries:
             for exe, run in (("DBSrv", "DBSRV/Run"), ("TMSrv", "TMSRV/Run")):
@@ -490,7 +553,7 @@ def main():
             print(f"  {rel}  ({', '.join(srcs)})")
 
     if not args.check_only:
-        units = write_units(dest, args.user, bool(args.w2db), metrics, args.pg_user, bool(args.w2gm))
+        units = write_units(dest, args.user, bool(args.w2db), metrics, args.pg_user, bool(args.w2gm), bool(args.ws_bridge))
         print(f"unidades do systemd em {dest / 'systemd'}:")
         for u in units:
             print(f"  {u.name}")
@@ -498,6 +561,8 @@ def main():
         services = "w2-w2db w2-dbsrv w2-tmsrv" if args.w2db else "w2-dbsrv w2-tmsrv"
         if args.w2gm:
             services += " w2-w2gm"
+        if args.ws_bridge:
+            services += " w2-ws-bridge"
         print("instale com: sudo cp " + " ".join(str(dest / "systemd" / n) for n in names) + " /etc/systemd/system/ && "
               f"sudo systemctl daemon-reload && sudo systemctl enable --now {services} "
               "w2-backup-full.timer w2-backup-diff.timer")
@@ -507,6 +572,9 @@ def main():
         if args.w2gm:
             print(f"w2gm: copie {dest / 'systemd/w2gm.env.example'} para /etc/derust/w2gm.env (modo 0600) e ajuste; "
                   f"o HTTPS é o deploy/caddy/Caddyfile")
+        if args.ws_bridge:
+            print(f"ws-bridge: copie {dest / 'systemd/ws-bridge.env.example'} para /etc/derust/ws-bridge.env (modo 0600) "
+                  f"e ajuste o domínio em deploy/caddy/Caddyfile")
 
     pending = wrong if not (args.fix_case and not args.check_only) else []
     if pending:

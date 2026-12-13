@@ -1,2 +1,0 @@
-# TUs que hoje só compilam no MSVC (usado por tools/mingw_check.py).
-# Remova a linha assim que a TU passar a compilar no mingw (a checagem avisa).

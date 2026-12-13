@@ -11,11 +11,19 @@ char LOG_INITIALIZELOG(const char* szLogFile)
 	GetCurrentDirectory(256, szDir);
 	sprintf(DirlogFile, "%s\\%s", szDir, szLogFile);
 
+#if defined(_WIN32)
 	fp = fopen(DirlogFile, "rb");
+#else
+	fp = tm_vfs::fopen_vfs(szLogFile, "rb");
+#endif
 	if (fp)
 	{
 		fclose(fp);
+#if defined(_WIN32)
 		DeleteFile(DirlogFile);
+#else
+		DeleteFile(szLogFile);
+#endif
 	}
 
 	Sleep(100);

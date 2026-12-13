@@ -3,7 +3,8 @@
 
 #include <cstddef>
 
-#if defined(_WIN32) && !defined(_WIN64)
+// Verificado em Win32, Linux x86_64 e wasm32-unknown-emscripten.
+#if !defined(_WIN64)
 static_assert(sizeof(MSG_STANDARD) == 12, "MSG_STANDARD deve ter 12 bytes em Win32.");
 static_assert(sizeof(MSG_QolTeleport) == 16, "MSG_QolTeleport deve ter 16 bytes em Win32.");
 static_assert(offsetof(MSG_QolTeleport, DestId) == 12, "MSG_QolTeleport::DestId deve ficar em +12.");

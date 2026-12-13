@@ -1,8 +1,12 @@
 #include "core/pch.h"
 #include "net/CPSock.h"
 #include "net/tmclient_ffi.h"
+#if defined(_WIN32)
 #include <WinSock2.h>
 #include <malloc.h>
+#else
+#include "platform/net_transport.h"
+#endif
 #include "common/Basedef.h"
 #include "core/TMGlobal.h"
 #include "core/TMLog.h"
@@ -56,12 +60,20 @@ CPSock::~CPSock()
 
 bool CPSock::WSAInitialize()
 {
+#if defined(_WIN32)
 	WSAData WSAData{};
 	return WSAStartup(MAKEWORD(2, 2), &WSAData) == 0;
+#else
+	return true;
+#endif
 }
 
 unsigned int CPSock::StartListen(HWND hWnd, int ip, int port, int WSA)
 {
+#if !defined(_WIN32)
+	(void)hWnd; (void)ip; (void)port; (void)WSA;
+	return 0;
+#else
 	sockaddr_in local_sin{};
 	char Temp[256]{};
 
@@ -98,10 +110,12 @@ unsigned int CPSock::StartListen(HWND hWnd, int ip, int port, int WSA)
 
 	Sock = static_cast<unsigned int>(tSock);
 	return Sock;
+#endif
 }
 
 namespace
 {
+#if defined(_WIN32)
 bool BindClientSocketWithFallback(SOCKET tSock, int ip)
 {
 	sockaddr_in local_sin{};
@@ -121,6 +135,7 @@ bool BindClientSocketWithFallback(SOCKET tSock, int ip)
 	}
 	return false;
 }
+#endif
 } // namespace
 
 unsigned int CPSock::ConnectServer(char* HostAddr, int Port, int ip, int WSA)
@@ -133,6 +148,21 @@ unsigned int CPSock::ConnectServer(char* HostAddr, int Port, int ip, int WSA)
 	if (Sock)
 		CloseSocket();
 
+#if !defined(_WIN32)
+	(void)ip;
+	(void)WSA;
+	uint32_t handle = tm_net::connect_tcp(HostAddr, Port);
+	if (handle == 0)
+	{
+		Sock = 0;
+		return 0;
+	}
+	Sock = handle;
+	unsigned int InitCode = INIT_CODE;
+	tm_net::send_bytes(handle, reinterpret_cast<const char*>(&InitCode), 4);
+	Init = 1;
+	return Sock;
+#else
 	SOCKET tSock = socket(AF_INET, SOCK_STREAM, 0);
 	if (tSock == INVALID_SOCKET)
 	{
@@ -172,16 +202,31 @@ unsigned int CPSock::ConnectServer(char* HostAddr, int Port, int ip, int WSA)
 	send(tSock, reinterpret_cast<const char*>(&InitCode), 4, 0);
 	Init = 1;
 	return Sock;
+#endif
 }
 
 unsigned int CPSock::SingleConnect(char* HostAddr, int Port, int ip, int WSA)
 {
 	if (Sock)
 	{
-		closesocket(Sock);
-		Sock = 0;
+		CloseSocket();
 	}
 
+#if !defined(_WIN32)
+	(void)ip;
+	(void)WSA;
+	uint32_t handle = tm_net::connect_tcp(HostAddr, Port);
+	if (handle == 0)
+	{
+		Sock = 0;
+		return 0;
+	}
+	Sock = handle;
+	unsigned int InitCode = INIT_CODE;
+	tm_net::send_bytes(handle, reinterpret_cast<const char*>(&InitCode), 4);
+	Init = 1;
+	return Sock;
+#else
 	SOCKET tSock = socket(AF_INET, SOCK_STREAM, 0);
 	if (tSock == INVALID_SOCKET)
 	{
@@ -221,6 +266,7 @@ unsigned int CPSock::SingleConnect(char* HostAddr, int Port, int ip, int WSA)
 	send(tSock, reinterpret_cast<const char*>(&InitCode), 4, 0);
 	Init = 1;
 	return Sock;
+#endif
 }
 
 int CPSock::Receive()
@@ -230,6 +276,17 @@ int CPSock::Receive()
 	int Rest = RECV_BUFFER_SIZE - nRecvPosition;
 	if (Rest <= 0)
 		return -1;
+#if !defined(_WIN32)
+	int tReceiveSize = tm_net::recv_bytes(Sock, &pRecvBuffer[nRecvPosition], Rest);
+	if (tReceiveSize < 0)
+		return 0;
+	if (tReceiveSize == 0)
+		return 1; // non-blocking would-block
+	if (tReceiveSize == Rest)
+		return -1;
+	nRecvPosition += tReceiveSize;
+	return 1;
+#else
 	int tReceiveSize = recv(Sock, &pRecvBuffer[nRecvPosition], Rest, 0);
 	if (tReceiveSize == SOCKET_ERROR)
 		return 0;
@@ -238,6 +295,7 @@ int CPSock::Receive()
 
 	nRecvPosition += tReceiveSize;
 	return 1;
+#endif
 }
 
 char* CPSock::ReadMessage(int* ErrorCode, int* ErrorType)
@@ -272,7 +330,13 @@ int CPSock::CloseSocket()
 	nProcPosition = 0;
 	Init = 0;
 	if (Sock)
+	{
+#if defined(_WIN32)
 		closesocket(Sock);
+#else
+		tm_net::close_socket(Sock);
+#endif
+	}
 	Sock = 0;
 	return 1;
 }
@@ -347,11 +411,17 @@ bool CPSock::SendMessageA()
 			nSentPosition = 0;
 		}
 
+#if defined(_WIN32)
 		int tSend = send(Sock, &pSendBuffer[nSentPosition], nSendPosition - nSentPosition, 0);
 		if (tSend == SOCKET_ERROR)
 			WSAGetLastError();
 		else
 			nSentPosition += tSend;
+#else
+		int tSend = tm_net::send_bytes(Sock, &pSendBuffer[nSentPosition], nSendPosition - nSentPosition);
+		if (tSend > 0)
+			nSentPosition += tSend;
+#endif
 
 		if (nSentPosition >= nSendPosition && tSend != SOCKET_ERROR)
 		{

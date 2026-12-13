@@ -58,6 +58,20 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: "{{ $value | humanize }} recusas de {{ $labels.handler }} ({{ $labels.motivo }}) em 10 min"
+      - alert: WsBridgeFora
+        expr: up{job="ws-bridge"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "O ws-bridge (gateway do cliente Web) não responde"
+      - alert: WsBridgeSaturado
+        expr: >-
+          derust_ws_bridge_max_connections > 0
+            and (derust_ws_bridge_active_connections / derust_ws_bridge_max_connections) > 0.85
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "ws-bridge acima de 85% dos slots WebSocket ocupados"
 
   - name: derust-dados
     rules:

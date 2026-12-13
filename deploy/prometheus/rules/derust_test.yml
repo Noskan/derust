@@ -128,3 +128,16 @@ tests:
           - exp_labels: {severity: warning, handler: ApplyBonus, motivo: He_Is_Not_Merchant}
             exp_annotations:
               summary: "27 recusas de ApplyBonus (He_Is_Not_Merchant) em 10 min"
+
+  # ws-bridge fora: gateway do cliente Web não responde por > 1 min.
+  - interval: 15s
+    input_series:
+      - series: up{job="ws-bridge", instance="127.0.0.1:8080"}
+        values: "1x8 0x20"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: WsBridgeFora
+        exp_alerts:
+          - exp_labels: {severity: critical, job: ws-bridge, instance: "127.0.0.1:8080"}
+            exp_annotations:
+              summary: "O ws-bridge (gateway do cliente Web) não responde"

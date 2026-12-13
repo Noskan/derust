@@ -899,8 +899,11 @@ void TMFieldScene::SetVisiblePotal(int bShow, int nPos)
 			break;
 		}
 
-		m_pPotalText->SetText(szStr, 0);
-		m_pPotalText->SetTextColor(0xFFFFFFFF);
+		if (m_pPotalText)
+		{
+			m_pPotalText->SetText(szStr, 0);
+			m_pPotalText->SetTextColor(0xFFFFFFFF);
+		}
 	}
 	else
 	{
@@ -1675,8 +1678,11 @@ int TMFieldScene::AirMove_ShowUI(bool bShow)
 
 		char szStr[128]{};
 		sprintf(szStr, "%s", g_pMessageStringTable[378]);
-		m_pPotalText->SetText(szStr, 0);
-		m_pPotalText->SetTextColor(0xFFFFFFFF);
+		if (m_pPotalText)
+		{
+			m_pPotalText->SetText(szStr, 0);
+			m_pPotalText->SetTextColor(0xFFFFFFFF);
+		}
 		if (m_pPotalText1)
 			m_pPotalText1->SetText(g_pMessageStringTable[380], 0);
 		if (m_pPotalText2)

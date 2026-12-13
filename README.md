@@ -4,58 +4,63 @@ Monorepo unificando o servidor (**W2PP**) e o cliente (**TMProject**) do *With Y
 
 ## Estrutura do Projeto
 
-- `services/` — Servidores, suítes de teste e utilitários em Rust (`#![forbid(unsafe_code)]` em `dbsrv*`, `tmsrv*`, `launcher`, `loadbot`, `tmfuzz` e `tmscenario`):
+- `services/` — Servidores, ponte Web, suítes de teste e utilitários em Rust (`#![forbid(unsafe_code)]` em `dbsrv*`, `tmsrv*`, `ws-bridge`, `tmclient-*`, `loadbot`, `tmfuzz` e `tmscenario`):
   - `services/dbsrv-core/` + `services/dbsrv/` (`DBSrv`) — Servidor de banco de dados em Rust (gRPC para `w2db`, flat-file legado e métricas Prometheus).
   - `services/tmsrv-core/` + `services/tmsrv/` (`TMSrv`) — Game server completo em Rust (26 slices migrados + daemon assíncrono).
+  - `services/ws-bridge/` (`ws-bridge`) — Ponte HTTP + WebSocket em Safe Rust servindo o cliente Web (`web/`, `TMProject.{js,wasm}`, `core.pack` gzip, Range 206, ETag, proteção anti-DoS e `/metrics` Prometheus) sobre o `TMSrv` interno.
+  - `services/tmclient-*` + `services/tmclient-ffi/` — Núcleo do cliente em Safe Rust (11 crates compilados como staticlib para `wasm32-unknown-emscripten` e `x86_64-unknown-linux-gnu`).
   - `services/tmscenario/` (`tmscenario`) — 82 cenários funcionais + 9 varreduras de dados (~27.350 casos) contra o `TMSrv` de produção em Rust (`coverage_map.py` mede cobertura `llvm-cov` de 60/60 handlers).
   - `services/loadbot/` (`loadbot`) — Bots de carga da B4 em Rust seguro (`selftest`, `plan`, `prepare`, `run` via `tools/load_bots.py`).
   - `services/tmfuzz/` (`tmfuzz`) — Fuzzing em Rust seguro do `PacketFramer` e do `TmWorld` real (`tools/fuzz_tmsrv.py`).
   - `services/w2db/` (`w2db`) — Serviço de persistência PostgreSQL via gRPC em Unix socket. Ver [`docs/W2DB.md`](docs/W2DB.md).
   - `services/w2gm/` (`w2gm`) — Painel web de GM e bot Discord. Ver [`docs/GM.md`](docs/GM.md).
-  - `services/launcher/` (`Launcher` / `Launcher.exe`) — Atualizador multiplataforma do cliente em `eframe`/`egui`. Ver [`docs/LAUNCHER.md`](docs/LAUNCHER.md).
 - `shared/protocol/` (`w2_shared`) — Cabeçalhos compartilhados (`GameStructs.h`, `Opcodes.h`, `ItemEffect.h`, `Language.h` e `account_layout.txt`).
-- [`client/`](client/README.md) — Cliente C++ DirectX 9 importado de [Noskan/tm-project](https://github.com/Noskan/tm-project), organizado em:
-  - `client/src/` (`TMProject`) — `core/`, `common/`, `net/`, `crypto/` (`tm_crypto`), `render/`, `audio/`, `ui/`, `scene/`, `world/`, `entities/`, `skills/`, `effects/`, `gameplay/` e `resources/`.
-  - `client/patch/` (`ClientPatch_v7662`) — DLL opcional de patch para cliente v7662 (`-DW2PP_BUILD_CLIENT_PATCH=ON`).
-  - `client/third_party/directx/` (`tm_directx`) — Headers e bibliotecas do DirectX 9 SDK.
+- `web/` — Shell Web oficial (`index.html`, `shell.js`, `sw.js`) em `1024×768` com cache OPFS de `core.pack`, WebGPU e áudio Web Audio API.
+- [`client/`](client/README.md) — Cliente oficial WebAssembly/WebGPU (e alvo nativo Linux WebGPU/NULL para dev e smoke headless), organizado em:
+  - `client/src/` (`TMProject`) — `core/`, `common/`, `net/`, `crypto/` (`tm_crypto`), `render/`, `audio/`, `ui/`, `scene/`, `world/`, `entities/`, `skills/`, `effects/`, `gameplay/`, `resources/` e camada de plataforma `platform/` (`d3d9_wgpu/`, `sdl_host.cpp`, `vfs.cpp`, `audio_sdl.cpp`, `net_transport.cpp`).
   - `client/docs/` — Documentação auxiliar do cliente.
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Mapa completo de módulos, diagrama de dependências, travas de ABI, regras de fronteira e roteiro da Fase 2.
+- [`docs/WEBGPU_BROWSER_PORT.md`](docs/WEBGPU_BROWSER_PORT.md) — Guia de build, execução local e deploy em produção do cliente Web oficial (WASM + WebGPU + `ws-bridge` + Caddy + nftables + Prometheus).
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Mapa completo de módulos, diagrama de dependências, travas de ABI e regras de fronteira.
 - [`docs/OPS.md`](docs/OPS.md) — Operação do servidor no ar: backup e restauração (pgBackRest), métricas, alertas no Discord e o `/bug`.
 - [`docs/GM.md`](docs/GM.md) — Painel de GM, bot do Discord (`/convite`, `/registrar`) e cadastro pelo link de uso único.
 - [`docs/DADOS_GLOBAL.md`](docs/DADOS_GLOBAL.md) — Dados do WYD Global no cliente: modelo híbrido, formatos lidos direto e a camada gerada por [`tools/global_client_data.py`](tools/global_client_data.py).
-- [`docs/LAUNCHER.md`](docs/LAUNCHER.md) — Launcher do cliente (`services/launcher`): atualização da pasta dos jogadores pelo manifest publicado na VPS, sem reenviar o `.zip`.
 - [`docs/TESTES.md`](docs/TESTES.md) — Plano de testes do jogo todo com os dados reais: harness de cenários, varredura dos dados, recusas na produção e bots de carga.
 - [`tools/check_boundaries.py`](tools/check_boundaries.py) — Verificador automático de fronteiras de dependência entre módulos.
-- [`tests/`](tests/CMakeLists.txt) — Suíte de caracterização CTest do cliente Win32 (`tmproject_characterization_tests`).
+- [`tests/`](tests/CMakeLists.txt) — Suíte de caracterização CTest nativa no Linux (`tmproject_characterization_tests`) e `LoginClient` nativo para o smoke de login.
 
-## Build do cliente (Windows Win32 / MSVC)
+## Build do cliente Web (Emscripten WASM + WebGPU)
 
-No Windows o build é só o do cliente: `TMProject`, o `ClientPatch_v7662` (com `-DW2PP_BUILD_CLIENT_PATCH=ON`), o `LoginClient` e os testes do cliente. Os servidores são só Linux.
+O cliente oficial roda no navegador desktop via WebAssembly + WebGPU (o legado Win32/D3D9/Launcher está arquivado na tag `archive/win32-d3d9`). Detalhes completos em [`docs/WEBGPU_BROWSER_PORT.md`](docs/WEBGPU_BROWSER_PORT.md).
 
-```powershell
-# Configurar (Visual Studio 2022 Win32)
-cmake --preset win32-msvc
+```bash
+# 1. Cliente WASM + WebGPU (requer emsdk + target wasm32-unknown-emscripten)
+source ~/.local/emsdk/emsdk_env.sh
+emcmake cmake -S . -B build/wasm-webgpu -G Ninja -DCMAKE_BUILD_TYPE=Release -DTM_BACKEND=WEBGPU -DDERUST_BUILD_TESTS=OFF
+ninja -C build/wasm-webgpu -j 4
 
-# Ou autodetectando a versão do Visual Studio instalada
-cmake -S . -B build/win32-msvc -A Win32
+# 2. Ponte HTTP + WebSocket (Safe Rust)
+cargo build --manifest-path services/Cargo.toml --locked --release -p ws-bridge -j 4
 
-# Compilar Debug ou Release
-cmake --build build/win32-msvc --config Debug --parallel
-cmake --build build/win32-msvc --config Release --parallel
-
-# Executar testes unitários (CTest)
-ctest --test-dir build/win32-msvc -C Debug --output-on-failure
+# 3. Testes de caracterização e LoginClient nativos no Linux (sem Wine/MinGW)
+cmake --preset linux-tests
+ninja -C build/linux-tests -j 4
+ctest --test-dir build/linux-tests --output-on-failure
 ```
 
 ## Build (Linux x86_64, servidores)
 
-Os servidores de produção (`DBSrv`, `TMSrv`, `w2db`, `w2gm`) rodam em Rust no Linux; o cliente fica só no Windows. Detalhes de operação estão em [`docs/LINUX.md`](docs/LINUX.md).
+Os servidores de produção (`DBSrv`, `TMSrv`, `w2db`, `w2gm`, `ws-bridge`) rodam em Rust no Linux. Detalhes de operação estão em [`docs/LINUX.md`](docs/LINUX.md) e [`docs/WEBGPU_BROWSER_PORT.md`](docs/WEBGPU_BROWSER_PORT.md).
 
 ```bash
-# Servidores de produção e suíte completa de testes (Rust)
-cargo build --manifest-path services/Cargo.toml --locked --release -p dbsrv --bin DBSrv -p tmsrv --bin TMSrv -p w2db
+# Servidores de produção e ponte Web (Rust)
+cargo build --manifest-path services/Cargo.toml --locked --release -p dbsrv --bin DBSrv -p tmsrv --bin TMSrv -p w2db -p ws-bridge
 cargo test --manifest-path services/Cargo.toml --locked
-python3 tools/linux_deploy.py /srv/w2 --w2db services/target/release/w2db   # árvore da produção e unidades do systemd
+python3 tools/linux_deploy.py /srv/w2 \
+  --dbsrv services/target/release/DBSrv \
+  --tmsrv services/target/release/TMSrv \
+  --w2db services/target/release/w2db \
+  --ws-bridge services/target/release/ws-bridge \
+  --web-dir web --wasm-dist build/wasm-webgpu/client
 ```
 
 Dados do jogo: [`tools/w2_bin_csv.py`](tools/w2_bin_csv.py) converte os `.bin` do cliente nos `.csv` que o servidor lê. Depois de escrever o csv, o script o relê imitando o leitor do servidor e lista campo a campo o que o servidor leria diferente do binário (por exemplo um nome com espaço, um efeito sem nome no `ItemEffect.h` ou o `ForceDamage` da skill, que o csv não tem). O teste de jogo confere essa imitação contra o `ItemList.bin` que o próprio servidor grava. Também aceita os arquivos do WYD Global atual (itens de 172 bytes, skills de 104), detectados pelo tamanho, e os leva ao layout do servidor com um resumo do que não cabe.
@@ -71,24 +76,20 @@ Para verificar localmente as fronteiras de `#include`:
 python3 tools/check_boundaries.py
 ```
 
-Checagem cruzada do cliente com mingw-w64 i686 no Linux. Ela compila todas as TUs do cliente (`-O2`, ponto flutuante SSE2 como o MSVC), linka o `LoginClient.exe`, roda os testes do cliente no wine e compara os avisos do GCC acompanhados com a linha de base da versão do compilador (`tools/mingw_warning_baseline-gcc<N>.txt`). As TUs que ainda só compilam no MSVC ficam em [`tools/mingw_known_failures.txt`](tools/mingw_known_failures.txt).
+Teste de partida (servidores Rust + `LoginClient` nativo Linux, sem Wine/MinGW):
 
 ```bash
-sudo apt install g++-mingw-w64-i686 wine xvfb   # wine32 para os testes e o LoginClient; xvfb para o teste de partida
-python3 tools/mingw_check.py --keep build/mingw
-# teste de partida: servidores Rust e o LoginClient.exe no mesmo diretório
-mkdir -p build/bin && cp services/target/release/DBSrv services/target/release/TMSrv build/mingw/LoginClient.exe build/bin/
+mkdir -p build/bin && cp services/target/release/DBSrv services/target/release/TMSrv build/linux-tests/tests/LoginClient build/bin/
 python3 tools/server_boot_smoke.py build/bin --require-login
-python3 tools/mingw_check.py --update-warning-baseline   # após remover ou justificar avisos
 ```
 
-Testes (Cargo no Linux para os servidores e CTest/wine para o cliente):
+Testes (Cargo e CTest nativos no Linux):
 - `cargo test --manifest-path services/Cargo.toml --locked`: suítes unitárias, de caracterização (`services/tmsrv-core/tests/characterization_tests.rs`), layout binário (`shared/protocol/account_layout.txt` em `dbsrv-core` e `w2db`), propriedades (`proptest`) e E2E dos servidores Rust.
 - [`tmproject_characterization_tests`](tests/tmproject_characterization_tests.cpp): hashes de referência para ~55 funções `BASE_*` do cliente (`client/src/common`), com as tabelas lidas pelos leitores do cliente na camada do `global_client_data.py`. Regrave com `tmproject_characterization_tests <camada> <data/global> <árvore> --print`.
 - Cenários do TMSrv ([`tmscenario`](services/tmscenario)): 82 cenários funcionais do TMSrv de produção em Rust (`tmsrv::world::TmWorld`) no mundo real (contas, combate, itens, composição, troca, social, mundo, sistemas e recusas), com relógio virtual e sorteio fixo, conferindo os pacotes que o cliente recebe; `cargo run --release --manifest-path services/Cargo.toml -p tmscenario -- <árvore> [filtro] [-v]`. O [`coverage_map.py`](tools/coverage_map.py) mede com `RUSTFLAGS="-C instrument-coverage"` e `llvm-cov` os 60 handlers alcançados por grupo (`python3 tools/coverage_map.py <tmscenario> --tree <árvore>`).
 - Varredura dos dados ([`tmscenario`](services/tmscenario)): `cargo run --release --manifest-path services/Cargo.toml -p tmscenario -- <árvore> --sweep --known services/tmscenario/known_failures.txt` confere cada loja, quest, monstro, nível, skill, item, receita, taxa de refino e ponto do mapa de `data/` contra o TMSrv de produção em Rust (`tmsrv::world::TmWorld`); caso novo que falha reprova, e o [`sweep.yml`](.github/workflows/sweep.yml) roda em cada push/PR e todo dia.
 - [`data_lint.py`](tools/data_lint.py): a coerência dos dados na saída dos geradores (itens usados que não existem, nomes do NPCGener sem arquivo, mensagens do Language.txt, ItemList do cliente e do servidor, formatos da camada). Roda no CI e no fim do `global_server_data.py build`; as falhas conhecidas ficam em `tools/data_lint_known.txt`.
-- [`server_boot_smoke.py`](tools/server_boot_smoke.py): sobe o DBSrv e o TMSrv do build Linux com a árvore real, montada de `data/` como no deploy (só o `DropItem` muda); no CI, o build com AddressSanitizer e UBSan. Confere que o TMSrv conecta no DBSrv, que as portas 7514/8895/8281 aceitam conexão e que os dois seguem no ar sem MessageBox nem exceção. Com o `LoginClient.exe` ([`tools/login_client`](tools/login_client/LoginClient.cpp), montado com o `CPSock` e as structs do cliente) no mesmo diretório, faz também o login e uma sessão curta de jogo de ponta a ponta: cria duas contas pelo `ImportUser` do DBSrv, entra, define a senha numérica, cria e apaga personagens e entra no jogo com os dois; depois confere que um vê o outro, chat, movimento (inclusive para uma casa ocupada), soltar e pegar item, troca de posição, uso de poção, a volta do personagem com o inventário gravado, o abate de um Porco do Campo de Treino com a EXP e a troca entre os dois jogadores, cada resposta no layout do cliente (o CI exige isso com `--require-login`). Não cobre lojas nem as falas dos NPCs.
+- [`server_boot_smoke.py`](tools/server_boot_smoke.py): sobe o DBSrv e o TMSrv do build Linux com a árvore real, montada de `data/` como no deploy (só o `DropItem` muda); no CI, o build com AddressSanitizer e UBSan. Confere que o TMSrv conecta no DBSrv, que as portas 7514/8895/8281 aceitam conexão e que os dois seguem no ar sem MessageBox nem exceção. Com o `LoginClient` nativo ([`tools/login_client`](tools/login_client/LoginClient.cpp), montado com o `CPSock` e as structs do cliente) no mesmo diretório, faz também o login e uma sessão curta de jogo de ponta a ponta: cria duas contas pelo `ImportUser` do DBSrv, entra, define a senha numérica, cria e apaga personagens e entra no jogo com os dois; depois confere que um vê o outro, chat, movimento (inclusive para uma casa ocupada), soltar e pegar item, troca de posição, uso de poção, a volta do personagem com o inventário gravado, o abate de um Porco do Campo de Treino com a EXP e a troca entre os dois jogadores, cada resposta no layout do cliente (o CI exige isso com `--require-login`). Não cobre lojas nem as falas dos NPCs.
 
 Bugs latentes do código legado encontrados por essas ferramentas, os mantidos por paridade e os já corrigidos (cada um com teste): [`docs/BUGS_LATENTES.md`](docs/BUGS_LATENTES.md).
 

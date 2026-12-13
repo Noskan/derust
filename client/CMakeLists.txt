@@ -1,31 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
-set(_tm_directx_include_dir "${CMAKE_CURRENT_SOURCE_DIR}/third_party/directx/Include")
-set(_tm_directx_lib_dir "${CMAKE_CURRENT_SOURCE_DIR}/third_party/directx/Lib")
-file(TO_NATIVE_PATH "${_tm_directx_include_dir}" _tm_directx_include_native)
-file(TO_NATIVE_PATH "${_tm_directx_lib_dir}" _tm_directx_lib_native)
-
-set(_tm_directx_props "${CMAKE_CURRENT_BINARY_DIR}/tm_directx.props")
-file(WRITE "${_tm_directx_props}" "<?xml version=\"1.0\" encoding=\"utf-8\"?>
-<Project xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\">
-  <PropertyGroup>
-    <IncludePath>$(IncludePath);${_tm_directx_include_native}</IncludePath>
-    <LibraryPath>$(LibraryPath);${_tm_directx_lib_native}</LibraryPath>
-  </PropertyGroup>
-</Project>
-")
-
-add_library(tm_directx INTERFACE)
-
-target_link_libraries(tm_directx
-  INTERFACE
-    d3d9
-    d3dx9
-    dinput8
-    dsound
-    dxguid
-    $<$<CXX_COMPILER_ID:MSVC>:legacy_stdio_definitions>
-)
+set(TM_BACKEND "WEBGPU" CACHE STRING "Client GPU backend: WEBGPU or NULL")
+set(WGPU_NATIVE_DIR "$ENV{HOME}/.local/wgpu-native" CACHE PATH "Path to wgpu-native SDK (include/webgpu and lib/)")
 
 add_library(tm_crypto INTERFACE)
 
@@ -34,15 +10,14 @@ target_include_directories(tm_crypto
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
-# Biblioteca estática Safe Rust da borda de rede do cliente (services/tmclient-ffi -> tmclient-net).
+# Biblioteca estática Safe Rust (services/tmclient-ffi -> 11 crates tmclient-*).
 find_program(CARGO_EXECUTABLE cargo REQUIRED)
-if(MSVC)
-  set(_tmclient_rust_target "i686-pc-windows-msvc")
-  set(_tmclient_ffi_archive "${CMAKE_SOURCE_DIR}/services/target/${_tmclient_rust_target}/release/tmclient_ffi.lib")
+if(EMSCRIPTEN)
+  set(_tmclient_rust_target "wasm32-unknown-emscripten")
 else()
-  set(_tmclient_rust_target "i686-pc-windows-gnu")
-  set(_tmclient_ffi_archive "${CMAKE_SOURCE_DIR}/services/target/${_tmclient_rust_target}/release/libtmclient_ffi.a")
+  set(_tmclient_rust_target "x86_64-unknown-linux-gnu")
 endif()
+set(_tmclient_ffi_archive "${CMAKE_SOURCE_DIR}/services/target/${_tmclient_rust_target}/release/libtmclient_ffi.a")
 
 file(GLOB_RECURSE _tmclient_rust_sources CONFIGURE_DEPENDS
   "${CMAKE_SOURCE_DIR}/services/tmclient-net/src/*.rs"
@@ -92,17 +67,9 @@ add_dependencies(tmclient_ffi tmclient_ffi_build)
 target_link_libraries(tmclient_ffi
   INTERFACE
     "${_tmclient_ffi_archive}"
-    ntdll
-    userenv
-    ws2_32
-    dbghelp
-    synchronization
 )
 
 set(TMPROJECT_SOURCES
-  src/audio/DirShow.cpp
-  src/audio/dsutil.cpp
-  src/audio/TMVideoWnd.cpp
   src/common/Basedef.cpp
   src/common/BaseCombat.cpp
   src/common/BaseItem.cpp
@@ -248,48 +215,66 @@ set(TMPROJECT_SOURCES
   src/world/TMSnow.cpp
   src/world/TMSun.cpp
   src/world/TMTree.cpp
-  src/resources/TMProject.rc
+  src/platform/vfs.cpp
+  src/platform/d3dx_compat.cpp
+  src/platform/font_ft2.cpp
+  src/platform/net_transport.cpp
+  src/platform/audio_sdl.cpp
+  src/platform/audio_compat.cpp
+  src/platform/sdl_host.cpp
 )
+
+if(TM_BACKEND STREQUAL "NULL")
+  list(APPEND TMPROJECT_SOURCES src/platform/d3d9_null.cpp)
+elseif(TM_BACKEND STREQUAL "WEBGPU")
+  list(APPEND TMPROJECT_SOURCES
+    src/platform/d3d9_wgpu/tex_decode.cpp
+    src/platform/d3d9_wgpu/d3d9_wgpu.cpp
+    src/platform/imgui_d3d9_sdl.cpp
+  )
+else()
+  message(FATAL_ERROR "Unsupported TM_BACKEND='${TM_BACKEND}' (expected WEBGPU or NULL)")
+endif()
 
 set(TMPROJECT_IMGUI_SOURCES
   third_party/imgui/imgui.cpp
   third_party/imgui/imgui_draw.cpp
   third_party/imgui/imgui_tables.cpp
   third_party/imgui/imgui_widgets.cpp
-  third_party/imgui/backends/imgui_impl_dx9.cpp
-  third_party/imgui/backends/imgui_impl_win32.cpp
 )
 
-add_executable(TMProject WIN32 ${TMPROJECT_SOURCES} ${TMPROJECT_IMGUI_SOURCES})
+add_executable(TMProject ${TMPROJECT_SOURCES} ${TMPROJECT_IMGUI_SOURCES})
 
-set_target_properties(TMProject PROPERTIES
-  VS_USER_PROPS "${_tm_directx_props}"
+target_include_directories(TMProject
+  BEFORE PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/compat_inc
 )
 
 target_include_directories(TMProject
   PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui
-    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui/backends
 )
 
 target_compile_features(TMProject PRIVATE cxx_std_17)
 
 target_compile_definitions(TMProject
   PRIVATE
-    WIN32
-    _WINDOWS
-    _MBCS
-    _CRT_SECURE_NO_WARNINGS
-    _WINSOCK_DEPRECATED_NO_WARNINGS
     $<$<CONFIG:Debug>:_DEBUG>
     $<$<CONFIG:Release>:NDEBUG>
+    $<$<STREQUAL:${TM_BACKEND},WEBGPU>:TM_BACKEND_WEBGPU>
 )
 
 target_compile_options(TMProject
   PRIVATE
-    $<$<CXX_COMPILER_ID:MSVC>:/W3 /permissive->
-    $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-fno-strict-aliasing -mstackrealign>
+    -fno-strict-aliasing
+    -Wno-unknown-pragmas
+    -Wno-format-security
+    -Wno-switch
+    -Wno-unused-value
+    -Wno-deprecated-declarations
+    $<$<CXX_COMPILER_ID:Clang>:-Wno-writable-strings -Wno-invalid-source-encoding -Wno-c++11-narrowing>
+    $<$<CXX_COMPILER_ID:GNU>:-Wno-write-strings -Wno-narrowing>
 )
 
 target_precompile_headers(TMProject
@@ -300,31 +285,73 @@ target_precompile_headers(TMProject
 set_source_files_properties(
   ${CMAKE_CURRENT_SOURCE_DIR}/src/render/D3DEnumeration.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/render/DXUtil.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/vfs.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/d3dx_compat.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/font_ft2.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/net_transport.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/audio_sdl.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/sdl_host.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/d3d9_null.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/d3d9_wgpu/tex_decode.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/d3d9_wgpu/d3d9_wgpu.cpp
   ${TMPROJECT_IMGUI_SOURCES}
   PROPERTIES
     SKIP_PRECOMPILE_HEADERS ON
 )
 
-target_link_libraries(TMProject
-  PRIVATE
-    w2_shared
-    tm_directx
-    tm_crypto
-    tmclient_ffi
-    dwmapi
-    wininet
-    ws2_32
-    imm32
-    winmm
-    iphlpapi
-    strmiids
-)
-
-target_link_options(TMProject
-  PRIVATE
-    $<$<CXX_COMPILER_ID:MSVC>:/SAFESEH:NO /RELEASE /PDBALTPATH:%_PDB%>
-    $<$<AND:$<CXX_COMPILER_ID:MSVC>,$<CONFIG:Debug>>:/NODEFAULTLIB:msvcrt>
-    $<$<AND:$<CXX_COMPILER_ID:MSVC>,$<CONFIG:Release>>:/OPT:REF /OPT:ICF>
-)
+if(EMSCRIPTEN)
+  target_compile_options(TMProject
+    PRIVATE
+      --use-port=sdl2
+      --use-port=freetype
+      --use-port=emdawnwebgpu
+  )
+  target_link_libraries(TMProject
+    PRIVATE
+      w2_shared
+      tm_crypto
+      tmclient_ffi
+  )
+  target_link_options(TMProject
+    PRIVATE
+      --use-port=sdl2
+      --use-port=freetype
+      --use-port=emdawnwebgpu
+      -lwebsocket.js
+      -sALLOW_MEMORY_GROWTH=1
+      -sINITIAL_MEMORY=268435456
+      -sMAXIMUM_MEMORY=2147483648
+      -sSTACK_SIZE=8388608
+      -sFORCE_FILESYSTEM=1
+      -sMODULARIZE=1
+      -sEXPORT_NAME=createDerustModule
+      "-sEXPORTED_RUNTIME_METHODS=['FS','ccall','cwrap','UTF8ToString','stringToUTF8']"
+      "-sEXPORTED_FUNCTIONS=['_main','_tm_web_start','_tm_vfs_register_manifest_entry']"
+  )
+  set_target_properties(TMProject PROPERTIES SUFFIX ".js")
+else()
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
+  pkg_check_modules(FREETYPE REQUIRED IMPORTED_TARGET freetype2)
+  target_link_libraries(TMProject
+    PRIVATE
+      w2_shared
+      tm_crypto
+      tmclient_ffi
+      PkgConfig::SDL2
+      PkgConfig::FREETYPE
+      pthread
+      dl
+      m
+  )
+  if(TM_BACKEND STREQUAL "WEBGPU")
+    target_include_directories(TMProject PRIVATE "${WGPU_NATIVE_DIR}/include")
+    target_link_libraries(TMProject PRIVATE "${WGPU_NATIVE_DIR}/lib/libwgpu_native.so")
+    set_target_properties(TMProject PROPERTIES
+      BUILD_RPATH "${WGPU_NATIVE_DIR}/lib"
+      INSTALL_RPATH "${WGPU_NATIVE_DIR}/lib"
+    )
+  endif()
+endif()
 
 source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR}/src FILES ${TMPROJECT_SOURCES})

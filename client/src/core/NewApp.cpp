@@ -22,6 +22,14 @@
 #include "scene/tmclient_session_panels_ffi.h"
 #include "ui/ImGuiOverlay.h"
 #include "ui/SControlContainer.h"
+#if !defined(_WIN32)
+#include "platform/sdl_host.h"
+#if defined(__EMSCRIPTEN__)
+#include <emscripten/emscripten.h>
+#else
+#include <thread>
+#endif
+#endif
 
 const char ClassName[4] = "WYD";
 
@@ -181,7 +189,7 @@ NewApp::NewApp()
 
 NewApp::~NewApp()
 {
-	if (m_bwFullScreen)
+	if (m_bwFullScreen && m_pRenderDevice)
 		m_pRenderDevice->RestoreWindowMode();
 
 	LOG_FINALIZELOG();
@@ -281,6 +289,16 @@ HRESULT NewApp::Initialize(HINSTANCE hInstance, int nFull)
 
 	if (m_hWnd == nullptr)
 	{
+#if !defined(_WIN32)
+		if (tm_host::window_width() > 0 && tm_host::window_height() > 0)
+		{
+			m_dwScreenWidth = static_cast<unsigned int>(tm_host::window_width());
+			m_dwScreenHeight = static_cast<unsigned int>(tm_host::window_height());
+		}
+		if (!tm_host::create_window(m_strWindowTitle, static_cast<int>(m_dwScreenWidth), static_cast<int>(m_dwScreenHeight), m_bwFullScreen != 0))
+			return 0;
+		m_hWnd = static_cast<HWND>(tm_host::sdl_window());
+#else
 		WNDCLASS wndClass;
 		wndClass.style = 8;
 		wndClass.lpfnWndProc = WndProc;
@@ -341,6 +359,7 @@ HRESULT NewApp::Initialize(HINSTANCE hInstance, int nFull)
 			0,
 			hInstance,
 			0);
+#endif
 	}
 
 	hWndMain = m_hWnd;
@@ -530,13 +549,26 @@ HRESULT NewApp::Finalize()
 {
 	for (int nCount = 0; nCount < 100; ++nCount)
 	{
-		free(MeshManager::m_BoneAnimationList[nCount].pBone);
-		free(MeshManager::m_BoneAnimationList[nCount].matAnimation);
-		free(MeshManager::m_BoneAnimationList[nCount].matQuaternion);
+		if (MeshManager::m_BoneAnimationList[nCount].pBone)
+		{
+			free(MeshManager::m_BoneAnimationList[nCount].pBone);
+			MeshManager::m_BoneAnimationList[nCount].pBone = nullptr;
+		}
+		if (MeshManager::m_BoneAnimationList[nCount].matAnimation)
+		{
+			free(MeshManager::m_BoneAnimationList[nCount].matAnimation);
+			MeshManager::m_BoneAnimationList[nCount].matAnimation = nullptr;
+		}
+		if (MeshManager::m_BoneAnimationList[nCount].matQuaternion)
+		{
+			free(MeshManager::m_BoneAnimationList[nCount].matQuaternion);
+			MeshManager::m_BoneAnimationList[nCount].matQuaternion = nullptr;
+		}
 	}
-	
+
 	ImGuiOverlay::Shutdown();
 	SAFE_DELETE(g_pObjectManager);
+	m_pObjectManager = nullptr;
 	SAFE_DELETE(m_pTimerManager);
 	SAFE_DELETE(m_pRenderDevice);
 	SAFE_DELETE(m_pSoundManager);
@@ -546,13 +578,87 @@ HRESULT NewApp::Finalize()
 	SAFE_DELETE(m_pEventTranslator);
 
 	g_pSocketManager = nullptr;
-	DeleteObject(m_hBMBtnBG);
+	if (m_hBMBtnBG)
+	{
+		DeleteObject(m_hBMBtnBG);
+		m_hBMBtnBG = nullptr;
+	}
 
 	return 1;
 }
 
 DWORD NewApp::Run()
 {
+#if !defined(_WIN32)
+	auto step_one_frame = [](NewApp* app) -> bool {
+		if (!app || tm_host::should_quit())
+			return false;
+		tm_host::pump_events();
+		if (tm_host::should_quit())
+			return false;
+
+		if (app->m_bActive == 1)
+		{
+			unsigned int dwServerTime = app->m_pTimerManager->GetServerTime();
+			app->m_pEventTranslator->ReadInputEventData();
+			app->m_pEventTranslator->CameraEventData();
+			app->m_pObjectManager->FrameMove(dwServerTime);
+
+			if (app->m_pAviPlayer == nullptr || (app->m_pAviPlayer != nullptr && app->m_pAviPlayer->m_psCurrent != PLAYSTATE::Running))
+			{
+				app->RenderScene();
+			}
+			if ((app->m_pAviPlayer == nullptr || (app->m_pAviPlayer != nullptr && app->m_pAviPlayer->m_psCurrent != PLAYSTATE::Running)) &&
+				app->m_pRenderDevice->m_pMeshManager == nullptr)
+			{
+				if (!app->m_pRenderDevice->InitMeshManager())
+				{
+					MessageBoxA(app->m_hWnd, "Game data crashed. Install game again.", "Error", MB_SYSTEMMODAL);
+					PostMessageA(app->m_hWnd, WM_CLOSE, 0, 0);
+				}
+				SAFE_DELETE(app->m_pAviPlayer);
+				app->m_pObjectManager->SetCurrentState(ObjectManager::TM_GAME_STATE::TM_SELECTSERVER_STATE);
+			}
+			if (app->m_pObjectManager->m_bCleanUp)
+				app->m_pObjectManager->CleanUp();
+		}
+		return true;
+	};
+
+#if defined(__EMSCRIPTEN__)
+	struct EmLoopCtx { NewApp* app; bool (*step)(NewApp*); };
+	static EmLoopCtx s_ctx{};
+	s_ctx.app = this;
+	s_ctx.step = +step_one_frame;
+	emscripten_set_main_loop_arg(
+		[](void* arg) {
+			auto* ctx = static_cast<EmLoopCtx*>(arg);
+			if (!ctx->step(ctx->app))
+				emscripten_cancel_main_loop();
+		},
+		&s_ctx,
+		0,
+		0);
+	return 0;
+#else
+	int frameCount = 0;
+	const int maxSmoke = tm_host::smoke_max_frames();
+	while (step_one_frame(this))
+	{
+		++frameCount;
+		if (maxSmoke > 0 && frameCount >= maxSmoke)
+		{
+			std::fprintf(stderr, "[tm_host] smoke-frames=%d reached cleanly (scene=%d)\n",
+			             frameCount, g_pCurrentScene ? static_cast<int>(g_pCurrentScene->m_eSceneType) : -1);
+			break;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	// Guarantee WebGPU surface/device & scene teardown happens before SDL_DestroyWindow/SDL_Quit
+	Finalize();
+	return 0;
+#endif
+#else
 	HACCEL hAccel = LoadAccelerators(0, MAKEINTRESOURCE(IDC_TMPROJECT));
 
 	MSG msg;
@@ -635,6 +741,7 @@ DWORD NewApp::Run()
 		DestroyAcceleratorTable(hAccel);
 
 	return msg.wParam;
+#endif
 }
 
 void NewApp::OnCreate(HWND hWnd, DWORD wParam, int lParam)
@@ -1342,9 +1449,10 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 		DisableSysKey();
 
 		int nResult = newApp->Run();
+#if !defined(__EMSCRIPTEN__)
 		if (newApp)
 			delete newApp;
-
+#endif
 		return nResult;
 	}
 

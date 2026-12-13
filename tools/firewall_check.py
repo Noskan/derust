@@ -4,10 +4,10 @@
 Num namespace de rede próprio (unshare, sem mexer na rede da máquina), monta um segundo namespace,
 o "de fora", ligado por um par veth com IPv4 e IPv6, carrega as regras e abre ouvintes em todas as
 portas dos serviços. Do lado de fora:
-  - só 22, 80, 443 e 8281 conectam, em IPv4 e IPv6;
-  - as locais (DBSrv 7514, admin do DBSrv 8895, Postgres 5432, Prometheus 9090, Alertmanager
-    9093, node_exporter 9100, w2db 9730, w2gm 8730, Grafana 3000) e uma qualquer não conectam;
-  - uma rajada de conexões novas na 8281 e na 22 passa do limite por IP e parte delas cai.
+  - só 22, 80 e 443 conectam, em IPv4 e IPv6 (o cliente Web entra pelo Caddy em 443 -> ws-bridge 8080 -> TMSrv 8281);
+  - as locais (ws-bridge 8080, TMSrv 8281, DBSrv 7514, admin do DBSrv 8895, Postgres 5432, Prometheus 9090,
+    Alertmanager 9093, node_exporter 9100, w2db 9730, w2gm 8730, Grafana 3000) e uma qualquer não conectam;
+  - uma rajada de conexões novas na 22 passa do limite por IP e parte delas cai.
 Por dentro (loopback), todas conectam. As regras também são carregadas duas vezes, como num
 `systemctl reload nftables` com a tabela já no ar.
 
@@ -26,12 +26,12 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-OPEN = [22, 80, 443, 8281]
-LOCAL = [7514, 8895, 5432, 9090, 9093, 9100, 9730, 8730, 3000, 12345]
+OPEN = [22, 80, 443]
+LOCAL = [8080, 8281, 7514, 8895, 5432, 9090, 9093, 9100, 9730, 8730, 3000, 12345]
 INSIDE4, OUTSIDE4 = "10.99.0.1", "10.99.0.2"
 INSIDE6, OUTSIDE6 = "fd00:99::1", "fd00:99::2"
-# Do burst (20 na 8281, 10 na 22) mais uma folga: a rajada tem de passar do limite.
-BURST = {8281: 40, 22: 25}
+# Do burst (10 na 22) mais uma folga: a rajada tem de passar do limite.
+BURST = {22: 25}
 
 CLIENT = r"""
 import json, socket, sys, time

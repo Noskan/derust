@@ -1,0 +1,14 @@
+[package]
+name = "ws-bridge"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Safe Rust RFC 6455 binary WebSocket-to-TCP bridge and production HTTP/asset server for Derust WebGPU browser client"
+
+[[bin]]
+name = "ws-bridge"
+path = "src/main.rs"
+
+[dependencies]
+flate2 = "1.1.11"

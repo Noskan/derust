@@ -7,33 +7,54 @@
   },
   "configurePresets": [
     {
-      "name": "win32-msvc",
-      "displayName": "Windows x86 (Visual Studio 2022 Win32)",
-      "generator": "Visual Studio 17 2022",
-      "architecture": {
-        "value": "Win32",
-        "strategy": "set"
-      },
-      "binaryDir": "${sourceDir}/build/win32-msvc",
-      "condition": {
-        "type": "equals",
-        "lhs": "${hostSystemName}",
-        "rhs": "Windows"
+      "name": "linux-webgpu",
+      "displayName": "Linux x86_64 (WebGPU dev + tests)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-webgpu",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "TM_BACKEND": "WEBGPU",
+        "DERUST_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "linux-tests",
+      "displayName": "Linux x86_64 (NULL backend, headless tests & LoginClient)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-tests",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "TM_BACKEND": "NULL",
+        "DERUST_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "wasm-webgpu",
+      "displayName": "Browser WebAssembly (Emscripten + WebGPU)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/wasm-webgpu",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "TM_BACKEND": "WEBGPU",
+        "DERUST_BUILD_TESTS": "OFF"
       }
     }
   ],
   "buildPresets": [
     {
-      "name": "win32-debug",
-      "displayName": "Win32 Debug",
-      "configurePreset": "win32-msvc",
-      "configuration": "Debug"
+      "name": "linux-webgpu",
+      "displayName": "Linux WebGPU",
+      "configurePreset": "linux-webgpu"
     },
     {
-      "name": "win32-release",
-      "displayName": "Win32 Release",
-      "configurePreset": "win32-msvc",
-      "configuration": "Release"
+      "name": "linux-tests",
+      "displayName": "Linux Headless Tests",
+      "configurePreset": "linux-tests"
+    },
+    {
+      "name": "wasm-webgpu",
+      "displayName": "Browser WASM WebGPU",
+      "configurePreset": "wasm-webgpu"
     }
   ]
 }

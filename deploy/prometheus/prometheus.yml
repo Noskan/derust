@@ -22,6 +22,9 @@ scrape_configs:
   - job_name: w2db
     static_configs:
       - targets: ["127.0.0.1:9730"]
+  - job_name: ws-bridge
+    static_configs:
+      - targets: ["127.0.0.1:8080"]
   - job_name: prometheus
     static_configs:
       - targets: ["127.0.0.1:9090"]
