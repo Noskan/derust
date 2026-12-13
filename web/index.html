@@ -4,16 +4,18 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23131722'/%3E%3Cpath d='M32 8l20 8v16c0 12.5-8.5 21.5-20 25C20.5 53.5 12 44.5 12 32V16l20-8z' fill='%23d8a648'/%3E%3Cpath d='M32 14l14 5.5v12.5c0 9.2-6 16-14 18.8-8-2.8-14-9.6-14-18.8V19.5L32 14z' fill='%23131722'/%3E%3Ctext x='32' y='40' text-anchor='middle' font-family='sans-serif' font-weight='800' font-size='20' fill='%23f0c975'%3EW%3C/text%3E%3C/svg%3E" />
-  <title>Derust WYD — WebGPU Browser Client</title>
+  <title>Derust WYD</title>
   <style>
     :root {
       color-scheme: dark;
-      --bg: #0a0c12;
-      --panel: #131722;
-      --border: #2a3245;
-      --accent: #d8a648;
-      --text: #e6ebf5;
-      --muted: #8b95ab;
+      --bg: #07090e;
+      --panel: rgba(16, 20, 30, 0.94);
+      --border: rgba(216, 166, 72, 0.28);
+      --border-soft: #262e40;
+      --accent: #e0b254;
+      --accent-dim: #b58328;
+      --text: #eef2fa;
+      --muted: #939eb5;
     }
     * { box-sizing: border-box; }
     html, body {
@@ -21,207 +23,284 @@
       padding: 0;
       width: 100%;
       height: 100%;
-      background: radial-gradient(circle at top, #171d2c 0%, var(--bg) 65%);
+      background: #000;
       color: var(--text);
       font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
       overflow: hidden;
+    }
+    main#stage {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: radial-gradient(circle at center, #0e1320 0%, #000 72%);
+      --game-w: 1024;
+      --game-h: 768;
+    }
+    #canvas {
+      display: block;
+      background: #000;
+      outline: none;
+      width: min(100vw, calc(100vh * var(--game-w) / var(--game-h)));
+      height: min(100vh, calc(100vw * var(--game-h) / var(--game-w)));
+      box-shadow: 0 24px 70px rgba(0, 0, 0, 0.85);
+    }
+    #stage:fullscreen #canvas {
+      box-shadow: none;
+    }
+
+    /* Discreet collapsible floating top bar */
+    #hudDock {
+      position: fixed;
+      top: 0;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 20;
       display: flex;
       flex-direction: column;
-    }
-    header {
-      display: flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 8px 14px;
-      background: rgba(19, 23, 34, 0.92);
-      border-bottom: 1px solid var(--border);
-      font-size: 13px;
-      flex-shrink: 0;
+      pointer-events: none;
     }
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      font-weight: 700;
-      letter-spacing: 0.4px;
-      color: var(--accent);
-    }
-    .badge {
-      font-size: 11px;
-      font-weight: 600;
-      padding: 2px 7px;
-      border-radius: 999px;
-      background: rgba(216, 166, 72, 0.14);
-      border: 1px solid rgba(216, 166, 72, 0.4);
-      color: var(--accent);
-    }
-    .controls {
+    #hudBar {
+      pointer-events: auto;
       display: flex;
       align-items: center;
       gap: 8px;
-      flex-wrap: wrap;
+      padding: 6px 12px;
+      background: var(--panel);
+      border: 1px solid var(--border-soft);
+      border-top: none;
+      border-radius: 0 0 10px 10px;
+      backdrop-filter: blur(8px);
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.55);
+      transition: transform 0.2s ease, opacity 0.2s ease;
     }
-    select, input, button {
-      background: #0f131d;
+    #hudDock.collapsed #hudBar {
+      transform: translateY(-100%);
+      opacity: 0;
+      pointer-events: none;
+    }
+    #hudDock.collapsed:hover #hudBar {
+      transform: translateY(0);
+      opacity: 1;
+      pointer-events: auto;
+    }
+    #hudPill {
+      pointer-events: auto;
+      margin-top: -1px;
+      padding: 2px 12px 3px;
+      font-size: 11px;
+      letter-spacing: 0.4px;
+      color: var(--muted);
+      background: rgba(16, 20, 30, 0.78);
+      border: 1px solid var(--border-soft);
+      border-top: none;
+      border-radius: 0 0 8px 8px;
+      cursor: pointer;
+      opacity: 0;
+      transition: opacity 0.2s ease, color 0.15s ease;
+    }
+    #hudDock.collapsed #hudPill {
+      opacity: 0.72;
+    }
+    #hudDock.collapsed:hover #hudPill {
+      opacity: 0;
+      pointer-events: none;
+    }
+    #hudPill:hover { color: var(--accent); opacity: 1; }
+
+    .brand {
+      font-weight: 700;
+      font-size: 12px;
+      letter-spacing: 0.6px;
+      color: var(--accent);
+      margin-right: 4px;
+      user-select: none;
+    }
+    input, button {
+      background: #0d111b;
       color: var(--text);
-      border: 1px solid var(--border);
+      border: 1px solid var(--border-soft);
       border-radius: 6px;
-      padding: 5px 9px;
+      padding: 4px 9px;
       font-size: 12px;
     }
     button {
       cursor: pointer;
       font-weight: 600;
+      transition: filter 0.12s ease, border-color 0.12s ease;
     }
+    button:hover:not(:disabled) {
+      filter: brightness(1.12);
+      border-color: var(--border);
+    }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
     button.primary {
-      background: linear-gradient(180deg, #e0b254, #b58328);
-      color: #14110b;
+      background: linear-gradient(180deg, var(--accent), var(--accent-dim));
+      color: #141008;
       border-color: #f0c975;
+      padding: 8px 18px;
+      font-size: 14px;
     }
-    button:hover { filter: brightness(1.08); }
-    button:disabled { opacity: 0.5; cursor: not-allowed; }
-    main#stage {
-      flex: 1;
-      position: relative;
-      display: flex;
+    button.ghost {
+      background: transparent;
+      border-color: transparent;
+      color: var(--muted);
+      font-weight: 500;
+    }
+    button.ghost:hover:not(:disabled) {
+      color: var(--text);
+      border-color: var(--border-soft);
+    }
+    #debugGroup {
+      display: none;
       align-items: center;
-      justify-content: center;
-      overflow: hidden;
-      background: #000;
-      --game-w: 800;
-      --game-h: 600;
+      gap: 6px;
+      padding-left: 6px;
+      border-left: 1px solid var(--border-soft);
     }
-    #canvas {
-      display: block;
-      background: #000;
-      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.75);
-      outline: none;
-      max-width: 100%;
-      max-height: 100%;
-      aspect-ratio: var(--game-w) / var(--game-h);
-      width: auto;
-      height: auto;
+    #debugGroup.visible { display: flex; }
+    #stats {
+      color: var(--muted);
+      font-size: 11px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      white-space: nowrap;
     }
-    #stage:fullscreen #canvas {
-      width: min(100vw, calc(100vh * var(--game-w) / var(--game-h)));
-      height: min(100vh, calc(100vw * var(--game-h) / var(--game-w)));
-      max-width: none;
-      max-height: none;
-      box-shadow: none;
-    }
+
+    /* Landing & loading overlay */
     #overlay {
-      position: absolute;
+      position: fixed;
       inset: 0;
       display: flex;
       align-items: center;
       justify-content: center;
-      background: rgba(10, 12, 18, 0.90);
-      backdrop-filter: blur(6px);
-      z-index: 10;
+      background: radial-gradient(circle at center, rgba(20, 26, 42, 0.90) 0%, rgba(7, 9, 14, 0.96) 75%);
+      backdrop-filter: blur(8px);
+      z-index: 30;
     }
     #overlay.hidden { display: none; }
     .card {
-      width: min(460px, 92vw);
+      width: min(440px, 92vw);
       background: var(--panel);
       border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 22px 24px;
-      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.65);
+      border-radius: 14px;
+      padding: 26px 28px;
+      box-shadow: 0 22px 60px rgba(0, 0, 0, 0.72);
     }
-    .card h2 {
-      margin: 0 0 8px 0;
-      font-size: 18px;
+    .card h1 {
+      margin: 0 0 6px 0;
+      font-size: 22px;
+      letter-spacing: 0.5px;
       color: var(--accent);
     }
     .card p {
-      margin: 0 0 14px 0;
+      margin: 0 0 16px 0;
       font-size: 13px;
       color: var(--muted);
-      line-height: 1.45;
+      line-height: 1.5;
     }
     .progress-track {
       width: 100%;
-      height: 10px;
+      height: 8px;
       border-radius: 999px;
-      background: #0b0e16;
-      border: 1px solid var(--border);
+      background: #0a0d14;
+      border: 1px solid var(--border-soft);
       overflow: hidden;
       margin-bottom: 10px;
     }
     .progress-fill {
       height: 100%;
       width: 0%;
-      background: linear-gradient(90deg, #b88425, #f0c975);
+      background: linear-gradient(90deg, var(--accent-dim), #f2cf82);
       transition: width 0.15s ease;
     }
     .status-line {
       font-size: 12px;
       color: var(--text);
       min-height: 18px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     }
     .error-box {
       display: none;
       margin-top: 12px;
       padding: 10px 12px;
       border-radius: 8px;
-      background: rgba(210, 56, 56, 0.15);
-      border: 1px solid rgba(210, 56, 56, 0.5);
-      color: #ffb4b4;
+      background: rgba(210, 56, 56, 0.14);
+      border: 1px solid rgba(210, 56, 56, 0.48);
+      color: #ffb8b8;
       font-size: 12px;
+      line-height: 1.45;
       white-space: pre-wrap;
     }
     .actions {
       display: flex;
-      gap: 8px;
-      margin-top: 14px;
+      gap: 10px;
+      margin-top: 18px;
       align-items: center;
+      justify-content: space-between;
       flex-wrap: wrap;
     }
-    #stats {
-      color: var(--muted);
-      font-size: 11px;
-      font-family: ui-monospace, monospace;
+
+    /* Friendly disconnect toast */
+    #netToast {
+      position: fixed;
+      right: 16px;
+      bottom: 16px;
+      z-index: 25;
+      display: none;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 14px;
+      background: var(--panel);
+      border: 1px solid rgba(224, 178, 84, 0.45);
+      border-radius: 10px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+      font-size: 12px;
     }
+    #netToast.visible { display: flex; }
   </style>
 </head>
 <body>
-  <header>
-    <div class="brand">
-      DERUST WYD <span class="badge">WASM + WebGPU</span>
-    </div>
-    <div class="controls">
-      <label style="font-size:12px;color:var(--muted)">WS:</label>
-      <input id="wsUrl" type="text" size="26" />
-      <select id="resolution" title="Resolução">
-        <option value="800x600" selected>800 × 600</option>
-        <option value="1024x768">1024 × 768</option>
-        <option value="1280x720">1280 × 720</option>
-      </select>
+  <div id="hudDock">
+    <div id="hudBar">
+      <span class="brand">DERUST WYD</span>
       <button id="btnMute" title="Silenciar ou ativar áudio (SFX + BGM)">Som: ON</button>
       <button id="btnPreload" title="Pré-carregar assets restantes em segundo plano no cache local" disabled>Pré-carregar</button>
       <button id="btnFullscreen" title="Tela cheia (Alt+Enter)">Tela cheia</button>
-      <span id="stats">aguardando...</span>
+      <span id="stats">1024×768</span>
+      <div id="debugGroup">
+        <label for="wsUrl" style="font-size:11px;color:var(--muted)">WS:</label>
+        <input id="wsUrl" type="text" size="24" />
+      </div>
+      <button id="btnToggleHud" class="ghost" title="Recolher barra">▲</button>
     </div>
-  </header>
+    <button id="hudPill" title="Mostrar controles">DERUST WYD ▾</button>
+  </div>
 
   <main id="stage">
-    <canvas id="canvas" width="800" height="600" tabindex="0" oncontextmenu="event.preventDefault()"></canvas>
-    <div id="overlay">
-      <div class="card">
-        <h2>Derust WYD no Navegador</h2>
-        <p>Cliente original (C++ + 11 crates Safe Rust) compilado em WebAssembly com WebGPU nativo, cache OPFS/Service Worker e ponte WebSocket para o TMSrv.</p>
-        <div class="progress-track"><div id="progressFill" class="progress-fill"></div></div>
-        <div id="statusLine" class="status-line">Verificando suporte a WebGPU...</div>
-        <div id="errorBox" class="error-box"></div>
-        <div class="actions">
-          <button id="btnStart" class="primary">Jogar Agora</button>
-          <button id="btnClearCache" title="Limpar cache OPFS local">Limpar Cache</button>
-        </div>
+    <canvas id="canvas" width="1024" height="768" tabindex="0" oncontextmenu="event.preventDefault()"></canvas>
+  </main>
+
+  <div id="overlay">
+    <div class="card">
+      <h1>Derust WYD</h1>
+      <p>Jogue direto no navegador com aceleração WebGPU, cache local instantâneo e áudio nativo.</p>
+      <div class="progress-track"><div id="progressFill" class="progress-fill"></div></div>
+      <div id="statusLine" class="status-line">Verificando compatibilidade do navegador...</div>
+      <div id="errorBox" class="error-box"></div>
+      <div class="actions">
+        <button id="btnStart" class="primary">Jogar Agora</button>
+        <button id="btnClearCache" class="ghost" title="Limpar cache local se houver arquivos corrompidos">Limpar Cache</button>
       </div>
     </div>
-  </main>
+  </div>
+
+  <div id="netToast">
+    <span id="netToastMsg">Conexão com o servidor encerrada.</span>
+    <button id="btnReconnect" class="primary" style="padding:5px 11px;font-size:12px;">Reconectar</button>
+    <button id="btnDismissToast" class="ghost" style="padding:3px 6px;">✕</button>
+  </div>
 
   <script src="/dist/TMProject.js"></script>
   <script src="/shell.js"></script>

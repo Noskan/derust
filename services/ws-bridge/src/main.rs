@@ -6,7 +6,7 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -146,6 +146,16 @@ impl Drop for WsSlotGuard {
     }
 }
 
+#[derive(Default)]
+struct Metrics {
+    ws_upgrades_total: AtomicU64,
+    ws_rejected_origin_total: AtomicU64,
+    ws_rejected_rate_total: AtomicU64,
+    ws_rejected_limit_total: AtomicU64,
+    ws_backend_errors_total: AtomicU64,
+    http_requests_total: AtomicU64,
+}
+
 struct Config {
     tmsrv_addr: String,
     web_dir: PathBuf,
@@ -161,6 +171,7 @@ struct Config {
     allowed_origins: Vec<String>,
     trust_proxy: bool,
     limits: Arc<Limits>,
+    metrics: Metrics,
 }
 
 // ---------------------------------------------------------------------------
@@ -223,16 +234,65 @@ fn sha1(input: &[u8]) -> [u8; 20] {
     out
 }
 
-fn hex_etag(data: &[u8]) -> String {
+fn hex_digest_short(data: &[u8]) -> String {
     let digest = sha1(data);
-    let mut s = String::with_capacity(42);
-    s.push('"');
+    let mut s = String::with_capacity(24);
     for b in &digest[..12] {
         use std::fmt::Write as _;
         let _ = write!(s, "{b:02x}");
     }
-    s.push('"');
     s
+}
+
+fn hex_etag(data: &[u8]) -> String {
+    format!("\"{}\"", hex_digest_short(data))
+}
+
+fn render_prometheus_metrics(cfg: &Config) -> String {
+    let active_ws = cfg.limits.active_ws.load(Ordering::Relaxed);
+    let max_ws = cfg.limits.max_ws;
+    let upgrades = cfg.metrics.ws_upgrades_total.load(Ordering::Relaxed);
+    let rej_origin = cfg.metrics.ws_rejected_origin_total.load(Ordering::Relaxed);
+    let rej_rate = cfg.metrics.ws_rejected_rate_total.load(Ordering::Relaxed);
+    let rej_limit = cfg.metrics.ws_rejected_limit_total.load(Ordering::Relaxed);
+    let backend_err = cfg.metrics.ws_backend_errors_total.load(Ordering::Relaxed);
+    let http_reqs = cfg.metrics.http_requests_total.load(Ordering::Relaxed);
+    let assets = cfg.ci_assets.len();
+    let core_raw = cfg.core_pack.len();
+    let core_gz = cfg.core_pack_gz.as_ref().map_or(core_raw, Vec::len);
+
+    format!(
+        "# HELP derust_ws_bridge_up Whether the Derust WebSocket bridge is up.\n\
+         # TYPE derust_ws_bridge_up gauge\n\
+         derust_ws_bridge_up 1\n\
+         # HELP derust_ws_bridge_active_connections Current active WebSocket-to-TMSrv tunnels.\n\
+         # TYPE derust_ws_bridge_active_connections gauge\n\
+         derust_ws_bridge_active_connections {active_ws}\n\
+         # HELP derust_ws_bridge_max_connections Configured maximum concurrent WebSocket tunnels.\n\
+         # TYPE derust_ws_bridge_max_connections gauge\n\
+         derust_ws_bridge_max_connections {max_ws}\n\
+         # HELP derust_ws_bridge_upgrades_total Total accepted WebSocket tunnels since startup.\n\
+         # TYPE derust_ws_bridge_upgrades_total counter\n\
+         derust_ws_bridge_upgrades_total {upgrades}\n\
+         # HELP derust_ws_bridge_rejected_total Total rejected WebSocket upgrades by reason.\n\
+         # TYPE derust_ws_bridge_rejected_total counter\n\
+         derust_ws_bridge_rejected_total{{reason=\"origin\"}} {rej_origin}\n\
+         derust_ws_bridge_rejected_total{{reason=\"rate\"}} {rej_rate}\n\
+         derust_ws_bridge_rejected_total{{reason=\"limit\"}} {rej_limit}\n\
+         # HELP derust_ws_bridge_backend_errors_total Failed TCP connections to TMSrv.\n\
+         # TYPE derust_ws_bridge_backend_errors_total counter\n\
+         derust_ws_bridge_backend_errors_total {backend_err}\n\
+         # HELP derust_ws_bridge_http_requests_total Total HTTP requests handled.\n\
+         # TYPE derust_ws_bridge_http_requests_total counter\n\
+         derust_ws_bridge_http_requests_total {http_reqs}\n\
+         # HELP derust_ws_bridge_assets_indexed Total client assets indexed on disk.\n\
+         # TYPE derust_ws_bridge_assets_indexed gauge\n\
+         derust_ws_bridge_assets_indexed {assets}\n\
+         # HELP derust_ws_bridge_core_pack_bytes Core pack size in bytes (raw and gzip).\n\
+         # TYPE derust_ws_bridge_core_pack_bytes gauge\n\
+         derust_ws_bridge_core_pack_bytes{{encoding=\"raw\"}} {core_raw}\n\
+         derust_ws_bridge_core_pack_bytes{{encoding=\"gzip\"}} {core_gz}\n"
+    )
 }
 
 fn base64_encode(data: &[u8]) -> String {
@@ -392,6 +452,7 @@ fn handle_websocket(
     let mut tcp = match connect_tmsrv(&cfg.tmsrv_addr) {
         Ok(s) => s,
         Err(e) => {
+            cfg.metrics.ws_backend_errors_total.fetch_add(1, Ordering::Relaxed);
             eprintln!(
                 "[ws-bridge] failed to connect to TMSrv {} for {}: {e}",
                 cfg.tmsrv_addr, client_ip
@@ -401,6 +462,7 @@ fn handle_websocket(
             return Ok(());
         }
     };
+    cfg.metrics.ws_upgrades_total.fetch_add(1, Ordering::Relaxed);
     let _ = tcp.set_nodelay(true);
     let _ = reader.get_ref().set_nodelay(true);
     let idle = (cfg.limits.ws_idle_timeout.as_secs() > 0).then_some(cfg.limits.ws_idle_timeout);
@@ -602,7 +664,11 @@ fn build_index(
         entries_json.push('}');
     }
     entries_json.push_str("]}");
+    let core_pack_hash = hex_digest_short(&core_pack);
     manifest.push_str(&core_pack.len().to_string());
+    manifest.push_str(",\"corePackEtag\":\"");
+    manifest.push_str(&core_pack_hash);
+    manifest.push('"');
     manifest.push_str(&entries_json);
 
     eprintln!(
@@ -1065,6 +1131,7 @@ fn handle_client(stream: TcpStream, cfg: Arc<Config>) -> io::Result<()> {
         }
     }
 
+    cfg.metrics.http_requests_total.fetch_add(1, Ordering::Relaxed);
     let ip = client_ip(reader.get_ref(), &headers, cfg.trust_proxy);
     let cors_origin = cors_header_value(&cfg.allowed_origins, headers.get("origin"));
 
@@ -1082,6 +1149,7 @@ fn handle_client(stream: TcpStream, cfg: Arc<Config>) -> io::Result<()> {
             );
         }
         if !is_origin_allowed(&cfg.allowed_origins, headers.get("origin")) {
+            cfg.metrics.ws_rejected_origin_total.fetch_add(1, Ordering::Relaxed);
             eprintln!(
                 "[ws-bridge] rejected WS origin {:?} from {ip}",
                 headers.get("origin")
@@ -1113,6 +1181,7 @@ fn handle_client(stream: TcpStream, cfg: Arc<Config>) -> io::Result<()> {
             );
         }
         if !cfg.limits.check_rate(&ip) {
+            cfg.metrics.ws_rejected_rate_total.fetch_add(1, Ordering::Relaxed);
             eprintln!("[ws-bridge] rate-limited WS upgrade from {ip}");
             return send_plain_error(
                 reader.get_mut(),
@@ -1124,6 +1193,7 @@ fn handle_client(stream: TcpStream, cfg: Arc<Config>) -> io::Result<()> {
         let guard = match cfg.limits.try_acquire_ws(&ip) {
             Ok(g) => g,
             Err(reason) => {
+                cfg.metrics.ws_rejected_limit_total.fetch_add(1, Ordering::Relaxed);
                 eprintln!("[ws-bridge] rejected WS from {ip}: {reason}");
                 return send_plain_error(
                     reader.get_mut(),
@@ -1137,6 +1207,10 @@ fn handle_client(stream: TcpStream, cfg: Arc<Config>) -> io::Result<()> {
         return handle_websocket(reader, &key_owned, &ip, &cfg, guard);
     }
 
+    let is_loopback_peer = reader
+        .get_ref()
+        .peer_addr()
+        .is_ok_and(|a| a.ip().is_loopback());
     let stream = reader.get_mut();
     let want_gz = accepts_gzip(&headers);
     let inm = headers.get("if-none-match");
@@ -1148,6 +1222,22 @@ fn handle_client(stream: TcpStream, cfg: Arc<Config>) -> io::Result<()> {
     };
 
     match path_only {
+        "/metrics" => {
+            if !is_loopback_peer {
+                return send_plain_error(stream, "403 Forbidden", "metrics are loopback-only", is_head);
+            }
+            let body = render_prometheus_metrics(&cfg);
+            let opts = ResponseOpts {
+                status: "200 OK",
+                content_type: "text/plain; version=0.0.4; charset=utf-8",
+                cache_ctrl: "no-store",
+                etag: None,
+                is_head,
+                cors_origin: None,
+                use_gzip: false,
+            };
+            send_http_full(stream, &opts, body.as_bytes(), None, None)
+        }
         "/healthz" => {
             let body = format!(
                 "{{\"status\":\"ok\",\"active_ws\":{},\"max_ws\":{},\"assets\":{}}}",
@@ -1399,6 +1489,7 @@ fn main() -> io::Result<()> {
         allowed_origins: allowed_origins.clone(),
         trust_proxy,
         limits: Arc::new(Limits::new(max_ws, max_ws_per_ip, ws_rate_per_10s, ws_idle_secs)),
+        metrics: Metrics::default(),
     });
 
     let listener = TcpListener::bind(&listen_addr)?;
@@ -1492,5 +1583,31 @@ mod tests {
         assert!(lim.try_acquire_ws("10.0.0.1").is_ok());
         drop(g2);
         assert_eq!(lim.active_ws.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn prometheus_metrics_render_format() {
+        let cfg = Config {
+            tmsrv_addr: String::from("127.0.0.1:8281"),
+            web_dir: PathBuf::from("web"),
+            dist_dir: PathBuf::from("dist"),
+            manifest_json: Vec::new(),
+            manifest_json_gz: None,
+            manifest_etag: String::from("\"abc\""),
+            core_pack: vec![0u8; 1024],
+            core_pack_gz: Some(vec![0u8; 256]),
+            core_pack_etag: String::from("\"def\""),
+            ci_assets: HashMap::new(),
+            file_cache: RwLock::new(HashMap::new()),
+            allowed_origins: Vec::new(),
+            trust_proxy: false,
+            limits: Arc::new(Limits::new(512, 8, 20, 300)),
+            metrics: Metrics::default(),
+        };
+        let text = render_prometheus_metrics(&cfg);
+        assert!(text.contains("derust_ws_bridge_up 1"));
+        assert!(text.contains("derust_ws_bridge_max_connections 512"));
+        assert!(text.contains("derust_ws_bridge_core_pack_bytes{encoding=\"raw\"} 1024"));
+        assert!(text.contains("derust_ws_bridge_core_pack_bytes{encoding=\"gzip\"} 256"));
     }
 }

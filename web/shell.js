@@ -1,26 +1,38 @@
 (() => {
+  const GAME_WIDTH = 1024;
+  const GAME_HEIGHT = 768;
+
   const stage = document.getElementById('stage');
   const canvas = document.getElementById('canvas');
   const overlay = document.getElementById('overlay');
+  const hudDock = document.getElementById('hudDock');
+  const hudPill = document.getElementById('hudPill');
+  const btnToggleHud = document.getElementById('btnToggleHud');
   const progressFill = document.getElementById('progressFill');
   const statusLine = document.getElementById('statusLine');
   const errorBox = document.getElementById('errorBox');
   const statsEl = document.getElementById('stats');
+  const debugGroup = document.getElementById('debugGroup');
   const wsInput = document.getElementById('wsUrl');
-  const resSelect = document.getElementById('resolution');
   const btnStart = document.getElementById('btnStart');
   const btnClearCache = document.getElementById('btnClearCache');
   const btnFullscreen = document.getElementById('btnFullscreen');
   const btnMute = document.getElementById('btnMute');
   const btnPreload = document.getElementById('btnPreload');
+  const netToast = document.getElementById('netToast');
+  const netToastMsg = document.getElementById('netToastMsg');
+  const btnReconnect = document.getElementById('btnReconnect');
+  const btnDismissToast = document.getElementById('btnDismissToast');
+
+  const params = new URLSearchParams(window.location.search);
+  const debugMode = params.get('debug') === '1';
+  if (debugMode) {
+    debugGroup.classList.add('visible');
+  }
 
   const proto = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
   const defaultWs = `${proto}${window.location.host}/ws`;
-  wsInput.value = localStorage.getItem('derust.wsUrl') || defaultWs;
-  const savedRes = localStorage.getItem('derust.resolution');
-  if (savedRes && Array.from(resSelect.options).some((o) => o.value === savedRes)) {
-    resSelect.value = savedRes;
-  }
+  wsInput.value = (debugMode && (params.get('ws') || localStorage.getItem('derust.wsUrl'))) || defaultWs;
 
   let shellMuted = localStorage.getItem('derust.muted') === '1';
   let lazyFetchedCount = 0;
@@ -32,6 +44,35 @@
   let preloadAbort = false;
   let preloadDoneCount = 0;
   let opfsWriteChain = Promise.resolve();
+
+  function setHudCollapsed(collapsed) {
+    hudDock.classList.toggle('collapsed', collapsed);
+    btnToggleHud.textContent = collapsed ? '▼' : '▲';
+  }
+
+  btnToggleHud.addEventListener('click', () => {
+    setHudCollapsed(!hudDock.classList.contains('collapsed'));
+    canvas.focus();
+  });
+  hudPill.addEventListener('click', () => {
+    setHudCollapsed(false);
+  });
+
+  function showNetToast(msg) {
+    netToastMsg.textContent = msg;
+    netToast.classList.add('visible');
+  }
+  function hideNetToast() {
+    netToast.classList.remove('visible');
+  }
+  btnReconnect.addEventListener('click', () => window.location.reload());
+  btnDismissToast.addEventListener('click', () => {
+    hideNetToast();
+    canvas.focus();
+  });
+  window.onDerustDisconnect = (msg) => {
+    showNetToast(msg || 'Conexão com o servidor perdida.');
+  };
 
   function applyMuteState() {
     btnMute.textContent = shellMuted ? 'Som: Mudo' : 'Som: ON';
@@ -62,10 +103,6 @@
     if (val) localStorage.setItem('derust.wsUrl', val);
   });
 
-  resSelect.addEventListener('change', () => {
-    localStorage.setItem('derust.resolution', resSelect.value);
-  });
-
   function setStatus(msg, pct = null) {
     statusLine.textContent = msg;
     if (pct !== null) {
@@ -90,9 +127,10 @@
 
   window.onDerustError = (msg) => showError(msg);
   window.onDerustBooting = () => {
-    setStatus('WebGPU pronto — iniciando cenas do WYD...', 100);
+    setStatus('Pronto — entrando no mundo...', 100);
     setTimeout(() => {
       overlay.classList.add('hidden');
+      setHudCollapsed(true);
       canvas.focus();
     }, 250);
   };
@@ -125,7 +163,7 @@
       if ('caches' in window) {
         await caches.delete('derust-assets-v1');
       }
-      setStatus('Cache OPFS (core.pack) + Service Worker limpo. Configs preservadas.', 0);
+      setStatus('Cache local limpo. Suas configurações foram preservadas.', 0);
     } catch (e) {
       showError(`Erro ao limpar cache: ${e}`);
     }
@@ -138,7 +176,7 @@
     });
   }
 
-  async function loadCorePackWithOpfs(expectedBytes) {
+  async function loadCorePackWithOpfs(expectedBytes, expectedEtag) {
     let opfsRoot = null;
     try {
       if (navigator.storage?.getDirectory) {
@@ -146,8 +184,9 @@
         const metaHandle = await opfsRoot.getFileHandle('core.meta.json');
         const metaText = await (await metaHandle.getFile()).text();
         const meta = JSON.parse(metaText);
-        if (meta.bytes === expectedBytes) {
-          setStatus('Carregando Core Pack do cache OPFS local...', 35);
+        const hashMatches = !expectedEtag || meta.etag === expectedEtag;
+        if (hashMatches && meta.bytes === expectedBytes) {
+          setStatus('Carregando arquivos do cache local...', 35);
           const packHandle = await opfsRoot.getFileHandle('core.pack');
           const buf = await (await packHandle.getFile()).arrayBuffer();
           if (buf.byteLength === expectedBytes) {
@@ -156,10 +195,10 @@
         }
       }
     } catch (_) {
-      // Cache miss — fall through to network download
+      // Cache miss or outdated hash — fall through to network download
     }
 
-    setStatus(`Baixando Core Pack (${(expectedBytes / 1048576).toFixed(1)} MB)...`, 15);
+    setStatus('Baixando pacote inicial...', 15);
     const resp = await fetch('/pack/core.pack');
     if (!resp.ok) throw new Error(`HTTP ${resp.status} ao baixar /pack/core.pack`);
 
@@ -173,8 +212,8 @@
       if (done) break;
       chunks.push(value);
       received += value.byteLength;
-      const pct = 15 + (received / total) * 45;
-      setStatus(`Baixando Core Pack: ${(received / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB`, pct);
+      const pct = 15 + Math.min(1, received / total) * 45;
+      setStatus(`Baixando pacote inicial: ${(received / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB`, pct);
     }
 
     const merged = new Uint8Array(received);
@@ -184,10 +223,10 @@
       offset += c.byteLength;
     }
 
-    // Save to OPFS for instant reloads
+    // Save to OPFS with SHA-1 ETag for instant reloads & automatic update invalidation
     if (opfsRoot) {
       try {
-        setStatus('Salvando Core Pack no OPFS local...', 64);
+        setStatus('Salvando no cache local...', 64);
         const packHandle = await opfsRoot.getFileHandle('core.pack', { create: true });
         const writable = await packHandle.createWritable();
         await writable.write(merged);
@@ -195,7 +234,7 @@
 
         const metaHandle = await opfsRoot.getFileHandle('core.meta.json', { create: true });
         const mw = await metaHandle.createWritable();
-        await mw.write(JSON.stringify({ bytes: merged.byteLength }));
+        await mw.write(JSON.stringify({ bytes: merged.byteLength, etag: expectedEtag || '' }));
         await mw.close();
       } catch (e) {
         console.warn('[derust] OPFS write skipped:', e);
@@ -371,7 +410,7 @@
         preloadDoneCount++;
         if (preloadDoneCount % 25 === 0 || preloadDoneCount === total) {
           const pct = Math.floor((preloadDoneCount / total) * 100);
-          statsEl.textContent = `cache: ${preloadDoneCount}/${total} (${pct}%) | sob demanda: ${lazyFetchedCount}`;
+          statsEl.textContent = `cache ${pct}%`;
         }
       }
     }
@@ -381,7 +420,7 @@
     if (preloadDoneCount >= total) {
       btnPreload.textContent = 'Cache 100%';
       btnPreload.disabled = true;
-      statsEl.textContent = `cache local completo (${total} assets)`;
+      statsEl.textContent = 'cache 100%';
     } else {
       btnPreload.textContent = 'Retomar Cache';
     }
@@ -397,13 +436,28 @@
     canvas.focus();
   });
 
+  function handleEngineLog(txt) {
+    if (debugMode) console.log('[wyd]', txt);
+    if (typeof txt === 'string') {
+      if (txt.includes('[tm_net/ws] open ')) {
+        hideNetToast();
+      } else if (txt.includes('[tm_net/ws] closed') || txt.includes('[tm_net/ws] error')) {
+        showNetToast('Conexão com o servidor encerrada.');
+      }
+    }
+  }
+
   async function bootGame() {
     if (booted) return;
     btnStart.disabled = true;
     errorBox.style.display = 'none';
+    hideNetToast();
 
     if (!navigator.gpu) {
-      showError('WebGPU nao esta disponivel neste navegador (navigator.gpu ausente).\nAbra no Chrome/Edge/Firefox moderno em http://localhost:8080.');
+      showError(
+        'Seu navegador não suporta WebGPU.\n' +
+        'Use Google Chrome, Microsoft Edge, Brave, Firefox ou Safari atualizado em um computador desktop com aceleração de hardware ativada.'
+      );
       btnStart.disabled = false;
       return;
     }
@@ -411,35 +465,31 @@
     // Unlock Web Audio synchronously inside the user click gesture before async awaits
     ensureWebAudio();
 
-    const [wStr, hStr] = resSelect.value.split('x');
-    const width = parseInt(wStr, 10) || 800;
-    const height = parseInt(hStr, 10) || 600;
-    canvas.width = width;
-    canvas.height = height;
+    canvas.width = GAME_WIDTH;
+    canvas.height = GAME_HEIGHT;
     if (stage) {
-      stage.style.setProperty('--game-w', String(width));
-      stage.style.setProperty('--game-h', String(height));
+      stage.style.setProperty('--game-w', String(GAME_WIDTH));
+      stage.style.setProperty('--game-h', String(GAME_HEIGHT));
     }
 
-    const wsVal = wsInput.value.trim();
-    if (wsVal) localStorage.setItem('derust.wsUrl', wsVal);
-    localStorage.setItem('derust.resolution', resSelect.value);
+    const wsVal = (debugMode ? wsInput.value.trim() : defaultWs) || defaultWs;
+    if (debugMode && wsVal) localStorage.setItem('derust.wsUrl', wsVal);
 
     try {
-      setStatus('Carregando manifesto de assets...', 5);
+      setStatus('Verificando atualizações do cliente...', 5);
       const manifestResp = await fetch('/manifest.json');
       if (!manifestResp.ok) throw new Error(`HTTP ${manifestResp.status} em /manifest.json`);
       const manifest = await manifestResp.json();
 
-      const corePack = await loadCorePackWithOpfs(manifest.corePackBytes);
+      const corePack = await loadCorePackWithOpfs(manifest.corePackBytes, manifest.corePackEtag);
 
-      setStatus('Instanciando modulo WebAssembly (TMProject.wasm)...', 70);
+      setStatus('Preparando motor gráfico...', 70);
       const Module = await createDerustModule({
         canvas,
         wsUrl: wsVal,
         locateFile: (path) => `/dist/${path}`,
-        print: (txt) => console.log('[wyd]', txt),
-        printErr: (txt) => console.log('[wyd]', txt),
+        print: handleEngineLog,
+        printErr: handleEngineLog,
       });
       activeModule = Module;
 
@@ -462,7 +512,9 @@
           lazyFetchedCount++;
           lazyFetchedBytes += bytes.byteLength;
           if (!preloadRunning) {
-            statsEl.textContent = `streamed: ${lazyFetchedCount} arquivos (${(lazyFetchedBytes / 1048576).toFixed(1)} MB)`;
+            statsEl.textContent = debugMode
+              ? `1024×768 | +${lazyFetchedCount} (${(lazyFetchedBytes / 1048576).toFixed(1)} MB)`
+              : '1024×768';
           }
           return true;
         } catch (e) {
@@ -481,17 +533,16 @@
         }
       };
 
-      setStatus('Montando Core Pack no VFS (/wyd)...', 82);
+      setStatus('Montando dados do jogo...', 82);
       const unpacked = unpackCorePack(Module.FS, '/wyd', corePack);
       await restoreUserFilesFromOpfs(Module.FS, '/wyd');
 
-      setStatus(`Registrando manifesto (${manifest.files.length} assets sob demanda)...`, 90);
+      setStatus('Registrando recursos sob demanda...', 90);
       const regEntry = Module.cwrap('tm_vfs_register_manifest_entry', null, ['string']);
       manifestLazyFiles = [];
       for (const item of manifest.files) {
         if (!item.c) {
           regEntry(item.p);
-          // Skip music/*.mp3 from SW pre-cache since <audio> streams them via HTTP Range
           if (!item.p.toLowerCase().startsWith('music/')) {
             manifestLazyFiles.push(item.p);
           }
@@ -502,21 +553,19 @@
         btnPreload.disabled = false;
       }
 
-      statsEl.textContent = `core: ${unpacked} arquivos | sob demanda: 0`;
-      setStatus('Inicializando WebGPU no navegador...', 96);
+      statsEl.textContent = debugMode ? `1024×768 | core ${unpacked}` : '1024×768';
+      setStatus('Inicializando WebGPU...', 96);
       booted = true;
-      resSelect.disabled = true;
 
       Module.ccall(
         'tm_web_start',
         null,
         ['string', 'string', 'number', 'number'],
-        ['/wyd', wsVal, width, height]
+        ['/wyd', wsVal, GAME_WIDTH, GAME_HEIGHT]
       );
     } catch (e) {
       booted = false;
       btnStart.disabled = false;
-      resSelect.disabled = false;
       console.error(e);
       showError(String(e && e.stack ? e.stack : e));
     }
@@ -524,10 +573,13 @@
 
   // Initial capability check
   if (!navigator.gpu) {
-    setStatus('WebGPU indisponivel neste navegador.', 0);
-    showError('navigator.gpu nao encontrado. Use Chrome/Edge/Firefox com WebGPU habilitado.');
+    setStatus('WebGPU indisponível neste navegador.', 0);
+    btnStart.disabled = true;
+    showError(
+      'Este jogo requer um navegador desktop com suporte a WebGPU (Chrome, Edge, Brave, Firefox ou Safari atualizado) e aceleração de hardware ativada.'
+    );
   } else {
-    setStatus('WebGPU detectado! Clique em "Jogar Agora" para iniciar.', 100);
+    setStatus('Pronto para jogar (1024×768).', 100);
   }
 
   btnStart.addEventListener('click', bootGame);
