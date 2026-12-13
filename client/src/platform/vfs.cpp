@@ -1,5 +1,7 @@
 #include "platform/vfs.h"
 
+#if !defined(_WIN32)
+
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
@@ -458,3 +460,5 @@ extern "C" EMSCRIPTEN_KEEPALIVE void tm_vfs_register_manifest_entry(const char* 
 	tm_vfs::g_remote_manifest[lower] = std::move(rel);
 }
 #endif
+
+#endif // !defined(_WIN32)

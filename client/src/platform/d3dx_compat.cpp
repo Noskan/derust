@@ -1,3 +1,5 @@
+#if !defined(_WIN32)
+
 #include "platform/compat_inc/d3dx9.h"
 
 #include <algorithm>
@@ -842,3 +844,5 @@ HRESULT D3DXCreateSprite(LPDIRECT3DDEVICE9 pDevice, LPD3DXSPRITE* ppSprite)
 	*ppSprite = new SimpleD3DXSprite(pDevice);
 	return S_OK;
 }
+
+#endif // !defined(_WIN32)

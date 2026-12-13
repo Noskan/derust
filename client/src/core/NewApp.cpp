@@ -549,11 +549,23 @@ HRESULT NewApp::Finalize()
 {
 	for (int nCount = 0; nCount < 100; ++nCount)
 	{
-		free(MeshManager::m_BoneAnimationList[nCount].pBone);
-		free(MeshManager::m_BoneAnimationList[nCount].matAnimation);
-		free(MeshManager::m_BoneAnimationList[nCount].matQuaternion);
+		if (MeshManager::m_BoneAnimationList[nCount].pBone)
+		{
+			free(MeshManager::m_BoneAnimationList[nCount].pBone);
+			MeshManager::m_BoneAnimationList[nCount].pBone = nullptr;
+		}
+		if (MeshManager::m_BoneAnimationList[nCount].matAnimation)
+		{
+			free(MeshManager::m_BoneAnimationList[nCount].matAnimation);
+			MeshManager::m_BoneAnimationList[nCount].matAnimation = nullptr;
+		}
+		if (MeshManager::m_BoneAnimationList[nCount].matQuaternion)
+		{
+			free(MeshManager::m_BoneAnimationList[nCount].matQuaternion);
+			MeshManager::m_BoneAnimationList[nCount].matQuaternion = nullptr;
+		}
 	}
-	
+
 	ImGuiOverlay::Shutdown();
 	SAFE_DELETE(g_pObjectManager);
 	m_pObjectManager = nullptr;
@@ -566,7 +578,11 @@ HRESULT NewApp::Finalize()
 	SAFE_DELETE(m_pEventTranslator);
 
 	g_pSocketManager = nullptr;
-	DeleteObject(m_hBMBtnBG);
+	if (m_hBMBtnBG)
+	{
+		DeleteObject(m_hBMBtnBG);
+		m_hBMBtnBG = nullptr;
+	}
 
 	return 1;
 }
@@ -634,11 +650,12 @@ DWORD NewApp::Run()
 		{
 			std::fprintf(stderr, "[tm_host] smoke-frames=%d reached cleanly (scene=%d)\n",
 			             frameCount, g_pCurrentScene ? static_cast<int>(g_pCurrentScene->m_eSceneType) : -1);
-			Finalize();
 			break;
 		}
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 	}
+	// Guarantee WebGPU surface/device & scene teardown happens before SDL_DestroyWindow/SDL_Quit
+	Finalize();
 	return 0;
 #endif
 #else

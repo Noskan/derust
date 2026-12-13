@@ -1,3 +1,5 @@
+#if defined(TM_BACKEND_WEBGPU)
+
 #include "platform/d3d9_wgpu/tex_decode.h"
 
 #include <algorithm>
@@ -527,3 +529,5 @@ bool write_png_rgba(const char* path, uint32_t width, uint32_t height, const uin
 	return ok;
 }
 } // namespace tm_tex
+
+#endif // defined(TM_BACKEND_WEBGPU)
