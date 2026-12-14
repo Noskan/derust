@@ -326,7 +326,7 @@ if(EMSCRIPTEN)
       -sMODULARIZE=1
       -sEXPORT_NAME=createDerustModule
       "-sEXPORTED_RUNTIME_METHODS=['FS','ccall','cwrap','UTF8ToString','stringToUTF8']"
-      "-sEXPORTED_FUNCTIONS=['_main','_tm_web_start','_tm_vfs_register_manifest_entry']"
+      "-sEXPORTED_FUNCTIONS=['_main','_tm_web_start','_tm_web_background_tick','_tm_vfs_register_manifest_entry']"
   )
   set_target_properties(TMProject PROPERTIES SUFFIX ".js")
 else()

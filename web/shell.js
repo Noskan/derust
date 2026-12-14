@@ -283,12 +283,65 @@
     }
   }
 
+  // Background keepalive ticker: browsers pause requestAnimationFrame when a tab is
+  // hidden or minimized. Drive tm_web_background_tick() from a Web Worker while hidden
+  // so network packets, 60s MSG_Ping keepalive, personal shops, and macros stay alive
+  // without running WebGPU rendering.
+  let bgWorker = null;
+  let bgFallbackTimer = null;
+
+  function runBackgroundTick() {
+    if (document.visibilityState !== 'hidden') return;
+    if (!booted || !activeModule || typeof activeModule._tm_web_background_tick !== 'function') return;
+    try {
+      activeModule._tm_web_background_tick();
+    } catch (e) {
+      console.warn('[derust] background tick error:', e);
+    }
+  }
+
+  function startBackgroundTicker() {
+    if (bgWorker || bgFallbackTimer) return;
+    try {
+      const code = 'let t=null;onmessage=e=>{if(e.data==="start"&&!t)t=setInterval(()=>postMessage(1),250);else if(e.data==="stop"&&t){clearInterval(t);t=null;}};';
+      const blob = new Blob([code], { type: 'application/javascript' });
+      const url = URL.createObjectURL(blob);
+      bgWorker = new Worker(url);
+      URL.revokeObjectURL(url);
+      bgWorker.onmessage = runBackgroundTick;
+      bgWorker.postMessage('start');
+    } catch (_) {
+      bgWorker = null;
+      bgFallbackTimer = window.setInterval(runBackgroundTick, 1000);
+    }
+  }
+
+  function stopBackgroundTicker() {
+    if (bgWorker) {
+      try {
+        bgWorker.postMessage('stop');
+        bgWorker.terminate();
+      } catch (_) {}
+      bgWorker = null;
+    }
+    if (bgFallbackTimer !== null) {
+      window.clearInterval(bgFallbackTimer);
+      bgFallbackTimer = null;
+    }
+  }
+
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
       flushKnownConfigsToOpfs();
+      startBackgroundTicker();
+    } else {
+      stopBackgroundTicker();
     }
   });
-  window.addEventListener('pagehide', flushKnownConfigsToOpfs);
+  window.addEventListener('pagehide', () => {
+    stopBackgroundTicker();
+    flushKnownConfigsToOpfs();
+  });
 
   function mkdirp(FS, fullPath) {
     const parts = fullPath.split('/').filter(Boolean);
@@ -546,6 +599,9 @@
         ['string', 'string', 'number', 'number'],
         ['/wyd', wsVal, GAME_WIDTH, GAME_HEIGHT]
       );
+      if (document.visibilityState === 'hidden') {
+        startBackgroundTicker();
+      }
     } catch (e) {
       booted = false;
       btnStart.disabled = false;

@@ -596,12 +596,38 @@ HRESULT NewApp::Finalize()
 	return 1;
 }
 
+#if defined(__EMSCRIPTEN__)
+namespace
+{
+struct EmLoopCtx
+{
+	NewApp* app;
+	bool (*step)(NewApp*, bool);
+};
+EmLoopCtx g_em_loop_ctx{};
+} // namespace
+
+extern "C" EMSCRIPTEN_KEEPALIVE void tm_web_background_tick()
+{
+	if (g_em_loop_ctx.app && g_em_loop_ctx.step && !tm_host::should_quit())
+	{
+		g_em_loop_ctx.step(g_em_loop_ctx.app, false);
+	}
+}
+#endif
+
 DWORD NewApp::Run()
 {
 #if !defined(_WIN32)
-	auto step_one_frame = [](NewApp* app) -> bool {
+	auto step_one_frame = [](NewApp* app, bool do_render) -> bool {
+		static bool s_in_step = false;
+		if (s_in_step)
+			return true;
 		if (!app || tm_host::should_quit())
 			return false;
+		s_in_step = true;
+		struct StepGuard { bool& f; ~StepGuard() { f = false; } } guard{ s_in_step };
+
 		tm_host::pump_events();
 		if (tm_host::should_quit())
 			return false;
@@ -609,15 +635,19 @@ DWORD NewApp::Run()
 		if (app->m_bActive == 1)
 		{
 			unsigned int dwServerTime = app->m_pTimerManager->GetServerTime();
-			app->m_pEventTranslator->ReadInputEventData();
-			app->m_pEventTranslator->CameraEventData();
+			if (do_render)
+			{
+				app->m_pEventTranslator->ReadInputEventData();
+				app->m_pEventTranslator->CameraEventData();
+			}
 			app->m_pObjectManager->FrameMove(dwServerTime);
 
-			if (app->m_pAviPlayer == nullptr || (app->m_pAviPlayer != nullptr && app->m_pAviPlayer->m_psCurrent != PLAYSTATE::Running))
+			if (do_render && (app->m_pAviPlayer == nullptr || (app->m_pAviPlayer != nullptr && app->m_pAviPlayer->m_psCurrent != PLAYSTATE::Running)))
 			{
 				app->RenderScene();
 			}
-			if ((app->m_pAviPlayer == nullptr || (app->m_pAviPlayer != nullptr && app->m_pAviPlayer->m_psCurrent != PLAYSTATE::Running)) &&
+			if (do_render &&
+				(app->m_pAviPlayer == nullptr || (app->m_pAviPlayer != nullptr && app->m_pAviPlayer->m_psCurrent != PLAYSTATE::Running)) &&
 				app->m_pRenderDevice->m_pMeshManager == nullptr)
 			{
 				if (!app->m_pRenderDevice->InitMeshManager())
@@ -635,24 +665,22 @@ DWORD NewApp::Run()
 	};
 
 #if defined(__EMSCRIPTEN__)
-	struct EmLoopCtx { NewApp* app; bool (*step)(NewApp*); };
-	static EmLoopCtx s_ctx{};
-	s_ctx.app = this;
-	s_ctx.step = +step_one_frame;
+	g_em_loop_ctx.app = this;
+	g_em_loop_ctx.step = +step_one_frame;
 	emscripten_set_main_loop_arg(
 		[](void* arg) {
 			auto* ctx = static_cast<EmLoopCtx*>(arg);
-			if (!ctx->step(ctx->app))
+			if (!ctx->step(ctx->app, true))
 				emscripten_cancel_main_loop();
 		},
-		&s_ctx,
+		&g_em_loop_ctx,
 		0,
 		0);
 	return 0;
 #else
 	int frameCount = 0;
 	const int maxSmoke = tm_host::smoke_max_frames();
-	while (step_one_frame(this))
+	while (step_one_frame(this, true))
 	{
 		++frameCount;
 		if (maxSmoke > 0 && frameCount >= maxSmoke)

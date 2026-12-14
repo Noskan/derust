@@ -492,9 +492,14 @@ fn handle_websocket(
         }
     }
     cfg.metrics.ws_upgrades_total.fetch_add(1, Ordering::Relaxed);
-    let idle = (cfg.limits.ws_idle_timeout.as_secs() > 0).then_some(cfg.limits.ws_idle_timeout);
-    let _ = reader.get_ref().set_read_timeout(idle);
-    let _ = tcp.set_read_timeout(idle);
+    let idle_limit_ms = cfg.limits.ws_idle_timeout.as_secs().saturating_mul(1000);
+    let poll_timeout = if idle_limit_ms > 0 {
+        Some(Duration::from_secs(30).min(cfg.limits.ws_idle_timeout))
+    } else {
+        None
+    };
+    let _ = reader.get_ref().set_read_timeout(poll_timeout);
+    let _ = tcp.set_read_timeout(poll_timeout);
 
     let handshake = format!(
         "HTTP/1.1 101 Switching Protocols\r\n\
@@ -511,41 +516,68 @@ fn handle_websocket(
         cfg.tmsrv_addr, cfg.limits.max_ws
     );
 
-    let mut ws_writer = reader.get_ref().try_clone()?;
+    let t0 = Instant::now();
+    let last_activity_ms = Arc::new(AtomicU64::new(0));
+    let ws_writer = Arc::new(Mutex::new(reader.get_ref().try_clone()?));
     let mut tcp_reader = tcp.try_clone()?;
 
     // Thread: TMSrv TCP -> Browser WS binary frames
+    let ws_writer_down = Arc::clone(&ws_writer);
+    let last_act_down = Arc::clone(&last_activity_ms);
     let t_down = thread::spawn(move || {
         let mut buf = [0u8; 32768];
         loop {
             match tcp_reader.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
-                    if write_ws_frame(&mut ws_writer, 0x02, &buf[..n]).is_err() {
+                    touch_activity(&last_act_down, t0);
+                    let Ok(mut w) = ws_writer_down.lock() else {
+                        break;
+                    };
+                    if write_ws_frame(&mut w, 0x02, &buf[..n]).is_err() {
+                        break;
+                    }
+                }
+                Err(e) if is_timeout_error(&e) => {
+                    if is_idle_expired(t0, &last_act_down, idle_limit_ms) {
                         break;
                     }
                 }
                 Err(_) => break,
             }
         }
-        let _ = write_ws_frame(&mut ws_writer, 0x08, &[]);
-        let _ = ws_writer.shutdown(Shutdown::Both);
+        if let Ok(mut w) = ws_writer_down.lock() {
+            let _ = write_ws_frame(&mut w, 0x08, &[]);
+            let _ = w.shutdown(Shutdown::Both);
+        }
     });
 
     // Current thread: Browser WS -> TMSrv TCP
-    let mut ws_ctrl_writer = reader.get_ref().try_clone()?;
     loop {
         match read_ws_frame(&mut reader) {
             Ok(Some((0x00..=0x02, data))) => {
+                touch_activity(&last_activity_ms, t0);
                 if !data.is_empty() && tcp.write_all(&data).is_err() {
                     break;
                 }
             }
             Ok(Some((0x09, ping_data))) => {
-                let _ = write_ws_frame(&mut ws_ctrl_writer, 0x0A, &ping_data);
+                touch_activity(&last_activity_ms, t0);
+                if let Ok(mut w) = ws_writer.lock() {
+                    let _ = write_ws_frame(&mut w, 0x0A, &ping_data);
+                }
             }
-            Ok(Some((0x08, _))) | Ok(None) | Err(_) => break,
+            Ok(Some((0x0A, _))) => {
+                touch_activity(&last_activity_ms, t0);
+            }
+            Ok(Some((0x08, _))) | Ok(None) => break,
             Ok(Some(_)) => {}
+            Err(e) if is_timeout_error(&e) => {
+                if is_idle_expired(t0, &last_activity_ms, idle_limit_ms) {
+                    break;
+                }
+            }
+            Err(_) => break,
         }
     }
 
@@ -553,6 +585,25 @@ fn handle_websocket(
     let _ = t_down.join();
     eprintln!("[ws-bridge] tunnel closed ({client_ip})");
     Ok(())
+}
+
+fn is_timeout_error(err: &io::Error) -> bool {
+    matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
+}
+
+fn touch_activity(last_activity_ms: &AtomicU64, t0: Instant) {
+    let now_ms = t0.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+    last_activity_ms.fetch_max(now_ms, Ordering::Relaxed);
+}
+
+fn is_idle_expired_at(now_ms: u64, last_ms: u64, idle_limit_ms: u64) -> bool {
+    idle_limit_ms > 0 && now_ms.saturating_sub(last_ms) >= idle_limit_ms
+}
+
+fn is_idle_expired(t0: Instant, last_activity_ms: &AtomicU64, idle_limit_ms: u64) -> bool {
+    let now_ms = t0.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+    let last_ms = last_activity_ms.load(Ordering::Relaxed);
+    is_idle_expired_at(now_ms, last_ms, idle_limit_ms)
 }
 
 // ---------------------------------------------------------------------------
@@ -1600,5 +1651,15 @@ mod tests {
             "PROXY TCP6 2001:db8::9 ::1 12345 8281\r\n"
         );
         assert_eq!(format_proxy_v1_header("unknown", 12345, dst_v4), "PROXY UNKNOWN\r\n");
+    }
+
+    #[test]
+    fn idle_timeout_tracks_bidirectional_activity() {
+        assert!(!is_idle_expired_at(299_999, 0, 300_000));
+        assert!(is_idle_expired_at(300_000, 0, 300_000));
+        // Client ping at 240s keeps tunnel alive past 300s even if TMSrv is silent.
+        assert!(!is_idle_expired_at(360_000, 240_000, 300_000));
+        // Idle limit 0 disables expiration completely.
+        assert!(!is_idle_expired_at(10_000_000, 0, 0));
     }
 }
