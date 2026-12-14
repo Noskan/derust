@@ -18,12 +18,14 @@ O que faz:
      passados a fopen/_open e as constantes de caminho). No Linux "LocalIP.txt" não é
      "localip.txt"; uma árvore copiada do Windows costuma ter esse problema. Com --fix-case,
      renomeia para o nome que o código abre.
-  4. Grava em <destino>/systemd as unidades w2-dbsrv.service e w2-tmsrv.service (e a
-     w2-w2db.service com --w2db, e a w2-w2gm.service do painel de GM com --w2gm), com os caminhos desta árvore, mais as de operação
-     (docs/OPS.md): w2-notify@.service (aviso no Discord quando uma unidade falha),
-     w2-backup@.service e os timers do backup. Copia os scripts delas (deploy/bin) para
-     <destino>/bin e cria a pasta das métricas. A instalação no sistema fica com quem opera
-     (o script imprime os comandos).
+  4. Grava em <destino>/systemd as unidades w2-dbsrv.service e w2-tmsrv.service (com --w2db,
+     copia o CLI w2db para <destino>/W2DB e configura o DBSrv diretamente no Postgres via
+     /etc/derust/dbsrv.env; com --w2gm, gera w2-w2gm.service do painel de GM e do worker /bug),
+     com os caminhos desta árvore, mais as de operação (docs/OPS.md): w2-notify@.service
+     (aviso no Discord quando uma unidade falha), w2-backup@.service, w2-backup-verify.service
+     e os timers do backup. Copia os scripts delas (deploy/bin) para <destino>/bin e cria a
+     pasta das métricas. A instalação no sistema fica com quem opera (o script imprime os
+     comandos).
 
 Não copia dados do jogo nem cria arquivos de configuração: isso é de quem opera.
 
@@ -217,48 +219,22 @@ LimitNOFILE=8192
 WantedBy=multi-user.target
 """
 
-W2DB_UNIT = """# Gerado por tools/linux_deploy.py (docs/W2DB.md, docs/OPS.md).
-# /etc/derust/w2db.env (modo 0600) tem pelo menos DATABASE_URL; o modelo é o que o script imprime.
-[Unit]
-Description=w2db (contas do DBSrv no Postgres)
-After=network-online.target postgresql.service
-Wants=postgresql.service
-OnFailure=w2-notify@%n.service
-
-[Service]
-Type=simple
-User={user}
-WorkingDirectory={run}
-EnvironmentFile=/etc/derust/w2db.env
-Environment=NO_COLOR=1
-ExecStart={run}/w2db serve --socket /run/w2db/w2db.sock
-# O socket fica em /run/w2db, só para o usuário dos servidores.
-RuntimeDirectory=w2db
-RuntimeDirectoryMode=0750
-# Só fala com o Postgres, o DBSrv e o Discord: não grava nada além do socket.
-{hardening}{common}
-[Install]
-WantedBy=multi-user.target
-"""
-
-W2DB_ENV = """# /etc/derust/w2db.env (sudo install -m 0600 -o {user} ...): lido pela w2-w2db.service.
+DBSRV_ENV = """# /etc/derust/dbsrv.env (sudo install -m 0600 -o {user} ...): lido pela w2-dbsrv.service.
 DATABASE_URL=postgres:///w2db?host=/var/run/postgresql
-# /metrics para o Prometheus (só local).
+# /metrics da camada w2db para o Prometheus (só local, compatível com job="w2db").
 W2DB_METRICS_ADDR=127.0.0.1:9730
-# Relatos do /bug no Discord: o arquivo tem o endereço do webhook do canal (modo 0600).
-#W2DB_DISCORD_WEBHOOK_FILE=/etc/derust/discord-bugs-webhook
 # Conta nova só com convite (o teste fechado).
 #W2DB_REQUIRE_INVITE=true
 """
 
-W2GM_UNIT = """# Gerado por tools/linux_deploy.py (docs/GM.md): o painel de GM, o cadastro pelo link e o bot.
-# Ouve só em 127.0.0.1; o Caddy (deploy/caddy/Caddyfile) põe o HTTPS na frente.
+W2GM_UNIT = """# Gerado por tools/linux_deploy.py (docs/GM.md): o painel de GM, o cadastro pelo link, o bot e
+# o worker do /bug no Discord. Ouve só em 127.0.0.1; o Caddy (deploy/caddy/Caddyfile) põe o HTTPS.
 # /etc/derust/w2gm.env (modo 0600) tem DATABASE_URL e W2GM_PUBLIC_URL; o modelo é o que o script
 # imprime.
 [Unit]
-Description=w2gm (painel de GM e bot do Discord)
-After=network-online.target postgresql.service w2-w2db.service
-Wants=network-online.target w2-w2db.service
+Description=w2gm (painel de GM, bot e worker /bug do Discord)
+After=network-online.target postgresql.service
+Wants=network-online.target postgresql.service
 OnFailure=w2-notify@%n.service
 
 [Service]
@@ -279,7 +255,9 @@ DATABASE_URL=postgres:///w2db?host=/var/run/postgresql
 W2GM_LISTEN=127.0.0.1:8730
 # O endereço do Caddy (deploy/caddy/Caddyfile): vai nos links do /registrar.
 W2GM_PUBLIC_URL=https://gm.exemplo.invalid
-# O bot do Discord (docs/GM.md). Sem o token, só o site roda.
+# Relatos do /bug no Discord: o arquivo tem o endereço do webhook do canal (modo 0600).
+#W2DB_DISCORD_WEBHOOK_FILE=/etc/derust/discord-bugs-webhook
+# O bot do Discord (docs/GM.md). Sem o token, só o site (e o worker /bug) roda.
 #W2GM_DISCORD_TOKEN_FILE=/etc/derust/discord-bot-token
 #W2GM_DISCORD_GUILD=<id do servidor>
 #W2GM_DISCORD_GM_ROLE=<id do cargo que cria convites>
@@ -365,6 +343,32 @@ Unit=w2-backup@{type}.service
 WantedBy=timers.target
 """
 
+BACKUP_VERIFY_UNIT = """# Gerado por tools/linux_deploy.py: verificação semanal de integridade do pgBackRest (docs/OPS.md).
+[Unit]
+Description=Verificação de integridade do backup do w2db (pgBackRest verify)
+After=postgresql.service
+OnFailure=w2-notify@%n.service
+
+[Service]
+Type=oneshot
+User={pg_user}
+ExecStart=/usr/bin/pgbackrest --stanza=w2db verify
+"""
+
+BACKUP_VERIFY_TIMER = """# Gerado por tools/linux_deploy.py (docs/OPS.md).
+[Unit]
+Description=Verificação semanal de integridade do backup do w2db
+
+[Timer]
+OnCalendar=Wed *-*-* 05:00:00
+Persistent=true
+RandomizedDelaySec=15min
+Unit=w2-backup-verify.service
+
+[Install]
+WantedBy=timers.target
+"""
+
 
 def write_units(dest, user, w2db=False, metrics=None, pg_user="postgres", w2gm=False, ws_bridge=False):
     if metrics is None:
@@ -374,9 +378,9 @@ def write_units(dest, user, w2db=False, metrics=None, pg_user="postgres", w2gm=F
     sysd.mkdir(exist_ok=True)
     bindir = dest / "bin"
     env_metrics = f"Environment=W2_METRICS_DIR={metrics}\n"
-    dbsrv_env = env_metrics + ("Environment=W2DB_SOCKET=/run/w2db/w2db.sock\n" if w2db else "")
+    dbsrv_env = env_metrics + ("EnvironmentFile=/etc/derust/dbsrv.env\n" if w2db else "")
     tmsrv_env = env_metrics + ("Environment=W2_PROXY_PROTOCOL=1\n" if ws_bridge else "")
-    dbsrv_dep = " w2-w2db.service" if w2db else ""
+    dbsrv_dep = " postgresql.service" if w2db else ""
     units = [
         ("w2-dbsrv.service", "W2PP DBSrv (banco de dados)", dest / "DBSRV/Run", "DBSrv", dbsrv_dep, dbsrv_dep,
          dbsrv_env),
@@ -389,9 +393,7 @@ def write_units(dest, user, w2db=False, metrics=None, pg_user="postgres", w2gm=F
                                   after=after, wants=wants, env=env, common=SERVICE_COMMON,
                                   hardening=hardening(server_rw_paths(exe, dest, metrics)))
     if w2db:
-        files["w2-w2db.service"] = W2DB_UNIT.format(user=user, run=dest / "W2DB", common=SERVICE_COMMON,
-                                                    hardening=hardening())
-        files["w2db.env.example"] = W2DB_ENV.format(user=user)
+        files["dbsrv.env.example"] = DBSRV_ENV.format(user=user)
     if w2gm:
         files["w2-w2gm.service"] = W2GM_UNIT.format(user=user, run=dest / "W2GM", common=SERVICE_COMMON,
                                                     hardening=hardening())
@@ -406,6 +408,8 @@ def write_units(dest, user, w2db=False, metrics=None, pg_user="postgres", w2gm=F
                                                  type="full")
     files["w2-backup-diff.timer"] = TIMER.format(desc="Backup diferencial diário do w2db",
                                                  when="Mon..Sat *-*-* 04:00:00", type="diff")
+    files["w2-backup-verify.service"] = BACKUP_VERIFY_UNIT.format(pg_user=pg_user)
+    files["w2-backup-verify.timer"] = BACKUP_VERIFY_TIMER
     paths = []
     for name, text in files.items():
         path = sysd / name
@@ -453,8 +457,8 @@ def main():
     ap.add_argument("--fix-case", action="store_true", help="renomeia os arquivos de dados para a caixa que o código abre")
     ap.add_argument("--user", default=getpass.getuser(), help="usuário das unidades do systemd (padrão: o atual)")
     ap.add_argument("--check-only", action="store_true", help="só confere a caixa dos arquivos; não cria nem copia nada")
-    ap.add_argument("--w2db", metavar="BIN", help="binário do w2db: copia para <destino>/W2DB e gera a w2-w2db.service "
-                    "(o DBSrv passa a usar o w2db)")
+    ap.add_argument("--w2db", metavar="BIN", help="binário CLI do w2db: copia para <destino>/W2DB e configura o "
+                    "w2-dbsrv.service para usar PostgreSQL direto (/etc/derust/dbsrv.env)")
     ap.add_argument("--w2gm", metavar="BIN", help="binário do w2gm: copia para <destino>/W2GM e gera a w2-w2gm.service "
                     "(painel de GM e bot; precisa do --w2db)")
     ap.add_argument("--ws-bridge", metavar="BIN", help="binário do ws-bridge: copia para <destino>/WebClient e gera "
@@ -559,17 +563,17 @@ def main():
         for u in units:
             print(f"  {u.name}")
         names = [u.name for u in units if u.suffix in (".service", ".timer")]
-        services = "w2-w2db w2-dbsrv w2-tmsrv" if args.w2db else "w2-dbsrv w2-tmsrv"
+        services = "w2-dbsrv w2-tmsrv"
         if args.w2gm:
             services += " w2-w2gm"
         if args.ws_bridge:
             services += " w2-ws-bridge"
         print("instale com: sudo cp " + " ".join(str(dest / "systemd" / n) for n in names) + " /etc/systemd/system/ && "
               f"sudo systemctl daemon-reload && sudo systemctl enable --now {services} "
-              "w2-backup-full.timer w2-backup-diff.timer")
+              "w2-backup-full.timer w2-backup-diff.timer w2-backup-verify.timer")
         print(f"node_exporter: --collector.textfile.directory={metrics} --collector.systemd (docs/OPS.md)")
         if args.w2db:
-            print(f"w2db: copie {dest / 'systemd/w2db.env.example'} para /etc/derust/w2db.env (modo 0600) e ajuste")
+            print(f"dbsrv (Postgres): copie {dest / 'systemd/dbsrv.env.example'} para /etc/derust/dbsrv.env (modo 0600) e ajuste")
         if args.w2gm:
             print(f"w2gm: copie {dest / 'systemd/w2gm.env.example'} para /etc/derust/w2gm.env (modo 0600) e ajuste; "
                   f"o HTTPS é o deploy/caddy/Caddyfile")

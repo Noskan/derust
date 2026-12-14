@@ -89,12 +89,12 @@ jobs:
       - name: Run client characterization tests (CTest)
         run: ctest --test-dir build/linux-tests --output-on-failure
 
-      - name: Build the w2db, Rust DBSrv, and Rust TMSrv services
+      - name: Build the w2db CLI, w2gm, Rust DBSrv, and Rust TMSrv services
         working-directory: services
         env:
           SQLX_OFFLINE: "true"
         run: |
-          cargo build --locked -p w2db -p dbsrv
+          cargo build --locked -p w2db -p w2gm -p dbsrv
           cargo build --locked -p tmsrv --features test-hooks
 
       # Servidores Linux em Rust (DBSrv e TMSrv com `--features test-hooks` para a duplicação
@@ -114,11 +114,11 @@ jobs:
       # O mesmo teste com as contas no w2db (Postgres): troca de mão dupla conferida pelo serial no
       # banco e uma duplicação forçada que o w2db tem de acusar. DBSrv, TMSrv e w2db rodam em
       # unidades transitórias do systemd com o isolamento das unidades de produção (--sandbox).
-      - name: Boot with the accounts in the w2db (Postgres), trade by serial and a forced dupe, sandboxed
+      - name: Boot with the accounts in Postgres (embedded w2db in DBSrv), trade by serial and a forced dupe, sandboxed
         timeout-minutes: 10
         run: |
           python3 tools/server_boot_smoke.py "$RUNNER_TEMP/linux-bin" --keep "$RUNNER_TEMP/server_boot_w2db" --require-login \
-            --w2db services/target/debug/w2db --forced-dupe --sandbox system
+            --w2db services/target/debug/w2db --w2gm services/target/debug/w2gm --forced-dupe --sandbox system
 
       - name: Upload server boot logs on failure
         if: failure()
@@ -212,6 +212,8 @@ jobs:
 
       - name: Build Rust DBSrv, TMSrv, and ws-bridge (Release)
         working-directory: services
+        env:
+          SQLX_OFFLINE: "true"
         run: cargo build --locked --release -p dbsrv --bin DBSrv -p tmsrv --bin TMSrv -p ws-bridge --bin ws-bridge
 
       # Os servidores em Rust não dependem de libgrpc++ em runtime e possuem autoteste determinístico.
@@ -244,7 +246,7 @@ jobs:
           cmp -s "$D/WebClient/ws-bridge" services/target/release/ws-bridge
           systemd-analyze verify "$D/systemd/w2-dbsrv.service" "$D/systemd/w2-tmsrv.service" "$D/systemd/w2-ws-bridge.service" "$D/systemd/w2-notify@.service"
           # Sem pipe: o código de saída do --threshold é o que reprova.
-          for u in w2-dbsrv w2-tmsrv w2-w2db w2-ws-bridge; do
+          for u in w2-dbsrv w2-tmsrv w2-ws-bridge; do
             out=$(systemd-analyze security --offline=yes --threshold=20 --no-pager "$D/systemd/$u.service")
             echo "$out" | tail -1
           done
@@ -500,8 +502,10 @@ jobs:
             --web-dir web \
             --wasm-dist "$RUNNER_TEMP/wasm-dist" \
             --user ci
+          test -f "$D/systemd/dbsrv.env.example"
           test -f "$D/systemd/w2-w2gm.service"
           test -f "$D/systemd/w2-ws-bridge.service"
+          test -f "$D/systemd/w2-backup-verify.timer"
           # Só o ExecStart precisa existir para o verify; os binários do jogo estão no job linux-native.
           for exe in DBSRV/Run/DBSrv TMSRV/Run/TMSrv; do install -m 0755 /dev/null "$D/$exe"; done
           systemd-analyze verify "$D"/systemd/*.service "$D"/systemd/*.timer

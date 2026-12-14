@@ -102,7 +102,7 @@ groups:
         annotations:
           summary: "{{ $value | humanize }} item(ns) com suspeita de duplicação (item_events, dupe_suspect)"
       - alert: RelatosParadosNaFila
-        expr: w2db_discord_queue > 20
+        expr: max(w2db_discord_queue) > 20
         for: 15m
         labels: {severity: warning}
         annotations:

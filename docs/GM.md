@@ -3,9 +3,10 @@
 O `w2gm` (`services/w2gm`, Rust) é a parte da comunidade do teste fechado:
 - o **bot do Discord**, com `/convite` e `/registrar`;
 - a **página de cadastro**, aberta pelo link de uso único do `/registrar`;
-- o **painel de GM**: busca de conta e personagem, inventário com seriais, histórico de item, rollback de personagem, bloqueio de conta e convites.
+- o **painel de GM**: busca de conta e personagem, inventário com seriais, histórico de item, rollback de personagem, bloqueio de conta e convites;
+- o **worker do `/bug` no Discord**: publica periodicamente os relatos gravados em `bug_reports` no webhook configurado (`W2DB_DISCORD_WEBHOOK_FILE`) e expõe as métricas de postagem em `127.0.0.1:8730/metrics`.
 
-Ele fala direto com o Postgres do w2db, pela biblioteca do w2db (`w2db::admin`). O DBSrv continua falando só com o `w2db serve`. O `w2gm` roda como uma unit à parte (`w2-w2gm.service`): se ele cair, o jogo continua.
+Ele fala direto com o Postgres pela biblioteca `w2db` (`w2db::admin` e `w2db::discord`), assim como o `DBSrv`. O `w2gm` roda como uma unit à parte (`w2-w2gm.service`): se ele cair, o jogo continua.
 
 ## Como funciona
 
@@ -18,7 +19,7 @@ Ele fala direto com o Postgres do w2db, pela biblioteca do w2db (`w2db::admin`).
 
 Um convite aberto pode ser cancelado no painel. Cancelado, o link que já saiu para de valer.
 
-Com `W2DB_REQUIRE_INVITE=true` no w2db, o `ImportUser` do DBSrv deixa de criar contas, e o cadastro pelo link fica sendo o único caminho.
+Com `W2DB_REQUIRE_INVITE=true` em `/etc/derust/dbsrv.env`, o `ImportUser` do DBSrv deixa de criar contas, e o cadastro pelo link fica sendo o único caminho.
 
 ### Contas de GM
 
@@ -79,8 +80,9 @@ Depois do w2db (`docs/W2DB.md`, `docs/OPS.md`):
 
 1. **Binário e unit:** `python3 tools/linux_deploy.py /srv/derust --w2db <w2db> --w2gm <w2gm> --user <usuário>`. Ele copia o binário para `W2GM/` e grava `systemd/w2-w2gm.service` e `systemd/w2gm.env.example`.
 2. **Configuração:** `/etc/derust/w2gm.env` a partir do modelo, com modo 0600:
-   - `DATABASE_URL`, o mesmo do w2db;
+   - `DATABASE_URL`, o mesmo do `DBSrv`;
    - `W2GM_PUBLIC_URL`, o endereço HTTPS do site;
+   - opcionalmente `W2DB_DISCORD_WEBHOOK_FILE` para o worker de relatos `/bug`;
    - para o bot, `W2GM_DISCORD_TOKEN_FILE`, `W2GM_DISCORD_GUILD` e `W2GM_DISCORD_GM_ROLE`.
 3. **Bot do Discord:**
    - Crie uma aplicação no portal de desenvolvedores do Discord e grave o token do bot num arquivo com modo 0600 (`/etc/derust/discord-bot-token`).
@@ -113,7 +115,7 @@ cargo test -p w2db --test admin
 cargo test -p w2gm
 ```
 
-- **`services/w2db/tests/admin.rs`**, com o serviço gRPC do outro lado:
+- **`services/w2db/tests/admin.rs`**, direto sobre PostgreSQL:
   - sessões: marca, desmarca e `ResetSessions`;
   - bloqueio no login: por um dia, para sempre, desbloqueio e bloqueio vencido;
   - rollback com cada caso de item: volta com o serial, volta com serial novo, ficou com outra conta e saiu do personagem. Também a recusa com a conta no jogo e o jogo gravando depois sem suspeita de duplicação;

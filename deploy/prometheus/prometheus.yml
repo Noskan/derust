@@ -19,9 +19,14 @@ scrape_configs:
   - job_name: node
     static_configs:
       - targets: ["127.0.0.1:9100"]
+  # Métricas da camada w2db (pool Postgres, filas, WAL, anti-dupe), expostas pelo próprio DBSrv.
   - job_name: w2db
     static_configs:
       - targets: ["127.0.0.1:9730"]
+  # Métricas do worker /bug do Discord no w2gm (endpoint bloqueado externamente pelo Caddy).
+  - job_name: w2gm
+    static_configs:
+      - targets: ["127.0.0.1:8730"]
   - job_name: ws-bridge
     static_configs:
       - targets: ["127.0.0.1:8080"]

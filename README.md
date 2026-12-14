@@ -5,17 +5,17 @@ Monorepo unificando o servidor (**W2PP**) e o cliente (**TMProject**) do *With Y
 ## Estrutura do Projeto
 
 - `services/` — Servidores, ponte Web, suítes de teste e utilitários em Rust (`#![forbid(unsafe_code)]` em `dbsrv*`, `tmsrv*`, `ws-bridge`, `tmclient-*`, `loadbot`, `tmfuzz` e `tmscenario`):
-  - `services/dbsrv-core/` + `services/dbsrv/` (`DBSrv`) — Servidor de banco de dados em Rust (gRPC para `w2db`, flat-file legado e métricas Prometheus).
+  - `services/dbsrv-core/` + `services/dbsrv/` (`DBSrv`) — Servidor de banco de dados em Rust (PostgreSQL direto via crate `w2db` com filas FIFO concorrentes por conta, fallback atômico `w2db_pending/*.json`, flat-file legado e métricas Prometheus em `:9730`).
   - `services/tmsrv-core/` + `services/tmsrv/` (`TMSrv`) — Game server completo em Rust (26 slices migrados + daemon assíncrono).
   - `services/ws-bridge/` (`ws-bridge`) — Ponte HTTP + WebSocket em Safe Rust servindo o cliente Web (`web/`, `TMProject.{js,wasm}`, `core.pack` gzip, Range 206, ETag, proteção anti-DoS e `/metrics` Prometheus) sobre o `TMSrv` interno.
   - `services/tmclient-*` + `services/tmclient-ffi/` — Núcleo do cliente em Safe Rust (11 crates compilados como staticlib para `wasm32-unknown-emscripten` e `x86_64-unknown-linux-gnu`).
   - `services/tmscenario/` (`tmscenario`) — 82 cenários funcionais + 9 varreduras de dados (~27.350 casos) contra o `TMSrv` de produção em Rust (`coverage_map.py` mede cobertura `llvm-cov` de 60/60 handlers).
   - `services/loadbot/` (`loadbot`) — Bots de carga da B4 em Rust seguro (`selftest`, `plan`, `prepare`, `run` via `tools/load_bots.py`).
   - `services/tmfuzz/` (`tmfuzz`) — Fuzzing em Rust seguro do `PacketFramer` e do `TmWorld` real (`tools/fuzz_tmsrv.py`).
-  - `services/w2db/` (`w2db`) — Serviço de persistência PostgreSQL via gRPC em Unix socket. Ver [`docs/W2DB.md`](docs/W2DB.md).
-  - `services/w2gm/` (`w2gm`) — Painel web de GM e bot Discord. Ver [`docs/GM.md`](docs/GM.md).
+  - `services/w2db/` (`w2db`) — Biblioteca de persistência PostgreSQL embutida no `DBSrv`/`w2gm` + CLI operacional (`migrate`, `check`, `import`, `export`, `invite`, `metrics`, `recover-pending`, `prune`). Ver [`docs/W2DB.md`](docs/W2DB.md).
+  - `services/w2gm/` (`w2gm`) — Painel web de GM, bot Discord e worker de relatos `/bug` (com `/metrics` em `:8730`). Ver [`docs/GM.md`](docs/GM.md).
 - `shared/protocol/` (`w2_shared`) — Cabeçalhos compartilhados (`GameStructs.h`, `Opcodes.h`, `ItemEffect.h`, `Language.h` e `account_layout.txt`).
-- `web/` — Shell Web oficial (`index.html`, `shell.js`, `sw.js`) em `1440×1080` (4:3) com cache OPFS de `core.pack`, WebGPU e áudio Web Audio API.
+- `web/` — Shell Web oficial (`index.html`, `shell.js`, `sw.js`) em `1440×1080` (4:3) com cache OPFS de `core.pack`, armazenamento persistente (`navigator.storage.persist()`), cache `/assets/*` versionado via `assetsTag`, WebGPU e áudio Web Audio API.
 - [`client/`](client/README.md) — Cliente oficial WebAssembly/WebGPU (e alvo nativo Linux WebGPU/NULL para dev e smoke headless), organizado em:
   - `client/src/` (`TMProject`) — `core/`, `common/`, `net/`, `crypto/` (`tm_crypto`), `render/`, `audio/`, `ui/`, `scene/`, `world/`, `entities/`, `skills/`, `effects/`, `gameplay/`, `resources/` e camada de plataforma `platform/` (`d3d9_wgpu/`, `sdl_host.cpp`, `vfs.cpp`, `audio_sdl.cpp`, `net_transport.cpp`).
   - `client/docs/` — Documentação auxiliar do cliente.

@@ -4,7 +4,7 @@ conferências da aprovação.
 
 Sobe, num diretório de trabalho:
   - a árvore do jogo (tools/global_server_data.py, com DropItem 1, como o server_boot_smoke);
-  - um Postgres próprio e o `w2db serve` (W2Db do server_boot_smoke);
+  - um Postgres próprio inicializado com `w2db migrate` (W2Db do server_boot_smoke);
   - as contas dos bots, inventadas (`loadbot prepare` e `w2db import`): LB00000, LB00001...;
   - DBSrv e TMSrv em Rust (services/target/release[-pgo]);
   - um Prometheus (a versão da produção) com as regras de deploy/prometheus/rules/derust.yml, sem
@@ -435,8 +435,7 @@ def main():
     t_start = time.time()
     try:
         db = smoke.W2Db(work / "w2db", w2db_exe, smoke.find_pg_bin(args.pg_bin))
-        (db_dir / "w2db.txt").write_text(f"{db.socket}\n")
-        exporter.watch("w2db", db.proc.pid)
+        (db_dir / "w2db.txt").write_text(f"{db.url}\n")
 
         # As contas inventadas dos bots.
         accounts = work / "accounts"
@@ -455,7 +454,7 @@ def main():
             raise SystemExit(f"w2db import: {n} contas no banco, esperava {args.bots}")
         print(f"{n} contas de bot importadas no w2db ({time.time() - t0:.0f}s)")
 
-        servers.append(host.start("DBSrv", db_dir))
+        servers.append(host.start("DBSrv", db_dir, extra_env={"W2DB_METRICS_ADDR": db.metrics_addr}, extra_rw=(db.sock,)))
         problems += smoke.wait_port(smoke.DB_PORT, "127.0.0.1", servers, 120)
         if not problems:
             servers.append(host.start("TMSrv", tm_dir))
@@ -474,7 +473,7 @@ def main():
                 break
             time.sleep(1)
         print(f"DBSrv e TMSrv no ar ({game_host}:{smoke.GAME_PORT}), mundo povoado")
-        prom = Prometheus(prom_exe, work / "prom", exporter.address, db.metrics_url.split("/")[2])
+        prom = Prometheus(prom_exe, work / "prom", exporter.address, db.metrics_addr)
 
         # Os bots.
         cmd = [str(loadbot), "run", "--tree", str(game_tree), "--host", game_host, "--port", str(smoke.GAME_PORT),
@@ -555,7 +554,7 @@ def main():
         problems += sanitizer_errors([db_dir / "stderr.log", tm_dir / "stderr.log"])
 
         # Memória.
-        for name in ("TMSrv", "DBSrv", "w2db"):
+        for name in ("TMSrv", "DBSrv"):
             g, window = memory_growth(exporter.samples.get(name, []), info["duracao_s"])
             if g is None:
                 continue

@@ -7,8 +7,8 @@ caminhos da árvore.
 
 | Peça | O que faz | Onde |
 |---|---|---|
-| TMSrv, DBSrv | gravam métricas em arquivo a cada 15 s | `$W2_METRICS_DIR/w2_tmsrv.prom`, `w2_dbsrv.prom` |
-| w2db | `/metrics` e os relatos do `/bug` no Discord | `127.0.0.1:9730`, `W2DB_DISCORD_WEBHOOK_FILE` |
+| TMSrv, DBSrv | gravam métricas em arquivo a cada 15 s; o `DBSrv` também serve `/metrics` da camada `w2db` em `127.0.0.1:9730` | `$W2_METRICS_DIR/w2_tmsrv.prom`, `w2_dbsrv.prom`, `127.0.0.1:9730` |
+| w2gm | painel de GM, bot do Discord, worker do `/bug` e `/metrics` das postagens no Discord | `127.0.0.1:8730`, `W2DB_DISCORD_WEBHOOK_FILE` |
 | node_exporter | a máquina, as units (`--collector.systemd`) e os `.prom` | `127.0.0.1:9100` |
 | Prometheus | coleta e avalia os alertas | `deploy/prometheus/` |
 | Alertmanager | manda os alertas para o Discord | `deploy/alertmanager/alertmanager.yml` |
@@ -58,12 +58,13 @@ caminhos da árvore.
 - **Onde ver:** a série aparece na primeira recusa. O painel "Recusas dos handlers" mostra as 10
   maiores, e o alerta `PicoDeRecusas` dispara com mais de 20 recusas iguais em 10 min.
 
-**w2db (`/metrics`, `--metrics-addr` ou `W2DB_METRICS_ADDR`):**
-- `w2db_rpc_requests_total`, `w2db_rpc_errors_total` e `w2db_rpc_duration_seconds` por método.
+**Camada w2db no `DBSrv` (`127.0.0.1:9730/metrics`, `W2DB_METRICS_ADDR`) e worker `/bug` no `w2gm` (`127.0.0.1:8730/metrics`):**
+- `w2db_rpc_requests_total`, `w2db_rpc_errors_total` e `w2db_rpc_duration_seconds` por operação.
+- `w2db_pool_connections{state="total|idle"}`, `w2db_queue_inflight`, `w2db_deadlock_retries_total` e `w2db_pruned_orphans_total`.
 - `w2db_login_failures_total{reason}`, `w2db_dupe_suspects_total` e
   `w2db_version_conflicts_total`.
-- O `/bug`: `w2db_bug_reports_total`, `w2db_bug_reports_limited_total`, `w2db_discord_posts_total`,
-  `w2db_discord_post_failures_total` e `w2db_discord_queue`.
+- O `/bug`: `w2db_bug_reports_total` e `w2db_bug_reports_limited_total` (no `DBSrv`); `w2db_discord_posts_total`,
+  `w2db_discord_post_failures_total` e `w2db_discord_queue` (no `w2gm`).
 - Lido do banco na hora da coleta: `w2db_database_up` e o arquivamento do WAL (`pg_stat_archiver`):
   `w2db_wal_archived_total`, `w2db_wal_archive_failures_total` e os horários do último arquivado e
   da última falha.
@@ -103,31 +104,30 @@ quedas ficaram sem aviso. O intervalo entre reinícios também dobra até 5 min 
 em arquivo de modo 0600 e nunca no log.
 - **Alertas:** `/etc/prometheus/discord-alerts-webhook` para o Alertmanager e
   `/etc/derust/discord-alerts-webhook` para o `w2-notify`.
-- **Relatos:** `/etc/derust/discord-bugs-webhook` para o w2db (`W2DB_DISCORD_WEBHOOK_FILE`).
+- **Relatos:** `/etc/derust/discord-bugs-webhook` para o `w2gm` (`W2DB_DISCORD_WEBHOOK_FILE` em `/etc/derust/w2gm.env`).
 
 ## `/bug`
 
 O jogador digita `/bug o que aconteceu` (até 127 caracteres) e o relato segue este caminho:
 - **TMSrv:** responde "Relato enviado. Obrigado!", limita a 1 relato por minuto por conexão e manda
   a conta, o personagem, o canal e a posição ao DBSrv (`_MSG_DBBugReport`, 0x828).
-- **DBSrv:** registra no log e grava no w2db (`ReportBug`).
-- **w2db:** limita a 5 relatos por hora por personagem e grava em `bug_reports`.
-- **Discord:** uma tarefa do w2db posta a fila a cada 10 s. O texto do jogador sai escapado, sem
+- **DBSrv:** registra no log e grava diretamente na tabela `bug_reports` do Postgres (limitado a 5 relatos por hora por personagem).
+- **w2gm (Discord):** uma tarefa em segundo plano no `w2gm` consulta `bug_reports` a cada 10 s e posta no webhook. O texto do jogador sai escapado, sem
   menção a ninguém (`allowed_mentions` vazio) e sem prévia de link. O relato que o Discord recusa
   volta para a fila; depois de 10 tentativas fica só no banco.
 
-Sem o w2db, o relato fica só no log do DBSrv.
+Sem Postgres configurado, o relato fica só no log do DBSrv.
 
 ## Backup
 
-O pgBackRest guarda num bucket S3 compatível fora da VPS, com criptografia (`aes-256-cbc`):
+O pgBackRest guarda num bucket S3 compatível fora da VPS, com criptografia (`aes-256-cbc`) e arquivamento assíncrono (`archive-async=y`, `spool-path=/var/spool/pgbackrest`):
 - **Completo:** um por semana, no domingo às 04:00 (`w2-backup-full.timer`).
 - **Diferencial:** nos outros dias (`w2-backup-diff.timer`).
+- **Verificação semanal:** `pgbackrest --stanza=w2db verify` toda quarta-feira às 05:00 (`w2-backup-verify.timer`).
 - **WAL:** contínuo, pelo `archive_command`. O `archive_timeout = 300` fecha o segmento a cada
   5 minutos quando houve escrita, então a perda máxima numa restauração é de cerca de 5 minutos.
-- **Retenção:** 2 backups completos, 7 diferenciais diários e WAL contínuo dos últimos 3 backups
-  (cerca de 3 dias de restauração ponto a ponto; os backups retidos mais antigos continuam
-  restauráveis no instante do próprio backup).
+- **Retenção:** 2 backups completos, 7 diferenciais diários e WAL contínuo alinhado aos 7 diferenciais
+  (7 dias completos de restauração ponto a ponto).
 
 Para instalar (Debian, Postgres 17):
 
@@ -145,7 +145,7 @@ Sem o assistente, os passos são:
 1. As chaves e a `repo1-cipher-pass` em `/etc/pgbackrest/conf.d/secrets.conf` (modo 0600, dono
    `postgres`). **Guarde a `repo1-cipher-pass` fora da VPS:** sem ela o backup não abre.
 2. `sudo -u postgres pgbackrest --stanza=w2db stanza-create` e depois `check`.
-3. `systemctl enable --now w2-backup-full.timer w2-backup-diff.timer` e o primeiro completo à
+3. `systemctl enable --now w2-backup-full.timer w2-backup-diff.timer w2-backup-verify.timer` e o primeiro completo à
    mão, com `systemctl start w2-backup@full.service`.
 
 O `repo1-bundle=y` junta os arquivos pequenos do Postgres em poucos objetos no bucket. Sem ele,
@@ -200,7 +200,7 @@ O `w2db check` só lê, e sai com 1 se achar problema. Ele confere:
 Ele também mostra a última gravação e o último evento, para conferir contra o instante pedido.
 
 Para voltar o jogo a um backup:
-1. Pare o TMSrv, o DBSrv e o w2db.
+1. Pare o TMSrv, o DBSrv e o w2gm.
 2. Restaure com o `pgbackrest restore` padrão no diretório do Postgres, com o Postgres parado
    (`--delta`, e `--type=time --target=...` para um instante).
 3. Suba o Postgres e rode o `w2db check`.
@@ -223,7 +223,7 @@ Na ordem, depois do Postgres e do pgBackRest acima:
    Ele monta a árvore e gera as units em `/srv/derust/systemd`. O pacote
    `prometheus-node-exporter` precisa ler `/srv/derust/metrics`, então a árvore não pode ficar
    numa pasta pessoal fechada.
-2. `/etc/derust/w2db.env` a partir de `systemd/w2db.env.example` (modo 0600). Com o painel de GM
+2. `/etc/derust/dbsrv.env` a partir de `systemd/dbsrv.env.example` (modo 0600, com `DATABASE_URL` e `W2DB_METRICS_ADDR=127.0.0.1:9730`). Com o painel de GM
    (`--w2gm`), o `/etc/derust/w2gm.env` e o Caddy, como em `docs/GM.md`. Os webhooks e o bot do
    Discord são gravados pelo `w2-setup-secrets` (seção "Segredos").
    **IP do DBSrv:** o DBSrv descobre o próprio grupo resolvendo o hostname da máquina e
@@ -262,9 +262,9 @@ e dashboard Grafana são publicadas com `python3 tools/deploy_prod.py` (ver [`WE
 - **80 e 443**, o Caddy: cliente Web (`/`, `/ws`), painel de GM (`/gm`), cadastro (`/registrar/*`), Grafana e certificado;
 - **22**, o SSH, só com chave.
 
-Fica tudo local: o `ws-bridge` (8080), o `TMSrv` (8281), o `DBSrv` (7514) e a porta de admin dele
-(8895), o Postgres, o socket do `w2db`, o Prometheus, o Alertmanager, o `node_exporter`, o `/metrics`
-do `w2db`, o Grafana e o `w2gm`. Esses serviços já ouvem em 127.0.0.1 ou num Unix socket, e o firewall
+Fica tudo local: o `ws-bridge` (8080), o `TMSrv` (8281), o `DBSrv` (7514), a porta de admin dele
+(8895) e o `/metrics` dele (9730), o Postgres, o Prometheus, o Alertmanager, o `node_exporter`,
+o Grafana e o `w2gm` (8730). Esses serviços já ouvem em 127.0.0.1 ou num Unix socket, e o firewall
 é a segunda trava. A política é
 descartar o resto, inclusive o encaminhamento.
 
@@ -298,17 +298,16 @@ sudo sshd -t && sudo systemctl reload ssh
 
 ## Isolamento das units
 
-As units que ficam no ar (`w2-dbsrv`, `w2-tmsrv`, `w2-w2db` e `w2-w2gm`) têm o mesmo isolamento,
+As units que ficam no ar (`w2-dbsrv`, `w2-tmsrv`, `w2-w2gm` e `w2-ws-bridge`) têm o mesmo isolamento,
 a lista `HARDENING` de `tools/linux_deploy.py`:
 - **usuário sem privilégios** (`User=`), sem nenhuma capability (`CapabilityBoundingSet=`) e sem
   como ganhar privilégio (`NoNewPrivileges`, `RestrictSUIDSGID`);
 - **disco só para leitura** (`ProtectSystem=strict`, `ProtectHome=read-only`). Cada unit grava só
   no que precisa (`ReadWritePaths=`):
-  - DBSrv: o `DBSRV/Run` (contas, personagens, logs, o `control.fifo`), o `Common` (`Import*`,
+  - DBSrv: o `DBSRV/Run` (`w2db_pending`, logs, `control.fifo`), o `Common` (`Import*`,
     `Error` e a página de status) e a pasta das métricas;
   - TMSrv: o `TMSRV/Run`, o `Common` e as métricas;
-  - w2db: só o socket em `/run/w2db` (`RuntimeDirectory=`);
-  - w2gm: nada;
+  - w2gm e ws-bridge: nada;
 - **`/tmp` e `/dev` próprios**, kernel, cgroups, relógio e hostname protegidos, e os processos
   dos outros usuários escondidos em `/proc` (`ProtectProc=invisible`);
 - **rede:** só sockets IPv4, IPv6 e Unix (`RestrictAddressFamilies=`). O DBSrv e o w2db não

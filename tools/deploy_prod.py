@@ -29,11 +29,11 @@ DEFAULT_URL = "https://derust.noskan.org"
 DEFAULT_REMOTE_ROOT = "/srv/derust"
 DEFAULT_EMSDK = Path.home() / ".local/emsdk/emsdk_env.sh"
 
-# (chave CLI, pacote cargo, nome do binário, caminho destino na VPS, unit systemd, checa jogadores online?)
+# (chave CLI, pacote cargo, nome do binário, caminho destino na VPS, unit systemd ou None para CLI, checa jogadores online?)
 SERVER_SPECS = [
     ("tmsrv", "tmsrv", "TMSrv", "TMSRV/Run/TMSrv", "w2-tmsrv.service", True),
     ("dbsrv", "dbsrv", "DBSrv", "DBSRV/Run/DBSrv", "w2-dbsrv.service", True),
-    ("w2db", "w2db", "w2db", "W2DB/w2db", "w2-w2db.service", True),
+    ("w2db", "w2db", "w2db", "W2DB/w2db", None, False),
     ("w2gm", "w2gm", "w2gm", "W2GM/w2gm", "w2-w2gm.service", False),
 ]
 
@@ -48,7 +48,7 @@ ASSET_EXCLUDES = [
 ]
 
 
-def run(cmd, *, cwd=None, shell=False, dry_run=False, capture=False):
+def run(cmd, *, cwd=None, shell=False, dry_run=False, capture=False, env=None):
     pretty = cmd if isinstance(cmd, str) else " ".join(shlex.quote(str(c)) for c in cmd)
     print(f"+ {pretty}", flush=True)
     if dry_run:
@@ -61,6 +61,7 @@ def run(cmd, *, cwd=None, shell=False, dry_run=False, capture=False):
         check=True,
         text=True,
         capture_output=capture,
+        env=env,
     )
     return res.stdout if capture else ""
 
@@ -87,7 +88,9 @@ def build_rust(bins, jobs, dry_run):
     cmd = ["cargo", "build", "--release", "--locked", "-j", str(jobs)]
     for pkg, bin_name in bins:
         cmd += ["-p", pkg, "--bin", bin_name]
-    run(cmd, cwd=ROOT / "services", dry_run=dry_run)
+    env = dict(os.environ)
+    env.setdefault("SQLX_OFFLINE", "true")
+    run(cmd, cwd=ROOT / "services", dry_run=dry_run, env=env)
 
 
 def check_online_players(host, remote_root, force, dry_run):
@@ -257,13 +260,17 @@ def main():
         for _, _, bin_name, rel_dst, unit, _ in selected_servers:
             dst = f"{remote_root}/{rel_dst}"
             stage = f"/tmp/derust-{bin_name}.{ts}"
+            remote_cmds.append(
+                f"if [ -f {shlex.quote(dst)} ]; then sudo -n cp -a {shlex.quote(dst)} {shlex.quote(bk + '/' + bin_name)}; fi"
+            )
+            if unit:
+                remote_cmds.append(f"sudo -n systemctl stop {shlex.quote(unit)}")
             remote_cmds += [
-                f"sudo -n cp -a {shlex.quote(dst)} {shlex.quote(bk + '/' + bin_name)}",
-                f"sudo -n systemctl stop {shlex.quote(unit)}",
                 f"sudo -n install -o derust -g derust -m 0755 {shlex.quote(stage)} {shlex.quote(dst)}",
                 f"rm -f {shlex.quote(stage)}",
-                f"sudo -n systemctl start {shlex.quote(unit)}",
             ]
+            if unit:
+                remote_cmds.append(f"sudo -n systemctl start {shlex.quote(unit)}")
 
     if restart_ws_bridge:
         remote_cmds.append(f"sudo -n chown -R derust:derust {shlex.quote(remote_root + '/WebClient/web')} {shlex.quote(remote_root + '/WebClient/dist')}")
@@ -288,7 +295,7 @@ def main():
             "sudo -n systemctl restart grafana-server.service",
         ]
 
-    units_to_check = ["w2-ws-bridge.service", "w2-tmsrv.service", "w2-dbsrv.service", "w2-w2db.service", "w2-w2gm.service", "caddy.service"]
+    units_to_check = ["w2-ws-bridge.service", "w2-tmsrv.service", "w2-dbsrv.service", "w2-w2gm.service", "caddy.service"]
     if args.grafana:
         units_to_check.append("grafana-server.service")
     remote_cmds.append("sleep 2")

@@ -24,12 +24,10 @@ import getpass
 import os
 import re
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
 import time
-import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -130,12 +128,6 @@ def restore(pgbackrest, config, pg_bin, into, w2db, db_user, target=None, keep=F
                   f"{pg_bin / 'pg_ctl'} -D {data} stop")
 
 
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 def selftest(args):
     pg_bin = find_pg_bin(args.pg_bin)
     pgbackrest = args.pgbackrest or shutil.which("pgbackrest") or sys.exit("não achei o pgbackrest (--pgbackrest)")
@@ -157,7 +149,7 @@ repo1-retention-full-type=count
 repo1-retention-full=2
 repo1-retention-diff=7
 repo1-retention-archive-type=diff
-repo1-retention-archive=3
+repo1-retention-archive=7
 compress-type=zst
 start-fast=y
 log-path={work}/log
@@ -179,8 +171,6 @@ pg1-user={user}
         f"archive_command = '{archive}'\narchive_timeout = 300\nmax_wal_senders = 3\n")
     src = Pg(pg_bin, src_data, sock, user)
     src.start(log=work / "src.log")
-    metrics_port = free_port()
-    serve = None
     failures = []
     try:
         src.sql("CREATE DATABASE w2db", db="postgres")
@@ -206,24 +196,17 @@ pg1-user={user}
         # O WAL de depois do alvo tem de estar no repositório (a recuperação para no primeiro
         # commit depois dele).
         run(bk + ["check"])
+        run(bk + ["verify"])
+        print("pgbackrest verify: ok")
 
-        # As métricas do arquivamento pelo /metrics do w2db.
-        serve = subprocess.Popen([str(w2db), "serve", "--socket", str(sock / "w2db.sock"), "--metrics-addr",
-                                  f"127.0.0.1:{metrics_port}"], env=env, stdout=subprocess.DEVNULL,
-                                 stderr=subprocess.DEVNULL)
-        text = ""
-        for _ in range(100):
-            try:
-                text = urllib.request.urlopen(f"http://127.0.0.1:{metrics_port}/metrics", timeout=2).read().decode()
-                break
-            except OSError:
-                time.sleep(0.1)
+        # As métricas do arquivamento pelo subcomando CLI `w2db metrics`.
+        text = run([w2db, "metrics"], env=env)
         m = re.search(r"^w2db_wal_archived_total (\d+)$", text, re.M)
         f = re.search(r"^w2db_wal_archive_failures_total (\d+)$", text, re.M)
         if not m or int(m.group(1)) == 0 or not f or int(f.group(1)) != 0:
             failures.append(f"métricas do arquivamento: {m and m.group(0)} {f and f.group(0)}")
         else:
-            print(f"/metrics: {m.group(0)}, {f.group(0)}")
+            print(f"w2db metrics: {m.group(0)}, {f.group(0)}")
 
         def invites(pg):
             return {r[0] for r in pg.sql("SELECT discord_id FROM invites")}
@@ -249,9 +232,6 @@ pg1-user={user}
                 shutil.rmtree(work / "restore", ignore_errors=True)
                 shutil.rmtree(pg.sock, ignore_errors=True)
     finally:
-        if serve is not None:
-            serve.terminate()
-            serve.wait(10)
         src.stop()
         if not args.keep:
             shutil.rmtree(work, ignore_errors=True)

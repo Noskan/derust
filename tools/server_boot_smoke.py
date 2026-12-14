@@ -42,9 +42,11 @@ alerta (ServerAlert, a antiga MessageBox) escreve "[título] texto" no stderr, q
 fechar a janela. O LoginClient.exe roda no wine (32 bits, num prefixo próprio, dentro do diretório de trabalho, e
 num Xvfb próprio): é um cliente Windows contra servidores Linux.
 
-Com --w2db (o binário de services/w2db), as contas ficam no Postgres em vez de ./account: o teste
-sobe um cluster Postgres próprio (initdb no diretório de trabalho, só Unix socket) e o `w2db serve`,
-e aponta o DBSrv para ele (w2db.txt). Confere também, no banco:
+Com --w2db (o binário CLI de services/w2db), as contas ficam no Postgres em vez de ./account: o
+teste sobe um cluster Postgres próprio (initdb no diretório de trabalho, só Unix socket), aplica
+as migrações com `w2db migrate` e aponta o DBSrv diretamente para o Postgres (w2db.txt +
+W2DB_METRICS_ADDR). Com --w2gm (opcional), sobe também o `w2gm serve` para conferir o envio dos
+relatos `/bug` ao webhook falso do Discord. Confere também, no banco:
   9. As contas e os personagens criados pelo caminho do jogo, sem senha em claro, e os itens de
      cada um com serial e evento de criação.
  10. A troca de mão dupla do LoginClient pelo serial: a arma de reserva (Carry[0]) criada em cada
@@ -300,12 +302,15 @@ class LinuxHost:
         # W2_METRICS_DIR dos servidores (common/Metrics.h), definido no boot.
         self.metrics_dir = None
 
-    def start(self, name, cwd):
+    def start(self, name, cwd, extra_env=None, extra_rw=()):
         log = cwd / "stderr.log"
         env = dict(os.environ)
         if self.metrics_dir is not None:
             env["W2_METRICS_DIR"] = str(self.metrics_dir)
+        if extra_env:
+            env.update(extra_env)
         rw = [cwd, cwd.parent.parent / "Common"] + ([self.metrics_dir] if self.metrics_dir is not None else [])
+        rw.extend(extra_rw)
         proc = spawn(self.sandbox, [cwd / name], cwd, env, rw, subprocess.DEVNULL, open(log, "wb"))
         return Server(self, name, proc, log)
 
@@ -522,50 +527,56 @@ def check_bug_logs(tm_log, db_log):
 
 
 def check_w2db_ops(db, dupe, timeout=20):
-    """O /bug no banco e no Discord falso, e o /metrics do w2db."""
+    """O /bug no banco (e no Discord falso via w2gm, quando ativo), e o /metrics do DBSrv/w2gm."""
     problems = []
     rows = db.sql("SELECT character_name, text, posted_at IS NOT NULL FROM bug_reports")
     if [(r[0], r[1]) for r in rows] != [(LOGIN_CHAR, BUG_TEXT)]:
         return [f"w2db: bug_reports {rows}, esperado o relato de {LOGIN_CHAR}"]
-    end = time.time() + timeout
-    while not db.webhook.posts and time.time() < end:
-        time.sleep(0.2)
-    if len(db.webhook.posts) != 1:
-        problems.append(f"Discord falso: {len(db.webhook.posts)} post(s), esperado 1")
-    else:
-        body = db.webhook.posts[0][1]
-        content = body.get("content", "")
-        if LOGIN_CHAR not in content or "\\@everyone" not in content or body.get("allowed_mentions") != {"parse": []}:
-            problems.append(f"Discord falso: post sem o relato escapado ou com menções: {body}")
+    if db.webhook is not None:
+        end = time.time() + timeout
+        while not db.webhook.posts and time.time() < end:
+            time.sleep(0.2)
+        if len(db.webhook.posts) != 1:
+            problems.append(f"Discord falso: {len(db.webhook.posts)} post(s), esperado 1")
+        else:
+            body = db.webhook.posts[0][1]
+            content = body.get("content", "")
+            if LOGIN_CHAR not in content or "\\@everyone" not in content or body.get("allowed_mentions") != {"parse": []}:
+                problems.append(f"Discord falso: post sem o relato escapado ou com menções: {body}")
+        gm_m = db.gm_metrics()
+        if gm_m.get("w2db_discord_posts_total") != 1:
+            problems.append(f"/metrics do w2gm: w2db_discord_posts_total = {gm_m.get('w2db_discord_posts_total')}, esperado 1")
     m = db.metrics()
     want = {
         "w2db_bug_reports_total": 1,
-        "w2db_discord_posts_total": 1,
         "w2db_dupe_suspects_total": 1 if dupe else 0,
         "w2db_database_up": 1,
         'w2db_rpc_errors_total{method="SaveAccount"}': 0,
     }
     for series, v in want.items():
         if m.get(series) != v:
-            problems.append(f"/metrics do w2db: {series} = {m.get(series)}, esperado {v}")
+            problems.append(f"/metrics do w2db (DBSrv): {series} = {m.get(series)}, esperado {v}")
     if m.get('w2db_rpc_requests_total{method="SaveAccount"}', 0) == 0:
-        problems.append("/metrics do w2db: nenhuma gravação contada")
+        problems.append("/metrics do w2db (DBSrv): nenhuma gravação contada")
     if not problems:
         saves = m['w2db_rpc_requests_total{method="SaveAccount"}']
-        print(f"w2db: /bug no banco e no Discord falso (escapado, sem menção); /metrics com {saves:.0f} gravações")
+        extra = " e no Discord falso via w2gm (escapado, sem menção)" if db.webhook is not None else ""
+        print(f"w2db: /bug no banco{extra}; /metrics do DBSrv com {saves:.0f} gravações")
     return problems
 
 
 class W2Db:
-    """Postgres próprio (só Unix socket, sem fsync) e o `w2db serve` em cima dele. Os sockets ficam
-    num diretório curto do sistema: o caminho de um Unix socket tem limite de ~107 bytes."""
+    """Postgres próprio (só Unix socket, sem fsync) inicializado via `w2db migrate`. Opcionalmente
+    sobe também o `w2gm serve` para conferir o worker `/bug` do Discord e `/metrics` do w2gm."""
 
-    def __init__(self, work, exe, pg_bin, timeout=60, sandbox=None):
+    def __init__(self, work, exe, pg_bin, timeout=60, sandbox=None, w2gm_exe=None):
         self.work, self.exe, self.pg_bin = work, Path(exe), pg_bin
         work.mkdir(parents=True, exist_ok=True)
         self.sock = Path(tempfile.mkdtemp(prefix="w2db_"))
         self.data = work / "pg"
         self.proc = None
+        self.webhook = None
+        self.gm_metrics_url = None
         quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.STDOUT}
         subprocess.run([str(pg_bin / "initdb"), "-D", str(self.data), "-U", "w2", "--auth=trust", "-E", "UTF8",
                         "--locale=C", "--no-sync"], check=True, **quiet)
@@ -575,25 +586,43 @@ class W2Db:
         self.url = f"postgres://w2@localhost/postgres?host={self.sock}"
         self.sql("CREATE DATABASE w2db", db="postgres")
         self.url = f"postgres://w2@localhost/w2db?host={self.sock}"
-        self.socket = self.sock / "w2db.sock"
-        # Webhook falso do Discord para os relatos do /bug, e o /metrics numa porta livre.
-        self.webhook = FakeWebhook()
-        hook_file = work / "discord-webhook"
-        hook_file.write_text(self.webhook.url + "\n")
+
+        env = dict(os.environ, DATABASE_URL=self.url, RUST_LOG="warn", NO_COLOR="1")
+        r = subprocess.run([str(self.exe), "migrate"], capture_output=True, text=True, env=env)
+        if r.returncode != 0:
+            raise SystemExit(f"w2db migrate falhou:\n{r.stdout}{r.stderr}")
+
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
-            self.metrics_url = f"http://127.0.0.1:{s.getsockname()[1]}/metrics"
-        env = dict(os.environ, DATABASE_URL=self.url, RUST_LOG="info", NO_COLOR="1")
-        log = open(work / "w2db.log", "wb")
-        self.proc = spawn(sandbox, [self.exe, "serve", "--socket", self.socket, "--metrics-addr",
-                                    self.metrics_url.split("/")[2], "--discord-webhook-file", hook_file,
-                                    "--discord-poll-secs", "1"], work, env, [self.sock], log, subprocess.STDOUT)
-        end = time.time() + timeout
-        while not self.socket.exists():
-            if self.proc.poll() is not None or time.time() > end:
-                raise SystemExit(f"w2db não subiu (log em {work / 'w2db.log'}):\n{self.log()}")
-            time.sleep(0.2)
-        print(f"w2db no ar em {self.socket} (Postgres em {self.data})")
+            self.metrics_addr = f"127.0.0.1:{s.getsockname()[1]}"
+        self.metrics_url = f"http://{self.metrics_addr}/metrics"
+
+        if w2gm_exe is not None:
+            self.webhook = FakeWebhook()
+            hook_file = work / "discord-webhook"
+            hook_file.write_text(self.webhook.url + "\n")
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                gm_addr = f"127.0.0.1:{s.getsockname()[1]}"
+            self.gm_metrics_url = f"http://{gm_addr}/metrics"
+            gm_env = dict(os.environ, DATABASE_URL=self.url, RUST_LOG="info", NO_COLOR="1")
+            log = open(work / "w2gm.log", "wb")
+            self.proc = spawn(sandbox, [w2gm_exe, "serve", "--listen", gm_addr,
+                                        "--public-url", f"http://{gm_addr}",
+                                        "--discord-bugs-webhook-file", hook_file,
+                                        "--discord-poll-secs", "1"], work, gm_env, [self.sock], log, subprocess.STDOUT)
+            end = time.time() + timeout
+            while True:
+                try:
+                    urllib.request.urlopen(f"http://{gm_addr}/healthz", timeout=2).read()
+                    break
+                except OSError:
+                    if self.proc.poll() is not None or time.time() > end:
+                        raise SystemExit(f"w2gm não subiu (log em {work / 'w2gm.log'}):\n{self.log()}")
+                    time.sleep(0.2)
+            print(f"Postgres em {self.data} (migrado via w2db) + w2gm em http://{gm_addr}")
+        else:
+            print(f"Postgres em {self.data} (migrado via w2db; métricas do DBSrv em {self.metrics_url})")
 
     def sql(self, query, db="w2db"):
         """Linhas da consulta, cada uma uma tupla de textos."""
@@ -605,22 +634,27 @@ class W2Db:
 
     def log(self):
         try:
-            return (self.work / "w2db.log").read_text(errors="replace")
+            return (self.work / "w2gm.log").read_text(errors="replace")
         except OSError:
             return ""
 
     def problems(self):
         out = []
         if self.proc is not None and self.proc.poll() is not None:
-            out.append(f"w2db: saiu com código {self.proc.returncode}")
+            out.append(f"w2gm: saiu com código {self.proc.returncode}")
         for line in re.sub(r"\x1b\[[0-9;]*m", "", self.log()).splitlines():
             if " ERROR " in line or "panicked" in line:
-                out.append(f"w2db: {line.strip()}")
+                out.append(f"w2gm: {line.strip()}")
         return out
 
     def metrics(self):
-        """{série: valor} do /metrics do w2db."""
+        """{série: valor} do /metrics da camada w2db no DBSrv."""
         text = urllib.request.urlopen(self.metrics_url, timeout=5).read().decode()
+        return parse_metrics(text)
+
+    def gm_metrics(self):
+        """{série: valor} do /metrics do w2gm (worker /bug do Discord)."""
+        text = urllib.request.urlopen(self.gm_metrics_url, timeout=5).read().decode()
         return parse_metrics(text)
 
     def check(self):
@@ -634,7 +668,8 @@ class W2Db:
         return []
 
     def close(self):
-        self.webhook.close()
+        if self.webhook is not None:
+            self.webhook.close()
         if self.proc is not None and self.proc.poll() is None:
             self.proc.send_signal(signal.SIGTERM)
             try:
@@ -925,11 +960,16 @@ def boot(host, work, exe_dir, args):
     host.metrics_dir = work / "metrics"
     host.metrics_dir.mkdir(parents=True, exist_ok=True)
     try:
+        db_extra_env = {}
+        db_extra_rw = ()
         if args.w2db:
-            db = W2Db(work / "w2db", args.w2db, find_pg_bin(args.pg_bin), sandbox=args.sandbox)
-            (db_dir / "w2db.txt").write_text(f"{db.socket}\n")
+            db = W2Db(work / "w2db", args.w2db, find_pg_bin(args.pg_bin), sandbox=args.sandbox,
+                      w2gm_exe=args.w2gm)
+            (db_dir / "w2db.txt").write_text(f"{db.url}\n")
+            db_extra_env["W2DB_METRICS_ADDR"] = db.metrics_addr
+            db_extra_rw = (db.sock,)
         t0 = db_started = time.time()
-        servers.append(host.start("DBSrv", db_dir))
+        servers.append(host.start("DBSrv", db_dir, extra_env=db_extra_env, extra_rw=db_extra_rw))
         problems = wait_port(DB_PORT, "127.0.0.1", servers, args.timeout)
         if problems:
             return problems
@@ -1018,7 +1058,8 @@ def main():
     ap.add_argument("--no-self-test", action="store_true", help="pula o autoteste do detector de MessageBox")
     ap.add_argument("--login-client", help="LoginClient.exe (padrão: o do diretório dos servidores, se houver)")
     ap.add_argument("--require-login", action="store_true", help="falha se não houver LoginClient.exe")
-    ap.add_argument("--w2db", help="binário do w2db (services/w2db): contas no Postgres em vez de ./account")
+    ap.add_argument("--w2db", help="binário CLI do w2db (services/w2db): contas no Postgres em vez de ./account")
+    ap.add_argument("--w2gm", help="opcional com --w2db: binário do w2gm para testar o worker /bug do Discord")
     ap.add_argument("--pg-bin", help="diretório com initdb, pg_ctl e psql (padrão: procura)")
     ap.add_argument("--forced-dupe", action="store_true",
                     help="com --w2db: força uma duplicação numa troca (TMSrv Rust com --features test-hooks ou C++ com DERUST_TEST_HOOKS) e exige que seja acusada")
@@ -1031,6 +1072,12 @@ def main():
         args.w2db = Path(args.w2db).resolve()
         if not args.w2db.is_file():
             raise SystemExit(f"falta {args.w2db}")
+    if args.w2gm:
+        args.w2gm = Path(args.w2gm).resolve()
+        if not args.w2gm.is_file():
+            raise SystemExit(f"falta {args.w2gm}")
+    elif args.w2db and args.w2db.with_name("w2gm").is_file():
+        args.w2gm = args.w2db.with_name("w2gm")
     if args.dbsrv:
         args.dbsrv = Path(args.dbsrv).resolve()
         if not args.dbsrv.is_file():
