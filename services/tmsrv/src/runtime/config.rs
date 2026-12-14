@@ -1,4 +1,4 @@
-//! Daemon path & CLI argument resolution (`--run-dir`, `W2_METRICS_DIR`, `W2_CONTROL`).
+//! Daemon path & CLI argument resolution (`--run-dir`, `W2_METRICS_DIR`, `W2_CONTROL`, `W2_PROXY_PROTOCOL`).
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 pub struct DaemonConfig {
     pub run_dir: PathBuf,
     pub metrics_dir: Option<PathBuf>,
+    pub proxy_protocol: bool,
 }
 
 impl DaemonConfig {
@@ -25,8 +26,17 @@ impl DaemonConfig {
         let metrics_dir = env::var_os("W2_METRICS_DIR")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
-        Self { run_dir, metrics_dir }
+        let proxy_protocol = env::var("W2_PROXY_PROTOCOL").ok().is_some_and(|v| parse_env_bool(&v));
+        Self {
+            run_dir,
+            metrics_dir,
+            proxy_protocol,
+        }
     }
+}
+
+fn parse_env_bool(raw: &str) -> bool {
+    matches!(raw.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
 }
 
 fn parse_run_dir_flag(args: &[String]) -> Option<PathBuf> {

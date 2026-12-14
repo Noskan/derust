@@ -4,7 +4,7 @@ use std::collections::{HashMap, VecDeque};
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -163,6 +163,7 @@ struct Config {
     file_cache: RwLock<HashMap<PathBuf, CachedFile>>,
     allowed_origins: Vec<String>,
     trust_proxy: bool,
+    proxy_protocol: bool,
     limits: Arc<Limits>,
     metrics: Metrics,
 }
@@ -404,6 +405,36 @@ fn read_ws_frame(reader: &mut BufReader<TcpStream>) -> io::Result<Option<(u8, Ve
     Ok(Some((opcode, payload)))
 }
 
+fn format_proxy_v1_header(client_ip: &str, client_port: u16, dst_addr: SocketAddr) -> String {
+    let trimmed = client_ip.trim().trim_start_matches('[').trim_end_matches(']');
+    let dst_port = dst_addr.port();
+    match trimmed.parse::<IpAddr>() {
+        Ok(IpAddr::V4(src_v4)) => {
+            let dst_v4 = match dst_addr.ip() {
+                IpAddr::V4(v4) => v4,
+                IpAddr::V6(v6) => v6.to_ipv4_mapped().unwrap_or(Ipv4Addr::LOCALHOST),
+            };
+            format!("PROXY TCP4 {src_v4} {dst_v4} {client_port} {dst_port}\r\n")
+        }
+        Ok(IpAddr::V6(src_v6)) => {
+            if let Some(src_v4) = src_v6.to_ipv4_mapped() {
+                let dst_v4 = match dst_addr.ip() {
+                    IpAddr::V4(v4) => v4,
+                    IpAddr::V6(v6) => v6.to_ipv4_mapped().unwrap_or(Ipv4Addr::LOCALHOST),
+                };
+                format!("PROXY TCP4 {src_v4} {dst_v4} {client_port} {dst_port}\r\n")
+            } else {
+                let dst_v6 = match dst_addr.ip() {
+                    IpAddr::V6(v6) => v6,
+                    IpAddr::V4(_) => Ipv6Addr::LOCALHOST,
+                };
+                format!("PROXY TCP6 {src_v6} {dst_v6} {client_port} {dst_port}\r\n")
+            }
+        }
+        Err(_) => String::from("PROXY UNKNOWN\r\n"),
+    }
+}
+
 fn connect_tmsrv(tmsrv_addr: &str) -> io::Result<TcpStream> {
     let addrs: Vec<_> = tmsrv_addr.to_socket_addrs()?.collect();
     let mut last_err = io::Error::new(io::ErrorKind::AddrNotAvailable, "no resolved TMSrv address");
@@ -441,9 +472,26 @@ fn handle_websocket(
             return Ok(());
         }
     };
-    cfg.metrics.ws_upgrades_total.fetch_add(1, Ordering::Relaxed);
     let _ = tcp.set_nodelay(true);
     let _ = reader.get_ref().set_nodelay(true);
+    if cfg.proxy_protocol {
+        let client_port = reader.get_ref().peer_addr().map_or(0, |a| a.port());
+        let dst_addr = tcp
+            .peer_addr()
+            .unwrap_or_else(|_| SocketAddr::from((Ipv4Addr::LOCALHOST, 8281)));
+        let proxy_hdr = format_proxy_v1_header(client_ip, client_port, dst_addr);
+        if let Err(e) = tcp.write_all(proxy_hdr.as_bytes()) {
+            cfg.metrics.ws_backend_errors_total.fetch_add(1, Ordering::Relaxed);
+            eprintln!(
+                "[ws-bridge] failed to send PROXY v1 header to TMSrv {} for {}: {e}",
+                cfg.tmsrv_addr, client_ip
+            );
+            let resp = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = reader.get_mut().write_all(resp.as_bytes());
+            return Ok(());
+        }
+    }
+    cfg.metrics.ws_upgrades_total.fetch_add(1, Ordering::Relaxed);
     let idle = (cfg.limits.ws_idle_timeout.as_secs() > 0).then_some(cfg.limits.ws_idle_timeout);
     let _ = reader.get_ref().set_read_timeout(idle);
     let _ = tcp.set_read_timeout(idle);
@@ -1298,6 +1346,7 @@ fn main() -> io::Result<()> {
     let mut font_path = PathBuf::from("/usr/share/fonts/truetype/freefont/FreeSans.ttf");
     let mut allowed_origins: Vec<String> = Vec::new();
     let mut trust_proxy = false;
+    let mut proxy_protocol = false;
     let mut max_ws: usize = 512;
     let mut max_ws_per_ip: usize = 8;
     let mut ws_rate_per_10s: usize = 20;
@@ -1342,6 +1391,10 @@ fn main() -> io::Result<()> {
             }
             "--trust-proxy" => {
                 trust_proxy = true;
+                i += 1;
+            }
+            "--proxy-protocol" => {
+                proxy_protocol = true;
                 i += 1;
             }
             "--max-ws" if i + 1 < args.len() => {
@@ -1406,6 +1459,7 @@ fn main() -> io::Result<()> {
         file_cache: RwLock::new(HashMap::new()),
         allowed_origins: allowed_origins.clone(),
         trust_proxy,
+        proxy_protocol,
         limits: Arc::new(Limits::new(max_ws, max_ws_per_ip, ws_rate_per_10s, ws_idle_secs)),
         metrics: Metrics::default(),
     });
@@ -1417,7 +1471,7 @@ fn main() -> io::Result<()> {
         allowed_origins.join(",")
     };
     eprintln!(
-        "[ws-bridge] HTTP + WS listening on http://{listen_addr} (WS /ws -> {tmsrv_addr} pinned, max_ws={max_ws}, per_ip={max_ws_per_ip}, rate={ws_rate_per_10s}/10s, origins={origin_mode}, trust_proxy={trust_proxy})"
+        "[ws-bridge] HTTP + WS listening on http://{listen_addr} (WS /ws -> {tmsrv_addr} pinned, max_ws={max_ws}, per_ip={max_ws_per_ip}, rate={ws_rate_per_10s}/10s, origins={origin_mode}, trust_proxy={trust_proxy}, proxy_protocol={proxy_protocol})"
     );
 
     for incoming in listener.incoming() {
@@ -1519,6 +1573,7 @@ mod tests {
             file_cache: RwLock::new(HashMap::new()),
             allowed_origins: Vec::new(),
             trust_proxy: false,
+            proxy_protocol: false,
             limits: Arc::new(Limits::new(512, 8, 20, 300)),
             metrics: Metrics::default(),
         };
@@ -1527,5 +1582,23 @@ mod tests {
         assert!(text.contains("derust_ws_bridge_max_connections 512"));
         assert!(text.contains("derust_ws_bridge_core_pack_bytes{encoding=\"raw\"} 1024"));
         assert!(text.contains("derust_ws_bridge_core_pack_bytes{encoding=\"gzip\"} 256"));
+    }
+
+    #[test]
+    fn proxy_v1_header_formatting() {
+        let dst_v4 = SocketAddr::from((Ipv4Addr::LOCALHOST, 8281));
+        assert_eq!(
+            format_proxy_v1_header("203.0.113.42", 54321, dst_v4),
+            "PROXY TCP4 203.0.113.42 127.0.0.1 54321 8281\r\n"
+        );
+        assert_eq!(
+            format_proxy_v1_header("::ffff:198.51.100.7", 40000, dst_v4),
+            "PROXY TCP4 198.51.100.7 127.0.0.1 40000 8281\r\n"
+        );
+        assert_eq!(
+            format_proxy_v1_header("[2001:db8::9]", 12345, dst_v4),
+            "PROXY TCP6 2001:db8::9 ::1 12345 8281\r\n"
+        );
+        assert_eq!(format_proxy_v1_header("unknown", 12345, dst_v4), "PROXY UNKNOWN\r\n");
     }
 }

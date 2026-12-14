@@ -473,6 +473,7 @@ async fn e2e_loginclient_flow_banned_control_and_metrics() {
     let cfg = DaemonConfig {
         run_dir: tm_run.clone(),
         metrics_dir: Some(metrics_dir.clone()),
+        proxy_protocol: false,
     };
     let opts = DaemonOptions {
         bind_ip: Some(Ipv4Addr::LOCALHOST),
@@ -872,6 +873,7 @@ async fn e2e_w2dupe_hook_gating_and_handoff_wire() {
     let cfg = DaemonConfig {
         run_dir: tm_run.clone(),
         metrics_dir: Some(metrics_dir.clone()),
+        proxy_protocol: false,
     };
     let opts = DaemonOptions {
         bind_ip: Some(Ipv4Addr::LOCALHOST),
@@ -998,6 +1000,7 @@ async fn e2e_netguard_bad_frame_short_packet_and_db_disconnect() {
     let cfg = DaemonConfig {
         run_dir: tm_run.clone(),
         metrics_dir: Some(metrics_dir.clone()),
+        proxy_protocol: false,
     };
     let opts = DaemonOptions {
         bind_ip: Some(Ipv4Addr::LOCALHOST),
@@ -1087,6 +1090,113 @@ async fn e2e_netguard_bad_frame_short_packet_and_db_disconnect() {
     assert!(log_text.contains("err,packet short"), "log:\n{log_text}");
     assert!(log_text.contains("err,readmessage bad frame"), "log:\n{log_text}");
     assert!(log_text.contains("err wsareaddb"), "log:\n{log_text}");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn e2e_proxy_protocol_v1_preserves_client_ips() {
+    let root = setup_e2e_tree("proxyv1");
+    let db_run = root.join("DBSRV/Run");
+    let tm_run = root.join("TMSRV/Run");
+    let metrics_dir = root.join("metrics");
+
+    let (db_port, db_stop) = start_loopback_dbsrv(&db_run).await;
+    let (ready_tx, ready_rx) = oneshot::channel();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    let cfg = DaemonConfig {
+        run_dir: tm_run.clone(),
+        metrics_dir: Some(metrics_dir.clone()),
+        proxy_protocol: true,
+    };
+    let opts = DaemonOptions {
+        bind_ip: Some(Ipv4Addr::LOCALHOST),
+        game_port: Some(0),
+        db_override: Some(("127.0.0.1".into(), db_port)),
+        ready_tx: Some(ready_tx),
+        shutdown_rx: Some(shutdown_rx),
+    };
+    let daemon_task = tokio::spawn(run_daemon_with_options(cfg, opts));
+    let tm_port = tokio::time::timeout(Duration::from_secs(10), ready_rx)
+        .await
+        .expect("ready timeout")
+        .expect("ready recv");
+
+    // 1. 7 simultaneous loopback connections with DISTINCT proxied IPs must ALL stay open
+    // (proving NetGuard no longer collapses them onto 127.0.0.1's 5-socket cap).
+    let mut distinct = Vec::new();
+    for i in 1u8..=7 {
+        let mut s = TcpStream::connect(("127.0.0.1", tm_port)).await.unwrap();
+        let hdr = format!(
+            "PROXY TCP4 203.0.113.{i} 127.0.0.1 {} {tm_port}\r\n",
+            40000 + u16::from(i)
+        );
+        let mut buf = hdr.into_bytes();
+        buf.extend_from_slice(&INITCODE.to_le_bytes());
+        s.write_all(&buf).await.unwrap();
+        distinct.push(s);
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    // 2. 6 simultaneous connections sharing ONE proxied IP must trigger NetGuard on the 6th
+    // and log the real proxied IP (198.51.100.77), not 127.0.0.1.
+    let mut same_ip = Vec::new();
+    for i in 0u16..5 {
+        let mut s = TcpStream::connect(("127.0.0.1", tm_port)).await.unwrap();
+        let hdr = format!("PROXY TCP4 198.51.100.77 127.0.0.1 {} {tm_port}\r\n", 50000 + i);
+        s.write_all(hdr.as_bytes()).await.unwrap();
+        same_ip.push(s);
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let mut sixth = TcpStream::connect(("127.0.0.1", tm_port)).await.unwrap();
+    let hdr6 = format!("PROXY TCP4 198.51.100.77 127.0.0.1 50099 {tm_port}\r\n");
+    sixth.write_all(hdr6.as_bytes()).await.unwrap();
+    let mut probe = [0u8; 16];
+    let n = tokio::time::timeout(Duration::from_secs(2), sixth.read(&mut probe))
+        .await
+        .expect("6th proxied conn from same IP must close promptly")
+        .unwrap_or(0);
+    assert_eq!(n, 0, "NetGuard must reject 6th connection from 198.51.100.77");
+    drop(sixth);
+
+    // 3. Raw socket without PROXY v1 header is dropped immediately before slot allocation.
+    let mut raw = TcpStream::connect(("127.0.0.1", tm_port)).await.unwrap();
+    raw.write_all(&INITCODE.to_le_bytes()).await.unwrap();
+    raw.write_all(&[0u8; 8]).await.unwrap();
+    let raw_n = tokio::time::timeout(Duration::from_secs(2), raw.read(&mut probe))
+        .await
+        .expect("missing PROXY v1 header must close promptly")
+        .unwrap_or(0);
+    assert_eq!(raw_n, 0, "missing PROXY v1 header must be rejected");
+    drop(raw);
+
+    same_ip.clear();
+    distinct.clear();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    let _ = shutdown_tx.send(());
+    daemon_task.await.unwrap().expect("clean daemon shutdown");
+    let _ = db_stop.send(());
+
+    let prom = fs::read_to_string(metrics_dir.join("w2_tmsrv.prom")).unwrap();
+    assert!(
+        prom.contains("w2_tmsrv_connections_refused_total 1"),
+        "expected exactly 1 NetGuard refusal (6th conn of 198.51.100.77), got:\n{prom}"
+    );
+
+    let log_text: String = fs::read_dir(tm_run.join("Log"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| String::from_utf8_lossy(&fs::read(e.path()).unwrap()).into_owned())
+        .collect();
+    assert!(
+        log_text.contains("sys,proxy protocol v1 enabled (W2_PROXY_PROTOCOL)"),
+        "log:\n{log_text}"
+    );
+    assert!(
+        log_text.contains("err,netguard refused accept from 198.51.100.77"),
+        "log must contain real proxied IP 198.51.100.77:\n{log_text}"
+    );
 
     let _ = fs::remove_dir_all(&root);
 }

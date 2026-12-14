@@ -299,7 +299,7 @@ Type=simple
 User={user}
 WorkingDirectory={run}
 EnvironmentFile=/etc/derust/ws-bridge.env
-ExecStart={run}/ws-bridge --listen ${{WS_BRIDGE_LISTEN}} --tmsrv ${{WS_BRIDGE_TMSRV}} --web ${{WS_BRIDGE_WEB}} --dist ${{WS_BRIDGE_DIST}} --assets ${{WS_BRIDGE_ASSETS}} --allowed-origin ${{WS_BRIDGE_ALLOWED_ORIGIN}} --trust-proxy --max-ws ${{WS_BRIDGE_MAX_WS}} --max-ws-per-ip ${{WS_BRIDGE_MAX_WS_PER_IP}} --ws-rate-limit ${{WS_BRIDGE_RATE_LIMIT}} --ws-idle-secs ${{WS_BRIDGE_IDLE_SECS}}
+ExecStart={run}/ws-bridge --listen ${{WS_BRIDGE_LISTEN}} --tmsrv ${{WS_BRIDGE_TMSRV}} --web ${{WS_BRIDGE_WEB}} --dist ${{WS_BRIDGE_DIST}} --assets ${{WS_BRIDGE_ASSETS}} --allowed-origin ${{WS_BRIDGE_ALLOWED_ORIGIN}} --trust-proxy --proxy-protocol --max-ws ${{WS_BRIDGE_MAX_WS}} --max-ws-per-ip ${{WS_BRIDGE_MAX_WS_PER_IP}} --ws-rate-limit ${{WS_BRIDGE_RATE_LIMIT}} --ws-idle-secs ${{WS_BRIDGE_IDLE_SECS}}
 # Só lê os assets e faz ponte TCP/WS: nenhuma gravação em disco.
 {hardening}{common}
 [Install]
@@ -375,12 +375,13 @@ def write_units(dest, user, w2db=False, metrics=None, pg_user="postgres", w2gm=F
     bindir = dest / "bin"
     env_metrics = f"Environment=W2_METRICS_DIR={metrics}\n"
     dbsrv_env = env_metrics + ("Environment=W2DB_SOCKET=/run/w2db/w2db.sock\n" if w2db else "")
+    tmsrv_env = env_metrics + ("Environment=W2_PROXY_PROTOCOL=1\n" if ws_bridge else "")
     dbsrv_dep = " w2-w2db.service" if w2db else ""
     units = [
         ("w2-dbsrv.service", "W2PP DBSrv (banco de dados)", dest / "DBSRV/Run", "DBSrv", dbsrv_dep, dbsrv_dep,
          dbsrv_env),
         ("w2-tmsrv.service", "W2PP TMSrv (servidor de jogo)", dest / "TMSRV/Run", "TMSrv",
-         " w2-dbsrv.service", " w2-dbsrv.service", env_metrics),
+         " w2-dbsrv.service", " w2-dbsrv.service", tmsrv_env),
     ]
     files = {}
     for name, desc, run, exe, after, wants, env in units:

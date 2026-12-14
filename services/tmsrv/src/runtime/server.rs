@@ -71,7 +71,7 @@ pub async fn run_daemon_with_options(cfg: DaemonConfig, opts: DaemonOptions) -> 
     if let Some(tx) = opts.ready_tx {
         let _ = tx.send(bound_port);
     }
-    spawn_client_accept_loop(listener, ev_tx);
+    spawn_client_accept_loop(listener, ev_tx, cfg.proxy_protocol);
 
     let fifo = open_control_fifo(&cfg.run_dir);
     let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<ControlCmd>(16);
@@ -83,6 +83,14 @@ pub async fn run_daemon_with_options(cfg: DaemonConfig, opts: DaemonOptions) -> 
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).map_err(|e| e.to_string())?;
     let mut shutdown_rx = opts.shutdown_rx;
 
+    if cfg.proxy_protocol {
+        sink.push_log(
+            LogChannel::General,
+            "sys,proxy protocol v1 enabled (W2_PROXY_PROTOCOL)",
+            "-system",
+            0,
+        );
+    }
     if let Some(mdir) = cfg.metrics_dir.as_deref() {
         sink.push_log(
             LogChannel::General,
