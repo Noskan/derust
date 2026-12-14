@@ -51,7 +51,7 @@
       box-shadow: none;
     }
 
-    /* Discreet collapsible floating top bar */
+    /* Always-visible discreet floating top bar */
     #hudDock {
       position: fixed;
       top: 0;
@@ -59,8 +59,7 @@
       transform: translateX(-50%);
       z-index: 20;
       display: flex;
-      flex-direction: column;
-      align-items: center;
+      justify-content: center;
       pointer-events: none;
     }
     #hudBar {
@@ -75,41 +74,7 @@
       border-radius: 0 0 10px 10px;
       backdrop-filter: blur(8px);
       box-shadow: 0 8px 28px rgba(0, 0, 0, 0.55);
-      transition: transform 0.2s ease, opacity 0.2s ease;
     }
-    #hudDock.collapsed #hudBar {
-      transform: translateY(-100%);
-      opacity: 0;
-      pointer-events: none;
-    }
-    #hudDock.collapsed:hover #hudBar {
-      transform: translateY(0);
-      opacity: 1;
-      pointer-events: auto;
-    }
-    #hudPill {
-      pointer-events: auto;
-      margin-top: -1px;
-      padding: 2px 12px 3px;
-      font-size: 11px;
-      letter-spacing: 0.4px;
-      color: var(--muted);
-      background: rgba(16, 20, 30, 0.78);
-      border: 1px solid var(--border-soft);
-      border-top: none;
-      border-radius: 0 0 8px 8px;
-      cursor: pointer;
-      opacity: 0;
-      transition: opacity 0.2s ease, color 0.15s ease;
-    }
-    #hudDock.collapsed #hudPill {
-      opacity: 0.72;
-    }
-    #hudDock.collapsed:hover #hudPill {
-      opacity: 0;
-      pointer-events: none;
-    }
-    #hudPill:hover { color: var(--accent); opacity: 1; }
 
     .brand {
       font-weight: 700;
@@ -273,9 +238,7 @@
         <label for="wsUrl" style="font-size:11px;color:var(--muted)">WS:</label>
         <input id="wsUrl" type="text" size="24" />
       </div>
-      <button id="btnToggleHud" class="ghost" title="Recolher barra">▲</button>
     </div>
-    <button id="hudPill" title="Mostrar controles">DERUST WYD ▾</button>
   </div>
 
   <main id="stage">

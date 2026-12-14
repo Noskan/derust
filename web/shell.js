@@ -5,9 +5,6 @@
   const stage = document.getElementById('stage');
   const canvas = document.getElementById('canvas');
   const overlay = document.getElementById('overlay');
-  const hudDock = document.getElementById('hudDock');
-  const hudPill = document.getElementById('hudPill');
-  const btnToggleHud = document.getElementById('btnToggleHud');
   const progressFill = document.getElementById('progressFill');
   const statusLine = document.getElementById('statusLine');
   const errorBox = document.getElementById('errorBox');
@@ -44,19 +41,6 @@
   let preloadAbort = false;
   let preloadDoneCount = 0;
   let opfsWriteChain = Promise.resolve();
-
-  function setHudCollapsed(collapsed) {
-    hudDock.classList.toggle('collapsed', collapsed);
-    btnToggleHud.textContent = collapsed ? '▼' : '▲';
-  }
-
-  btnToggleHud.addEventListener('click', () => {
-    setHudCollapsed(!hudDock.classList.contains('collapsed'));
-    canvas.focus();
-  });
-  hudPill.addEventListener('click', () => {
-    setHudCollapsed(false);
-  });
 
   function showNetToast(msg) {
     netToastMsg.textContent = msg;
@@ -130,7 +114,6 @@
     setStatus('Pronto — entrando no mundo...', 100);
     setTimeout(() => {
       overlay.classList.add('hidden');
-      setHudCollapsed(true);
       canvas.focus();
     }, 250);
   };
