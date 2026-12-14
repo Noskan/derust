@@ -35,8 +35,7 @@ instalação original não é alterada.
 
 O comando package monta a pasta para os jogadores baixarem: a instalação do Global sem o
 cliente original e o que só ele usa (WYD.exe, launcher Adobe AIR, Updater, JProtect, version.dll),
-com a camada por cima, o TMProject.exe e um LEIA-ME.txt, e o .zip dela. Com --launcher, inclui o
-Launcher.exe e o launcher.cfg; a mesma pasta alimenta o client-update (docs/LAUNCHER.md).
+com a camada por cima para uso no cliente Web (via `ws-bridge`). O suporte legado `--launcher` foi mantido apenas por compatibilidade histórica.
 
 Uso:
   python3 tools/global_client_data.py build <instalação do Global> <saída> --status-url <url> --ip <ip>
@@ -596,8 +595,7 @@ README_PLAY_LAUNCHER = """   Abra o Launcher.exe. Ele baixa as atualizacoes do j
 
 
 def package(src, layer, exe, dst, site, folder, launcher=None, update_url=None):
-    """Monta a pasta dos jogadores. Com `launcher` e `update_url`, inclui o Launcher.exe
-    (services/launcher) e o launcher.cfg com a URL da atualização (docs/LAUNCHER.md)."""
+    """Monta a pasta do cliente com a camada Global sobreposta (opcionalmente com launcher legado)."""
     import zipfile
 
     src, layer, exe, dst = Path(src), Path(layer), Path(exe), Path(dst)

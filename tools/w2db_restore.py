@@ -86,7 +86,12 @@ def restore(pgbackrest, config, pg_bin, into, w2db, db_user, target=None, keep=F
     data = into / "data"
     if data.exists() and any(data.iterdir()):
         sys.exit(f"{data} não está vazio")
-    cmd = [pgbackrest, f"--config={config}", f"--stanza={STANZA}", f"--pg1-path={data}", "--log-level-console=warn"]
+    # No Debian o pgBackRest só carrega /etc/pgbackrest/conf.d/*.conf (onde w2-setup-secrets grava
+    # as chaves S3 e repo1-cipher-pass) quando --config não sobrescreve o padrão do sistema.
+    cmd = [pgbackrest]
+    if config and Path(config) != Path("/etc/pgbackrest/pgbackrest.conf"):
+        cmd.append(f"--config={config}")
+    cmd += [f"--stanza={STANZA}", f"--pg1-path={data}", "--log-level-console=warn"]
     if target:
         cmd += ["--type=time", f"--target={target}", "--target-action=promote"]
     cmd.append("restore")

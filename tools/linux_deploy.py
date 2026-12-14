@@ -313,7 +313,7 @@ WS_BRIDGE_WEB={run}/web
 WS_BRIDGE_DIST={run}/dist
 WS_BRIDGE_ASSETS={run}/assets
 # Domínio público configurado no deploy/caddy/Caddyfile (evita cross-site WS hijacking).
-WS_BRIDGE_ALLOWED_ORIGIN=https://play.exemplo.invalid
+WS_BRIDGE_ALLOWED_ORIGIN=https://derust.exemplo.invalid
 WS_BRIDGE_MAX_WS=512
 WS_BRIDGE_MAX_WS_PER_IP=8
 WS_BRIDGE_RATE_LIMIT=20

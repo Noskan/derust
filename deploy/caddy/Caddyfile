@@ -1,34 +1,22 @@
 # Caddy na VPS (docs/GM.md, docs/OPS.md, docs/WEBGPU_BROWSER_PORT.md):
-# HTTPS com certificado automático (Let's Encrypt) na frente do cliente Web (ws-bridge em
-# 127.0.0.1:8080) e do painel GM (w2gm em 127.0.0.1:8730).
-# Troque play.exemplo.invalid e gm.exemplo.invalid pelos domínios reais do servidor (DNS apontando
-# para a VPS e portas 80/443 abertas no firewall).
-# Instale em /etc/caddy/Caddyfile e rode: sudo systemctl reload caddy
+# HTTPS/WSS com certificado automático (Let's Encrypt) consolidando em um único domínio o cliente
+# Web WebGPU/WASM (ws-bridge em 127.0.0.1:8080), o painel GM (w2gm em 127.0.0.1:8730), o Grafana
+# (127.0.0.1:3000) e a página de status do canal (/status/serv00.htm).
+# Troque derust.exemplo.invalid pelo domínio real do servidor (DNS apontando para a VPS e portas
+# 80/443 abertas no firewall). Instale em /etc/caddy/Caddyfile e rode: sudo systemctl reload caddy
 #
 # O Caddy redireciona HTTP para HTTPS, faz upgrade automático de WebSocket (wss://) e define
 # X-Forwarded-For confiável (descartando o enviado pelo cliente), usado pelo ws-bridge (--trust-proxy)
 # e pelo w2gm para limites por IP.
 
-play.exemplo.invalid {
+derust.exemplo.invalid {
 	header -Server
 
 	# Métricas do ws-bridge ficam restritas a 127.0.0.1 (Prometheus local).
-	@metrics path /metrics
-	respond @metrics 403
-
-	# Cliente WebGPU/WASM, Core Pack, assets sob demanda e túnel binário /ws -> TMSrv.
-	reverse_proxy 127.0.0.1:8080 {
-		flush_interval -1
+	# Importante: manter dentro de um bloco `handle` para ter precedência sobre o catch-all abaixo.
+	handle /metrics {
+		respond 403
 	}
-
-	log {
-		output file /var/log/caddy/play.log
-	}
-}
-
-gm.exemplo.invalid {
-	encode zstd gzip
-	header -Server
 
 	# A página de status do DBSrv (serv00.htm).
 	handle_path /status/* {
@@ -38,15 +26,27 @@ gm.exemplo.invalid {
 		file_server
 	}
 
+	# Painel de monitoramento Grafana.
 	handle /grafana* {
+		encode zstd gzip
 		reverse_proxy 127.0.0.1:3000
 	}
 
-	handle {
+	# Painel GM e links /registrar do bot do Discord (w2gm).
+	@w2gm path /gm /gm/* /registrar/* /static/*
+	handle @w2gm {
+		encode zstd gzip
 		reverse_proxy 127.0.0.1:8730
 	}
 
+	# Cliente WebGPU/WASM, Core Pack, assets sob demanda e túnel binário /ws -> TMSrv.
+	handle {
+		reverse_proxy 127.0.0.1:8080 {
+			flush_interval -1
+		}
+	}
+
 	log {
-		output file /var/log/caddy/w2gm.log
+		output file /var/log/caddy/derust.log
 	}
 }

@@ -250,22 +250,22 @@ Na ordem, depois do Postgres e do pgBackRest acima:
 
 8. **Firewall e SSH:** veja a seção abaixo.
 
-## Atualização do cliente
+## Atualização do cliente Web
 
-O Caddy serve `/srv/derust/update` em `/update/` (`deploy/caddy/Caddyfile`), com o manifest e os
-objetos que o `Launcher.exe` dos jogadores baixa. A pasta é criada pelo `tools/linux_deploy.py` e
-só o operador escreve nela, pelo `tools/publish_client_update.sh`. Como publicar: [`LAUNCHER.md`](LAUNCHER.md).
+O cliente oficial roda no navegador (WebGPU/WASM) via `ws-bridge` em `127.0.0.1:8080` atrás do Caddy
+(`deploy/caddy/Caddyfile`). As atualizações de `web/`, `TMProject.{js,wasm}`, `ws-bridge`, servidores
+e dashboard Grafana são publicadas com `python3 tools/deploy_prod.py` (ver [`WEBGPU_BROWSER_PORT.md`](WEBGPU_BROWSER_PORT.md)).
 
 ## Firewall e SSH
 
 `deploy/nftables/derust.nft` deixa entrar só:
-- **8281**, o jogo;
-- **80 e 443**, o Caddy: o painel de GM, o cadastro e o certificado;
+- **80 e 443**, o Caddy: cliente Web (`/`, `/ws`), painel de GM (`/gm`), cadastro (`/registrar/*`), Grafana e certificado;
 - **22**, o SSH, só com chave.
 
-Fica tudo local: o DBSrv (7514) e a porta de admin dele (8895), o Postgres, o socket do w2db, o
-Prometheus, o Alertmanager, o node_exporter, o `/metrics` do w2db, o Grafana e o `w2gm`. Esses
-serviços já ouvem em 127.0.0.1 ou num Unix socket, e o firewall é a segunda trava. A política é
+Fica tudo local: o `ws-bridge` (8080), o `TMSrv` (8281), o `DBSrv` (7514) e a porta de admin dele
+(8895), o Postgres, o socket do `w2db`, o Prometheus, o Alertmanager, o `node_exporter`, o `/metrics`
+do `w2db`, o Grafana e o `w2gm`. Esses serviços já ouvem em 127.0.0.1 ou num Unix socket, e o firewall
+é a segunda trava. A política é
 descartar o resto, inclusive o encaminhamento.
 
 Por IP, as conexões novas têm limite: na 8281, 5 por segundo com rajada de 20, antes do limite do
