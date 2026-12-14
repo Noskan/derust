@@ -1366,26 +1366,9 @@ int TMSelectServerScene::FrameMoveGameGrade(unsigned int dwServerTime)
 
 void TMSelectServerScene::GameGradeScene()
 {
-	float size = 1.0f;
-	if (g_pApp->m_dwScreenWidth <= 1024)
-	{
-		switch (g_pApp->m_dwScreenWidth)
-		{
-		case 1024u:
-			size = 0.79f;
-			break;
-		case 640u:
-			size = 1.25f;
-			break;
-		case 0x320u:
-			size = 1.0f;
-			break;
-		}
-	}
-	else if (g_pApp->m_dwScreenWidth == 1280)
-		size = 0.63f;
-	else if (g_pApp->m_dwScreenWidth == 1600)
-		size = 0.5f;
+	float size = (g_pApp->m_dwScreenWidth > 0)
+		? (800.0f / static_cast<float>(g_pApp->m_dwScreenWidth))
+		: 1.0f;
 
 	m_GameGrade = new SPanel(553, 0.0f, 0.0f, (float)g_pApp->m_dwScreenWidth * size, (float)g_pApp->m_dwScreenHeight * size, 0x77777777u, RENDERCTRLTYPE::RENDER_IMAGE_STRETCH);
 	m_GameGrade->SetControlID(4623u);

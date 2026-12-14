@@ -2287,6 +2287,19 @@ IDirect3D9* Direct3DCreate9(UINT)
 	return new WgpuD3D9();
 }
 
+namespace
+{
+UINT next_pow2_u32(UINT v)
+{
+	if (v <= 1u)
+		return 1u;
+	UINT p = 1u;
+	while (p < v && p < 4096u)
+		p <<= 1u;
+	return p;
+}
+} // namespace
+
 HRESULT D3DXCreateTextureFromFileInMemoryEx(
 	LPDIRECT3DDEVICE9 pDevice,
 	LPCVOID pSrcData,
@@ -2297,7 +2310,7 @@ HRESULT D3DXCreateTextureFromFileInMemoryEx(
 	DWORD Usage,
 	D3DFORMAT Format,
 	D3DPOOL Pool,
-	DWORD,
+	DWORD Filter,
 	DWORD,
 	D3DCOLOR ColorKey,
 	D3DXIMAGE_INFO* pSrcInfo,
@@ -2314,9 +2327,14 @@ HRESULT D3DXCreateTextureFromFileInMemoryEx(
 
 	UINT final_w = decoded ? img.width : 1;
 	UINT final_h = decoded ? img.height : 1;
-	if (Width != D3DX_DEFAULT && Width != D3DX_DEFAULT_NONPOW2 && Width != D3DX_FROM_FILE && Width > 0)
+	if (Width == D3DX_DEFAULT || Width == 0)
+		final_w = next_pow2_u32(final_w);
+	else if (Width != D3DX_DEFAULT_NONPOW2 && Width != D3DX_FROM_FILE)
 		final_w = Width;
-	if (Height != D3DX_DEFAULT && Height != D3DX_DEFAULT_NONPOW2 && Height != D3DX_FROM_FILE && Height > 0)
+
+	if (Height == D3DX_DEFAULT || Height == 0)
+		final_h = next_pow2_u32(final_h);
+	else if (Height != D3DX_DEFAULT_NONPOW2 && Height != D3DX_FROM_FILE)
 		final_h = Height;
 
 	D3DFORMAT final_fmt = (Format == D3DFMT_UNKNOWN || Format == D3DFMT_DXT1 || Format == D3DFMT_DXT3 || Format == D3DFMT_DXT5)
@@ -2345,9 +2363,24 @@ HRESULT D3DXCreateTextureFromFileInMemoryEx(
 		{
 			wtex->upload_rgba(img.rgba.data(), final_w, final_h);
 		}
+		else if ((Filter & 0xFFFFu) == D3DX_FILTER_NONE)
+		{
+			// Exact D3DX9 semantics: D3DX_DEFAULT rounds NPOT up to power-of-two and
+			// D3DX_FILTER_NONE copies the source unstretched at (0,0) with transparent-zero padding.
+			std::vector<uint8_t> padded(static_cast<size_t>(final_w) * final_h * 4, 0);
+			const uint32_t copy_w = std::min<uint32_t>(final_w, img.width);
+			const uint32_t copy_h = std::min<uint32_t>(final_h, img.height);
+			for (uint32_t y = 0; y < copy_h; ++y)
+			{
+				std::memcpy(&padded[static_cast<size_t>(y) * final_w * 4],
+				            &img.rgba[static_cast<size_t>(y) * img.width * 4],
+				            static_cast<size_t>(copy_w) * 4);
+			}
+			wtex->upload_rgba(padded.data(), final_w, final_h);
+		}
 		else
 		{
-			// Nearest/box resize when caller requested explicit dimensions (e.g. TMFont2 512x64)
+			// Nearest/box resize when caller requested filtering across different dimensions
 			std::vector<uint8_t> resized(static_cast<size_t>(final_w) * final_h * 4, 0);
 			for (uint32_t y = 0; y < final_h; ++y)
 			{
