@@ -16,6 +16,7 @@ import argparse
 import datetime as dt
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import urllib.error
@@ -188,7 +189,16 @@ def main():
 
     # 3. Upload do cliente Web + ws-bridge
     if args.web:
-        run(["node", "--check", str(ROOT / "web/shell.js")], dry_run=args.dry_run)
+        node_bin = shutil.which("node")
+        if node_bin:
+            run([node_bin, "--check", str(ROOT / "web/shell.js")], dry_run=args.dry_run)
+        elif Path(args.emsdk).is_file():
+            run(
+                f"source {shlex.quote(str(args.emsdk))} >/dev/null 2>&1 && node --check {shlex.quote(str(ROOT / 'web/shell.js'))}",
+                cwd=ROOT,
+                shell=True,
+                dry_run=args.dry_run,
+            )
         run(
             ["rsync", "-az", "--delete", "--rsync-path=sudo -n rsync",
              f"{ROOT / 'web'}/", f"{args.host}:{remote_root}/WebClient/web/"],

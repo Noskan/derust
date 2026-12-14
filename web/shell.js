@@ -283,16 +283,61 @@
     }
   }
 
-  // Background keepalive ticker: browsers pause requestAnimationFrame when a tab is
-  // hidden or minimized. Drive tm_web_background_tick() from a Web Worker while hidden
-  // so network packets, 60s MSG_Ping keepalive, personal shops, and macros stay alive
-  // without running WebGPU rendering.
+  // Anti-freeze + background keepalive:
+  // 1) Hold a unique per-tab Web Lock while the game is running. Chromium's FreezingPolicy
+  //    explicitly exempts tabs holding a Web Lock from the 5-minute background tab freeze
+  //    (CannotFreezeReason::kHoldingWebLock), without blocking multi-tab sessions.
+  // 2) Track requestAnimationFrame timestamps and run a lightweight 250 ms Web Worker
+  //    watchdog once booted: whenever rAF stalls (> 500 ms) — whether the tab is hidden,
+  //    minimized, or merely occluded behind another desktop window — call
+  //    _tm_web_background_tick() so auto-farm, personal shops, RX packet drain, and the
+  //    30 s MSG_Ping keepalive never pause (with zero WebGPU rendering while stalled).
   let bgWorker = null;
   let bgFallbackTimer = null;
+  let lastRafMs = performance.now();
+  let rafMonitorId = 0;
+  let releaseTabLock = null;
+
+  function acquireAntiFreezeLock() {
+    if (releaseTabLock || !navigator.locks || typeof navigator.locks.request !== 'function') return;
+    const tabId = (crypto && typeof crypto.randomUUID === 'function')
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    try {
+      navigator.locks.request(`derust-active-tab-${tabId}`, () => new Promise((resolve) => {
+        releaseTabLock = resolve;
+      })).catch(() => {});
+    } catch (_) {}
+  }
+
+  function releaseAntiFreezeLock() {
+    if (releaseTabLock) {
+      try { releaseTabLock(); } catch (_) {}
+      releaseTabLock = null;
+    }
+  }
+
+  function startRafMonitor() {
+    if (rafMonitorId) return;
+    const onFrame = () => {
+      lastRafMs = performance.now();
+      rafMonitorId = window.requestAnimationFrame(onFrame);
+    };
+    lastRafMs = performance.now();
+    rafMonitorId = window.requestAnimationFrame(onFrame);
+  }
+
+  function stopRafMonitor() {
+    if (rafMonitorId) {
+      window.cancelAnimationFrame(rafMonitorId);
+      rafMonitorId = 0;
+    }
+  }
 
   function runBackgroundTick() {
-    if (document.visibilityState !== 'hidden') return;
     if (!booted || !activeModule || typeof activeModule._tm_web_background_tick !== 'function') return;
+    const stalled = document.visibilityState === 'hidden' || (performance.now() - lastRafMs) > 500;
+    if (!stalled) return;
     try {
       activeModule._tm_web_background_tick();
     } catch (e) {
@@ -301,6 +346,7 @@
   }
 
   function startBackgroundTicker() {
+    startRafMonitor();
     if (bgWorker || bgFallbackTimer) return;
     try {
       const code = 'let t=null;onmessage=e=>{if(e.data==="start"&&!t)t=setInterval(()=>postMessage(1),250);else if(e.data==="stop"&&t){clearInterval(t);t=null;}};';
@@ -317,6 +363,7 @@
   }
 
   function stopBackgroundTicker() {
+    stopRafMonitor();
     if (bgWorker) {
       try {
         bgWorker.postMessage('stop');
@@ -333,13 +380,21 @@
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
       flushKnownConfigsToOpfs();
-      startBackgroundTicker();
     } else {
-      stopBackgroundTicker();
+      lastRafMs = performance.now();
     }
+  });
+  document.addEventListener('freeze', () => {
+    console.warn('[derust] browser froze tab; flushing configs');
+    flushKnownConfigsToOpfs();
+  });
+  document.addEventListener('resume', () => {
+    console.info('[derust] browser resumed tab');
+    lastRafMs = performance.now();
   });
   window.addEventListener('pagehide', () => {
     stopBackgroundTicker();
+    releaseAntiFreezeLock();
     flushKnownConfigsToOpfs();
   });
 
@@ -599,9 +654,8 @@
         ['string', 'string', 'number', 'number'],
         ['/wyd', wsVal, GAME_WIDTH, GAME_HEIGHT]
       );
-      if (document.visibilityState === 'hidden') {
-        startBackgroundTicker();
-      }
+      acquireAntiFreezeLock();
+      startBackgroundTicker();
     } catch (e) {
       booted = false;
       btnStart.disabled = false;

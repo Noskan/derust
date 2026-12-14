@@ -76,7 +76,7 @@ void TMFieldScene::FindAuto()
 {
 	unsigned int dwServerTime = g_pTimerManager->GetServerTime();
 
-	if (dwServerTime - LastSendTime > 60000)
+	if (dwServerTime - LastSendTime > 30000)
 	{
 		MSG_STANDARD stStandard{};
 		stStandard.ID = g_pObjectManager->m_dwCharID;
