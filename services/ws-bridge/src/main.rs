@@ -653,7 +653,7 @@ fn is_core_asset(rel: &str) -> bool {
     false
 }
 
-fn walk_assets(root: &Path, cur: &Path, out: &mut Vec<(String, PathBuf, u64)>) {
+fn walk_assets(root: &Path, cur: &Path, out: &mut Vec<(String, PathBuf, u64, u128)>) {
     let Ok(entries) = fs::read_dir(cur) else {
         return;
     };
@@ -671,7 +671,12 @@ fn walk_assets(root: &Path, cur: &Path, out: &mut Vec<(String, PathBuf, u64)>) {
                 continue;
             }
             if let Ok(meta) = entry.metadata() {
-                out.push((rel_str, path, meta.len()));
+                let mtime_nanos = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_nanos());
+                out.push((rel_str, path, meta.len(), mtime_nanos));
             }
         }
     }
@@ -698,21 +703,36 @@ fn build_index(assets_dir: &Path, font_path: &Path) -> (Vec<u8>, Vec<u8>, HashMa
     if font_path.is_file()
         && let Ok(meta) = fs::metadata(font_path)
     {
-        files.push((String::from("Font/FreeSans.ttf"), font_path.to_path_buf(), meta.len()));
+        let mtime_nanos = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
+        files.push((
+            String::from("Font/FreeSans.ttf"),
+            font_path.to_path_buf(),
+            meta.len(),
+            mtime_nanos,
+        ));
     }
     files.sort_by_key(|a| a.0.to_ascii_lowercase());
 
     let mut ci_assets = HashMap::with_capacity(files.len());
     let mut core_pack = Vec::with_capacity(32 * 1024 * 1024);
     let mut core_count = 0usize;
+    let mut assets_tag_input = Vec::with_capacity(files.len() * 48);
 
     let mut manifest = String::with_capacity(files.len() * 48);
     manifest.push_str("{\"corePackBytes\":");
     let mut entries_json = String::with_capacity(files.len() * 48);
     entries_json.push_str(",\"files\":[");
 
-    for (idx, (rel, full, size)) in files.iter().enumerate() {
+    for (idx, (rel, full, size, mtime_nanos)) in files.iter().enumerate() {
         ci_assets.insert(rel.to_ascii_lowercase(), full.clone());
+        assets_tag_input.extend_from_slice(rel.as_bytes());
+        assets_tag_input.push(0);
+        assets_tag_input.extend_from_slice(&size.to_le_bytes());
+        assets_tag_input.extend_from_slice(&mtime_nanos.to_le_bytes());
         let is_core = is_core_asset(rel);
         if is_core && let Ok(data) = fs::read(full) {
             let rel_b = rel.as_bytes();
@@ -736,15 +756,19 @@ fn build_index(assets_dir: &Path, font_path: &Path) -> (Vec<u8>, Vec<u8>, HashMa
     }
     entries_json.push_str("]}");
     let core_pack_hash = hex_digest_short(&core_pack);
+    let assets_tag = hex_digest_short(&assets_tag_input);
     manifest.push_str(&core_pack.len().to_string());
     manifest.push_str(",\"corePackEtag\":\"");
     manifest.push_str(&core_pack_hash);
+    manifest.push_str("\",\"assetsTag\":\"");
+    manifest.push_str(&assets_tag);
     manifest.push('"');
     manifest.push_str(&entries_json);
 
     eprintln!(
-        "[ws-bridge] indexed {} assets; core.pack = {} files ({:.2} MiB raw)",
+        "[ws-bridge] indexed {} assets (tag={}); core.pack = {} files ({:.2} MiB raw)",
         files.len(),
+        assets_tag,
         core_count,
         core_pack.len() as f64 / (1024.0 * 1024.0)
     );
@@ -1661,5 +1685,27 @@ mod tests {
         assert!(!is_idle_expired_at(360_000, 240_000, 300_000));
         // Idle limit 0 disables expiration completely.
         assert!(!is_idle_expired_at(10_000_000, 0, 0));
+    }
+
+    #[test]
+    fn build_index_emits_deterministic_assets_tag_that_changes_on_update() {
+        let dir = env::temp_dir().join(format!("ws_bridge_assets_tag_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("Mesh")).expect("mkdir");
+        let asset = dir.join("Mesh/hero.msh");
+        fs::write(&asset, b"mesh-v1").expect("write v1");
+
+        let (m1, _, _) = build_index(&dir, &dir.join("missing.ttf"));
+        let (m2, _, _) = build_index(&dir, &dir.join("missing.ttf"));
+        assert_eq!(m1, m2);
+        let s1 = String::from_utf8(m1).expect("utf8");
+        assert!(s1.contains("\"assetsTag\":\""));
+
+        fs::write(&asset, b"mesh-v2-longer").expect("write v2");
+        let (m3, _, _) = build_index(&dir, &dir.join("missing.ttf"));
+        let s3 = String::from_utf8(m3).expect("utf8");
+        assert_ne!(s1, s3, "assetsTag must change when a lazy asset changes");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -40,6 +40,7 @@
   let preloadRunning = false;
   let preloadAbort = false;
   let preloadDoneCount = 0;
+  let activeAssetsCache = 'derust-assets-v1';
   let opfsWriteChain = Promise.resolve();
 
   function showNetToast(msg) {
@@ -144,7 +145,12 @@
         await root.removeEntry('core.meta.json').catch(() => {});
       }
       if ('caches' in window) {
-        await caches.delete('derust-assets-v1');
+        const keys = await caches.keys();
+        await Promise.all(
+          keys
+            .filter((k) => k.startsWith('derust-assets-'))
+            .map((k) => caches.delete(k))
+        );
       }
       setStatus('Cache local limpo. Suas configurações foram preservadas.', 0);
     } catch (e) {
@@ -152,11 +158,44 @@
     }
   });
 
-  // Register Service Worker for persistent /assets/* cache
+  async function syncAssetsCacheTag(tag) {
+    if (!tag || typeof tag !== 'string') return;
+    const nextCache = `derust-assets-${tag}`;
+    activeAssetsCache = nextCache;
+    if ('caches' in window) {
+      try {
+        await caches.open(nextCache);
+        const keys = await caches.keys();
+        await Promise.all(
+          keys
+            .filter((k) => k.startsWith('derust-assets-') && k !== nextCache)
+            .map((k) => caches.delete(k))
+        );
+      } catch (e) {
+        console.warn('[derust] cache tag prune skipped:', e);
+      }
+    }
+    if ('serviceWorker' in navigator) {
+      try {
+        const target = navigator.serviceWorker.controller
+          || (await navigator.serviceWorker.ready.catch(() => null))?.active;
+        if (target) {
+          target.postMessage({ type: 'SET_ASSETS_TAG', tag });
+        }
+      } catch (e) {
+        console.warn('[derust] SW cache tag sync skipped:', e);
+      }
+    }
+  }
+
+  // Register Service Worker for persistent /assets/* cache and request persistent storage quota
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('/sw.js').catch((e) => {
       console.warn('[derust] SW register skipped:', e);
     });
+  }
+  if (navigator.storage?.persist) {
+    navigator.storage.persist().catch(() => {});
   }
 
   async function loadCorePackWithOpfs(expectedBytes, expectedEtag) {
@@ -478,7 +517,7 @@
     preloadAbort = false;
     btnPreload.textContent = 'Pausar Cache';
 
-    const cache = await caches.open('derust-assets-v1');
+    const cache = await caches.open(activeAssetsCache);
     const total = manifestLazyFiles.length;
     let idx = preloadDoneCount;
     const workers = 4;
@@ -571,6 +610,7 @@
       const manifestResp = await fetch('/manifest.json');
       if (!manifestResp.ok) throw new Error(`HTTP ${manifestResp.status} em /manifest.json`);
       const manifest = await manifestResp.json();
+      await syncAssetsCacheTag(manifest.assetsTag);
 
       const corePack = await loadCorePackWithOpfs(manifest.corePackBytes, manifest.corePackEtag);
 
