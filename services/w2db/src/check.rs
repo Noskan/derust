@@ -1,10 +1,8 @@
 //! `w2db check`: conferências do banco, para depois de uma restauração do backup (docs/OPS.md).
 //!
-//! Só lê. As restrições do esquema o Postgres já garante; aqui fica o que elas não dizem: as
-//! migrações aplicadas são as deste binário, cada item está numa vaga que existe e de um
-//! personagem da própria conta, todo item tem evento no histórico, a última versão guardada de
-//! cada conta é a atual, e cada conta sai do banco e cabe no arquivo do DBSrv (o caminho de um
-//! login).
+//! Só lê. Além das restrições do esquema SQL, confere as migrações aplicadas, consistência de
+//! dono de itens, histórico `item_events`, versões em `account_versions`, tabelas `guilds` /
+//! `world_config`, e round-trip completo de cada conta para `STRUCT_ACCOUNTFILE`.
 
 use std::fmt::Write as _;
 
@@ -61,9 +59,10 @@ pub async fn run(pool: &PgPool) -> anyhow::Result<Report> {
             .push(format!("migrações no banco {:?}, neste w2db {:?}", applied, embedded));
     }
 
-    let (accounts, characters, items, events): (i64, i64, i64, i64) = sqlx::query_as(
+    let (accounts, characters, items, events, guilds, configs): (i64, i64, i64, i64, i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM accounts), (SELECT count(*) FROM characters),
-                (SELECT count(*) FROM items), (SELECT count(*) FROM item_events)",
+                (SELECT count(*) FROM items), (SELECT count(*) FROM item_events),
+                (SELECT count(*) FROM guilds), (SELECT count(*) FROM world_config)",
     )
     .fetch_one(pool)
     .await?;
@@ -72,8 +71,8 @@ pub async fn run(pool: &PgPool) -> anyhow::Result<Report> {
             .fetch_one(pool)
             .await?;
     r.ok.push(format!(
-        "{accounts} conta(s), {characters} personagem(ns), {items} item(ns), {events} evento(s); \
-         última gravação {}, último evento {}",
+        "{accounts} conta(s), {characters} personagem(ns), {items} item(ns), {events} evento(s), \
+         {guilds} guilda(s), {configs} config(s); última gravação {}, último evento {}",
         last_save.as_deref().unwrap_or("-"),
         last_event.as_deref().unwrap_or("-")
     ));

@@ -285,7 +285,10 @@ async fn daemon_control_fifo_graceful_exit() {
     };
 
     let rd = run_dir.clone();
-    let daemon = tokio::spawn(async move { dbsrv::runtime::server::run_daemon_with_ports(&rd, p1, p2).await });
+    let daemon = tokio::spawn(async move {
+        let store = StorageBackend::FlatFile(dbsrv::storage::FlatFileStore::new(&rd));
+        dbsrv::runtime::server::run_daemon_with_backend(&rd, p1, p2, store, None).await
+    });
 
     let fifo = run_dir.join("control.fifo");
     for _ in 0..40 {

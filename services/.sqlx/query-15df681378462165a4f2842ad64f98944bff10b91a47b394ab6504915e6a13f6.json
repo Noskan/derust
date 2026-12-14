@@ -1,0 +1,46 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT name, exp, class_master, level, class\n         FROM characters\n         ORDER BY class_master DESC, level DESC, exp DESC\n         LIMIT $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "exp",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "class_master",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 3,
+        "name": "level",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 4,
+        "name": "class",
+        "type_info": "Int2"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "15df681378462165a4f2842ad64f98944bff10b91a47b394ab6504915e6a13f6"
+}

@@ -178,6 +178,17 @@ pub fn write_cstr<const N: usize>(src: &[u8]) -> [u8; N] {
     out
 }
 
+/// Copies up to 6 bytes into `NumericToken[6]` (matching WYD `strncpy(..., 6)` where 6-digit
+/// numeric passwords occupy all 6 bytes with zero-padding for shorter 4-5 digit codes).
+#[must_use]
+pub fn write_numeric_token(src: &[u8]) -> [u8; 6] {
+    let mut out = [0u8; 6];
+    let clean = read_cstr_bytes(src);
+    let n = clean.len().min(6);
+    out[..n].copy_from_slice(&clean[..n]);
+    out
+}
+
 /// Uppercases ASCII bytes into a NUL-padded fixed array of length `N`.
 #[must_use]
 pub fn write_upper_cstr<const N: usize>(src: &[u8]) -> [u8; N] {

@@ -257,7 +257,7 @@ pub fn handle_character_login(state: &mut DbServerState, conn: usize, buf: &[u8]
     send_char_login(state, conn, m.header.id, idx, slot.get())
 }
 
-fn parse_server_change_slot(tid: &[u8; 52]) -> Option<i32> {
+pub(crate) fn parse_server_change_slot(tid: &[u8; 52]) -> Option<i32> {
     let s = read_cstr(tid);
     let rest = s.strip_prefix('*')?;
     let mut parts = rest.split_whitespace();

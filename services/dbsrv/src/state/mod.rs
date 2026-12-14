@@ -214,8 +214,9 @@ impl DbServerState {
         file.info.year > tm_year || (file.info.year == tm_year && file.info.year_day >= tm_yday)
     }
 
-    /// Clears sessions belonging to disconnected `TMSrv` channel `conn`.
-    pub fn clear_channel(&mut self, conn: usize, store: &mut crate::storage::StorageBackend) {
+    /// Removes all sessions belonging to disconnected `TMSrv` channel `conn` from RAM and returns
+    /// their account names so callers can clear `online_since` in PostgreSQL in FIFO order.
+    pub fn drain_channel_sessions(&mut self, conn: usize) -> Vec<String> {
         self.tmsrv_connected[conn] = false;
         self.tmsrv_user_counts[conn] = 0;
         let to_remove: Vec<(SessionIdx, String)> = (0..MAX_USER)
@@ -225,8 +226,20 @@ impl DbServerState {
                 Some((idx, crate::wire::read_cstr(&sess.file.info.account_name)))
             })
             .collect();
+        let mut names = Vec::with_capacity(to_remove.len());
         for (idx, acc) in to_remove {
             self.sessions.remove(idx);
+            names.push(acc);
+        }
+        names
+    }
+
+    /// Clears sessions belonging to disconnected `TMSrv` channel `conn` and updates `online_since`.
+    pub async fn clear_channel(&mut self, conn: usize, store: &mut crate::storage::StorageBackend) {
+        let names = self.drain_channel_sessions(conn);
+        for acc in names {
+            let logs = store.set_session(&acc, false).await;
+            self.push_store_logs(logs);
             store.forget(&acc);
         }
     }

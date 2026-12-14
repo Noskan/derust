@@ -415,4 +415,17 @@ async fn security_headers_and_pages(pool: PgPool) {
     assert!(r.body.contains("está no jogo"));
     let r = send(&app, get("/gm/item/123456", Some(&cookie))).await;
     assert!(r.body.contains("não existe mais"));
+
+    // /metrics expõe os contadores do worker /bug do Discord para o Prometheus local.
+    let m = send(&app, get("/metrics", None)).await;
+    assert_eq!(m.status, StatusCode::OK);
+    assert!(
+        m.headers[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/plain")
+    );
+    assert!(m.body.contains("w2db_discord_posts_total"));
+    assert!(m.body.contains("w2db_discord_post_failures_total"));
+    assert!(m.body.contains("w2db_discord_queue 0"));
 }

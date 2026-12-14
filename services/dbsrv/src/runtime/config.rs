@@ -114,7 +114,7 @@ pub fn find_tmsrv_slot(
             return Some(slot - 1);
         }
     }
-    if peer_ip.octets()[..3] == local_ip[..3] {
+    if peer_ip.octets()[..3] == local_ip[..3] || (peer_ip.is_loopback() && Ipv4Addr::from(local_ip).is_loopback()) {
         return row.iter().skip(1).position(|e| !e.is_empty()).or(Some(0));
     }
     None
@@ -174,10 +174,14 @@ pub fn read_config(run_dir: &Path) -> Result<DbConfig, String> {
     Ok(cfg)
 }
 
-/// Writes `Config.txt` on graceful shutdown.
+/// Atomically writes `Config.txt` (`tmp` + `rename`) for legacy flat-file mode.
 pub fn write_config(run_dir: &Path, cfg: &DbConfig) {
     let body = format!("Sapphire {}\nLastCapsule {}\n", cfg.sapphire, cfg.last_capsule);
-    let _ = fs::write(run_dir.join("Config.txt"), body);
+    let target = run_dir.join("Config.txt");
+    let tmp = run_dir.join(".Config.txt.tmp");
+    if fs::write(&tmp, body).is_ok() {
+        let _ = fs::rename(&tmp, &target);
+    }
 }
 
 /// Reads `../../Common/GuildInfo` (`65536 * 8` bytes).
@@ -195,12 +199,12 @@ pub fn read_guild_info(run_dir: &Path, out: &mut [GuildInfo]) {
     }
 }
 
-/// Writes `../../Common/GuildInfo` on graceful shutdown.
+/// Atomically writes `../../Common/GuildInfo` (`tmp` + `rename`) for legacy flat-file mode.
 pub fn write_guild_info(run_dir: &Path, guilds: &[GuildInfo]) {
     let path = run_dir.join("../../Common/GuildInfo");
-    if !path.parent().is_some_and(Path::exists) {
+    let Some(parent) = path.parent().filter(|p| p.exists()) else {
         return;
-    }
+    };
     let mut buf = vec![0u8; guilds.len() * 8];
     let (chunks, _) = buf.as_chunks_mut::<8>();
     for (g, chunk) in guilds.iter().zip(chunks) {
@@ -211,7 +215,43 @@ pub fn write_guild_info(run_dir: &Path, guilds: &[GuildInfo]) {
         chunk[5] = g.sub2 as u8;
         chunk[6] = g.sub3 as u8;
     }
-    let _ = fs::write(path, buf);
+    let tmp = parent.join(".GuildInfo.tmp");
+    if fs::write(&tmp, buf).is_ok() {
+        let _ = fs::rename(&tmp, &path);
+    }
+}
+
+/// Applies PostgreSQL world state (`world_config`, `guilds`, and top-500 `characters` ranking)
+/// onto [`DbServerState`] at daemon startup.
+pub fn apply_world_state_from_db(
+    state: &mut DbServerState,
+    cfg: Option<DbConfig>,
+    guilds: &[w2db::model::GuildRecord],
+    ranking: &[w2db::model::RankingSeedRow],
+) {
+    if let Some(c) = cfg {
+        state.config = c;
+    }
+    for g in guilds {
+        let idx = usize::from(g.guild_id);
+        if idx < state.guild_info.len() {
+            state.guild_info[idx] = g.info;
+            state.guild_ally[idx] = g.ally_guild;
+            state.guild_war[idx] = g.war_guild;
+        }
+    }
+    for r in ranking {
+        let name_bytes = w2db::legacy::string_to_cp1252(&r.name).unwrap_or_else(|_| r.name.as_bytes().to_vec());
+        let fixed = crate::wire::write_cstr::<{ dbsrv_core::protocol::NAME_LENGTH }>(&name_bytes);
+        let _ = state.ranking.try_insert(
+            &fixed,
+            r.exp,
+            i32::from(r.class_master),
+            r.level,
+            i32::from(r.class),
+            dbsrv_core::ranking::RankConnId::offline(),
+        );
+    }
 }
 
 /// Loads `Admin.txt` credentials `(UPPER_NAME, PASS, LEVEL)`.

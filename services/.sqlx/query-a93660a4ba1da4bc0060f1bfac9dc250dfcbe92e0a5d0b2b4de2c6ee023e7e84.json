@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE items SET container = 0, slot = NULL, character_id = NULL, updated_at = now()\n             WHERE serial = ANY($1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a93660a4ba1da4bc0060f1bfac9dc250dfcbe92e0a5d0b2b4de2c6ee023e7e84"
+}

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO world_config (server_index, sapphire, last_capsule, updated_at)\n         VALUES ($1, $2, $3, now())\n         ON CONFLICT (server_index) DO UPDATE SET\n           sapphire = EXCLUDED.sapphire, last_capsule = EXCLUDED.last_capsule, updated_at = now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1bab177b360a136a73f9a7f97466212ad7581136cc8a95b342d9bdc8564e9cd9"
+}

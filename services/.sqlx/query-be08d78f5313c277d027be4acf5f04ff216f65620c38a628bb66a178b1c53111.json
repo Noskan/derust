@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT sapphire, last_capsule FROM world_config WHERE server_index = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "sapphire",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 1,
+        "name": "last_capsule",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "be08d78f5313c277d027be4acf5f04ff216f65620c38a628bb66a178b1c53111"
+}

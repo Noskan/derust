@@ -3,17 +3,17 @@
 use std::io::BufRead;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
 use poise::serenity_prelude as serenity;
 use sqlx::PgPool;
-use sqlx::postgres::PgPoolOptions;
 
 use w2gm::{bot, gmauth, web};
 
-/// A migração do w2db com as tabelas do painel (0004_community_gm.sql).
-const NEEDS_MIGRATION: i64 = 4;
+/// A migração inicial consolidada do w2db (`0001_init.sql`).
+const NEEDS_MIGRATION: i64 = 1;
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -43,6 +43,12 @@ enum Cmd {
         /// Id do cargo que pode usar o /convite.
         #[arg(long, env = "W2GM_DISCORD_GM_ROLE")]
         discord_gm_role: Option<u64>,
+        /// Arquivo com o URL do webhook do Discord para postar relatos do /bug.
+        #[arg(long, env = "W2DB_DISCORD_WEBHOOK_FILE")]
+        discord_bugs_webhook_file: Option<PathBuf>,
+        /// Intervalo em segundos para consultar a fila de relatos do /bug (útil em testes).
+        #[arg(long, hide = true, default_value_t = w2db::discord::POLL.as_secs())]
+        discord_poll_secs: u64,
     },
     /// Cria a conta de GM (ou troca senha e TOTP de uma que existe). A senha vem na primeira linha
     /// da entrada; imprime o endereço otpauth:// para o aplicativo autenticador.
@@ -53,9 +59,7 @@ enum Cmd {
 
 async fn connect(url: Option<String>) -> anyhow::Result<PgPool> {
     let url = url.context("falta DATABASE_URL (ou --database-url)")?;
-    let pool = PgPoolOptions::new()
-        .max_connections(5)
-        .connect(&url)
+    let pool = w2db::store::connect_pool(&url, 5)
         .await
         .context("conectando ao Postgres")?;
     let applied: Option<i64> = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations WHERE success")
@@ -63,7 +67,7 @@ async fn connect(url: Option<String>) -> anyhow::Result<PgPool> {
         .await
         .context("lendo as migrações (rode w2db migrate)")?;
     if applied.unwrap_or(0) < NEEDS_MIGRATION {
-        bail!("o banco está sem a migração {NEEDS_MIGRATION} do w2db: rode w2db migrate (ou suba o w2db)");
+        bail!("o banco está sem a migração {NEEDS_MIGRATION} do w2db: rode w2db migrate");
     }
     Ok(pool)
 }
@@ -101,6 +105,8 @@ async fn main() -> anyhow::Result<()> {
             discord_token_file,
             discord_guild,
             discord_gm_role,
+            discord_bugs_webhook_file,
+            discord_poll_secs,
         } => {
             if !public_url.starts_with("https://") && !public_url.starts_with("http://127.0.0.1") {
                 bail!("--public-url precisa ser https:// (os links do cadastro levam o token)");
@@ -110,6 +116,14 @@ async fn main() -> anyhow::Result<()> {
                 .await
                 .with_context(|| format!("abrindo {listen}"))?;
             tracing::info!("w2gm em http://{listen} (público: {public_url})");
+
+            if let Some(webhook_file) = discord_bugs_webhook_file {
+                let url = w2db::discord::read_url(&webhook_file)?;
+                let webhook = w2db::discord::Webhook::new(url)?;
+                let poll = Duration::from_secs(discord_poll_secs.max(1));
+                tracing::info!("worker /bug do Discord ativo (poll={}s)", poll.as_secs());
+                tokio::spawn(webhook.run(pool.clone(), poll));
+            }
 
             let bot = match discord_token_file {
                 Some(file) => {

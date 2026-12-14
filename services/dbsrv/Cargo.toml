@@ -1,7 +1,7 @@
 [package]
 name = "dbsrv"
-version = "0.1.0"
-description = "100% Safe Rust drop-in DBSrv daemon layered on dbsrv-core"
+version = "0.2.0"
+description = "100% Safe Rust drop-in DBSrv daemon layered directly on dbsrv-core and w2db (PostgreSQL)"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
@@ -18,19 +18,14 @@ path = "src/main.rs"
 bytes = "1.12.2"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 dbsrv-core = { path = "../dbsrv-core" }
-hyper-util = { version = "0.1.21", features = ["tokio"] }
-prost = "0.14.6"
+serde_json = "1.0.154"
+sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "postgres"] }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "signal", "fs", "time", "io-util", "sync", "process"] }
-tonic = "0.14.5"
-tonic-prost = "0.14.5"
-tower = { version = "0.5.3", features = ["util"] }
 tracing = "0.1.44"
-
-[build-dependencies]
-protox = "0.10.0"
-tonic-prost-build = "0.14.5"
+w2db = { path = "../w2db" }
 
 [dev-dependencies]
 proptest = "1"
-tokio-stream = { version = "0.1.19", features = ["net"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate"] }

@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM registrations WHERE used_at IS NULL AND expires_at < now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "655799383cef9584e8c0ee1ecbdf49a6a2d546ad2ccbd06f2019ebc45dfc3f24"
+}

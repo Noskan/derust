@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO guilds (guild_id, fame, clan, citizen, sub1, sub2, sub3, updated_at)\n         VALUES ($1, $2, $3, $4, $5, $6, $7, now())\n         ON CONFLICT (guild_id) DO UPDATE SET\n           fame = EXCLUDED.fame, clan = EXCLUDED.clan, citizen = EXCLUDED.citizen,\n           sub1 = EXCLUDED.sub1, sub2 = EXCLUDED.sub2, sub3 = EXCLUDED.sub3, updated_at = now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int2",
+        "Int2",
+        "Int2",
+        "Int2",
+        "Int2",
+        "Int2"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e2c9d376af3846ad989beca913db23f30c8f3864bbf7ef768cc5fc1253499bf7"
+}

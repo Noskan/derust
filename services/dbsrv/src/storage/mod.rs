@@ -1,27 +1,27 @@
-//! Persistence abstraction over `w2db` gRPC, legacy flat files, and in-memory test stores.
+//! Persistence abstraction over direct PostgreSQL (`w2db` crate), legacy flat files, and
+//! in-memory test stores.
 
 pub mod flatfile;
 pub mod memory;
-pub mod w2db_client;
-pub mod w2db_from_proto;
+pub mod pg_store;
 pub mod w2db_helpers;
-pub mod w2db_ops;
-pub mod w2db_to_proto;
 
 use std::path::Path;
 
+use dbsrv_core::guild::{DbConfig, GuildInfo};
 use dbsrv_core::protocol::account_types::AccountFile;
 use dbsrv_core::protocol::types::ItemHandoff;
 use dbsrv_core::protocol::{ACCOUNTNAME_LENGTH, ACCOUNTPASS_LENGTH};
 use thiserror::Error;
+use w2db::model::{GuildRecord, RankingSeedRow};
 
 pub use flatfile::FlatFileStore;
 pub use memory::MemoryStore;
-pub use w2db_client::{SaveReplyMeta, W2DbClient};
+pub use pg_store::{PgStore, SaveReplyMeta};
 
 use crate::wire::{read_cstr, write_cstr, write_upper_cstr};
 
-/// Result status codes returned by storage operations (`W2DbResult` in `W2DbClient.h`).
+/// Result status codes returned by storage operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreStatus {
     Ok,
@@ -40,44 +40,85 @@ pub enum StoreStatus {
 /// Errors raised during storage initialization or I/O.
 #[derive(Debug, Error)]
 pub enum StorageError {
-    #[error("w2db connection or health check failed: {0}")]
+    #[error("w2db/postgres connection or health check failed: {0}")]
     W2DbUnavailable(String),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }
 
-/// Unified zero-overhead storage backend enum (`W2Db` / `FlatFile` / `Memory`).
+/// Unified storage backend enum (`Pg` / `FlatFile` / `Memory`).
 #[derive(Debug)]
 pub enum StorageBackend {
-    W2Db(Box<W2DbClient>),
+    Pg(PgStore),
     FlatFile(FlatFileStore),
     Memory(MemoryStore),
 }
 
 impl StorageBackend {
-    /// Returns `true` when backed by `w2db` gRPC over Unix domain socket.
+    /// Returns `true` when backed by PostgreSQL (`w2db` embedded crate).
     #[must_use]
     pub const fn is_w2db(&self) -> bool {
-        matches!(self, Self::W2Db(_))
+        matches!(self, Self::Pg(_))
     }
 
-    /// Initializes either `W2DbClient` (from `W2DB_SOCKET` or `w2db.txt`) or legacy `FlatFileStore`.
+    /// Returns a cloneable [`PgStore`] handle when backed by PostgreSQL.
+    #[must_use]
+    pub fn pg(&self) -> Option<&PgStore> {
+        match self {
+            Self::Pg(pg) => Some(pg),
+            _ => None,
+        }
+    }
+
+    /// Initializes either [`PgStore`] (from `DATABASE_URL` or `w2db.txt`) or legacy `FlatFileStore`.
     pub async fn connect_from_dir(run_dir: &Path) -> Result<(Self, Option<String>), StorageError> {
-        if let Some(sock_path) = resolve_w2db_socket(run_dir) {
-            let (client, ver) = W2DbClient::connect(&sock_path, run_dir).await?;
-            return Ok((
-                Self::W2Db(Box::new(client)),
-                Some(format!("sys,w2db {ver} em {sock_path}")),
-            ));
+        if let Some(url) = resolve_database_url(run_dir) {
+            let (pg, ver) = PgStore::connect(&url, run_dir).await?;
+            return Ok((Self::Pg(pg), Some(format!("sys,w2db {ver} (PostgreSQL direto)"))));
         }
         Ok((Self::FlatFile(FlatFileStore::new(run_dir)), None))
     }
 
     pub async fn reset_sessions(&mut self) -> Vec<(String, String)> {
-        if let Self::W2Db(cli) = self {
-            return cli.reset_sessions().await;
+        if let Self::Pg(pg) = self {
+            return pg.reset_sessions().await;
         }
         Vec::new()
+    }
+
+    pub async fn load_world_state(
+        &self,
+        server_index: i16,
+    ) -> Result<Option<(Option<DbConfig>, Vec<GuildRecord>, Vec<RankingSeedRow>)>, String> {
+        if let Self::Pg(pg) = self {
+            let res = pg.load_world_state(server_index).await.map_err(|e| e.to_string())?;
+            return Ok(Some(res));
+        }
+        Ok(None)
+    }
+
+    pub fn persist_guild_info(&self, guild_id: u16, info: GuildInfo) {
+        if let Self::Pg(pg) = self {
+            pg.spawn_upsert_guild_info(guild_id, info);
+        }
+    }
+
+    pub fn persist_guild_ally(&self, guild_id: u16, ally: u16) {
+        if let Self::Pg(pg) = self {
+            pg.spawn_set_guild_ally(guild_id, ally);
+        }
+    }
+
+    pub fn persist_guild_war(&self, guild_id: u16, war: u16) {
+        if let Self::Pg(pg) = self {
+            pg.spawn_set_guild_war(guild_id, war);
+        }
+    }
+
+    pub fn persist_world_config(&self, server_index: i16, cfg: DbConfig) {
+        if let Self::Pg(pg) = self {
+            pg.spawn_save_world_config(server_index, cfg);
+        }
     }
 
     pub async fn login(
@@ -86,7 +127,7 @@ impl StorageBackend {
         password: &str,
     ) -> (StoreStatus, Option<AccountFile>, i32, Vec<(String, String)>) {
         match self {
-            Self::W2Db(cli) => cli.login(account, password).await,
+            Self::Pg(pg) => pg.login(account, password).await,
             Self::FlatFile(fs) => match fs.read_account(account) {
                 Ok(Some(file)) if read_cstr(&file.info.account_pass) == password => {
                     (StoreStatus::Ok, Some(file), 0, Vec::new())
@@ -104,7 +145,7 @@ impl StorageBackend {
         keep: bool,
     ) -> (StoreStatus, Option<AccountFile>, Vec<(String, String)>) {
         match self {
-            Self::W2Db(cli) => cli.load(account, keep).await,
+            Self::Pg(pg) => pg.load(account, keep).await,
             Self::FlatFile(fs) => match fs.read_account(account) {
                 Ok(Some(file)) => (StoreStatus::Ok, Some(file), Vec::new()),
                 _ => (StoreStatus::NoAccount, None, Vec::new()),
@@ -124,7 +165,7 @@ impl StorageBackend {
     ) -> (StoreStatus, SaveReplyMeta, Vec<(String, String)>) {
         let name = read_cstr(&file.info.account_name);
         match self {
-            Self::W2Db(cli) => cli.save(file, logout, handoffs).await,
+            Self::Pg(pg) => pg.save(file, logout, handoffs).await,
             Self::FlatFile(fs) => {
                 let st = if fs.write_account(file).is_ok() {
                     StoreStatus::Ok
@@ -148,7 +189,7 @@ impl StorageBackend {
         bonus: bool,
     ) -> (StoreStatus, Vec<(String, String)>) {
         match self {
-            Self::W2Db(cli) => cli.create_account(account, password, bonus).await,
+            Self::Pg(pg) => pg.create_account(account, password, bonus).await,
             Self::FlatFile(fs) => {
                 if fs.read_account(account).ok().flatten().is_some() {
                     return (StoreStatus::Exists, Vec::new());
@@ -170,7 +211,7 @@ impl StorageBackend {
 
     pub async fn set_password(&mut self, account: &str, password: &str) -> (StoreStatus, Vec<(String, String)>) {
         match self {
-            Self::W2Db(cli) => cli.set_password(account, password).await,
+            Self::Pg(pg) => pg.set_password(account, password).await,
             Self::FlatFile(fs) => match fs.read_account(account) {
                 Ok(Some(mut acc)) => {
                     acc.info.account_pass = write_cstr::<ACCOUNTPASS_LENGTH>(password.as_bytes());
@@ -189,15 +230,15 @@ impl StorageBackend {
 
     pub async fn check_numeric(&mut self, account: &str, numeric: &str) -> (StoreStatus, Vec<(String, String)>) {
         match self {
-            Self::W2Db(cli) => cli.check_numeric(account, numeric).await,
+            Self::Pg(pg) => pg.check_numeric(account, numeric).await,
             Self::FlatFile(_) | Self::Memory(_) => (StoreStatus::Ok, Vec::new()),
         }
     }
 
     pub async fn create_character(&mut self, account: &str, char_name: &str) -> (bool, Vec<(String, String)>) {
         match self {
-            Self::W2Db(cli) => {
-                let (st, _, _, logs) = cli.find_character(char_name).await;
+            Self::Pg(pg) => {
+                let (st, _, _, logs) = pg.find_character(char_name).await;
                 (st == StoreStatus::NoAccount, logs)
             }
             Self::FlatFile(fs) => (fs.create_character(account, char_name), Vec::new()),
@@ -207,13 +248,13 @@ impl StorageBackend {
 
     pub async fn delete_character(&mut self, account: &str, char_name: &str) -> (bool, Vec<(String, String)>) {
         match self {
-            Self::W2Db(cli) => {
-                let (st, owner, slot, mut logs) = cli.find_character(char_name).await;
+            Self::Pg(pg) => {
+                let (st, owner, slot, mut logs) = pg.find_character(char_name).await;
                 if st != StoreStatus::Ok || !owner.eq_ignore_ascii_case(account) || slot < 0 {
                     logs.push(("err deletechar w2db not found".to_string(), char_name.to_string()));
                     return (false, logs);
                 }
-                let (del_st, mut del_logs) = cli.delete_character(account, slot as u32).await;
+                let (del_st, mut del_logs) = pg.delete_character(account, slot as u32).await;
                 logs.append(&mut del_logs);
                 (del_st == StoreStatus::Ok, logs)
             }
@@ -224,8 +265,8 @@ impl StorageBackend {
 
     pub async fn find_character(&mut self, char_name: &str) -> Option<(String, i32)> {
         match self {
-            Self::W2Db(cli) => {
-                let (st, acc, slot, _) = cli.find_character(char_name).await;
+            Self::Pg(pg) => {
+                let (st, acc, slot, _) = pg.find_character(char_name).await;
                 (st == StoreStatus::Ok).then_some((acc, slot))
             }
             Self::FlatFile(fs) => fs.find_account_by_char(char_name).map(|acc| (acc, -1)),
@@ -246,7 +287,7 @@ impl StorageBackend {
         text: &str,
     ) -> (StoreStatus, Vec<(String, String)>) {
         match self {
-            Self::W2Db(cli) => cli.report_bug(account, character, server, x, y, text).await,
+            Self::Pg(pg) => pg.report_bug(account, character, server, x, y, text).await,
             Self::FlatFile(_) => (StoreStatus::Ok, Vec::new()),
             Self::Memory(mem) => {
                 mem.bug_reports.push((
@@ -263,23 +304,23 @@ impl StorageBackend {
     }
 
     pub async fn set_session(&mut self, account: &str, online: bool) -> Vec<(String, String)> {
-        if let Self::W2Db(cli) = self {
-            return cli.set_session(account, online).await;
+        if let Self::Pg(pg) = self {
+            return pg.set_session(account, online).await;
         }
         Vec::new()
     }
 
     pub fn forget(&mut self, account: &str) {
-        if let Self::W2Db(cli) = self {
-            cli.forget(account);
+        if let Self::Pg(pg) = self {
+            pg.forget(account);
         }
     }
 }
 
-/// Resolves `W2DB_SOCKET` env var or `<run_dir>/w2db.txt`.
+/// Resolves PostgreSQL connection URL from `DATABASE_URL` env var or `<run_dir>/w2db.txt`.
 #[must_use]
-pub fn resolve_w2db_socket(run_dir: &Path) -> Option<String> {
-    if let Ok(env) = std::env::var("W2DB_SOCKET") {
+pub fn resolve_database_url(run_dir: &Path) -> Option<String> {
+    if let Ok(env) = std::env::var("DATABASE_URL") {
         let trimmed = env.trim();
         if !trimmed.is_empty() {
             return Some(trimmed.to_string());

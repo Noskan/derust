@@ -10,7 +10,7 @@ use super::{DbServerState, metric_idx};
 use crate::storage::{StorageBackend, StoreStatus};
 use crate::wire::account_packets::{MsgAccountSecure, MsgSaveMob};
 use crate::wire::world_packets::{decode_server_change, encode_cnf_server_change};
-use crate::wire::{MAX_ITEM_HANDOFF, MsgHeader, opcodes, read_cstr, write_cstr, write_upper_cstr};
+use crate::wire::{MAX_ITEM_HANDOFF, MsgHeader, opcodes, read_cstr, write_cstr, write_numeric_token, write_upper_cstr};
 
 /// Handles `_MSG_DBSaveMob` (`0x0807`) and `_MSG_SavingQuit` (`0x0806`).
 pub async fn handle_save_mob(
@@ -145,7 +145,7 @@ pub async fn handle_account_secure(
 
     let tok_bytes: [u8; 6] = m.numeric_token[..6].try_into().unwrap_or([0; 6]);
     let tok_str = read_cstr(&tok_bytes);
-    let clean_tok = write_cstr::<6>(tok_str.as_bytes());
+    let clean_tok = write_numeric_token(tok_str.as_bytes());
     if unset || (change == 1 && secure) {
         let Some(fclone) = state.sessions.get_mut(idx).map(|smut| {
             smut.file.info.numeric_token = clean_tok;
@@ -185,7 +185,7 @@ pub async fn handle_account_secure(
         if let Some(smut) = state.sessions.get_mut(idx) {
             smut.secure_pass = true;
             if store.is_w2db() {
-                smut.file.info.numeric_token = tok_bytes;
+                smut.file.info.numeric_token = clean_tok;
             }
         }
         state.send_signal(conn, opcodes::ACCOUNT_SECURE, m.header.id, &[]);
@@ -227,7 +227,7 @@ pub async fn handle_server_change(
     true
 }
 
-fn resolve_packet_handoffs(
+pub(crate) fn resolve_packet_handoffs(
     state: &DbServerState,
     count: i32,
     raw: &[ItemHandoff; MAX_ITEM_HANDOFF],

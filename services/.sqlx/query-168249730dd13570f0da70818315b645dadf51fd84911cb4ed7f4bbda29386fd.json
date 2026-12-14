@@ -1,0 +1,68 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT guild_id, fame, clan, citizen, sub1, sub2, sub3, ally_guild, war_guild\n         FROM guilds ORDER BY guild_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "guild_id",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 1,
+        "name": "fame",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 2,
+        "name": "clan",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 3,
+        "name": "citizen",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 4,
+        "name": "sub1",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 5,
+        "name": "sub2",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 6,
+        "name": "sub3",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 7,
+        "name": "ally_guild",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 8,
+        "name": "war_guild",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "168249730dd13570f0da70818315b645dadf51fd84911cb4ed7f4bbda29386fd"
+}

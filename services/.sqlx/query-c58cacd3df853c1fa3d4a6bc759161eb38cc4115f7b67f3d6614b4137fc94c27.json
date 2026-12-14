@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT i.serial, i.container, i.slot, i.item_index, c.slot AS \"char_slot?\"\n         FROM items i LEFT JOIN characters c ON c.id = i.character_id\n         WHERE i.account_id = $1",
+  "query": "SELECT serial, account_id, container, contested_from, item_index\n             FROM items WHERE serial = ANY($1) ORDER BY serial FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -10,37 +10,37 @@
       },
       {
         "ordinal": 1,
+        "name": "account_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
         "name": "container",
         "type_info": "Int2"
       },
       {
-        "ordinal": 2,
-        "name": "slot",
-        "type_info": "Int2"
-      },
-      {
         "ordinal": 3,
-        "name": "item_index",
-        "type_info": "Int2"
+        "name": "contested_from",
+        "type_info": "Int8"
       },
       {
         "ordinal": 4,
-        "name": "char_slot?",
+        "name": "item_index",
         "type_info": "Int2"
       }
     ],
     "parameters": {
       "Left": [
-        "Int8"
+        "Int8Array"
       ]
     },
     "nullable": [
       false,
       false,
-      true,
       false,
+      true,
       false
     ]
   },
-  "hash": "904dd630a479a76a98db455a93abd43a38df17c80c959420c0995235a994dc6e"
+  "hash": "c58cacd3df853c1fa3d4a6bc759161eb38cc4115f7b67f3d6614b4137fc94c27"
 }

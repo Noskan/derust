@@ -1,0 +1,82 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT i.serial, i.container, i.slot, i.item_index, i.ef1, i.ev1, i.ef2, i.ev2, i.ef3, i.ev3,\n                c.slot AS \"char_slot?\"\n         FROM items i LEFT JOIN characters c ON c.id = i.character_id\n         WHERE i.account_id = $1 AND i.container <> 0",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "serial",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "container",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 2,
+        "name": "slot",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 3,
+        "name": "item_index",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 4,
+        "name": "ef1",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 5,
+        "name": "ev1",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 6,
+        "name": "ef2",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 7,
+        "name": "ev2",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 8,
+        "name": "ef3",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 9,
+        "name": "ev3",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 10,
+        "name": "char_slot?",
+        "type_info": "Int2"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "be59474bbdde17e9232425f62ff6a846a22ab6c8dae8549e679732d8992c40f5"
+}

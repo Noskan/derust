@@ -91,8 +91,85 @@ pub async fn update_users(run_dir: &Path, state: &mut DbServerState, store: &mut
         } else {
             "-UPDATE USER FAIL - FILE DELETED [WARNING]"
         };
-        state.log_msg(format!("AccountName:{upper_id} AccountPass:{pass}"), tag, 0);
+        state.log_msg(format!("AccountName:{upper_id}"), tag, 0);
     }
+}
+
+/// Non-blocking PostgreSQL runner for `ImportUser` + `UpdateUser` drop files (called off the main loop).
+pub async fn run_file_imports_pg(
+    run_dir: &Path,
+    server_index: usize,
+    pg: &crate::storage::PgStore,
+) -> Vec<(String, String)> {
+    let mut out_logs = Vec::new();
+    let import_dir = run_dir.join("../../Common/ImportUser");
+    if let Ok(entries) = fs::read_dir(&import_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) || !path.is_file() {
+                continue;
+            }
+            let Ok(raw) = fs::read(&path) else { continue };
+            let text = String::from_utf8_lossy(&raw);
+            let mut lines = text.lines();
+            let id = lines.next().and_then(|l| l.split_whitespace().next()).unwrap_or("");
+            let pass = lines.next().and_then(|l| l.split_whitespace().next()).unwrap_or("");
+            let name = lines.next().and_then(|l| l.split_whitespace().next()).unwrap_or("");
+            let ssn1: i32 = lines.next().and_then(|l| l.trim().parse().ok()).unwrap_or(0);
+            let ssn2: i32 = lines.next().and_then(|l| l.trim().parse().ok()).unwrap_or(0);
+            let email = lines.next().map(|l| l.trim_end_matches('\r')).unwrap_or("");
+            let tel = lines.next().map(|l| l.trim_end_matches('\r')).unwrap_or("");
+            let addr = lines.next().map(|l| l.trim_end_matches('\r')).unwrap_or("");
+            let bonus: i32 = lines.next().and_then(|l| l.trim().parse().ok()).unwrap_or(0);
+            if id.is_empty()
+                || id.len() >= ACCOUNTNAME_LENGTH
+                || pass.is_empty()
+                || pass.len() >= 16
+                || name.is_empty()
+                || ssn1 == 0
+                || ssn2 == 0
+                || email.is_empty()
+                || tel.is_empty()
+                || addr.is_empty()
+            {
+                continue;
+            }
+            let upper_id = id.to_ascii_uppercase();
+            let (st, logs) = pg.create_account(&upper_id, pass, bonus != 0).await;
+            out_logs.extend(logs);
+            if st == StoreStatus::Ok || st == StoreStatus::Exists {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+    let update_dir = run_dir.join(format!("../../Common/UpdateUser{server_index}"));
+    if let Ok(entries) = fs::read_dir(&update_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) || !path.is_file() {
+                continue;
+            }
+            let Ok(raw) = fs::read(&path) else { continue };
+            let text = String::from_utf8_lossy(&raw);
+            let mut lines = text.lines();
+            let id = lines.next().and_then(|l| l.split_whitespace().next()).unwrap_or("");
+            let pass = lines.next().and_then(|l| l.split_whitespace().next()).unwrap_or("");
+            if id.is_empty() || id.len() >= ACCOUNTNAME_LENGTH || pass.is_empty() || pass.len() >= 16 {
+                continue;
+            }
+            let upper_id = id.to_ascii_uppercase();
+            let (st, logs) = pg.set_password(&upper_id, pass).await;
+            out_logs.extend(logs);
+            let _ = fs::remove_file(&path);
+            let tag = if st == StoreStatus::Ok {
+                "-UPDATE USER SUCCESS - FILE DELETED [WARNING]"
+            } else {
+                "-UPDATE USER FAIL - FILE DELETED [WARNING]"
+            };
+            out_logs.push((format!("AccountName:{upper_id}"), tag.to_string()));
+        }
+    }
+    out_logs
 }
 
 /// Atomically writes `Common/status/serv<NN>.htm` (or `$W2_STATUS_DIR/serv<NN>.htm`) every 30s.

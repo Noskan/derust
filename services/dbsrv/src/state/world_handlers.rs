@@ -82,6 +82,7 @@ pub async fn dispatch_world_packet(
                 && (0..65_536).contains(&guild)
             {
                 state.guild_ally[guild as usize] = ally as u16;
+                store.persist_guild_ally(guild as u16, ally as u16);
                 state.broadcast_tmsrv(&buf[..20.min(buf.len())]);
             }
             true
@@ -92,6 +93,7 @@ pub async fn dispatch_world_packet(
                 let war_guild = rd_i32(buf, 16);
                 if (0..65_536).contains(&guild) {
                     state.guild_war[guild as usize] = war_guild as u16;
+                    store.persist_guild_war(guild as u16, war_guild as u16);
                     state.broadcast_tmsrv(&buf[..20]);
                 }
             }
@@ -102,6 +104,7 @@ pub async fn dispatch_world_packet(
                 && (0..65_536).contains(&m.guild)
             {
                 state.guild_info[m.guild as usize] = m.info;
+                store.persist_guild_info(m.guild as u16, m.info);
                 let mut pkt = vec![0u8; SZ_GUILD_INFO];
                 if m.encode(&mut pkt).is_ok() {
                     state.broadcast_tmsrv(&pkt);
@@ -117,6 +120,7 @@ pub async fn dispatch_world_packet(
                 } else {
                     (state.config.sapphire - 1).max(0)
                 };
+                store.persist_world_config(state.server_index as i16, state.config);
                 let pkt = encode_signal(opcodes::DB_UPDATE_SAPPHIRE, 0, &[state.config.sapphire]);
                 state.broadcast_tmsrv(&pkt);
             }

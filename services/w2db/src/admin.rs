@@ -10,8 +10,9 @@ use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::auth;
 use crate::legacy::{self, cp1252_to_string, name_key};
-use crate::pb::{self, Status};
+use crate::model::{Account, Container, EmptySlot, Status, StoredItem};
 use crate::store::{self, Result, SaveMode, SaveOutcome, StoreError};
+use dbsrv_core::protocol::types::Item;
 
 /// Quanto vale o link do `/registrar`.
 pub const REGISTRATION_MINUTES: i64 = 30;
@@ -105,25 +106,21 @@ pub async fn reset_sessions(pool: &PgPool) -> Result<u64> {
 
 /// A conta nova do DBSrv (`CFileDB::AddAccount`): barra de skills da vaga 0 em -1 e, com bônus,
 /// 50 itens 401 e 50 itens 406 no baú.
-fn new_account(name: &[u8], bonus: bool) -> pb::Account {
-    let item = |index| pb::Item {
-        index,
-        effects: vec![pb::ItemEffect::default(); 3],
-    };
-    pb::Account {
+fn new_account(name: &[u8], bonus: bool) -> Account {
+    Account {
         name: name.to_vec(),
         version: 1,
-        empty_slots: vec![pb::EmptySlot {
+        empty_slots: vec![EmptySlot {
             slot: 0,
             short_skill: vec![0xFF; 8],
             ..Default::default()
         }],
         cargo: if bonus {
             (0..100)
-                .map(|i| pb::StoredItem {
+                .map(|i| StoredItem {
                     serial: 0,
                     slot: i,
-                    item: Some(item(if i < 50 { 401 } else { 406 })),
+                    item: Item::new(if i < 50 { 401 } else { 406 }, Default::default()),
                 })
                 .collect()
         } else {
@@ -382,21 +379,14 @@ pub async fn account_view(pool: &PgPool, id: i64) -> Result<Option<AccountView>>
     .fetch_all(pool)
     .await?
     {
-        let snap: pb::Account = serde_json::from_value(r.snapshot)?;
+        let snap: Account = serde_json::from_value(r.snapshot)?;
         versions.push(VersionRow {
             version: r.version,
             saved_at: r.saved_at,
             characters: snap
                 .characters
                 .iter()
-                .map(|c| {
-                    let level = c
-                        .mob
-                        .as_ref()
-                        .and_then(|m| m.base_score.as_ref())
-                        .map_or(0, |s| s.level);
-                    (c.slot, cp1252_to_string(&c.name), level)
-                })
+                .map(|c| (c.slot, cp1252_to_string(&c.name), i32::from(c.mob.base_score.level)))
                 .collect(),
         });
     }
@@ -521,7 +511,7 @@ pub async fn rollback_character(pool: &PgPool, account: i64, slot: u32, version:
     else {
         return Ok(Rollback::NoVersion);
     };
-    let snapshot: pb::Account = serde_json::from_value(snapshot)?;
+    let snapshot: Account = serde_json::from_value(snapshot)?;
     let Some(mut old) = snapshot.characters.into_iter().find(|c| c.slot == slot) else {
         return Ok(Rollback::NoCharacter);
     };
@@ -530,17 +520,19 @@ pub async fn rollback_character(pool: &PgPool, account: i64, slot: u32, version:
         return Ok(Rollback::NoCharacter);
     };
 
-    // De quem é hoje cada serial da versão.
-    let serials: Vec<i64> = old
+    // De quem é hoje cada serial da versão (ORDER BY serial evita deadlock AB-BA).
+    let mut serials: Vec<i64> = old
         .equip
         .iter()
         .chain(&old.carry)
         .map(|i| i.serial as i64)
         .filter(|s| *s != 0)
         .collect();
+    serials.sort_unstable();
+    serials.dedup();
     let owners: HashMap<i64, (i64, String)> = sqlx::query!(
         "SELECT i.serial, i.account_id, a.name FROM items i JOIN accounts a ON a.id = i.account_id
-         WHERE i.serial = ANY($1) FOR UPDATE OF i",
+         WHERE i.serial = ANY($1) ORDER BY i.serial FOR UPDATE OF i",
         &serials
     )
     .fetch_all(&mut *tx)
@@ -551,11 +543,8 @@ pub async fn rollback_character(pool: &PgPool, account: i64, slot: u32, version:
 
     let mut report = RollbackReport::default();
     // (container, vaga) -> serial antigo dos itens que voltam com serial novo.
-    let mut recreate: HashMap<(i32, u32), u64> = HashMap::new();
-    for (container, list) in [
-        (pb::Container::Equip, &mut old.equip),
-        (pb::Container::Carry, &mut old.carry),
-    ] {
+    let mut recreate: HashMap<(Container, u32), u64> = HashMap::new();
+    for (container, list) in [(Container::Equip, &mut old.equip), (Container::Carry, &mut old.carry)] {
         list.retain_mut(|it| match owners.get(&(it.serial as i64)) {
             Some((owner, _)) if *owner == account => true,
             Some((_, other)) => {
@@ -564,7 +553,7 @@ pub async fn rollback_character(pool: &PgPool, account: i64, slot: u32, version:
             }
             None => {
                 if it.serial != 0 {
-                    recreate.insert((container as i32, it.slot), it.serial);
+                    recreate.insert((container, it.slot), it.serial);
                 }
                 it.serial = 0;
                 true
@@ -787,12 +776,6 @@ pub async fn complete_registration(pool: &PgPool, token: &str, name: &[u8], pass
     else {
         return Ok(Registered::BadLink);
     };
-    let revoked = sqlx::query_scalar!("SELECT revoked_at FROM invites WHERE code = $1", code)
-        .fetch_one(&mut *tx)
-        .await?;
-    if revoked.is_some() {
-        return Ok(Registered::BadLink);
-    }
     let out = match create_account_in(&mut tx, name, &hash, false, Some(&code)).await? {
         Status::Ok => Registered::Created,
         Status::BadInvite => Registered::BadLink,

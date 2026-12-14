@@ -60,6 +60,7 @@ type St = Arc<AppState>;
 pub fn router(state: St) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
+        .route("/metrics", get(metrics))
         .route("/static/gm.css", get(css))
         .route("/registrar/{token}", get(register_form).post(register_submit))
         .route("/gm/login", get(login_form).post(login_submit))
@@ -97,6 +98,14 @@ async fn security_headers(mut res: Response) -> Response {
         set(h, header::CACHE_CONTROL, "no-store");
     }
     res
+}
+
+async fn metrics(State(st): State<St>) -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")],
+        w2db::metrics::METRICS.render_discord(&st.pool).await,
+    )
+        .into_response()
 }
 
 async fn css() -> Response {

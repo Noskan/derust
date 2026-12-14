@@ -1,5 +1,6 @@
 //! Async daemon runtime: startup configuration, periodic file imports, control FIFO, and TCP server.
 
+pub mod async_ops;
 pub mod config;
 pub mod control;
 pub mod imports;

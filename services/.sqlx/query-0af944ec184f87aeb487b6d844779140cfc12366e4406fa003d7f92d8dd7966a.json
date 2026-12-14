@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO guilds (guild_id, ally_guild, updated_at) VALUES ($1, $2, now())\n         ON CONFLICT (guild_id) DO UPDATE SET ally_guild = EXCLUDED.ally_guild, updated_at = now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0af944ec184f87aeb487b6d844779140cfc12366e4406fa003d7f92d8dd7966a"
+}

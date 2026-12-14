@@ -1,14 +1,15 @@
-//! Importação e exportação dos arquivos de conta do DBSrv (account/<letra>/<CONTA>).
+//! Importação, exportação e recuperação de `w2db_pending/*.json`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use sqlx::PgPool;
 
-use crate::store::{self, SaveMode};
+use crate::model::PendingAccountFile;
+use crate::store::{self, RecoverOutcome, SaveMode};
 use crate::{auth, legacy};
 
-/// Importa uma conta lida do arquivo. Devolve o número de personagens e de itens.
+/// Importa uma conta lida do arquivo legado de 8640 bytes. Devolve `(personagens, itens)`.
 pub async fn import_file(pool: &PgPool, bytes: &[u8]) -> anyhow::Result<(usize, usize)> {
     let (acc, secrets) = legacy::decode(bytes)?;
     if !store::valid_name(&acc.name) {
@@ -109,7 +110,6 @@ pub async fn export_dir(pool: &PgPool, out: &Path, only: Option<&str>) -> anyhow
         let dir = out.join("account").join(legacy::first_key(&upper)?);
         std::fs::create_dir_all(&dir)?;
         std::fs::write(dir.join(legacy::cp1252_to_string(&upper)), &file)?;
-        // Índice de personagem do DBSrv (CFileDB::CreateCharacter): o nome da conta em 16 bytes.
         for c in &acc.characters {
             let key = legacy::name_key(&c.name);
             let dir = out.join("char").join(legacy::first_key(&key)?);
@@ -120,4 +120,92 @@ pub async fn export_dir(pool: &PgPool, out: &Path, only: Option<&str>) -> anyhow
         }
     }
     Ok(names.len())
+}
+
+pub struct RecoverBatchReport {
+    pub applied: usize,
+    pub would_apply: usize,
+    pub failed: usize,
+}
+
+/// Reconcilia um arquivo `w2db_pending/<CONTA>.json` ou todos os `.json` de um diretório.
+pub async fn recover_pending_path(
+    pool: &PgPool,
+    target: &Path,
+    dry_run: bool,
+    force_version: bool,
+    remove_applied: bool,
+) -> anyhow::Result<RecoverBatchReport> {
+    let mut files: Vec<PathBuf> = Vec::new();
+    if target.is_file() {
+        files.push(target.to_path_buf());
+    } else if target.is_dir() {
+        for entry in std::fs::read_dir(target).with_context(|| format!("lendo {}", target.display()))? {
+            let p = entry?.path();
+            if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("json") {
+                files.push(p);
+            }
+        }
+        files.sort();
+    } else {
+        bail!("caminho inexistente: {}", target.display());
+    }
+
+    let mut report = RecoverBatchReport {
+        applied: 0,
+        would_apply: 0,
+        failed: 0,
+    };
+    for path in files {
+        let raw = std::fs::read_to_string(&path).with_context(|| format!("lendo {}", path.display()))?;
+        let pending: PendingAccountFile =
+            serde_json::from_str(&raw).with_context(|| format!("JSON inválido em {}", path.display()))?;
+        let acc_name = legacy::cp1252_to_string(&pending.account.name);
+        match store::recover_pending_account(pool, &pending, dry_run, force_version).await? {
+            RecoverOutcome::WouldApply {
+                current_version,
+                characters,
+                items,
+            } => {
+                println!(
+                    "[dry-run] {acc_name} ({}): aplicaria sobre versão {current_version} ({characters} chars, {items} itens, gravado em {})",
+                    path.display(),
+                    pending.saved_at
+                );
+                report.would_apply += 1;
+            }
+            RecoverOutcome::Applied {
+                new_version,
+                assigned,
+                dupe_suspects,
+            } => {
+                println!(
+                    "ok: {acc_name} -> versão {new_version} ({assigned} serial(is) atribuído(s), {dupe_suspects} suspeita(s) de dupe)"
+                );
+                if remove_applied {
+                    let _ = std::fs::remove_file(&path);
+                }
+                report.applied += 1;
+            }
+            RecoverOutcome::NoAccount => {
+                eprintln!("ERRO: {acc_name}: conta não existe no banco");
+                report.failed += 1;
+            }
+            RecoverOutcome::Online => {
+                eprintln!("ERRO: {acc_name}: conta está online no DBSrv (desconecte antes de recuperar)");
+                report.failed += 1;
+            }
+            RecoverOutcome::VersionMismatch { current, expected } => {
+                eprintln!(
+                    "ERRO: {acc_name}: conflito de versão (banco={current}, arquivo={expected}; use --force-version após conferir)"
+                );
+                report.failed += 1;
+            }
+            RecoverOutcome::NameTaken => {
+                eprintln!("ERRO: {acc_name}: nome de personagem em uso por outra conta");
+                report.failed += 1;
+            }
+        }
+    }
+    Ok(report)
 }

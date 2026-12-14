@@ -9,11 +9,8 @@ use dbsrv_core::protocol::types::ItemHandoff;
 use dbsrv_core::protocol::{ACCOUNT_FILE_SIZE, ACCOUNTNAME_LENGTH, ACCOUNTPASS_LENGTH, NAME_LENGTH};
 use dbsrv_core::ranking::RankEntry;
 use dbsrv_core::serials::SerialSlots;
-use prost::Message;
+use w2db::model::Account;
 
-use crate::pb;
-use crate::storage::w2db_from_proto::proto_to_account_into;
-use crate::storage::w2db_to_proto::account_to_proto_into;
 use crate::wire::account_packets::{MsgSaveMob, SZ_SAVE_MOB};
 use crate::wire::login_packets::{
     MsgAccountLogin, MsgCnfCharacterLogin, MsgDbCnfAccountLogin, SZ_ACCOUNT_LOGIN, SZ_CNF_ACCOUNT_LOGIN,
@@ -31,9 +28,6 @@ pub struct WorkloadScratch {
     serials: Box<SerialSlots>,
     ser_out: Box<SerialSlots>,
     acc_raw: Box<[u8; ACCOUNT_FILE_SIZE]>,
-    proto_acc: pb::Account,
-    proto_in: pb::Account,
-    wire_pb: Vec<u8>,
     plain: Vec<u8>,
     wire: Vec<u8>,
     dec: Vec<u8>,
@@ -47,9 +41,6 @@ impl Default for WorkloadScratch {
             serials: Box::default(),
             ser_out: Box::default(),
             acc_raw: Box::new([0u8; ACCOUNT_FILE_SIZE]),
-            proto_acc: pb::Account::default(),
-            proto_in: pb::Account::default(),
-            wire_pb: Vec::with_capacity(8192),
             plain: Vec::with_capacity(SZ_SAVE_MOB),
             wire: Vec::with_capacity(SZ_SAVE_MOB),
             dec: Vec::with_capacity(SZ_SAVE_MOB),
@@ -170,12 +161,13 @@ pub fn run_workload(num_seeds: u32, ops_per_seed: usize) -> (Vec<u64>, u64) {
                 next_ser += 1;
             }
 
-            account_to_proto_into(&scratch.acc, &scratch.serials, 77 + op as u64, &mut scratch.proto_acc);
-            scratch.wire_pb.clear();
-            let _ = scratch.proto_acc.encode(&mut scratch.wire_pb);
-            scratch.proto_in.clear();
-            let _ = scratch.proto_in.merge(scratch.wire_pb.as_slice());
-            let _ = proto_to_account_into(&scratch.proto_in, &mut scratch.acc_out, &mut scratch.ser_out);
+            let model_acc = Account::from_account_file(&scratch.acc, &scratch.serials, 77 + op as u64);
+            let encoded = serde_json::to_vec(&model_acc).unwrap_or_default();
+            let decoded: Account = serde_json::from_slice(&encoded).unwrap_or_default();
+            if let Ok((acc_out, ser_out)) = decoded.to_account_file() {
+                *scratch.acc_out = acc_out;
+                *scratch.ser_out = ser_out;
+            }
 
             let _ = encode_account_file(&scratch.acc_out, &mut *scratch.acc_raw);
             h.write_bytes(&*scratch.acc_raw);
@@ -192,7 +184,7 @@ pub fn run_workload(num_seeds: u32, ops_per_seed: usize) -> (Vec<u64>, u64) {
             for i in 0..128usize {
                 h.write_u64(scratch.ser_out.serials[SerialSlots::cargo_offset(i)]);
             }
-            h.write_u64(scratch.proto_in.version);
+            h.write_u64(decoded.version);
 
             scratch.plain.resize(SZ_ACCOUNT_LOGIN, 0);
             let m_login = MsgAccountLogin {

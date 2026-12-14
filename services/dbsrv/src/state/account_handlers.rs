@@ -70,20 +70,19 @@ pub async fn handle_create_character(
     }
 
     let base_mob = state.base_mobs[m.mob_class as usize].clone();
-    let Some(sess_mut) = state.sessions.get_mut(idx) else {
+    let Some(mut file_clone) = state.sessions.get(idx).map(|sess| sess.file.clone()) else {
         return true;
     };
     let s = slot.get();
-    sess_mut.file.chars[s] = base_mob;
-    sess_mut.file.chars[s].mob_name = mob_name;
-    sess_mut.file.mob_extra[s] = MobExtra {
+    file_clone.chars[s] = base_mob;
+    file_clone.chars[s].mob_name = mob_name;
+    file_clone.mob_extra[s] = MobExtra {
         class_master: CLASS_MASTER_MORTAL,
-        mortal_face: sess_mut.file.chars[s].equip[0].index,
+        mortal_face: file_clone.chars[s].equip[0].index,
         ..MobExtra::default()
     };
-    sess_mut.file.affects[s].fill(Default::default());
-    sess_mut.file.short_skill[s].fill(0xFF);
-    let file_clone = sess_mut.file.clone();
+    file_clone.affects[s].fill(Default::default());
+    file_clone.short_skill[s].fill(0xFF);
     let sel = build_sel_char(&file_clone);
 
     let (st, meta, slogs) = store.save(&file_clone, false, &[]).await;
@@ -94,6 +93,9 @@ pub async fn handle_create_character(
         state.send_signal(conn, opcodes::DB_NEW_CHARACTER_FAIL, m.header.id, &[]);
         state.log_msg("err,newchar fail - create file", &char_str, 0);
         return true;
+    }
+    if let Some(sess_mut) = state.sessions.get_mut(idx) {
+        sess_mut.file = file_clone;
     }
 
     state.log_msg(format!("create character [{char_str}]"), &acc_name, 0);
@@ -175,9 +177,11 @@ pub async fn handle_delete_character(
     let file_clone = sess_mut.file.clone();
     let sel = build_sel_char(&file_clone);
 
-    let (_, meta, slogs) = store.save(&file_clone, false, &[]).await;
-    state.push_store_logs(slogs);
-    record_save_metrics(state, &meta);
+    if !store.is_w2db() {
+        let (_, meta, slogs) = store.save(&file_clone, false, &[]).await;
+        state.push_store_logs(slogs);
+        record_save_metrics(state, &meta);
+    }
 
     let mut out = vec![0u8; SZ_CNF_NEW_CHARACTER];
     if encode_cnf_sel_char(opcodes::DB_CNF_DELETE_CHARACTER, m.header.id, &sel, &mut out).is_ok() {
@@ -199,11 +203,10 @@ pub async fn handle_create_arch_character(
     let Ok(idx) = SessionIdx::from_conn_user(conn, m.header.id as usize) else {
         return true;
     };
-    let Some(slot) = state
-        .sessions
-        .get(idx)
-        .and_then(|sess| (0..MOB_PER_ACCOUNT).find(|&i| sess.file.chars[i].mob_name[0] == 0))
-    else {
+    let Some((acc_name, slot)) = state.sessions.get(idx).and_then(|sess| {
+        let slot = (0..MOB_PER_ACCOUNT).find(|&i| sess.file.chars[i].mob_name[0] == 0)?;
+        Some((read_cstr(&sess.file.info.account_name), slot))
+    }) else {
         state.send_signal(conn, opcodes::DB_CNF_ARCH_FAIL, m.header.id, &[]);
         return true;
     };
@@ -211,29 +214,45 @@ pub async fn handle_create_arch_character(
         state.send_signal(conn, opcodes::DB_NEW_CHARACTER_FAIL, m.header.id, &[]);
         return true;
     }
+    let mob_name = write_cstr::<NAME_LENGTH>(&m.mob_name);
+    let char_str = read_cstr(&mob_name);
+    let (ok, logs) = store.create_character(&acc_name, &char_str).await;
+    state.push_store_logs(logs);
+    if !ok {
+        state.send_signal(conn, opcodes::DB_CNF_ARCH_FAIL, m.header.id, &[]);
+        return true;
+    }
     let base_mob = state.base_mobs[m.mob_class as usize].clone();
-    let Some(smut) = state.sessions.get_mut(idx) else {
+    let Some(mut file_clone) = state.sessions.get(idx).map(|s| s.file.clone()) else {
         return true;
     };
-    smut.file.chars[slot] = base_mob;
-    smut.file.chars[slot].mob_name = write_cstr::<NAME_LENGTH>(&m.mob_name);
-    smut.file.mob_extra[slot] = MobExtra {
+    file_clone.chars[slot] = base_mob;
+    file_clone.chars[slot].mob_name = mob_name;
+    file_clone.mob_extra[slot] = MobExtra {
         class_master: CLASS_MASTER_ARCH,
         mortal_face: m.mortal_face as i16,
         ..MobExtra::default()
     };
-    smut.file.mob_extra[slot].arch_quests[0] = m.mortal_slot as i8;
-    smut.file.affects[slot].fill(Default::default());
-    smut.file.short_skill[slot].fill(0xFF);
-    let file_clone = smut.file.clone();
-    let (_, meta, slogs) = store.save(&file_clone, false, &[]).await;
+    file_clone.mob_extra[slot].arch_quests[0] = m.mortal_slot as i8;
+    file_clone.affects[slot].fill(Default::default());
+    file_clone.short_skill[slot].fill(0xFF);
+    let (st, meta, slogs) = store.save(&file_clone, false, &[]).await;
     state.push_store_logs(slogs);
     record_save_metrics(state, &meta);
+    if st != StoreStatus::Ok {
+        let _ = store.load(&acc_name, true).await;
+        state.send_signal(conn, opcodes::DB_CNF_ARCH_FAIL, m.header.id, &[]);
+        state.log_msg("err,newarch fail - save", &char_str, 0);
+        return true;
+    }
+    if let Some(smut) = state.sessions.get_mut(idx) {
+        smut.file = file_clone;
+    }
     state.send_signal(conn, opcodes::DB_CNF_ARCH_SUCCESS, m.header.id, &[slot as i32]);
     true
 }
 
-fn is_valid_char_name(raw: &[u8; NAME_LENGTH]) -> bool {
+pub(crate) fn is_valid_char_name(raw: &[u8; NAME_LENGTH]) -> bool {
     let s = read_cstr(raw);
     if sanitize_upper(&s).is_none() {
         return false;

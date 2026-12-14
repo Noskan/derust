@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE invites SET used_at = now() WHERE code = $1 AND used_at IS NULL RETURNING discord_id",
+  "query": "UPDATE invites SET used_at = now()\n         WHERE code = $1 AND used_at IS NULL AND revoked_at IS NULL\n         RETURNING discord_id",
   "describe": {
     "columns": [
       {
@@ -18,5 +18,5 @@
       false
     ]
   },
-  "hash": "6522c7ed3d201deabbcbbb2e2b8feb5f3cc5dd86542bbffcca41b141b0eb6894"
+  "hash": "7138c99931bddd2a776ad64d90affbfd880c115ac8da98fb10d325531e932bba"
 }

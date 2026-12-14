@@ -1,7 +1,5 @@
-//! Property-based tests over binary codecs, proto roundtrips, and deterministic workloads.
+//! Property-based tests over binary codecs, domain model roundtrips, and deterministic workloads.
 
-use dbsrv::storage::w2db_from_proto::proto_to_account;
-use dbsrv::storage::w2db_to_proto::account_to_proto;
 use dbsrv::wire::account_packets::{MsgSaveMob, SZ_SAVE_MOB};
 use dbsrv::wire::login_packets::{MsgAccountLogin, MsgDbCnfAccountLogin, SZ_ACCOUNT_LOGIN, SZ_CNF_ACCOUNT_LOGIN};
 use dbsrv::wire::{MAX_ITEM_HANDOFF, MsgHeader, opcodes, read_cstr, write_cstr, write_upper_cstr};
@@ -11,6 +9,7 @@ use dbsrv_core::protocol::types::{Affect, Item, ItemEffect, ItemHandoff};
 use dbsrv_core::protocol::{ACCOUNTNAME_LENGTH, ACCOUNTPASS_LENGTH, MAX_AFFECT, MAX_CARGO, NAME_LENGTH};
 use dbsrv_core::serials::SerialSlots;
 use proptest::prelude::*;
+use w2db::model::Account;
 
 proptest! {
     #[test]
@@ -41,8 +40,8 @@ proptest! {
         ser.serials[SerialSlots::carry_offset(0, 0)] = ser_base;
         acc.mob_extra[0].fame = fame;
 
-        let pb_acc = account_to_proto(&acc, &ser, 11);
-        let (rt_acc, rt_ser) = proto_to_account(&pb_acc).expect("proto roundtrip");
+        let model = Account::from_account_file(&acc, &ser, 11);
+        let (rt_acc, rt_ser) = model.to_account_file().expect("model roundtrip");
         prop_assert_eq!(rt_ser, ser);
         prop_assert_eq!(rt_acc.coin, coin);
         prop_assert_eq!(rt_acc.donate, donate);

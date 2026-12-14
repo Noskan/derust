@@ -4,6 +4,8 @@ use super::{ACCOUNTNAME_LENGTH, EF_HWORDGUILD, EF_LWORDGUILD};
 
 /// Single item effect slot (`STRUCT_ITEM::stEffect[i]`: 2 bytes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct ItemEffect {
     /// Effect identifier (`cEffect`, e.g., `EF_SANC = 43`, `EF_HWORDGUILD = 56`).
     pub effect: u8,
@@ -16,6 +18,8 @@ pub struct ItemEffect {
 /// Stored internally with `[i16 sIndex, (u8, u8) x 3]` semantics and convertible to/from a
 /// single `u64` little-endian bit representation for cache-dense SoA serial comparisons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct Item {
     /// Item catalog index (`0` denotes an empty slot).
     pub index: i16,
@@ -126,6 +130,8 @@ impl Item {
 
 /// Active buff/debuff record (`STRUCT_AFFECT`, 8 bytes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct Affect {
     /// Affect opcode.
     pub kind: u8,
@@ -139,6 +145,8 @@ pub struct Affect {
 
 /// Character/mob base or computed combat statistics (`STRUCT_SCORE`, 48 bytes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct Score {
     /// Character level (`0..=400+` or GM `>= 1000`).
     pub level: i16,

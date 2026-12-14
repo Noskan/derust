@@ -1,15 +1,16 @@
-//! Stateless helper functions for `W2DbClient` serial packing, pending saves, and status mapping.
+//! Stateless helper functions for `PgStore` serial packing, atomic password-free pending saves,
+//! and `w2db::model::Status` mapping.
 
 use std::path::Path;
 
-use dbsrv_core::protocol::account_codec::encode_account_file;
+use chrono::Utc;
 use dbsrv_core::protocol::account_types::AccountFile;
-use dbsrv_core::protocol::{ACCOUNT_FILE_SIZE, MAX_CARRY, MAX_EQUIP, MOB_PER_ACCOUNT, TOTAL_ITEM_SLOTS};
+use dbsrv_core::protocol::{MAX_CARRY, MAX_EQUIP, MOB_PER_ACCOUNT, TOTAL_ITEM_SLOTS};
 use dbsrv_core::serials::{AccountSerialState, SerialSlots};
+use w2db::model::{Account, PENDING_SCHEMA_VERSION, PendingAccountFile, Status};
 
 use super::StoreStatus;
-use super::w2db_client::SaveReplyMeta;
-use crate::pb;
+use super::pg_store::SaveReplyMeta;
 
 pub(crate) const fn slot_meta(flat_idx: usize) -> (i32, i32) {
     let per_char = MAX_EQUIP + MAX_CARRY;
@@ -23,44 +24,60 @@ pub(crate) const fn slot_meta(flat_idx: usize) -> (i32, i32) {
     }
 }
 
-pub(crate) fn write_pending(
+/// Persiste atomicamente (`tmp` + `rename`) o estado sanitizado da conta em
+/// `./w2db_pending/<CONTA>.json`, sem senha, sem senha numérica e sem dados pessoais.
+pub fn write_pending(
     run_dir: &Path,
-    file: &AccountFile,
+    account: &Account,
+    logout: bool,
+    reason: &str,
     name: &str,
     meta: &mut SaveReplyMeta,
     logs: &mut Vec<(String, String)>,
 ) {
     let dir = run_dir.join("w2db_pending");
-    let _ = std::fs::create_dir_all(&dir);
     let up = name.to_ascii_uppercase();
-    let path = dir.join(&up);
-    let mut buf = vec![0u8; ACCOUNT_FILE_SIZE];
-    if encode_account_file(file, &mut buf).is_ok() {
-        let _ = std::fs::write(&path, buf);
-    }
-    let msg = format!("err,w2db save failed, account kept in ./w2db_pending/{up}");
+    let target = dir.join(format!("{up}.json"));
+    let tmp = dir.join(format!(".{up}.json.tmp"));
+
+    let pending = PendingAccountFile {
+        schema_version: PENDING_SCHEMA_VERSION,
+        saved_at: Utc::now(),
+        base_version: account.version,
+        logout,
+        reason: reason.to_string(),
+        account: account.clone(),
+    };
+
+    let write_res = std::fs::create_dir_all(&dir)
+        .and_then(|()| {
+            serde_json::to_vec_pretty(&pending).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+        })
+        .and_then(|bytes| std::fs::write(&tmp, bytes))
+        .and_then(|()| std::fs::rename(&tmp, &target));
+
+    let msg = match write_res {
+        Ok(()) => format!("err,w2db save failed, account kept in ./w2db_pending/{up}.json"),
+        Err(e) => format!("err,w2db save failed AND pending write failed for {up}: {e}"),
+    };
     logs.push((msg.clone(), name.to_string()));
     eprintln!("[w2db] {msg}");
     meta.alerts.push(msg);
     meta.w2db_pending += 1;
 }
 
-pub(crate) fn rpc_err(what: &str, st: &tonic::Status) -> String {
-    format!("err,w2db {what}: {} {}", st.code() as i32, st.message())
-}
-
-pub(crate) fn map_status(s: i32) -> StoreStatus {
-    match pb::Status::try_from(s) {
-        Ok(pb::Status::Ok) => StoreStatus::Ok,
-        Ok(pb::Status::NoAccount) => StoreStatus::NoAccount,
-        Ok(pb::Status::WrongPassword) => StoreStatus::WrongPassword,
-        Ok(pb::Status::Locked) => StoreStatus::Locked,
-        Ok(pb::Status::AccountExists) => StoreStatus::Exists,
-        Ok(pb::Status::NameTaken) => StoreStatus::NameTaken,
-        Ok(pb::Status::NumericNotSet) => StoreStatus::NumericNotSet,
-        Ok(pb::Status::Invalid) => StoreStatus::Invalid,
-        Ok(pb::Status::RateLimited) => StoreStatus::RateLimited,
-        Ok(pb::Status::Banned) => StoreStatus::Banned,
+pub(crate) fn map_status(s: Status) -> StoreStatus {
+    match s {
+        Status::Ok => StoreStatus::Ok,
+        Status::NoAccount => StoreStatus::NoAccount,
+        Status::WrongPassword => StoreStatus::WrongPassword,
+        Status::Locked => StoreStatus::Locked,
+        Status::AccountExists => StoreStatus::Exists,
+        Status::NameTaken => StoreStatus::NameTaken,
+        Status::NumericNotSet => StoreStatus::NumericNotSet,
+        Status::Invalid => StoreStatus::Invalid,
+        Status::RateLimited => StoreStatus::RateLimited,
+        Status::Banned => StoreStatus::Banned,
         _ => StoreStatus::Fail,
     }
 }

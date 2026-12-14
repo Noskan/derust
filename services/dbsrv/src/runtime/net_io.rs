@@ -53,7 +53,7 @@ pub fn spawn_tm_accept_loop(
     local_ip: [u8; 4],
     ev_tx: mpsc::UnboundedSender<NetEvent>,
     run_dir: PathBuf,
-) {
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut gen_id: u64 = 1;
         while let Ok((stream, addr)) = listener.accept().await {
@@ -70,11 +70,14 @@ pub fn spawn_tm_accept_loop(
             let (tx, rx) = mpsc::unbounded_channel();
             spawn_peer_io(stream, slot, g, false, ev_tx.clone(), rx, tx);
         }
-    });
+    })
 }
 
 /// Accepts NP/Admin connections on `ADMIN_PORT` and spawns peer I/O.
-pub fn spawn_admin_accept_loop(listener: TcpListener, ev_tx: mpsc::UnboundedSender<NetEvent>) {
+pub fn spawn_admin_accept_loop(
+    listener: TcpListener,
+    ev_tx: mpsc::UnboundedSender<NetEvent>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut gen_id: u64 = 1;
         let mut next_slot: usize = 0;
@@ -98,7 +101,7 @@ pub fn spawn_admin_accept_loop(listener: TcpListener, ev_tx: mpsc::UnboundedSend
             }
             spawn_peer_io(stream, slot, g, true, ev_tx.clone(), rx, admin_tx);
         }
-    });
+    })
 }
 
 fn spawn_peer_io(

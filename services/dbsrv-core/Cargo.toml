@@ -10,7 +10,12 @@ rust-version.workspace = true
 name = "dbsrv-core-cli"
 path = "src/main.rs"
 
+[features]
+default = []
+serde = ["dep:serde"]
+
 [dependencies]
+serde = { version = "1.0.229", features = ["derive"], optional = true }
 thiserror = "2.0.21"
 
 [dev-dependencies]

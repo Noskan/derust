@@ -1,11 +1,8 @@
-//! Proto conversion, golden binary fixture parity, and FlatFile/Memory storage tests.
+//! Domain model conversion (`w2db::model::Account`), binary fixture parity, and FlatFile/Memory storage tests.
 
 use std::path::PathBuf;
 
-use dbsrv::pb;
-use dbsrv::storage::w2db_from_proto::{ConvertError, proto_to_account, proto_to_account_into};
-use dbsrv::storage::w2db_to_proto::{account_to_proto, account_to_proto_into};
-use dbsrv::storage::{FlatFileStore, MemoryStore, StorageBackend, StoreStatus, resolve_w2db_socket};
+use dbsrv::storage::{FlatFileStore, MemoryStore, StorageBackend, StoreStatus, resolve_database_url};
 use dbsrv::wire::{read_cstr, write_cstr};
 use dbsrv_core::protocol::ACCOUNT_FILE_SIZE;
 use dbsrv_core::protocol::account_codec::{decode_account_file, encode_account_file};
@@ -13,7 +10,7 @@ use dbsrv_core::protocol::account_types::AccountFile;
 use dbsrv_core::protocol::types::{Affect, Item, ItemEffect};
 use dbsrv_core::protocol::{ACCOUNTNAME_LENGTH, NAME_LENGTH};
 use dbsrv_core::serials::SerialSlots;
-use prost::Message;
+use w2db::model::{Account, Character, EmptySlot, ModelError, StoredItem};
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -24,39 +21,46 @@ fn repo_root() -> PathBuf {
 }
 
 #[test]
-fn golden_derust_accounts_match_proto_fixtures() {
+fn golden_derust_accounts_roundtrip_through_w2db_model() {
     let base = repo_root().join("services/w2db/tests/data");
     for name in ["DERUST", "DERUST2"] {
         let raw_path = base.join("account/D").join(name);
-        let pb_path = base.join("golden").join(format!("{name}.pb"));
-        if !raw_path.exists() || !pb_path.exists() {
+        if !raw_path.exists() {
             continue;
         }
         let raw = std::fs::read(&raw_path).expect("read raw account");
         let acc = decode_account_file(&raw[..ACCOUNT_FILE_SIZE]).expect("decode account");
-        let expected_pb =
-            pb::Account::decode(std::fs::read(&pb_path).expect("read golden pb").as_slice()).expect("decode golden pb");
 
         let mut serials = SerialSlots::default();
-        for ch in &expected_pb.characters {
-            let slot = ch.slot as usize;
-            for it in &ch.equip {
-                serials.serials[SerialSlots::equip_offset(slot, it.slot as usize)] = it.serial;
+        let mut next_ser = 100u64;
+        for (c, ch) in acc.chars.iter().enumerate() {
+            if ch.mob_name[0] == 0 {
+                continue;
             }
-            for it in &ch.carry {
-                serials.serials[SerialSlots::carry_offset(slot, it.slot as usize)] = it.serial;
+            for (s, it) in ch.equip.iter().enumerate() {
+                if it.index != 0 {
+                    serials.serials[SerialSlots::equip_offset(c, s)] = next_ser;
+                    next_ser += 1;
+                }
+            }
+            for (s, it) in ch.carry.iter().enumerate() {
+                if it.index != 0 {
+                    serials.serials[SerialSlots::carry_offset(c, s)] = next_ser;
+                    next_ser += 1;
+                }
             }
         }
-        for it in &expected_pb.cargo {
-            serials.serials[SerialSlots::cargo_offset(it.slot as usize)] = it.serial;
+        for (s, it) in acc.cargo.iter().enumerate() {
+            if it.index != 0 {
+                serials.serials[SerialSlots::cargo_offset(s)] = next_ser;
+                next_ser += 1;
+            }
         }
 
-        let got_pb = account_to_proto(&acc, &serials, expected_pb.version);
-        assert_eq!(got_pb, expected_pb, "proto mismatch for {name}");
-
-        let (mut rt_acc, rt_ser) = proto_to_account(&got_pb).expect("roundtrip golden");
+        let model = Account::from_account_file(&acc, &serials, 7);
+        let (mut rt_acc, rt_ser) = model.to_account_file().expect("roundtrip fixture");
         assert_eq!(rt_ser, serials);
-        // Copy PII/credential header fields not carried in pb::Account to verify zero-diff binary parity.
+        // Copy PII/credential header fields not stored in Account domain struct to assert zero-diff binary parity.
         rt_acc.info.account_pass = acc.info.account_pass;
         rt_acc.info.real_name = acc.info.real_name;
         rt_acc.info.ssn1 = acc.info.ssn1;
@@ -74,7 +78,7 @@ fn golden_derust_accounts_match_proto_fixtures() {
 }
 
 #[test]
-fn account_proto_roundtrip_preserves_empty_slots_and_in_place_reuse() {
+fn account_model_roundtrip_preserves_empty_slots_and_json_serde() {
     let mut acc = AccountFile::default();
     let mut ser = SerialSlots::default();
     acc.info.account_name = write_cstr::<ACCOUNTNAME_LENGTH>(b"TESTER");
@@ -102,22 +106,16 @@ fn account_proto_roundtrip_preserves_empty_slots_and_in_place_reuse() {
     acc.cargo[4] = Item::new(777, [ItemEffect { effect: 2, value: 5 }; 3]);
     ser.serials[SerialSlots::cargo_offset(4)] = 9003;
 
-    let mut pb_acc = pb::Account::default();
-    account_to_proto_into(&acc, &ser, 42, &mut pb_acc);
-    assert_eq!(pb_acc.empty_slots.len(), 1);
-    assert_eq!(pb_acc.empty_slots[0].slot, 3);
+    let model = Account::from_account_file(&acc, &ser, 42);
+    assert_eq!(model.empty_slots.len(), 1);
+    assert_eq!(model.empty_slots[0].slot, 3);
 
-    // Call again in-place with fewer characters to test Vec truncation & buffer reuse.
-    let mut acc2 = AccountFile::default();
-    acc2.info.account_name = write_cstr::<ACCOUNTNAME_LENGTH>(b"SECOND");
-    account_to_proto_into(&acc2, &SerialSlots::default(), 7, &mut pb_acc);
-    assert_eq!(pb_acc.characters.len(), 0);
+    // JSON roundtrip (used by account_versions.snapshot and w2db_pending/*.json)
+    let json = serde_json::to_string(&model).expect("serialize");
+    let decoded: Account = serde_json::from_str(&json).expect("deserialize");
+    assert_eq!(decoded, model);
 
-    // Roundtrip first complex account back cleanly.
-    account_to_proto_into(&acc, &ser, 42, &mut pb_acc);
-    let mut out_acc = AccountFile::default();
-    let mut out_ser = SerialSlots::default();
-    proto_to_account_into(&pb_acc, &mut out_acc, &mut out_ser).expect("roundtrip");
+    let (out_acc, out_ser) = decoded.to_account_file().expect("roundtrip");
     assert_eq!(out_ser, ser);
     assert_eq!(out_acc.chars[0].mob_name, acc.chars[0].mob_name);
     assert_eq!(out_acc.chars[3].coin, 44);
@@ -126,19 +124,19 @@ fn account_proto_roundtrip_preserves_empty_slots_and_in_place_reuse() {
 }
 
 #[test]
-fn convert_error_validation_guards() {
-    let too_long = pb::Account {
+fn model_error_validation_guards() {
+    let too_long = Account {
         name: vec![b'A'; ACCOUNTNAME_LENGTH],
         ..Default::default()
     };
     assert!(matches!(
-        proto_to_account(&too_long),
-        Err(ConvertError::AccountNameTooLong(_))
+        too_long.to_account_file(),
+        Err(ModelError::AccountNameTooLong(_))
     ));
 
-    let bad_slot = pb::Account {
+    let bad_slot = Account {
         name: b"OK".to_vec(),
-        characters: vec![pb::Character {
+        characters: vec![Character {
             slot: 9,
             name: b"Hero".to_vec(),
             ..Default::default()
@@ -146,13 +144,13 @@ fn convert_error_validation_guards() {
         ..Default::default()
     };
     assert!(matches!(
-        proto_to_account(&bad_slot),
-        Err(ConvertError::InvalidCharSlot(9))
+        bad_slot.to_account_file(),
+        Err(ModelError::InvalidCharSlot(9))
     ));
 
-    let long_char = pb::Account {
+    let long_char = Account {
         name: b"OK".to_vec(),
-        characters: vec![pb::Character {
+        characters: vec![Character {
             slot: 0,
             name: vec![b'C'; NAME_LENGTH],
             ..Default::default()
@@ -160,40 +158,40 @@ fn convert_error_validation_guards() {
         ..Default::default()
     };
     assert!(matches!(
-        proto_to_account(&long_char),
-        Err(ConvertError::CharacterNameTooLong(_))
+        long_char.to_account_file(),
+        Err(ModelError::CharacterNameTooLong(_))
     ));
 
-    let empty_collision = pb::Account {
+    let empty_collision = Account {
         name: b"OK".to_vec(),
-        characters: vec![pb::Character {
+        characters: vec![Character {
             slot: 1,
             name: b"Hero".to_vec(),
             ..Default::default()
         }],
-        empty_slots: vec![pb::EmptySlot {
+        empty_slots: vec![EmptySlot {
             slot: 1,
             ..Default::default()
         }],
         ..Default::default()
     };
     assert!(matches!(
-        proto_to_account(&empty_collision),
-        Err(ConvertError::EmptySlotCollision(1))
+        empty_collision.to_account_file(),
+        Err(ModelError::EmptySlotCollision(1))
     ));
 
-    let bad_item_slot = pb::Account {
+    let bad_item_slot = Account {
         name: b"OK".to_vec(),
-        cargo: vec![pb::StoredItem {
+        cargo: vec![StoredItem {
             slot: 200,
             serial: 1,
-            item: None,
+            item: Item::empty(),
         }],
         ..Default::default()
     };
     assert!(matches!(
-        proto_to_account(&bad_item_slot),
-        Err(ConvertError::ItemSlotOutOfBounds { container: "cargo", .. })
+        bad_item_slot.to_account_file(),
+        Err(ModelError::ItemSlotOutOfBounds { container: "cargo", .. })
     ));
 }
 
@@ -202,8 +200,13 @@ async fn flatfile_and_memory_storage_roundtrip() {
     let dir = std::env::temp_dir().join(format!("dbsrv_fs_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("mkdir");
-    std::fs::write(dir.join("w2db.txt"), "  /tmp/custom_w2db.sock \n").expect("write w2db.txt");
-    assert_eq!(resolve_w2db_socket(&dir).as_deref(), Some("/tmp/custom_w2db.sock"));
+    std::fs::write(dir.join("w2db.txt"), "  postgres://w2@localhost/w2db \n").expect("write w2db.txt");
+    if std::env::var_os("DATABASE_URL").is_none() {
+        assert_eq!(
+            resolve_database_url(&dir).as_deref(),
+            Some("postgres://w2@localhost/w2db")
+        );
+    }
 
     let mut store = StorageBackend::FlatFile(FlatFileStore::new(&dir));
     let mut acc = AccountFile::default();

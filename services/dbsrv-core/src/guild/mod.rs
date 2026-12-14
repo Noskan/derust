@@ -14,6 +14,8 @@ use crate::protocol::{MAX_TRANS, ProtocolError};
 
 /// Per-guild metadata stored in memory by `DBSrv` (`STRUCT_GUILDINFO`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct GuildInfo {
     /// Guild fame points (reset weekly).
     pub fame: i16,
@@ -155,6 +157,8 @@ impl GuildTransferTable {
 
 /// Core DBSrv `Config.txt` values (`Sapphire` betting count and `LastCapsule` sequence).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct DbConfig {
     /// Current sapphire war/betting multiplier (`1..=64`).
     pub sapphire: i32,

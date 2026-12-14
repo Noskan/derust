@@ -1,19 +1,16 @@
-//! Métricas do w2db no formato de texto do Prometheus (`/metrics`, docs/OPS.md).
+//! Métricas do `w2db` no formato de texto do Prometheus (`/metrics`, docs/OPS.md).
 //!
-//! Contadores do processo ([`METRICS`]), uma camada do tower que mede cada RPC pelo caminho
-//! (`/w2db.v1.W2Db/<Método>`) e, na hora da coleta, o que se lê do banco: se ele responde, a fila
-//! de relatos do Discord e o arquivamento do WAL (`pg_stat_archiver`, o lado contínuo do backup).
+//! Em produção, o `DBSrv` serve este endpoint localmente em `127.0.0.1:9730/metrics` (compatível
+//! com o job `w2db` do Prometheus), enquanto o `w2gm` serve as métricas das postagens `/bug` no
+//! Discord em `127.0.0.1:8730/metrics`.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fmt::Write as _;
-use std::future::Future;
 use std::net::SocketAddr;
-use std::pin::Pin;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::task::{Context, Poll};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use http_body_util::Full;
@@ -25,43 +22,48 @@ use tokio::net::TcpListener;
 
 use crate::store;
 
-/// Métodos distintos guardados (o caminho vem do DBSrv; isto só limita um cliente estranho).
 const MAX_METHODS: usize = 64;
 
 #[derive(Default, Clone, Copy)]
-struct Rpc {
+struct OpStat {
     requests: u64,
     errors: u64,
     seconds: f64,
 }
 
 pub struct Metrics {
-    rpc: Mutex<BTreeMap<String, Rpc>>,
+    ops: Mutex<BTreeMap<String, OpStat>>,
     pub login_wrong_password: AtomicU64,
     pub login_locked: AtomicU64,
     pub login_no_account: AtomicU64,
     pub numeric_wrong: AtomicU64,
     pub dupe_suspects: AtomicU64,
     pub version_conflicts: AtomicU64,
+    pub deadlock_retries: AtomicU64,
     pub bug_reports: AtomicU64,
     pub bug_reports_limited: AtomicU64,
     pub discord_posts: AtomicU64,
     pub discord_post_failures: AtomicU64,
+    pub queue_inflight: AtomicU64,
+    pub pruned_orphans: AtomicU64,
     start: AtomicU64,
 }
 
 pub static METRICS: Metrics = Metrics {
-    rpc: Mutex::new(BTreeMap::new()),
+    ops: Mutex::new(BTreeMap::new()),
     login_wrong_password: AtomicU64::new(0),
     login_locked: AtomicU64::new(0),
     login_no_account: AtomicU64::new(0),
     numeric_wrong: AtomicU64::new(0),
     dupe_suspects: AtomicU64::new(0),
     version_conflicts: AtomicU64::new(0),
+    deadlock_retries: AtomicU64::new(0),
     bug_reports: AtomicU64::new(0),
     bug_reports_limited: AtomicU64::new(0),
     discord_posts: AtomicU64::new(0),
     discord_post_failures: AtomicU64::new(0),
+    queue_inflight: AtomicU64::new(0),
+    pruned_orphans: AtomicU64::new(0),
     start: AtomicU64::new(0),
 };
 
@@ -81,13 +83,18 @@ impl Metrics {
         c.fetch_add(n, Relaxed);
     }
 
+    pub fn set(c: &AtomicU64, n: u64) {
+        c.store(n, Relaxed);
+    }
+
     /// Marca o início do serviço (`w2db_start_time_seconds`).
     pub fn started(&self) {
         self.start.store(now_secs() as u64, Relaxed);
     }
 
-    fn rpc(&self, method: &str, took: Duration, ok: bool) {
-        let mut m = self.rpc.lock().unwrap_or_else(|e| e.into_inner());
+    /// Registra uma operação de persistência (`method`, duração e sucesso).
+    pub fn observe_op(&self, method: &str, took: Duration, ok: bool) {
+        let mut m = self.ops.lock().unwrap_or_else(|e| e.into_inner());
         if !m.contains_key(method) && m.len() >= MAX_METHODS {
             return;
         }
@@ -99,8 +106,7 @@ impl Metrics {
         r.seconds += took.as_secs_f64();
     }
 
-    /// O texto da coleta. Os valores do banco ficam de fora (com `w2db_database_up 0`) se ele não
-    /// responder.
+    /// Renderiza as métricas completas de banco/persistência (servidas pelo `DBSrv` em `:9730/metrics`).
     pub async fn render(&self, pool: &PgPool) -> String {
         let mut o = String::new();
         let family = |o: &mut String, name: &str, kind: &str, help: &str| {
@@ -108,40 +114,56 @@ impl Metrics {
         };
         let v = |c: &AtomicU64| c.load(Relaxed);
 
-        family(&mut o, "w2db_build_info", "gauge", "Versão do w2db.");
+        family(&mut o, "w2db_build_info", "gauge", "Versão da camada w2db.");
         let _ = writeln!(o, "w2db_build_info{{version=\"{}\"}} 1", env!("CARGO_PKG_VERSION"));
         family(&mut o, "w2db_start_time_seconds", "gauge", "Início do serviço (Unix).");
         let _ = writeln!(o, "w2db_start_time_seconds {}", v(&self.start));
 
-        let rpc = self.rpc.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let ops = self.ops.lock().unwrap_or_else(|e| e.into_inner()).clone();
         family(
             &mut o,
             "w2db_rpc_requests_total",
             "counter",
-            "Chamadas gRPC por método.",
+            "Operações de persistência por método.",
         );
-        for (m, r) in &rpc {
+        for (m, r) in &ops {
             let _ = writeln!(o, "w2db_rpc_requests_total{{method=\"{m}\"}} {}", r.requests);
         }
         family(
             &mut o,
             "w2db_rpc_errors_total",
             "counter",
-            "Chamadas gRPC que voltaram com erro (status gRPC diferente de OK).",
+            "Operações de persistência que falharam com erro interno.",
         );
-        for (m, r) in &rpc {
+        for (m, r) in &ops {
             let _ = writeln!(o, "w2db_rpc_errors_total{{method=\"{m}\"}} {}", r.errors);
         }
         family(
             &mut o,
             "w2db_rpc_duration_seconds",
             "summary",
-            "Tempo das chamadas gRPC por método.",
+            "Tempo das operações de persistência por método.",
         );
-        for (m, r) in &rpc {
+        for (m, r) in &ops {
             let _ = writeln!(o, "w2db_rpc_duration_seconds_sum{{method=\"{m}\"}} {}", r.seconds);
             let _ = writeln!(o, "w2db_rpc_duration_seconds_count{{method=\"{m}\"}} {}", r.requests);
         }
+
+        family(
+            &mut o,
+            "w2db_pool_connections",
+            "gauge",
+            "Conexões atuais no PgPool do DBSrv (total e idle).",
+        );
+        let _ = writeln!(o, "w2db_pool_connections{{state=\"total\"}} {}", pool.size());
+        let _ = writeln!(o, "w2db_pool_connections{{state=\"idle\"}} {}", pool.num_idle());
+        family(
+            &mut o,
+            "w2db_queue_inflight",
+            "gauge",
+            "Operações de persistência em andamento nas filas por conta do DBSrv.",
+        );
+        let _ = writeln!(o, "w2db_queue_inflight {}", v(&self.queue_inflight));
 
         family(
             &mut o,
@@ -168,21 +190,21 @@ impl Metrics {
                 "Gravações recusadas por versão da conta desatualizada.",
                 &self.version_conflicts,
             ),
+            (
+                "w2db_deadlock_retries_total",
+                "Retries automáticos em deadlock PostgreSQL (40P01).",
+                &self.deadlock_retries,
+            ),
+            (
+                "w2db_pruned_orphans_total",
+                "Itens órfãos (container = 0) removidos pela manutenção periódica.",
+                &self.pruned_orphans,
+            ),
             ("w2db_bug_reports_total", "Relatos do /bug gravados.", &self.bug_reports),
             (
                 "w2db_bug_reports_limited_total",
                 "Relatos do /bug recusados pelo limite por personagem.",
                 &self.bug_reports_limited,
-            ),
-            (
-                "w2db_discord_posts_total",
-                "Relatos postados no Discord.",
-                &self.discord_posts,
-            ),
-            (
-                "w2db_discord_post_failures_total",
-                "Tentativas de postar no Discord que falharam.",
-                &self.discord_post_failures,
             ),
         ] {
             family(&mut o, name, "counter", help);
@@ -204,7 +226,6 @@ impl Metrics {
             );
             let _ = writeln!(o, "w2db_discord_queue {n}");
         }
-        // O WAL vai para o repositório do pgBackRest pelo archive_command; falha aqui é backup parado.
         let archiver = sqlx::query_as::<_, (i64, i64, Option<f64>, Option<f64>)>(
             "SELECT archived_count, failed_count,
                     extract(epoch FROM last_archived_time)::float8,
@@ -245,61 +266,50 @@ impl Metrics {
         }
         o
     }
-}
 
-/// Camada que conta e cronometra cada RPC.
-#[derive(Clone, Copy, Default)]
-pub struct RpcLayer;
+    /// Renderiza as métricas do worker `/bug` do Discord (servidas pelo `w2gm` em `/metrics`).
+    pub async fn render_discord(&self, pool: &PgPool) -> String {
+        let mut o = String::new();
+        let family = |o: &mut String, name: &str, kind: &str, help: &str| {
+            let _ = writeln!(o, "# HELP {name} {help}\n# TYPE {name} {kind}");
+        };
+        let v = |c: &AtomicU64| c.load(Relaxed);
 
-impl<S> tower::Layer<S> for RpcLayer {
-    type Service = RpcService<S>;
-    fn layer(&self, inner: S) -> Self::Service {
-        RpcService(inner)
+        family(
+            &mut o,
+            "w2db_discord_posts_total",
+            "counter",
+            "Relatos postados no Discord.",
+        );
+        let _ = writeln!(o, "w2db_discord_posts_total {}", v(&self.discord_posts));
+        family(
+            &mut o,
+            "w2db_discord_post_failures_total",
+            "counter",
+            "Tentativas de postar no Discord que falharam.",
+        );
+        let _ = writeln!(o, "w2db_discord_post_failures_total {}", v(&self.discord_post_failures));
+        if let Ok(n) = store::bug_queue_len(pool).await {
+            family(
+                &mut o,
+                "w2db_discord_queue",
+                "gauge",
+                "Relatos do /bug esperando para ir ao Discord.",
+            );
+            let _ = writeln!(o, "w2db_discord_queue {n}");
+        }
+        o
     }
 }
 
-#[derive(Clone)]
-pub struct RpcService<S>(S);
-
-impl<S, B, RB> tower::Service<http::Request<B>> for RpcService<S>
-where
-    S: tower::Service<http::Request<B>, Response = http::Response<RB>>,
-    S::Future: Send + 'static,
-{
-    type Response = S::Response;
-    type Error = S::Error;
-    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
-
-    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        self.0.poll_ready(cx)
-    }
-
-    fn call(&mut self, req: http::Request<B>) -> Self::Future {
-        let method = req.uri().path().rsplit('/').next().unwrap_or_default().to_string();
-        let start = Instant::now();
-        let fut = self.0.call(req);
-        Box::pin(async move {
-            let r = fut.await;
-            // O tonic manda o erro só nos cabeçalhos (grpc-status); o OK vai nos trailers.
-            let ok = match &r {
-                Ok(rsp) => rsp.headers().get("grpc-status").is_none_or(|s| s == "0"),
-                Err(_) => false,
-            };
-            METRICS.rpc(&method, start.elapsed(), ok);
-            r
-        })
-    }
-}
-
-/// Abre o endereço do `/metrics`.
+/// Abre o endereço local do `/metrics`.
 pub async fn bind(addr: SocketAddr) -> anyhow::Result<TcpListener> {
     let l = TcpListener::bind(addr).await?;
     tracing::info!("métricas em http://{}/metrics", l.local_addr()?);
     Ok(l)
 }
 
-/// Serve `GET /metrics` (só HTTP/1, sem TLS: o endereço é local, para o Prometheus da mesma
-/// máquina).
+/// Serve `GET /metrics` (apenas HTTP/1 local para o Prometheus da própria VPS).
 pub async fn serve(listener: TcpListener, pool: PgPool) {
     loop {
         let (stream, _) = match listener.accept().await {

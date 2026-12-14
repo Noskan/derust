@@ -1,0 +1,27 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE items SET\n                    account_id = $1,\n                    character_id = u.character_id,\n                    container = u.container,\n                    slot = u.slot,\n                    item_index = u.item_index,\n                    ef1 = u.ef1, ev1 = u.ev1, ef2 = u.ef2, ev2 = u.ev2, ef3 = u.ef3, ev3 = u.ev3,\n                    contested_from = CASE WHEN u.set_contested THEN u.contested_from ELSE items.contested_from END,\n                    updated_at = now()\n             FROM UNNEST($2::bigint[], $3::bigint[], $4::smallint[], $5::smallint[], $6::smallint[],\n                         $7::smallint[], $8::smallint[], $9::smallint[], $10::smallint[], $11::smallint[],\n                         $12::smallint[], $13::bool[], $14::bigint[])\n                  AS u(serial, character_id, container, slot, item_index,\n                       ef1, ev1, ef2, ev2, ef3, ev3, set_contested, contested_from)\n             WHERE items.serial = u.serial",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8Array",
+        "Int8Array",
+        "Int2Array",
+        "Int2Array",
+        "Int2Array",
+        "Int2Array",
+        "Int2Array",
+        "Int2Array",
+        "Int2Array",
+        "Int2Array",
+        "Int2Array",
+        "BoolArray",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e82da93f716c0c3477a873be99d67698aa2b9e28ed399abdd53d63fe48ab89ae"
+}

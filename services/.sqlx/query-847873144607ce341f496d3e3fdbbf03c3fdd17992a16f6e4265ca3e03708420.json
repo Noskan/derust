@@ -1,0 +1,94 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, slot, name, class, class_master, level, exp, coin, guild, guild_level, pos_x, pos_y, data\n         FROM characters WHERE account_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "slot",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 2,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "class",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 4,
+        "name": "class_master",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 5,
+        "name": "level",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 6,
+        "name": "exp",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 7,
+        "name": "coin",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 8,
+        "name": "guild",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 9,
+        "name": "guild_level",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 10,
+        "name": "pos_x",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 11,
+        "name": "pos_y",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 12,
+        "name": "data",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "847873144607ce341f496d3e3fdbbf03c3fdd17992a16f6e4265ca3e03708420"
+}

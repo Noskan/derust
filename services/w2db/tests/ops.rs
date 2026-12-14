@@ -1,8 +1,9 @@
-//! Operação (docs/OPS.md): `/metrics`, os relatos do `/bug` no Discord (com um webhook falso) e o
+//! Operação (docs/OPS.md): `/metrics`, relatos do `/bug` no Discord (com webhook falso) e
 //! `w2db check`.
 
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -10,50 +11,9 @@ use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use sqlx::PgPool;
-use tokio::net::{TcpListener, UnixListener, UnixStream};
-use tokio_stream::wrappers::UnixListenerStream;
-use tonic::transport::{Channel, Endpoint};
-use w2db::pb::{self, Status, w2_db_client::W2DbClient, w2_db_server::W2DbServer};
-use w2db::{check, discord, metrics, service::Service, store};
-
-type Client = W2DbClient<Channel>;
-
-/// O serviço como no `serve`, com a camada das métricas.
-async fn start(pool: PgPool) -> Client {
-    let dir = std::env::temp_dir().join(format!("w2db-ops-{}-{}", std::process::id(), getrandom::u64().unwrap()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let sock = dir.join("w2db.sock");
-    let listener = UnixListener::bind(&sock).unwrap();
-    tokio::spawn(
-        tonic::transport::Server::builder()
-            .layer(metrics::RpcLayer)
-            .add_service(W2DbServer::new(Service::new(pool, false)))
-            .serve_with_incoming(UnixListenerStream::new(listener)),
-    );
-    let channel = Endpoint::try_from("http://w2db.local")
-        .unwrap()
-        .connect_with_connector(tower::service_fn(move |_| {
-            let path = sock.clone();
-            async move { Ok::<_, std::io::Error>(TokioIo::new(UnixStream::connect(path).await?)) }
-        }))
-        .await
-        .unwrap();
-    W2DbClient::new(channel)
-}
-
-async fn create(c: &mut Client, name: &str) {
-    let r = c
-        .create_account(pb::CreateAccountRequest {
-            name: name.as_bytes().to_vec(),
-            password: b"senha".to_vec(),
-            bonus: true,
-            ..Default::default()
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(r.status, Status::Ok as i32);
-}
+use tokio::net::TcpListener;
+use w2db::model::{ReportBugInput, Status};
+use w2db::{check, discord, metrics, store};
 
 fn value(text: &str, series: &str) -> Option<f64> {
     text.lines()
@@ -63,31 +23,21 @@ fn value(text: &str, series: &str) -> Option<f64> {
 
 #[sqlx::test]
 async fn metrics_endpoint(pool: PgPool) {
-    let mut c = start(pool.clone()).await;
     let listener = metrics::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(metrics::serve(listener, pool.clone()));
 
-    c.health(pb::HealthRequest {}).await.unwrap();
-    create(&mut c, "Metrica").await;
-    let wrong = c
-        .account_login(pb::AccountLoginRequest {
-            name: b"Metrica".to_vec(),
-            password: b"errada".to_vec(),
-            ..Default::default()
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(wrong.status, Status::WrongPassword as i32);
-    // Erro de gRPC (não um status do w2db): conta como erro do método.
-    assert!(
-        c.create_invite(pb::CreateInviteRequest {
-            discord_id: String::new()
-        })
-        .await
-        .is_err()
+    metrics::METRICS.observe_op("Health", Duration::from_millis(2), true);
+    assert_eq!(
+        store::create_account_direct(&pool, b"Metrica", b"senha", true, None, false)
+            .await
+            .unwrap(),
+        Status::Ok
     );
+    let (st, _, _) = store::login_account(&pool, b"Metrica", b"errada").await.unwrap();
+    assert_eq!(st, Status::WrongPassword);
+    metrics::METRICS.observe_op("AccountLogin", Duration::from_millis(12), true);
+    metrics::METRICS.observe_op("SaveAccount", Duration::from_millis(3), false);
 
     let base = format!("http://{addr}");
     let rsp = reqwest::get(format!("{base}/metrics")).await.unwrap();
@@ -99,28 +49,14 @@ async fn metrics_endpoint(pool: PgPool) {
             .starts_with("text/plain; version=0.0.4")
     );
     let text = rsp.text().await.unwrap();
-    assert_eq!(
-        value(&text, "w2db_rpc_requests_total{method=\"Health\"}"),
-        Some(1.0),
-        "{text}"
-    );
-    assert_eq!(value(&text, "w2db_rpc_errors_total{method=\"Health\"}"), Some(0.0));
-    assert_eq!(
-        value(&text, "w2db_rpc_errors_total{method=\"CreateInvite\"}"),
-        Some(1.0)
-    );
-    assert_eq!(
-        value(&text, "w2db_rpc_duration_seconds_count{method=\"AccountLogin\"}"),
-        Some(1.0)
-    );
-    assert_eq!(
-        value(&text, "w2db_login_failures_total{reason=\"wrong_password\"}"),
-        Some(1.0)
-    );
+    assert!(value(&text, "w2db_rpc_requests_total{method=\"Health\"}").unwrap_or(0.0) >= 1.0);
+    assert!(value(&text, "w2db_rpc_errors_total{method=\"SaveAccount\"}").unwrap_or(0.0) >= 1.0);
+    assert!(value(&text, "w2db_rpc_duration_seconds_count{method=\"AccountLogin\"}").unwrap_or(0.0) >= 1.0);
+    assert!(value(&text, "w2db_login_failures_total{reason=\"wrong_password\"}").unwrap_or(0.0) >= 1.0);
     assert_eq!(value(&text, "w2db_database_up"), Some(1.0));
     assert_eq!(value(&text, "w2db_discord_queue"), Some(0.0));
+    assert!(value(&text, "w2db_pool_connections{state=\"total\"}").is_some());
     assert!(value(&text, "w2db_wal_archive_failures_total").is_some());
-    // Cada família tem HELP e TYPE uma vez.
     let types = text
         .lines()
         .filter(|l| l.starts_with("# TYPE w2db_rpc_requests_total "))
@@ -164,8 +100,8 @@ async fn fake_webhook(status: u16) -> (String, Arc<Mutex<Vec<serde_json::Value>>
     (format!("http://{addr}/api/webhooks/1/segredo"), got)
 }
 
-fn bug(name: &str, text: &[u8]) -> pb::ReportBugRequest {
-    pb::ReportBugRequest {
+fn bug(name: &str, text: &[u8]) -> ReportBugInput {
+    ReportBugInput {
         account_name: b"NINGUEM".to_vec(),
         character_name: name.as_bytes().to_vec(),
         server: 0,
@@ -208,6 +144,11 @@ async fn bug_reports_go_to_discord(pool: PgPool) {
     assert_eq!(got[0]["allowed_mentions"]["parse"], serde_json::json!([]));
     assert!(got[1]["content"].as_str().unwrap().contains("loja não abre"));
 
+    // Métricas dedicadas do Discord (servidas pelo w2gm).
+    let dtext = metrics::METRICS.render_discord(&pool).await;
+    assert!(value(&dtext, "w2db_discord_posts_total").unwrap_or(0.0) >= 2.0);
+    assert_eq!(value(&dtext, "w2db_discord_queue"), Some(0.0));
+
     // Quem desiste depois de BUG_POST_ATTEMPTS fica no banco, fora da fila.
     let id = store::report_bug(&pool, &bug("Ciclano", b"x")).await.unwrap().unwrap();
     sqlx::query("UPDATE bug_reports SET post_attempts = $2 WHERE id = $1")
@@ -221,16 +162,24 @@ async fn bug_reports_go_to_discord(pool: PgPool) {
 
 #[sqlx::test]
 async fn check_finds_what_constraints_do_not(pool: PgPool) {
-    let mut c = start(pool.clone()).await;
-    create(&mut c, "Conferida").await;
-    create(&mut c, "Outra").await;
+    assert_eq!(
+        store::create_account_direct(&pool, b"Conferida", b"senha", true, None, false)
+            .await
+            .unwrap(),
+        Status::Ok
+    );
+    assert_eq!(
+        store::create_account_direct(&pool, b"Outra", b"senha", true, None, false)
+            .await
+            .unwrap(),
+        Status::Ok
+    );
 
     let r = check::run(&pool).await.unwrap();
     assert!(r.problems.is_empty(), "{r}");
     assert!(r.ok.iter().any(|l| l.contains("2 conta(s)")), "{r}");
     assert!(r.to_string().ends_with("resultado: OK"));
 
-    // Item sem histórico e conta com a última versão guardada errada.
     let serial: i64 = sqlx::query_scalar("SELECT min(serial) FROM items")
         .fetch_one(&pool)
         .await

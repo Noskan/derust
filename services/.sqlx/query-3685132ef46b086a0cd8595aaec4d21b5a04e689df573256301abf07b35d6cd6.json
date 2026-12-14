@@ -1,22 +1,23 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, slot FROM characters WHERE account_id = $1",
+  "query": "DELETE FROM items WHERE account_id = $1 AND serial = ANY($2) RETURNING serial, item_index",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "id",
+        "name": "serial",
         "type_info": "Int8"
       },
       {
         "ordinal": 1,
-        "name": "slot",
+        "name": "item_index",
         "type_info": "Int2"
       }
     ],
     "parameters": {
       "Left": [
-        "Int8"
+        "Int8",
+        "Int8Array"
       ]
     },
     "nullable": [
@@ -24,5 +25,5 @@
       false
     ]
   },
-  "hash": "48cd83792abd30a2bac3f68e0c09a3fbf61b4864bb6d4005d3790828f3211dff"
+  "hash": "3685132ef46b086a0cd8595aaec4d21b5a04e689df573256301abf07b35d6cd6"
 }

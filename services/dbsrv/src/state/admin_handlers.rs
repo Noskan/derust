@@ -261,7 +261,7 @@ fn send_admin_signal(state: &mut DbServerState, admin_conn: usize, kind: i16, id
     send_admin(state, admin_conn, crate::wire::encode_signal(kind, id, &[]));
 }
 
-fn send_admin_notice(state: &mut DbServerState, admin_conn: usize, text: &str) {
+pub(crate) fn send_admin_notice(state: &mut DbServerState, admin_conn: usize, text: &str) {
     let mut pkt = vec![0u8; SZ_NP_NOTICE];
     let msg = MsgNpNotice {
         header: MsgHeader::new(SZ_NP_NOTICE, opcodes::NP_NOTICE, 0),

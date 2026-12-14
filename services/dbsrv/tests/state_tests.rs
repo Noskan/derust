@@ -290,7 +290,7 @@ async fn save_mob_handoff_dupe_arch_delete_and_world_ops() {
     );
 
     // Clear account back down cleanly after saving slot 0
-    state.clear_channel(0, &mut store);
+    state.clear_channel(0, &mut store).await;
     state.refresh_gauges();
     state.tmsrv_connected[0] = true;
     assert!(dispatch_tmsrv_packet(&mut state, &mut store, 0, &build_login_pkt(2, "heroacc", "pw", 0)).await);
@@ -397,7 +397,7 @@ async fn admin_np_and_clear_channel_paths() {
     let _ = encode_account_file(&AccountFile::default(), &mut np_save[16..16 + ACCOUNT_FILE_SIZE]);
     assert!(dispatch_admin_packet(&mut state, &mut store, 0, &np_save).await);
 
-    state.clear_channel(0, &mut store);
+    state.clear_channel(0, &mut store).await;
     assert!(!state.tmsrv_connected[0]);
 }
 
