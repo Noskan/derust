@@ -6,7 +6,7 @@
   ],
   "timezone": "browser",
   "schemaVersion": 39,
-  "version": 2,
+  "version": 3,
   "refresh": "30s",
   "time": {
     "from": "now-6h",
@@ -715,6 +715,126 @@
         }
       ],
       "id": 17
+    },
+    {
+      "type": "timeseries",
+      "title": "w2db (DBSrv): pool Postgres e fila concorrente",
+      "description": "Conexões no PgPool embutido do DBSrv (totais e ociosas) e operações em andamento nas filas FIFO por conta.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 52,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "w2db_pool_connections{state=\"total\"}",
+          "legendFormat": "pool total"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "B",
+          "expr": "w2db_pool_connections{state=\"idle\"}",
+          "legendFormat": "pool ocioso"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "C",
+          "expr": "w2db_queue_inflight",
+          "legendFormat": "fila em voo"
+        }
+      ],
+      "id": 18
+    },
+    {
+      "type": "timeseries",
+      "title": "w2db / w2gm: retries, poda e /bug Discord",
+      "description": "Retries automáticos de deadlock (40P01), órfãos removidos pela manutenção periódica e estado do worker /bug no w2gm.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 52,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "increase(w2db_deadlock_retries_total[15m])",
+          "legendFormat": "retries deadlock (15m)"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "B",
+          "expr": "increase(w2db_pruned_orphans_total[24h])",
+          "legendFormat": "órfãos podados (24h)"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "C",
+          "expr": "max(w2db_discord_queue)",
+          "legendFormat": "fila /bug Discord"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "D",
+          "expr": "increase(w2db_discord_posts_total[15m])",
+          "legendFormat": "posts /bug (15m)"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "E",
+          "expr": "increase(w2db_discord_post_failures_total[15m])",
+          "legendFormat": "falhas /bug (15m)"
+        }
+      ],
+      "id": 19
     }
   ]
 }
