@@ -275,26 +275,35 @@ HRESULT NewApp::Initialize(HINSTANCE hInstance, int nFull)
 		tmclient_w11_resolve_resolution(2, &m_dwScreenWidth, &m_dwScreenHeight, &m_dwColorBit);
 	}
 
-	TmW11AppConfig resolvedFontCfg{};
-	int16_t fallbackWords[14]{};
-	fallbackWords[0] = static_cast<int16_t>((m_dwScreenWidth == 800) ? 2 : w11Cfg.res_index);
-	uint8_t tmpRaw[30]{};
-	tmclient_w11_encode_app_config(w11Cfg.version, fallbackWords, tmpRaw, sizeof(tmpRaw));
-	tmclient_w11_decode_app_config(tmpRaw, sizeof(tmpRaw), m_bwFullScreen, &resolvedFontCfg);
+#if !defined(_WIN32)
+	if (tm_host::window_width() > 0 && tm_host::window_height() > 0)
+	{
+		m_dwScreenWidth = static_cast<unsigned int>(tm_host::window_width());
+		m_dwScreenHeight = static_cast<unsigned int>(tm_host::window_height());
+	}
+#endif
 
-	RenderDevice::m_nFontSize = resolvedFontCfg.font_size;
-	RenderDevice::m_nFontTextureSize = 512;
+	if (m_dwScreenWidth <= 640)
+		RenderDevice::m_nFontSize = 10;
+	else if (m_dwScreenWidth <= 800)
+		RenderDevice::m_nFontSize = 12;
+	else if (m_dwScreenWidth <= 1024)
+		RenderDevice::m_nFontSize = 14;
+	else if (m_dwScreenWidth <= 1280)
+		RenderDevice::m_nFontSize = 18;
+	else if (m_dwScreenWidth <= 1440)
+		RenderDevice::m_nFontSize = 20;
+	else
+		RenderDevice::m_nFontSize = 22;
+
+	RenderDevice::m_nFontTextureSize = (m_dwScreenWidth >= 1280) ? 1024 : 512;
+	RenderDevice::m_nFontTextureSizeY = RenderDevice::m_nFontTextureSize / 8;
 	InitServerName2();
 	InitServerName();
 
 	if (m_hWnd == nullptr)
 	{
 #if !defined(_WIN32)
-		if (tm_host::window_width() > 0 && tm_host::window_height() > 0)
-		{
-			m_dwScreenWidth = static_cast<unsigned int>(tm_host::window_width());
-			m_dwScreenHeight = static_cast<unsigned int>(tm_host::window_height());
-		}
 		if (!tm_host::create_window(m_strWindowTitle, static_cast<int>(m_dwScreenWidth), static_cast<int>(m_dwScreenHeight), m_bwFullScreen != 0))
 			return 0;
 		m_hWnd = static_cast<HWND>(tm_host::sdl_window());

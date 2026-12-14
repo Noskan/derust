@@ -15,7 +15,7 @@ Monorepo unificando o servidor (**W2PP**) e o cliente (**TMProject**) do *With Y
   - `services/w2db/` (`w2db`) — Serviço de persistência PostgreSQL via gRPC em Unix socket. Ver [`docs/W2DB.md`](docs/W2DB.md).
   - `services/w2gm/` (`w2gm`) — Painel web de GM e bot Discord. Ver [`docs/GM.md`](docs/GM.md).
 - `shared/protocol/` (`w2_shared`) — Cabeçalhos compartilhados (`GameStructs.h`, `Opcodes.h`, `ItemEffect.h`, `Language.h` e `account_layout.txt`).
-- `web/` — Shell Web oficial (`index.html`, `shell.js`, `sw.js`) em `1024×768` com cache OPFS de `core.pack`, WebGPU e áudio Web Audio API.
+- `web/` — Shell Web oficial (`index.html`, `shell.js`, `sw.js`) em `1440×1080` (4:3) com cache OPFS de `core.pack`, WebGPU e áudio Web Audio API.
 - [`client/`](client/README.md) — Cliente oficial WebAssembly/WebGPU (e alvo nativo Linux WebGPU/NULL para dev e smoke headless), organizado em:
   - `client/src/` (`TMProject`) — `core/`, `common/`, `net/`, `crypto/` (`tm_crypto`), `render/`, `audio/`, `ui/`, `scene/`, `world/`, `entities/`, `skills/`, `effects/`, `gameplay/`, `resources/` e camada de plataforma `platform/` (`d3d9_wgpu/`, `sdl_host.cpp`, `vfs.cpp`, `audio_sdl.cpp`, `net_transport.cpp`).
   - `client/docs/` — Documentação auxiliar do cliente.

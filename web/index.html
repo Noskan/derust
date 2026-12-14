@@ -36,8 +36,8 @@
       align-items: center;
       justify-content: center;
       background: radial-gradient(circle at center, #0e1320 0%, #000 72%);
-      --game-w: 1024;
-      --game-h: 768;
+      --game-w: 1440;
+      --game-h: 1080;
     }
     #canvas {
       display: block;
@@ -268,7 +268,7 @@
       <button id="btnMute" title="Silenciar ou ativar áudio (SFX + BGM)">Som: ON</button>
       <button id="btnPreload" title="Pré-carregar assets restantes em segundo plano no cache local" disabled>Pré-carregar</button>
       <button id="btnFullscreen" title="Tela cheia (Alt+Enter)">Tela cheia</button>
-      <span id="stats">1024×768</span>
+      <span id="stats">1440×1080</span>
       <div id="debugGroup">
         <label for="wsUrl" style="font-size:11px;color:var(--muted)">WS:</label>
         <input id="wsUrl" type="text" size="24" />
@@ -279,7 +279,7 @@
   </div>
 
   <main id="stage">
-    <canvas id="canvas" width="1024" height="768" tabindex="0" oncontextmenu="event.preventDefault()"></canvas>
+    <canvas id="canvas" width="1440" height="1080" tabindex="0" oncontextmenu="event.preventDefault()"></canvas>
   </main>
 
   <div id="overlay">

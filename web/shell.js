@@ -1,6 +1,6 @@
 (() => {
-  const GAME_WIDTH = 1024;
-  const GAME_HEIGHT = 768;
+  const GAME_WIDTH = 1440;
+  const GAME_HEIGHT = 1080;
 
   const stage = document.getElementById('stage');
   const canvas = document.getElementById('canvas');
@@ -513,8 +513,8 @@
           lazyFetchedBytes += bytes.byteLength;
           if (!preloadRunning) {
             statsEl.textContent = debugMode
-              ? `1024×768 | +${lazyFetchedCount} (${(lazyFetchedBytes / 1048576).toFixed(1)} MB)`
-              : '1024×768';
+              ? `${GAME_WIDTH}×${GAME_HEIGHT} | +${lazyFetchedCount} (${(lazyFetchedBytes / 1048576).toFixed(1)} MB)`
+              : `${GAME_WIDTH}×${GAME_HEIGHT}`;
           }
           return true;
         } catch (e) {
@@ -553,7 +553,7 @@
         btnPreload.disabled = false;
       }
 
-      statsEl.textContent = debugMode ? `1024×768 | core ${unpacked}` : '1024×768';
+      statsEl.textContent = debugMode ? `${GAME_WIDTH}×${GAME_HEIGHT} | core ${unpacked}` : `${GAME_WIDTH}×${GAME_HEIGHT}`;
       setStatus('Inicializando WebGPU...', 96);
       booted = true;
 
@@ -579,7 +579,7 @@
       'Este jogo requer um navegador desktop com suporte a WebGPU (Chrome, Edge, Brave, Firefox ou Safari atualizado) e aceleração de hardware ativada.'
     );
   } else {
-    setStatus('Pronto para jogar (1024×768).', 100);
+    setStatus(`Pronto para jogar (${GAME_WIDTH}×${GAME_HEIGHT}).`, 100);
   }
 
   btnStart.addEventListener('click', bootGame);

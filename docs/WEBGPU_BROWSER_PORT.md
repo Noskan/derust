@@ -9,7 +9,7 @@ O alvo nativo Linux (`wgpu-native` / `NULL`) é mantido como alvo de desenvolvim
 ## Arquitetura
 
 ```
-Navegador Desktop (WebGPU + WASM, 1024×768 4:3)
+Navegador Desktop (WebGPU + WASM, 1440×1080 4:3)
   web/index.html + web/shell.js + web/sw.js + TMProject.{js,wasm}
   ├─ GPU:    client/src/platform/d3d9_wgpu/ (D3D9 FFP → WGSL / WebGPU)
   ├─ Janela: client/src/platform/sdl_host.cpp (SDL2 + teclado/mouse + ImGui)

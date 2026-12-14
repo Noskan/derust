@@ -143,8 +143,13 @@ void build_font_atlas()
 void configure_theme_and_fonts(ImGuiIO& io)
 {
 	float fontSize = 15.5f;
-	if (g_pDevice && g_pDevice->m_dwScreenWidth <= 800)
-		fontSize = 14.0f;
+	if (g_pDevice)
+	{
+		if (g_pDevice->m_dwScreenWidth <= 800)
+			fontSize = 14.0f;
+		else if (g_pDevice->m_dwScreenWidth >= 1280)
+			fontSize = 18.0f;
+	}
 
 	const char* vfs_fonts[] = { "Font/FreeSans.ttf", "Font/tahoma.ttf", "UI/FreeSans.ttf" };
 	bool loaded = false;

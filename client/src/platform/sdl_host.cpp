@@ -666,7 +666,7 @@ BOOL GetKeyboardLayoutNameA(LPSTR pwszKLID)
 HKL GetKeyboardLayout(DWORD) { return nullptr; }
 BOOL EnumDisplaySettingsA(LPCSTR, DWORD iModeNum, LPDEVMODE lpDevMode)
 {
-	static constexpr DWORD kModes[][2] = {{800, 600}, {1024, 768}, {1280, 720}, {1280, 960}, {1280, 1024}, {1600, 900}, {1920, 1080}};
+	static constexpr DWORD kModes[][2] = {{800, 600}, {1024, 768}, {1280, 720}, {1280, 960}, {1280, 1024}, {1440, 1080}, {1600, 900}, {1920, 1080}};
 	if (!lpDevMode) return FALSE;
 	if (iModeNum == ENUM_CURRENT_SETTINGS)
 	{

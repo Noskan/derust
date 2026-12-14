@@ -249,7 +249,10 @@ int TMFont2::SetText(const char* szString, unsigned int dwColor, int bCheckZero)
 	char* pDstRow = (char*)d3dlr.pBits;
 	unsigned short* pDst16;
 
-	for (int nY = 0; nY < m_nLineNumber * (RenderDevice::m_nFontSize + 1); ++nY)
+	int maxY = m_nLineNumber * (RenderDevice::m_nFontSize + 1);
+	if (maxY > RenderDevice::m_nFontTextureSizeY)
+		maxY = RenderDevice::m_nFontTextureSizeY;
+	for (int nY = 0; nY < maxY; ++nY)
 	{
 		pDst16 = (unsigned short*)pDstRow;
 		for (int nX = 0; nX < RenderDevice::m_nFontTextureSize; ++nX)
