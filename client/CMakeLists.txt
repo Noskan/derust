@@ -192,7 +192,10 @@ set(TMPROJECT_SOURCES
   src/skills/TMSkillSpeedUp.cpp
   src/skills/TMSkillThunderBolt.cpp
   src/skills/TMSkillTownPortal.cpp
+  src/ui/ComposeHub.cpp
   src/ui/ImGuiOverlay.cpp
+  src/ui/MarketHub.cpp
+  src/ui/MmoStyle.cpp
   src/ui/QolHub.cpp
   src/ui/SControl.cpp
   src/ui/SControl_Buttons.cpp
@@ -326,7 +329,7 @@ if(EMSCRIPTEN)
       -sMODULARIZE=1
       -sEXPORT_NAME=createDerustModule
       "-sEXPORTED_RUNTIME_METHODS=['FS','ccall','cwrap','UTF8ToString','stringToUTF8']"
-      "-sEXPORTED_FUNCTIONS=['_main','_tm_web_start','_tm_web_background_tick','_tm_vfs_register_manifest_entry']"
+      "-sEXPORTED_FUNCTIONS=['_main','_tm_web_start','_tm_web_background_tick','_tm_vfs_register_manifest_entry','_tm_vfs_mark_local','_tm_vfs_mark_failed']"
   )
   set_target_properties(TMProject PROPERTIES SUFFIX ".js")
 else()

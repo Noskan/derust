@@ -498,6 +498,8 @@ TMFieldScene::TMFieldScene()
 TMFieldScene::~TMFieldScene()
 {
 	m_QolHub.Reset();
+	m_MarketHub.Reset();
+	m_ComposeHub.Reset();
 	g_nTempArray[1] = 0;
 	g_nTempArray[2] = 0;
 

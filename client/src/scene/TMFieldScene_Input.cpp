@@ -343,6 +343,15 @@ int TMFieldScene::OnKeyDownEvent(unsigned int iKeyCode)
 		}
 	}
 
+	if (iKeyCode == VK_F6)
+	{
+		if (!m_pEditChat || !m_pEditChat->IsFocused())
+		{
+			m_MarketHub.ToggleFromMenu(m_pMyHuman && m_pMyHuman->IsInTown() ? 1 : 0);
+			return 1;
+		}
+	}
+
 	if (iKeyCode == VK_F11)
 	{
 		if (dwServerTime < m_dwKeyTime + 500 || m_bAirMove == 1)
@@ -1016,7 +1025,10 @@ int TMFieldScene::MouseClick_NPC(int nX, int nY, D3DXVECTOR3 vec, unsigned int d
 		}
 
 		if (MouseClick_MixNPC(pOver))
+		{
+			m_dwNPCClickTime = dwServerTime;
 			return 1;
+		}
 
 		if (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 57)
 		{
@@ -1024,14 +1036,23 @@ int TMFieldScene::MouseClick_NPC(int nX, int nY, D3DXVECTOR3 vec, unsigned int d
 			return 1;
 		}
 
-		if (pOver->m_dwID >= 1000 && 
+		if (pOver->m_dwID >= 1000 &&
 			pOver->m_sHeadIndex == 63 &&
-			(pOver->m_stScore.Merchant & 0xF) == 7 && 
-			m_pGround->m_vecOffsetIndex.x == 16 &&
-			m_pGround->m_vecOffsetIndex.y == 16)
+			(pOver->m_stScore.Merchant & 0xF) == 7)
 		{
-			AirMove_ShowUI(1);
-			return 1;
+			const int gx = (pOver->m_vecPosition.x > 0.0f || pOver->m_vecPosition.y > 0.0f)
+				? (static_cast<int>(pOver->m_vecPosition.x) >> 7)
+				: (m_pGround ? m_pGround->m_vecOffsetIndex.x : 0);
+			const int gy = (pOver->m_vecPosition.x > 0.0f || pOver->m_vecPosition.y > 0.0f)
+				? (static_cast<int>(pOver->m_vecPosition.y) >> 7)
+				: (m_pGround ? m_pGround->m_vecOffsetIndex.y : 0);
+			if (gx == 16 && gy == 16)
+			{
+				// Mestre Grifo em Armia abre a Central de Teleporte do QoL [F5] (sem voo local dessincronizado).
+				m_QolHub.OpenModule(QolHubModule::Teleport);
+				m_dwNPCClickTime = dwServerTime;
+				return 1;
+			}
 		}
 		
 		if ((pOver->m_dwID >= 1000 && (pOver->m_stScore.Merchant & 0xF) == 4) || ((pOver->m_stScore.Merchant & 0xF) >= 8 && (pOver->m_stScore.Merchant & 0xF) <= 15))
@@ -1093,9 +1114,17 @@ int TMFieldScene::CheckMerchant(TMHuman* pOver)
 		return 1;
 	if (pOver->m_dwID >= 1000 && (pOver->m_stScore.Merchant & 0xF) == 3)
 		return 1;
-	if (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 67 && m_pGround->m_vecOffsetIndex.x == 13 && m_pGround->m_vecOffsetIndex.y == 13)
+	const int npcGx = (pOver->m_vecPosition.x > 0.0f || pOver->m_vecPosition.y > 0.0f)
+		? (static_cast<int>(pOver->m_vecPosition.x) >> 7)
+		: (m_pGround ? m_pGround->m_vecOffsetIndex.x : 0);
+	const int npcGy = (pOver->m_vecPosition.x > 0.0f || pOver->m_vecPosition.y > 0.0f)
+		? (static_cast<int>(pOver->m_vecPosition.y) >> 7)
+		: (m_pGround ? m_pGround->m_vecOffsetIndex.y : 0);
+	if (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 67 && npcGx == 13 && npcGy == 13)
 		return 1;
-	if (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 67 && m_pGround->m_vecOffsetIndex.x == 28 && m_pGround->m_vecOffsetIndex.y == 24)
+	if (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 67 && npcGx == 28 && npcGy == 24)
+		return 1;
+	if (pOver->m_dwID >= 1000 && (pOver->m_sHeadIndex == 66 || pOver->m_sHeadIndex == 67) && npcGx == 25 && npcGy == 13)
 		return 1;
 	if (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 54)
 		return 1;
@@ -1157,6 +1186,17 @@ int TMFieldScene::MouseLButtonDown(int nX, int nY, D3DXVECTOR3 vec, unsigned int
 
 void TMFieldScene::OnESC()
 {
+	if (m_ComposeHub.IsVisible() == 1)
+	{
+		m_ComposeHub.Close();
+		return;
+	}
+	if (m_MarketHub.IsVisible() == 1)
+	{
+		m_MarketHub.SetVisible(0);
+		return;
+	}
+
 	switch (tmclient_w11_eval_esc_cascade(CaptureEscVisibleMask(this)))
 	{
 	case 1:
@@ -2034,84 +2074,50 @@ int TMFieldScene::OnKeyTotoEnter(char iCharCode, int lParam)
 
 int TMFieldScene::MouseClick_MixNPC(TMHuman* pOver)
 {
-	const auto nextMixShow = [this]() -> int {
-		return (m_ItemMixClass.m_pMixPanel == nullptr || m_ItemMixClass.m_pMixPanel->m_bVisible == 0) ? 1 : 0;
-	};
+	if (!pOver || pOver->m_dwID < 1000)
+		return 0;
 
-	if (pOver->m_dwID == 0 || (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 67 &&
-		m_pGround->m_vecOffsetIndex.x == 13 && m_pGround->m_vecOffsetIndex.y == 13))
-	{
-		m_ItemMixClass.ResultItemListSet(67, 13, 13);
-		SetVisibleMixPanel(nextMixShow());
-		return 1;
-	}
+	const int gx = (pOver->m_vecPosition.x > 0.0f || pOver->m_vecPosition.y > 0.0f)
+		? (static_cast<int>(pOver->m_vecPosition.x) >> 7)
+		: (m_pGround ? m_pGround->m_vecOffsetIndex.x : 0);
+	const int gy = (pOver->m_vecPosition.x > 0.0f || pOver->m_vecPosition.y > 0.0f)
+		? (static_cast<int>(pOver->m_vecPosition.y) >> 7)
+		: (m_pGround ? m_pGround->m_vecOffsetIndex.y : 0);
+	const int head = pOver->m_sHeadIndex;
+	const int merchLow = (pOver->m_stScore.Merchant & 0xF);
 
-	if (pOver->m_dwID == 0 || (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 67 &&
-		m_pGround->m_vecOffsetIndex.x == 28 && m_pGround->m_vecOffsetIndex.y == 24 && pOver->m_dwID != 1033))
-	{
-		m_ItemMixClass.ResultItemListSet(67, 28, 24);
-		SetVisibleMixPanel(nextMixShow());
-		return 1;
-	}
-	if (pOver->m_dwID == 0 || (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 54 &&
-		m_pGround->m_vecOffsetIndex.x == 19 && m_pGround->m_vecOffsetIndex.y == 13))
-	{
-		m_ItemMixClass.ResultItemListSet(54, 19, 13);
-		SetVisibleMixPanel(nextMixShow());
-		return 1;
-	}
-	if (pOver->m_dwID == 0 || (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 54 &&
-		m_pGround->m_vecOffsetIndex.x == 25 && m_pGround->m_vecOffsetIndex.y == 13))
-	{
-		g_nCombineMode = 1;
-		if (m_pItemMixPanel)
-			SetVisibleMixItem(m_pItemMixPanel->m_bVisible == 0);
+	ComposeNpc target = ComposeNpc::None;
+	if (head == 67 && gx == 13 && gy == 13)
+		target = ComposeNpc::Lindy;
+	else if (head == 67 && gx == 28 && gy == 24 && merchLow != 1)
+		target = ComposeNpc::Shany;
+	else if (head == 67 && gx == 25 && gy == 13)
+		target = ComposeNpc::Odin;
+	else if (head == 54 && (gx == 19 || gx == 25) && gy == 13)
+		target = ComposeNpc::Compositor;
+	else if (head == 55)
+		target = ComposeNpc::Aylin;
+	else if (head == 56)
+		target = ComposeNpc::Agatha;
+	else if (head == 66 && gx == 25 && gy == 13)
+		target = ComposeNpc::Alquimia;
+	else if (head == 68 && gx == 19 && gy == 15)
+		target = ComposeNpc::Ehre;
+	else if (head == 68 && gx == 28 && gy == 24)
+		target = ComposeNpc::Tiny;
 
-		return 1;
-	}
-	if (pOver->m_dwID == 0 || (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 55))
-	{
-		m_ItemMixClass.ResultItemListSet(55, 19, 13);
-		SetVisibleMixPanel(nextMixShow());
-		return 1;
-	}
-	if (pOver->m_dwID == 0 || (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 56))
-	{
-		m_ItemMixClass.ResultItemListSet(56, 19, 13);
-		SetVisibleMixPanel(nextMixShow());
-		return 1;
-	}
-	if (pOver->m_dwID == 0 || (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 66 &&
-		m_pGround->m_vecOffsetIndex.x == 25 && m_pGround->m_vecOffsetIndex.y == 13))
-	{
-		m_ItemMixClass.ResultItemListSet(66, 25, 13);
-		SetVisibleMixPanel(nextMixShow());
-		return 1;
-	}
-	if (pOver->m_dwID == 0 || (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 68 &&
-		m_pGround->m_vecOffsetIndex.x == 19 && m_pGround->m_vecOffsetIndex.y == 15))
-	{
-		g_nCombineMode = 1;
-		m_ItemMixClass.ResultItemListSet(68, 19, 15);
-		SetVisibleMixPanel(nextMixShow());
-		return 1;
-	}
-	if (pOver->m_dwID == 0 || (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 68))
-	{
-		if (m_pItemMixPanel4)
-			SetVisibleMixItemTiini(m_pItemMixPanel4->m_bVisible == 0);
-		return 1;
-	}
-	if (pOver->m_dwID == 0 || (pOver->m_dwID >= 1000 && pOver->m_sHeadIndex == 67 &&
-		(pOver->m_stScore.Merchant & 0xF) == 8 &&
-		m_pGround->m_vecOffsetIndex.x == 25 && m_pGround->m_vecOffsetIndex.y == 13))
-	{
-		m_ItemMixClass.ResultItemListSet(67, 25, 13);
-		SetVisibleMixPanel(nextMixShow());
-		return 1;
-	}
+	if (target == ComposeNpc::None)
+		return 0;
 
-	return 0;
+	// Garante que nenhuma janela legada de mix fique visível por baixo do ComposeHub.
+	if (m_pItemMixPanel)
+		m_pItemMixPanel->SetVisible(0);
+	if (m_pItemMixPanel4)
+		m_pItemMixPanel4->SetVisible(0);
+	if (m_pHellgateStore)
+		m_pHellgateStore->SetVisible(0);
+	m_ComposeHub.Open(target);
+	return 1;
 }
 
 void TMFieldScene::MouseClick_PremiumNPC(TMHuman* pOver)

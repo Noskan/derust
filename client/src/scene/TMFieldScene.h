@@ -5,6 +5,8 @@
 #include "entities/TMHuman.h"
 #include "gameplay/MrItemMix.h"
 #include "gameplay/Mission.h"
+#include "ui/ComposeHub.h"
+#include "ui/MarketHub.h"
 #include "ui/QolHub.h"
 #include "common/Structures.h"
 
@@ -939,6 +941,8 @@ public:
 	int m_bIsUndoShoplist;
 	unsigned short m_sShopTarget;
 	QolHub m_QolHub;
+	MarketHub m_MarketHub;
+	ComposeHub m_ComposeHub;
 
 public:
 	static RECT m_rectWarning[7];

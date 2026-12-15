@@ -250,9 +250,10 @@ int TMFieldScene::ExecuteRustCombatAction(int mode, unsigned int wParam, D3DXVEC
 
 	if (eff.toggle_mix_panel)
 	{
-		m_ItemMixClass.ResultItemListSet(0, 0, 0);
-		if (m_ItemMixClass.m_pMixPanel)
-			SetVisibleMixPanel(m_ItemMixClass.m_pMixPanel->m_bVisible == 0);
+		if (m_ComposeHub.IsVisible())
+			m_ComposeHub.Close();
+		else
+			m_ComposeHub.Open(ComposeNpc::Alquimia);
 	}
 
 	if (eff.panel_msg_index >= 0 && eff.panel_msg_index < MAX_STRING && m_pMessagePanel)

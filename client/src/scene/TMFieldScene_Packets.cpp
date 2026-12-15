@@ -105,6 +105,9 @@ int TMFieldScene::OnPacketEvent(unsigned int dwCode, char* buf)
 		if (pStd->Size >= sizeof(MSG_QolLootFilter))
 			m_QolHub.OnPacketLootFilter(reinterpret_cast<const MSG_QolLootFilter*>(pStd));
 		return 1;
+	case MSG_MarketResp_Opcode:
+		m_MarketHub.OnPacketMarketResp(pStd);
+		return 1;
 	case MSG_ItemSold_Opcode:
 		return OnPacketItemSold(reinterpret_cast<MSG_STANDARDPARM2*>(pStd));
 	case MSG_UpdateCargoCoin_Opcode:

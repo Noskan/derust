@@ -289,13 +289,9 @@ int TMFieldScene::OnControlEvent(unsigned int idwControlID, unsigned int idwEven
 	}
 	if (idwControlID == B_AUTOTRADEBTN)
 	{
-		if (!m_pMyHuman->IsInTown())
-			return 1;
-
 		if (m_pAutoTrade && m_pAutoTrade->IsVisible() == 1)
 			SetVisibleAutoTrade(0, 0);
-		else
-			VisibleInputTradeName();
+		m_MarketHub.ToggleFromMenu(m_pMyHuman && m_pMyHuman->IsInTown() ? 1 : 0);
 		return 1;
 	}
 	if (idwControlID == B_CHAT_WHISPER)

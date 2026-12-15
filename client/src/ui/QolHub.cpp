@@ -1,5 +1,6 @@
 #include "core/pch.h"
 #include "ui/QolHub.h"
+#include "ui/MmoStyle.h"
 #include "ui/tmclient_ui_ffi.h"
 #include "gameplay/tmclient_gameplay_ffi.h"
 #include "core/TMGlobal.h"
@@ -105,6 +106,7 @@ QolHub::~QolHub()
 
 void QolHub::Reset()
 {
+	m_pendingTab = -1;
 	tmclient_qol_reset(m_pEngine);
 }
 
@@ -132,6 +134,12 @@ void QolHub::Init(SControlContainer* /*pContainer*/)
 void QolHub::SetVisible(int bVisible)
 {
 	tmclient_qol_set_visible(m_pEngine, bVisible);
+}
+
+void QolHub::OpenModule(QolHubModule mod)
+{
+	m_pendingTab = static_cast<int>(mod);
+	SetVisible(1);
 }
 
 void QolHub::Toggle()
@@ -201,55 +209,18 @@ void QolHub::DispatchLootMutation(int kind, int arg, int keep, int helpIdx)
 		SendOneMessage(reinterpret_cast<char*>(pkt28), sizeof(pkt28));
 }
 
-void QolHub::RenderHudButton()
+void QolHub::GetHudStatus(int& outLootEnabled, char* outTooltip, std::size_t tooltipCap) const
 {
-	if (!g_pDevice)
-		return;
-
-	const float screenW = static_cast<float>(g_pDevice->m_dwScreenWidth);
-	const float minimapReserve = BASE_ScreenResize(148.0f);
-	float posX = screenW - minimapReserve - 8.0f;
-	if (posX < 96.0f)
-		posX = 96.0f;
-
-	ImGui::SetNextWindowPos(ImVec2(posX, 8.0f), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
-	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 4.0f));
-	ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.06f, 0.07f, 0.10f, 0.82f));
-
-	const ImGuiWindowFlags hudFlags =
-		ImGuiWindowFlags_NoDecoration |
-		ImGuiWindowFlags_AlwaysAutoResize |
-		ImGuiWindowFlags_NoSavedSettings |
-		ImGuiWindowFlags_NoFocusOnAppearing |
-		ImGuiWindowFlags_NoNav |
-		ImGuiWindowFlags_NoMove;
-
 	int32_t lootEnabled = 0;
-	uint8_t tooltipBuf[160]{};
-	tmclient_qol_format_hud(m_pEngine, &lootEnabled, tooltipBuf, sizeof(tooltipBuf));
-
-	if (ImGui::Begin("##QolHudOverlay", nullptr, hudFlags))
+	if (m_pEngine && tmclient_qol_is_initialized(m_pEngine) && outTooltip && tooltipCap > 0)
 	{
-		const char* hudLabel = "QoL [F5]";
-		if (g_GameAuto != 0 && lootEnabled)
-			hudLabel = "QoL [F5] • C.C + Filtro";
-		else if (g_GameAuto != 0)
-			hudLabel = "QoL [F5] • C.C ON";
-		else if (lootEnabled)
-			hudLabel = "QoL [F5] • Filtro ON";
-
-		ImGui::PushStyleColor(ImGuiCol_Text, kColGold);
-		if (ImGui::Button(hudLabel))
-			Toggle();
-		ImGui::PopStyleColor();
-
-		if (ImGui::IsItemHovered())
-			ImGui::SetTooltip("%s", reinterpret_cast<const char*>(tooltipBuf));
+		tmclient_qol_format_hud(m_pEngine, &lootEnabled, reinterpret_cast<uint8_t*>(outTooltip), tooltipCap);
 	}
-	ImGui::End();
-
-	ImGui::PopStyleColor();
-	ImGui::PopStyleVar();
+	else if (outTooltip && tooltipCap > 0)
+	{
+		outTooltip[0] = '\0';
+	}
+	outLootEnabled = static_cast<int>(lootEnabled);
 }
 
 void QolHub::RenderImGui(unsigned int dwServerTime)
@@ -257,20 +228,20 @@ void QolHub::RenderImGui(unsigned int dwServerTime)
 	if (!tmclient_qol_is_initialized(m_pEngine) || !g_pDevice)
 		return;
 
-	RenderHudButton();
-
 	if (!IsVisible())
 		return;
 
 	const float screenW = static_cast<float>(g_pDevice->m_dwScreenWidth);
 	const float screenH = static_cast<float>(g_pDevice->m_dwScreenHeight);
-	ImGui::SetNextWindowSize(ImVec2(680.0f, 470.0f), ImGuiCond_FirstUseEver);
-	ImGui::SetNextWindowSizeConstraints(ImVec2(580.0f, 410.0f), ImVec2(900.0f, 680.0f));
+	ImGui::SetNextWindowSize(ImVec2(710.0f, 495.0f), ImGuiCond_FirstUseEver);
+	ImGui::SetNextWindowSizeConstraints(ImVec2(600.0f, 430.0f), ImVec2(940.0f, 700.0f));
 	ImGui::SetNextWindowPos(ImVec2(screenW * 0.5f, screenH * 0.5f), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
 
 	bool openFlag = true;
 	if (ImGui::Begin("Hub de Qualidade de Vida [F5]###QolHubWindow", &openFlag, ImGuiWindowFlags_NoCollapse))
 	{
+		MmoStyle::DecorateWindowFrame();
+
 		uint32_t charId = 0;
 		int32_t hp = 0;
 		int32_t rawLvl = 0;
@@ -293,36 +264,46 @@ void QolHub::RenderImGui(unsigned int dwServerTime)
 			}
 		}
 
-		ImGui::TextColored(
-			kColGold,
-			isEvolved ? "Personagem: Lv.%d+ (Evoluído)" : "Personagem: Lv.%d",
-			displayLvl);
-		ImGui::SameLine(0.0f, 18.0f);
-		ImGui::TextColored(kColMuted, "Posição: %d, %d", px, py);
-		ImGui::Separator();
+		if (MmoStyle::BeginBanner("##QolHeaderBanner", 36.0f))
+		{
+			ImGui::TextColored(
+				kColGold,
+				isEvolved ? "Personagem: Lv.%d+ (Evoluído)" : "Personagem: Lv.%d",
+				displayLvl);
+			ImGui::SameLine(0.0f, 20.0f);
+			ImGui::TextColored(kColMuted, "Posição: (%d, %d)", px, py);
+			ImGui::SameLine(0.0f, 20.0f);
+			ImGui::TextColored(g_GameAuto != 0 ? kColOk : kColMuted, g_GameAuto != 0 ? "Auto-Caça: ATIVO" : "Auto-Caça: Inativo");
+		}
+		MmoStyle::EndBanner();
+		MmoStyle::Divider(2.0f, 4.0f);
 
 		if (ImGui::BeginTabBar("QolMainTabs"))
 		{
-			if (ImGui::BeginTabItem("Central de Teleporte"))
+			const auto tabFlagsFor = [&](QolHubModule mod) -> ImGuiTabItemFlags {
+				return (m_pendingTab == static_cast<int>(mod)) ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+			};
+			if (ImGui::BeginTabItem("Central de Teleporte", nullptr, tabFlagsFor(QolHubModule::Teleport)))
 			{
 				RenderTeleportTab(dwServerTime);
 				ImGui::EndTabItem();
 			}
-			if (ImGui::BeginTabItem("Filtro de Drop & Auto-Venda"))
+			if (ImGui::BeginTabItem("Filtro de Drop & Auto-Venda", nullptr, tabFlagsFor(QolHubModule::LootFilter)))
 			{
 				RenderLootFilterTab();
 				ImGui::EndTabItem();
 			}
-			if (ImGui::BeginTabItem("Controle de Combate (C.C)"))
+			if (ImGui::BeginTabItem("Controle de Combate (C.C)", nullptr, tabFlagsFor(QolHubModule::CombatControl)))
 			{
 				RenderCombatControlTab();
 				ImGui::EndTabItem();
 			}
-			if (ImGui::BeginTabItem("Opções & Visual"))
+			if (ImGui::BeginTabItem("Opções & Visual", nullptr, tabFlagsFor(QolHubModule::VisualOptions)))
 			{
 				RenderVisualOptionsTab();
 				ImGui::EndTabItem();
 			}
+			m_pendingTab = -1;
 			ImGui::EndTabBar();
 		}
 	}
@@ -483,17 +464,13 @@ void QolHub::RenderTeleportTab(unsigned int dwServerTime)
 
 			ImGui::Spacing();
 			ImGui::BeginDisabled(!canTp);
-			ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.76f, 0.58f, 0.22f, 1.0f));
-			ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.86f, 0.68f, 0.30f, 1.0f));
-			ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.64f, 0.48f, 0.16f, 1.0f));
-			ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.08f, 0.05f, 0.01f, 1.0f));
-			if (ImGui::Button("TELEPORTAR", ImVec2(-1.0f, 34.0f)) && g_pObjectManager)
+			const float tpBtnW = std::max(120.0f, ImGui::GetContentRegionAvail().x);
+			if (MmoStyle::PrimaryButton("TELEPORTAR", ImVec2(tpBtnW, 34.0f)) && g_pObjectManager)
 			{
 				uint8_t pkt16[16]{};
 				if (tmclient_qol_try_teleport(m_pEngine, sel.id, charId, hp, rawLvl, equip0, dwServerTime, pkt16))
 					SendOneMessage(reinterpret_cast<char*>(pkt16), sizeof(pkt16));
 			}
-			ImGui::PopStyleColor(4);
 			ImGui::EndDisabled();
 
 			ImGui::Spacing();

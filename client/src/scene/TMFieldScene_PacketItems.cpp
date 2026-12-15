@@ -761,6 +761,8 @@ int TMFieldScene::OnPacketCombineComplete(MSG_STANDARD* pStd)
 	SetVisibleMixItem(0);
 	SetVisibleMixItemTiini(0);
 	SetVisibleMixPanel(0);
+	const int resultCode = pStd ? reinterpret_cast<const MSG_STANDARDPARM*>(pStd)->Parm : 0;
+	m_ComposeHub.OnCombineComplete(resultCode);
 	return 1;
 }
 

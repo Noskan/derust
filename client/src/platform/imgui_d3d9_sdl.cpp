@@ -2,6 +2,7 @@
 
 #include "core/pch.h"
 #include "ui/ImGuiOverlay.h"
+#include "ui/MmoStyle.h"
 #include "core/TMGlobal.h"
 #include "platform/sdl_host.h"
 #include "render/RenderDevice.h"
@@ -186,17 +187,7 @@ void configure_theme_and_fonts(ImGuiIO& io)
 	if (!loaded)
 		io.Fonts->AddFontDefault();
 
-	ImGui::StyleColorsDark();
-	ImGuiStyle& style = ImGui::GetStyle();
-	style.WindowRounding = 8.0f;
-	style.FrameRounding = 5.0f;
-	style.TabRounding = 5.0f;
-	style.WindowPadding = ImVec2(12.0f, 10.0f);
-	ImVec4* c = style.Colors;
-	c[ImGuiCol_WindowBg] = ImVec4(0.063f, 0.075f, 0.102f, 0.96f);
-	c[ImGuiCol_Header] = ImVec4(0.227f, 0.180f, 0.094f, 0.85f);
-	c[ImGuiCol_ButtonHovered] = ImVec4(0.220f, 0.255f, 0.345f, 1.00f);
-	c[ImGuiCol_ButtonActive] = ImVec4(0.320f, 0.250f, 0.120f, 1.00f);
+	MmoStyle::ApplyGlobalTheme();
 }
 
 void render_draw_data(ImDrawData* dd)
@@ -389,7 +380,10 @@ void RenderFrame(unsigned int dwServerTime)
 	if (g_pCurrentScene != nullptr && g_pCurrentScene->m_eSceneType == ESCENE_TYPE::ESCENE_FIELD)
 	{
 		auto* pField = static_cast<TMFieldScene*>(g_pCurrentScene);
+		MmoStyle::RenderHudDock(pField);
 		pField->m_QolHub.RenderImGui(dwServerTime);
+		pField->m_MarketHub.RenderImGui(dwServerTime);
+		pField->m_ComposeHub.RenderImGui(dwServerTime);
 	}
 	ImGui::EndFrame();
 	ImGui::Render();

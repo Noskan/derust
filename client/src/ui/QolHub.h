@@ -67,6 +67,7 @@ public:
 	void Reset();
 
 	void SetVisible(int bVisible);
+	void OpenModule(QolHubModule mod);
 	void Toggle();
 	int IsVisible() const;
 
@@ -74,11 +75,13 @@ public:
 	void UpdatePeriodic(unsigned int dwServerTime);
 	void OnPacketLootFilter(const MSG_QolLootFilter* pPkt);
 
-	/// Renderiza o botao compacto no HUD e (quando visivel) a janela principal em Dear ImGui.
+	/// Consulta estado resumido (filtro ativo e tooltip) para o dock HUD estilo MMO.
+	void GetHudStatus(int& outLootEnabled, char* outTooltip, std::size_t tooltipCap) const;
+
+	/// Renderiza (quando visivel) a janela principal em Dear ImGui com visual MMO.
 	void RenderImGui(unsigned int dwServerTime);
 
 private:
-	void RenderHudButton();
 	void RenderTeleportTab(unsigned int dwServerTime);
 	void RenderLootFilterTab();
 	void RenderCombatControlTab();
@@ -87,4 +90,5 @@ private:
 
 	TmQolEngine* m_pEngine;
 	char m_szSearch[64];
+	int m_pendingTab = -1;
 };
