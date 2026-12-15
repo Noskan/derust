@@ -16,7 +16,8 @@ use tmsrv_core::packets::world_wire::{
     MSG_NO_VIEW_MOB_OPCODE, MSG_QUEST_OPCODE, MSG_REQ_RANKING_OPCODE, MSG_STANDARD_PARM_SIZE, MSG_STANDARD_PARM2_SIZE,
     MsgWorldParm2Wire, MsgWorldParmWire, NPC_AMU_MISTICO, NPC_ARZAN_DRAGON, NPC_BLACKORACLE, NPC_CAPAVERDE_TELEPORT,
     NPC_CAPAVERDE_TRADE, NPC_CARBUNCLE_WIND, NPC_COMP_SEPHI, NPC_EXPLOIT_LEADER, NPC_GODGOVERNMENT, NPC_GOLD_DRAGON,
-    NPC_GUARDA_REAL_EVT1, NPC_JEFFI, NPC_KIBITA, NPC_KING, NPC_KINGDOM, NPC_LIDER_APRENDIZ, NPC_MESTREHAB,
+    NPC_GUARDA_REAL_EVT1, NPC_JEFFI, NPC_JULI_AZRAN_TO_GELO, NPC_JULI_GELO_TO_AZRAN, NPC_KIBITA, NPC_KING, NPC_KINGDOM,
+    NPC_LIDER_APRENDIZ, NPC_MESTREHAB,
     NPC_MOLARGARGULA, NPC_MOUNT_MASTER, NPC_PERZEN, NPC_QUEST_CAPAREAL, NPC_QUEST_COVEIRO, NPC_QUEST_ELFOS,
     NPC_QUEST_HIDRA, NPC_QUEST_JARDINEIRO, NPC_QUEST_KAIZEN, NPC_SHAMA, NPC_SOBREVIVENTE, NPC_TREINADORNEWBIE1,
     NPC_TREINADORNEWBIE2, NPC_TREINADORNEWBIE3, NPC_TREINADORNEWBIE4, NPC_URNAMMU, NPC_UXMAL, NPC_ZAKUM,
@@ -558,6 +559,8 @@ fn quest_router_covers_all_35_modes_and_guards() {
         (5, NPC_LIDER_APRENDIZ),
         (7, NPC_PERZEN),
         (10, NPC_PERZEN),
+        (11, NPC_JULI_GELO_TO_AZRAN),
+        (12, NPC_JULI_AZRAN_TO_GELO),
         (13, NPC_QUEST_CAPAREAL),
         (14, NPC_CAPAVERDE_TELEPORT),
         (15, NPC_MOLARGARGULA),
@@ -970,6 +973,32 @@ fn progression_part_b_and_soa_unit_paths() {
     assert_eq!(small.find_first_empty_usable(1, &carry), 30);
     small.update_carry_slot(1, 30, 777);
     assert_eq!(small.find_first_item(1, &carry, 777), 30);
+}
+
+#[test]
+fn juli_azran_gelo_teleport_works_and_checks_gold() {
+    let mut h = TestWqHarness::new(false);
+    h.set_npc(0, 100, Some(12)); // Juli (Azran -> Gelo)
+    h.set_npc(1, 100, Some(11)); // Juli_ (Gelo -> Azran)
+
+    // Sem gold suficiente -> não teleporta
+    h.mobs[1].mob.coin = 500;
+    h.send_quest(1, 0, 0);
+    assert!(h.sink.teleports.is_empty());
+    assert_eq!(h.mobs[1].mob.coin, 500);
+
+    // Azran -> Gelo (1.000 Gold)
+    h.clear_events();
+    h.mobs[1].mob.coin = 2_500;
+    h.send_quest(1, 0, 0);
+    assert_eq!(h.mobs[1].mob.coin, 1_500);
+    assert_eq!(h.sink.teleports, vec![(1, 3650, 3110)]);
+
+    // Gelo -> Azran (1.000 Gold)
+    h.clear_events();
+    h.send_quest(1, 1, 0);
+    assert_eq!(h.mobs[1].mob.coin, 500);
+    assert_eq!(h.sink.teleports, vec![(1, 2480, 1716)]);
 }
 
 #[test]

@@ -435,10 +435,12 @@ fn nightmare_carta_ideal_mystery_furia_cristais_and_courage_paths() {
             u.update_user_pos(1, 261 * 4, 422 * 4, true);
         }
         sink.deletes.clear();
+        sink.gens.clear();
         h.run_use(&mut sink, 1, Item::new(1731, [ItemEffect::default(); 3]), 1731, use_soa);
         assert_eq!(h.ws.carta_time, 60);
         assert!(sink.deletes.contains(&(MAX_USER, 3)));
-        assert!(!sink.gens.is_empty());
+        assert_eq!(sink.gens.first().copied(), Some(2412));
+        assert_eq!(sink.gens.last().copied(), Some(2420));
 
         // Pedra Ideal (5338) Arch -> Celestial & Celestial -> Sub-Celestial
         h.mobs[1].extra.class_master = CLASS_MASTER_ARCH;

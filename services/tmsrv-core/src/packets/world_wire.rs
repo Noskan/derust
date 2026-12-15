@@ -42,6 +42,8 @@ pub const NPC_GODGOVERNMENT: i32 = 32;
 pub const NPC_SOBREVIVENTE: i32 = 33;
 pub const NPC_LIDER_APRENDIZ: i32 = 34;
 pub const NPC_GUARDA_REAL_EVT1: i32 = 35;
+pub const NPC_JULI_GELO_TO_AZRAN: i32 = 36;
+pub const NPC_JULI_AZRAN_TO_GELO: i32 = 37;
 
 // Language.h IDs used across Slice 20.
 pub const NN_GET_WATCHING_TOWN_MISSION: i32 = 3;

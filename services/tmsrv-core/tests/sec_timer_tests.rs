@@ -686,5 +686,5 @@ fn real_game_tree_slice11_smoke_parity() {
     let (d_soa, c_soa) = run_workload_slice11(&data, 3, 1, true);
     assert_eq!(d_sc, d_soa);
     assert_eq!(c_sc, c_soa);
-    assert_eq!(d_sc[0], 0x0dd3_88c1_9175_520b);
+    assert_eq!(d_sc[0], 0xc911_1ff8_6c02_6877);
 }

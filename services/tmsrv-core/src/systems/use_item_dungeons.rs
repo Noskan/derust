@@ -11,7 +11,9 @@ use crate::systems::use_item_state::{
     UseItemContext, UseItemSink, consume_source_item, emit_item_log_player, send_use_item_at, send_use_lang,
 };
 use crate::systems::whisper_state::WhisperLocalTime;
-use crate::tables::mob_killed_tables::CARTA_POS;
+use crate::tables::mob_killed_tables::{
+    CARTA_POS, SECRET_ROOM_A_SALA1_MOB_1, SECRET_ROOM_M_SALA1_MOB_1, SECRET_ROOM_N_SALA1_MOB_1,
+};
 use crate::tables::{ESCENE_FIELD, MAX_PARTY, MAX_USER, NAME_LENGTH, USER_PLAY};
 
 #[inline]
@@ -239,11 +241,13 @@ pub fn handle_carta_duelo_20(
         }
     }
 
-    let (init_id, end_id, boss_id) = match i32::from(item_idx) - 3171 {
-        1 => (2395, 2402, 2403),
-        0 => (2405, 2412, 2413),
-        _ => (2415, 2422, 2423),
+    let init_id = match i32::from(item_idx) - 3171 {
+        1 => SECRET_ROOM_N_SALA1_MOB_1,
+        0 => SECRET_ROOM_M_SALA1_MOB_1,
+        _ => SECRET_ROOM_A_SALA1_MOB_1,
     };
+    let end_id = init_id + 7;
+    let boss_id = init_id + 8;
     for idx in init_id..=end_id {
         sink.on_generate_mob(idx, 0, 0);
         sink.on_generate_mob(idx, 0, 0);

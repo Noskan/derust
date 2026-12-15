@@ -128,22 +128,30 @@ pub fn exec_msg_combine_extracao(
     };
     let item_slot = i32::from(pkt.my_pos);
     if !carry_usable(&ctx.sess.world.mobs[conn].mob.carry, item_slot) {
+        send_combine_lang(ctx, sink, conn, NN_WRONG_COMBINATION);
+        send_combine_complete(ctx, sink, conn, 0);
         return;
     }
     let slot = item_slot as usize;
     let src_item = ctx.sess.world.mobs[conn].mob.carry[slot];
     let item_id = i32::from(src_item.index);
     if !(1..MAX_ITEMLIST as i32).contains(&item_id) {
+        send_combine_lang(ctx, sink, conn, NN_WRONG_COMBINATION);
+        send_combine_complete(ctx, sink, conn, 0);
         return;
     }
 
     let list = ctx.sess.world.item_list;
     let itemlevel = get_item_ability(&src_item, EF_ITEMLEVEL, list);
     if itemlevel >= 5 || get_item_sanc(&src_item) < 9 {
+        send_combine_lang(ctx, sink, conn, NN_WRONG_COMBINATION);
+        send_combine_complete(ctx, sink, conn, 0);
         return;
     }
     let pos_flag = list.get(item_id).map_or(0, |e| e.pos);
     if !matches!(pos_flag, 2 | 4 | 8 | 16 | 32) || get_item_ability(&src_item, EF_MOBTYPE, list) != 0 {
+        send_combine_lang(ctx, sink, conn, NN_WRONG_COMBINATION);
+        send_combine_complete(ctx, sink, conn, 0);
         return;
     }
 
@@ -163,6 +171,8 @@ pub fn exec_msg_combine_extracao(
         i
     };
     if cat_pos >= MAX_CARRY - 4 {
+        send_combine_lang(ctx, sink, conn, NN_WRONG_COMBINATION);
+        send_combine_complete(ctx, sink, conn, 0);
         return;
     }
     write_carry_and_send(ctx, sink, conn, cat_pos, Item::empty());
@@ -200,6 +210,8 @@ pub fn exec_msg_combine_extracao(
                 _ => 0,
             };
         write_carry_and_send(ctx, sink, conn, slot, out);
+        send_combine_lang(ctx, sink, conn, NN_PROCESSING_COMPLETE);
+        send_combine_complete(ctx, sink, conn, 1);
         log_combine_success_item(
             ctx,
             sink,
@@ -209,6 +221,8 @@ pub fn exec_msg_combine_extracao(
         );
     } else {
         write_carry_and_send(ctx, sink, conn, slot, Item::empty());
+        send_combine_lang(ctx, sink, conn, NN_COMBINE_FAILED);
+        send_combine_complete(ctx, sink, conn, 2);
         let mob_name = ctx.sess.world.mobs[conn].mob.mob_name;
         let ip = ctx.sess.world.users[conn].ip;
         emit_combine_log(

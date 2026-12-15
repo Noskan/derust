@@ -3,7 +3,7 @@
 use dbsrv_core::protocol::types::{Item, ItemEffect};
 use dbsrv_core::protocol::{CLASS_MASTER_ARCH, CLASS_MASTER_MORTAL};
 
-use crate::dispatch::unicast::{send_carry, send_item, send_score};
+use crate::dispatch::unicast::{send_carry, send_etc, send_item, send_score};
 use crate::items::sanc::set_item_sanc;
 use crate::loaders::language::LangArg;
 use crate::systems::item_bonus::set_item_bonus;
@@ -330,6 +330,29 @@ fn grant_aprendiz_cape(ctx: &mut WorldQuestContext<'_, '_, '_>, sink: &mut dyn W
     send_wq_fmt_client(ctx, sink, conn, DN_PLAY_QUEST, &[LangArg::Str(b"Formatura Aprendiz")]);
 }
 
+fn handle_juli_teleport(
+    ctx: &mut WorldQuestContext<'_, '_, '_>,
+    sink: &mut dyn WorldQuestSink,
+    conn: usize,
+    npc_index: usize,
+    to_gelo: bool,
+) {
+    const JULI_FEE: i32 = 1_000;
+    if ctx.sess.world.mobs[conn].mob.coin < JULI_FEE {
+        send_wq_say_lang(ctx, sink, npc_index, NN_NOT_ENOUGH_MONEY);
+        return;
+    }
+    ctx.sess.world.mobs[conn].mob.coin -= JULI_FEE;
+    ctx.sess.world.with_dispatch(|w| send_etc(w, sink, conn));
+    let (dx, dy, tag) = if to_gelo {
+        (3650, 3110, b"etc,juli_teleport to:gelo name:".as_slice())
+    } else {
+        (2480, 1716, b"etc,juli_teleport to:azran name:".as_slice())
+    };
+    sink.on_do_teleport(conn, dx, dy);
+    log_sys_name_conn(ctx, sink, tag, conn);
+}
+
 /// Handles progression NPCs part B; returns `true` if `npc_mode` was handled.
 #[inline(never)]
 pub(crate) fn handle_quest_progression_b(
@@ -388,6 +411,8 @@ pub(crate) fn handle_quest_progression_b(
             log_sys_name_conn(ctx, sink, b"etc,quest_aprendiz_arch complete name:", conn);
             grant_aprendiz_cape(ctx, sink, conn);
         }
+        NPC_JULI_GELO_TO_AZRAN => handle_juli_teleport(ctx, sink, conn, npc_index, false),
+        NPC_JULI_AZRAN_TO_GELO => handle_juli_teleport(ctx, sink, conn, npc_index, true),
         _ => return false,
     }
     true
