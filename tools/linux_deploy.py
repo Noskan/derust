@@ -253,11 +253,24 @@ WantedBy=multi-user.target
 W2GM_ENV = """# /etc/derust/w2gm.env (sudo install -m 0600 -o {user} ...): lido pela w2-w2gm.service.
 DATABASE_URL=postgres:///w2db?host=/var/run/postgresql
 W2GM_LISTEN=127.0.0.1:8730
-# O endereço do Caddy (deploy/caddy/Caddyfile): vai nos links do /registrar.
-W2GM_PUBLIC_URL=https://gm.exemplo.invalid
+# O endereço público HTTPS do Caddy (deploy/caddy/Caddyfile).
+W2GM_PUBLIC_URL=https://derust.exemplo.invalid
+# Status ao vivo do canal (gravado pelo DBSrv a cada 30s) e limite de contas por Conta Mestre Google.
+W2GM_STATUS_FILE={dest}/Common/status/serv00.htm
+W2GM_ITEMLIST_FILE={dest}/Common/ItemList.bin
+W2GM_MAX_GAME_ACCOUNTS_PER_USER=3
+# Login com Google (Conta Mestre web em /conta e /auth/google/callback):
+#W2GM_GOOGLE_CLIENT_ID=<client-id>.apps.googleusercontent.com
+#W2GM_GOOGLE_CLIENT_SECRET_FILE=/etc/derust/google-oauth-secret
+# Cloudflare Turnstile (proteção anti-bot no cadastro de contas de jogo em /conta/criar):
+#W2GM_TURNSTILE_SITEKEY=<turnstile-sitekey>
+#W2GM_TURNSTILE_SECRET_FILE=/etc/derust/turnstile-secret
+#W2GM_TURNSTILE_HOSTNAMES=derust.exemplo.invalid
+# Link opcional de convite do Discord no rodapé do portal:
+#W2GM_DISCORD_INVITE_URL=https://discord.gg/seu-convite
 # Relatos do /bug no Discord: o arquivo tem o endereço do webhook do canal (modo 0600).
 #W2DB_DISCORD_WEBHOOK_FILE=/etc/derust/discord-bugs-webhook
-# O bot do Discord (docs/GM.md). Sem o token, só o site (e o worker /bug) roda.
+# O bot do Discord (docs/GM.md). Sem o token, só o portal/painel (e o worker /bug) roda.
 #W2GM_DISCORD_TOKEN_FILE=/etc/derust/discord-bot-token
 #W2GM_DISCORD_GUILD=<id do servidor>
 #W2GM_DISCORD_GM_ROLE=<id do cargo que cria convites>
@@ -379,7 +392,11 @@ def write_units(dest, user, w2db=False, metrics=None, pg_user="postgres", w2gm=F
     bindir = dest / "bin"
     env_metrics = f"Environment=W2_METRICS_DIR={metrics}\n"
     dbsrv_env = env_metrics + ("EnvironmentFile=/etc/derust/dbsrv.env\n" if w2db else "")
-    tmsrv_env = env_metrics + ("Environment=W2_PROXY_PROTOCOL=1\n" if ws_bridge else "")
+    tmsrv_env = (
+        env_metrics
+        + "Environment=W2_DISABLE_LEGACY_AUTOTRADE=1\n"
+        + ("Environment=W2_PROXY_PROTOCOL=1\n" if ws_bridge else "")
+    )
     dbsrv_dep = " postgresql.service" if w2db else ""
     units = [
         ("w2-dbsrv.service", "W2PP DBSrv (banco de dados)", dest / "DBSRV/Run", "DBSrv", dbsrv_dep, dbsrv_dep,
@@ -397,7 +414,7 @@ def write_units(dest, user, w2db=False, metrics=None, pg_user="postgres", w2gm=F
     if w2gm:
         files["w2-w2gm.service"] = W2GM_UNIT.format(user=user, run=dest / "W2GM", common=SERVICE_COMMON,
                                                     hardening=hardening())
-        files["w2gm.env.example"] = W2GM_ENV.format(user=user)
+        files["w2gm.env.example"] = W2GM_ENV.format(user=user, dest=dest)
     if ws_bridge:
         files["w2-ws-bridge.service"] = WS_BRIDGE_UNIT.format(user=user, run=dest / "WebClient", common=SERVICE_COMMON,
                                                               hardening=hardening())

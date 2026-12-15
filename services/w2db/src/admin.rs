@@ -246,7 +246,7 @@ fn like_prefix(q: &str) -> String {
 }
 
 /// Contas cujo nome, ou o nome de um personagem, começa com `q` (sem diferença de caixa), ou com
-/// este id do Discord.
+/// este id do Discord / e-mail Google.
 pub async fn search(pool: &PgPool, q: &str, limit: i64) -> Result<Vec<AccountHit>> {
     let q = q.trim();
     if q.is_empty() {
@@ -259,6 +259,7 @@ pub async fn search(pool: &PgPool, q: &str, limit: i64) -> Result<Vec<AccountHit
            FROM accounts a LEFT JOIN characters c ON c.account_id = a.id
            WHERE a.name_key LIKE $1 OR a.discord_id = $2
               OR a.id IN (SELECT account_id FROM characters WHERE name_key LIKE $1)
+              OR a.web_user_id IN (SELECT id FROM web_users WHERE lower(email) = lower($2))
            GROUP BY a.id ORDER BY a.name_key LIMIT $3"#,
         like_prefix(q),
         q,
@@ -282,6 +283,7 @@ pub struct AccountInfo {
     pub id: i64,
     pub name: String,
     pub discord_id: Option<String>,
+    pub web_user_email: Option<String>,
     pub version: i64,
     pub cargo_coin: i32,
     pub created_at: DateTime<Utc>,
@@ -332,9 +334,11 @@ pub struct AccountView {
 pub async fn account_view(pool: &PgPool, id: i64) -> Result<Option<AccountView>> {
     let Some(info) = sqlx::query_as!(
         AccountInfo,
-        "SELECT id, name, discord_id, version, cargo_coin, created_at, last_login_at, last_logout_at,
-                online_since, banned_until, ban_reason, locked_until
-         FROM accounts WHERE id = $1",
+        r#"SELECT a.id, a.name, a.discord_id, u.email AS "web_user_email?", a.version, a.cargo_coin,
+                  a.created_at, a.last_login_at, a.last_logout_at, a.online_since, a.banned_until,
+                  a.ban_reason, a.locked_until
+           FROM accounts a LEFT JOIN web_users u ON u.id = a.web_user_id
+           WHERE a.id = $1"#,
         id
     )
     .fetch_optional(pool)

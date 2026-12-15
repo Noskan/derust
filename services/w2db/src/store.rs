@@ -1508,6 +1508,9 @@ pub async fn prune_maintenance(pool: &PgPool, orphan_ttl_days: i64) -> Result<Pr
         .execute(pool)
         .await?
         .rows_affected();
+    let _ = sqlx::query!("DELETE FROM web_sessions WHERE expires_at < now()")
+        .execute(pool)
+        .await?;
     if deleted_orphans > 0 {
         Metrics::add(&METRICS.pruned_orphans, deleted_orphans);
     }

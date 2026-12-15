@@ -1,7 +1,8 @@
 # Caddy na VPS (docs/GM.md, docs/OPS.md, docs/WEBGPU_BROWSER_PORT.md):
-# HTTPS/WSS com certificado automático (Let's Encrypt) consolidando em um único domínio o cliente
-# Web WebGPU/WASM (ws-bridge em 127.0.0.1:8080), o painel GM (w2gm em 127.0.0.1:8730), o Grafana
-# (127.0.0.1:3000) e a página de status do canal (/status/serv00.htm).
+# HTTPS/WSS com certificado automático (Let's Encrypt) consolidando em um único domínio:
+# - o portal público (landing /, /ranking, /conta*, /auth/*, /api/public/*) e o painel GM (/gm*) no w2gm (127.0.0.1:8730);
+# - o cliente Web WebGPU/WASM (/jogar, /dist/*, /pack/*, /assets/*, /ws) no ws-bridge (127.0.0.1:8080);
+# - o Grafana (127.0.0.1:3000) e a página de status do canal (/status/serv00.htm).
 # Troque derust.exemplo.invalid pelo domínio real do servidor (DNS apontando para a VPS e portas
 # 80/443 abertas no firewall). Instale em /etc/caddy/Caddyfile e rode: sudo systemctl reload caddy
 #
@@ -32,18 +33,18 @@ derust.exemplo.invalid {
 		reverse_proxy 127.0.0.1:3000
 	}
 
-	# Painel GM e links /registrar do bot do Discord (w2gm).
-	@w2gm path /gm /gm/* /registrar/* /static/*
-	handle @w2gm {
-		encode zstd gzip
-		reverse_proxy 127.0.0.1:8730
-	}
-
-	# Cliente WebGPU/WASM, Core Pack, assets sob demanda e túnel binário /ws -> TMSrv.
-	handle {
+	# Cliente WebGPU/WASM dedicado (/jogar), Core Pack, assets sob demanda e túnel binário /ws -> TMSrv.
+	@game path /jogar /jogar/* /play /play/* /shell.js /sw.js /favicon.ico /dist/* /pack/* /manifest.json /assets/* /ws /healthz
+	handle @game {
 		reverse_proxy 127.0.0.1:8080 {
 			flush_interval -1
 		}
+	}
+
+	# Portal público (/, /ranking, /conta*, /auth/*, /api/public/*), /registrar/* e painel GM (/gm*).
+	handle {
+		encode zstd gzip
+		reverse_proxy 127.0.0.1:8730
 	}
 
 	log {

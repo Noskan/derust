@@ -118,6 +118,13 @@ def verify_http(url, dry_run):
         return
     checks = [
         ("/", {200}),
+        ("/jogar", {200}),
+        ("/mercado", {200}),
+        ("/ranking", {200}),
+        ("/conta", {200}),
+        ("/privacidade", {200}),
+        ("/termos", {200}),
+        ("/api/public/status", {200}),
         ("/healthz", {200}),
         ("/metrics", {403}),
         ("/gm", {200, 302, 303}),
