@@ -36,8 +36,8 @@
       align-items: center;
       justify-content: center;
       background: radial-gradient(circle at center, #0e1320 0%, #000 72%);
-      --game-w: 1440;
-      --game-h: 1080;
+      --game-w: 1024;
+      --game-h: 768;
     }
     #canvas {
       display: block;
@@ -68,11 +68,10 @@
       align-items: center;
       gap: 8px;
       padding: 6px 12px;
-      background: var(--panel);
+      background: rgba(14, 18, 28, 0.96);
       border: 1px solid var(--border-soft);
       border-top: none;
       border-radius: 0 0 10px 10px;
-      backdrop-filter: blur(8px);
       box-shadow: 0 8px 28px rgba(0, 0, 0, 0.55);
     }
 
@@ -95,10 +94,10 @@
     button {
       cursor: pointer;
       font-weight: 600;
-      transition: filter 0.12s ease, border-color 0.12s ease;
+      transition: background-color 0.12s ease, border-color 0.12s ease;
     }
     button:hover:not(:disabled) {
-      filter: brightness(1.12);
+      background: #151b2b;
       border-color: var(--border);
     }
     button:disabled { opacity: 0.45; cursor: not-allowed; }
@@ -108,6 +107,10 @@
       border-color: #f0c975;
       padding: 8px 18px;
       font-size: 14px;
+    }
+    button.primary:hover:not(:disabled) {
+      background: linear-gradient(180deg, #ecc268, #c4902f);
+      border-color: #f7da96;
     }
     button.ghost {
       background: transparent;
@@ -119,6 +122,55 @@
       color: var(--text);
       border-color: var(--border-soft);
     }
+    .hud-link {
+      color: var(--muted);
+      text-decoration: none;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 8px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      transition: color 0.12s ease, border-color 0.12s ease;
+    }
+    .hud-link:hover {
+      color: var(--accent);
+      border-color: var(--border-soft);
+    }
+    .account-hint {
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border-soft);
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .account-hint a {
+      color: var(--accent);
+      text-decoration: none;
+      font-weight: 600;
+    }
+    .account-hint a:hover { text-decoration: underline; }
+    .acc-pills {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .acc-pill {
+      padding: 2px 8px;
+      font-size: 11px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: #f0c975;
+      background: rgba(224, 178, 84, 0.12);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      cursor: pointer;
+    }
+    .acc-pill:hover { filter: brightness(1.15); }
     #debugGroup {
       display: none;
       align-items: center;
@@ -141,8 +193,7 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      background: radial-gradient(circle at center, rgba(20, 26, 42, 0.90) 0%, rgba(7, 9, 14, 0.96) 75%);
-      backdrop-filter: blur(8px);
+      background: radial-gradient(circle at center, rgba(20, 26, 42, 0.94) 0%, rgba(7, 9, 14, 0.98) 75%);
       z-index: 30;
     }
     #overlay.hidden { display: none; }
@@ -229,11 +280,12 @@
 <body>
   <div id="hudDock">
     <div id="hudBar">
-      <span class="brand">DERUST WYD</span>
+      <a class="brand" href="/" style="text-decoration:none" id="linkHome">DERUST WYD</a>
+      <a class="hud-link" href="/conta" id="linkAccount">Minha Conta</a>
       <button id="btnMute" title="Silenciar ou ativar áudio (SFX + BGM)">Som: ON</button>
       <button id="btnPreload" title="Pré-carregar assets restantes em segundo plano no cache local" disabled>Pré-carregar</button>
       <button id="btnFullscreen" title="Tela cheia (Alt+Enter)">Tela cheia</button>
-      <span id="stats">1440×1080</span>
+      <span id="stats">1024×768</span>
       <div id="debugGroup">
         <label for="wsUrl" style="font-size:11px;color:var(--muted)">WS:</label>
         <input id="wsUrl" type="text" size="24" />
@@ -242,7 +294,7 @@
   </div>
 
   <main id="stage">
-    <canvas id="canvas" width="1440" height="1080" tabindex="0" oncontextmenu="event.preventDefault()"></canvas>
+    <canvas id="canvas" width="1024" height="768" tabindex="0" oncontextmenu="event.preventDefault()"></canvas>
   </main>
 
   <div id="overlay">
@@ -256,6 +308,10 @@
         <button id="btnStart" class="primary">Jogar Agora</button>
         <button id="btnClearCache" class="ghost" title="Limpar cache local se houver arquivos corrompidos">Limpar Cache</button>
       </div>
+      <div id="accountHint" class="account-hint">
+        <span>Ainda não tem conta?</span>
+        <a href="/conta">Criar conta com Google →</a>
+      </div>
     </div>
   </div>
 
@@ -265,7 +321,7 @@
     <button id="btnDismissToast" class="ghost" style="padding:3px 6px;">✕</button>
   </div>
 
-  <script src="/dist/TMProject.js"></script>
-  <script src="/shell.js"></script>
+  <script src="/dist/TMProject.js" defer></script>
+  <script src="/shell.js" defer></script>
 </body>
 </html>

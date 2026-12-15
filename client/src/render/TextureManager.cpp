@@ -72,6 +72,11 @@ static int LoadCategoryTextureD3D(
 	if (ppOutTex == nullptr || g_pDevice == nullptr || g_pDevice->m_pd3dDevice == nullptr)
 		return 0;
 
+#if defined(__EMSCRIPTEN__)
+	if (!tm_vfs::ensure_local_or_fetch_async(szSourcePath))
+		return 0;
+#endif
+
 	std::vector<uint8_t> raw;
 	if (!ReadBinaryFileBytes(szSourcePath, raw) || raw.empty())
 		return 0;
@@ -312,6 +317,10 @@ void TextureManager::ReleaseNotUsingTexture()
 		m_LastLoadTime = dwCurrentTime;
 		for (int nIndex = 0; nIndex < MAX_UI_TEXTURE; ++nIndex)
 		{
+			// Índice 4 guarda a textura dinâmica composta do minimapa (512x512);
+			// não pode ser despejada pelo LRU, senão GetUITexture(4) recarrega UI\minimap.wyt vazio (128x128).
+			if (nIndex == 4)
+				continue;
 			if (m_ppUITexture[nIndex] != nullptr &&
 				dwCurrentTime - m_stUITextureList[nIndex].dwLastUsedTime > m_stUITextureList[nIndex].dwShowTime)
 			{
@@ -774,7 +783,7 @@ int TextureManager::GenerateTexture(int nDestUIIndex, int nSrcUIIndex, int nDest
 	D3DLOCKED_RECT destRect3d{};
 
 	lpSrcSurface->GetDesc(&SrcDesc);
-	if (FAILED(lpSrcSurface->LockRect(&srcRect3d, nullptr, 0)))
+	if (FAILED(lpSrcSurface->LockRect(&srcRect3d, nullptr, D3DLOCK_READONLY)))
 	{
 		SAFE_RELEASE(lpSrcSurface);
 		return 0;
@@ -814,7 +823,9 @@ int TextureManager::GenerateTexture(int nDestUIIndex, int nSrcUIIndex, int nDest
 		}
 		lpDestSurface->GetDesc(&DestDesc);
 
-		if (SrcDesc.Format != DestDesc.Format)
+		if (SrcDesc.Format != DestDesc.Format ||
+			static_cast<int>(DestDesc.Width) != TextureManager::DYNAMIC_TEXTURE_WIDTH ||
+			static_cast<int>(DestDesc.Height) != TextureManager::DYNAMIC_TEXTURE_HEIGHT)
 		{
 			SAFE_RELEASE(lpDestSurface);
 			SAFE_RELEASE(m_ppUITexture[nDestUIIndex]);
@@ -860,7 +871,14 @@ int TextureManager::GenerateTexture(int nDestUIIndex, int nSrcUIIndex, int nDest
 	blitParams.width = nWidth;
 	blitParams.height = nHeight;
 
-	if (g_pDevice->m_dwBitCount == 16)
+	const bool is16BitFormat =
+		SrcDesc.Format == D3DFMT_A4R4G4B4 ||
+		SrcDesc.Format == D3DFMT_X4R4G4B4 ||
+		SrcDesc.Format == D3DFMT_A1R5G5B5 ||
+		SrcDesc.Format == D3DFMT_X1R5G5B5 ||
+		SrcDesc.Format == D3DFMT_R5G6B5;
+
+	if (is16BitFormat)
 	{
 		const size_t srcPitch = srcRect3d.Pitch > 0
 			? static_cast<size_t>(srcRect3d.Pitch) / sizeof(uint16_t)
@@ -896,6 +914,9 @@ int TextureManager::GenerateTexture(int nDestUIIndex, int nSrcUIIndex, int nDest
 
 	SAFE_RELEASE(lpSrcSurface);
 	SAFE_RELEASE(lpDestSurface);
+
+	m_stUITextureList[nDestUIIndex].dwLastUsedTime = timeGetTime();
+	m_stUITextureList[nDestUIIndex].dwShowTime = 60000;
 
 	return 1;
 }

@@ -1,8 +1,13 @@
 #pragma once
 
 #include "common/Structures.h"
+#if defined(__EMSCRIPTEN__)
+#include <string>
+#include <vector>
+#endif
 
 class CFrame;
+class CMesh;
 class TMHuman;
 class TMEffectSWSwing;
 
@@ -91,4 +96,14 @@ public:
 
 private:
 	int m_Cos;
+#if defined(__EMSCRIPTEN__)
+	struct PendingSkinMesh
+	{
+		CMesh* mesh;
+		std::string fileName;
+	};
+	std::vector<PendingSkinMesh> m_PendingMeshes;
+	void ClearPendingMeshes();
+	void ProcessPendingMeshes();
+#endif
 };

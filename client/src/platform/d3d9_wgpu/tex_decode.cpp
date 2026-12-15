@@ -441,6 +441,63 @@ void convert_d3d_surface_to_rgba(const uint8_t* src, uint32_t width, uint32_t he
 	}
 }
 
+void convert_rgba_to_d3d_surface(const uint8_t* rgba, uint32_t width, uint32_t height,
+                                 D3DFORMAT fmt, std::vector<uint8_t>& out_d3d)
+{
+	const uint32_t bpp = format_bpp(fmt);
+	const size_t total = static_cast<size_t>(width) * height;
+	out_d3d.resize(total * bpp);
+	if (!rgba || total == 0)
+		return;
+
+	for (size_t i = 0; i < total; ++i)
+	{
+		const uint8_t r = rgba[i * 4 + 0];
+		const uint8_t g = rgba[i * 4 + 1];
+		const uint8_t b = rgba[i * 4 + 2];
+		const uint8_t a = rgba[i * 4 + 3];
+
+		if (fmt == D3DFMT_A4R4G4B4 || fmt == D3DFMT_X4R4G4B4)
+		{
+			const uint16_t a4 = (fmt == D3DFMT_X4R4G4B4) ? 0xFu : static_cast<uint16_t>(a >> 4);
+			const uint16_t v = static_cast<uint16_t>((a4 << 12) | ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4));
+			out_d3d[i * 2 + 0] = static_cast<uint8_t>(v & 0xFFu);
+			out_d3d[i * 2 + 1] = static_cast<uint8_t>(v >> 8);
+		}
+		else if (fmt == D3DFMT_A1R5G5B5 || fmt == D3DFMT_X1R5G5B5)
+		{
+			const uint16_t a1 = (fmt == D3DFMT_X1R5G5B5 || a >= 128) ? 1u : 0u;
+			const uint16_t v = static_cast<uint16_t>((a1 << 15) | ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3));
+			out_d3d[i * 2 + 0] = static_cast<uint8_t>(v & 0xFFu);
+			out_d3d[i * 2 + 1] = static_cast<uint8_t>(v >> 8);
+		}
+		else if (fmt == D3DFMT_R5G6B5)
+		{
+			const uint16_t v = static_cast<uint16_t>(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+			out_d3d[i * 2 + 0] = static_cast<uint8_t>(v & 0xFFu);
+			out_d3d[i * 2 + 1] = static_cast<uint8_t>(v >> 8);
+		}
+		else if (fmt == D3DFMT_A8B8G8R8 || fmt == D3DFMT_X8B8G8R8)
+		{
+			out_d3d[i * 4 + 0] = r;
+			out_d3d[i * 4 + 1] = g;
+			out_d3d[i * 4 + 2] = b;
+			out_d3d[i * 4 + 3] = (fmt == D3DFMT_X8B8G8R8) ? 255 : a;
+		}
+		else if (fmt == D3DFMT_A8)
+		{
+			out_d3d[i] = a;
+		}
+		else // D3DFMT_A8R8G8B8 / X8R8G8B8 (BGRA bytes in LE)
+		{
+			out_d3d[i * 4 + 0] = b;
+			out_d3d[i * 4 + 1] = g;
+			out_d3d[i * 4 + 2] = r;
+			out_d3d[i * 4 + 3] = (fmt == D3DFMT_X8R8G8B8) ? 255 : a;
+		}
+	}
+}
+
 // Minimal zero-dependency uncompressed PNG writer (for --screenshot verification)
 bool write_png_rgba(const char* path, uint32_t width, uint32_t height, const uint8_t* rgba)
 {

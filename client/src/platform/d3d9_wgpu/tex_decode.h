@@ -23,6 +23,10 @@ bool decode_image_memory(const uint8_t* data, size_t size, D3DCOLOR color_key, D
 void convert_d3d_surface_to_rgba(const uint8_t* src, uint32_t width, uint32_t height, uint32_t pitch,
                                  D3DFORMAT fmt, std::vector<uint8_t>& out_rgba);
 
+// Inverse conversion: pack RGBA8 pixels into a lockable CPU D3D9 surface buffer so GetSurfaceLevel/LockRect reads loaded textures.
+void convert_rgba_to_d3d_surface(const uint8_t* rgba, uint32_t width, uint32_t height,
+                                 D3DFORMAT fmt, std::vector<uint8_t>& out_d3d);
+
 // Bytes per pixel for lockable uncompressed D3DFORMATs.
 uint32_t format_bpp(D3DFORMAT fmt);
 

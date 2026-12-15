@@ -366,6 +366,14 @@ public:
 		++version_;
 	}
 
+	void set_rgba_and_upload(const uint8_t* rgba, uint32_t w, uint32_t h)
+	{
+		if (!rgba || w != desc_.Width || h != desc_.Height)
+			return;
+		tm_tex::convert_rgba_to_d3d_surface(rgba, w, h, desc_.Format, cpu_buf_);
+		upload_rgba(rgba, w, h);
+	}
+
 	WGPUTextureView view() const { return view_; }
 	uint64_t id() const { return id_; }
 	uint32_t version() const { return version_; }
@@ -374,13 +382,10 @@ public:
 	ULONG Release() override { ULONG r = --refs_; if (r == 0) delete this; return r; }
 	DWORD GetLevelCount() override { return 1; }
 	HRESULT GetLevelDesc(UINT, D3DSURFACE_DESC* pDesc) override { if (pDesc) *pDesc = desc_; return S_OK; }
-	HRESULT GetSurfaceLevel(UINT, IDirect3DSurface9** pp) override
+	HRESULT GetSurfaceLevel(UINT, IDirect3DSurface9** pp) override;
+	HRESULT LockRect(UINT, D3DLOCKED_RECT* lr, const RECT*, DWORD flags) override
 	{
-		if (pp) *pp = new WgpuSurfaceObj(desc_.Width, desc_.Height, desc_.Format);
-		return S_OK;
-	}
-	HRESULT LockRect(UINT, D3DLOCKED_RECT* lr, const RECT*, DWORD) override
-	{
+		locked_readonly_ = (flags & D3DLOCK_READONLY) != 0;
 		if (lr)
 		{
 			lr->Pitch = static_cast<INT>(desc_.Width * bpp_);
@@ -390,9 +395,13 @@ public:
 	}
 	HRESULT UnlockRect(UINT) override
 	{
-		std::vector<uint8_t> rgba;
-		tm_tex::convert_d3d_surface_to_rgba(cpu_buf_.data(), desc_.Width, desc_.Height, desc_.Width * bpp_, desc_.Format, rgba);
-		upload_rgba(rgba.data(), desc_.Width, desc_.Height);
+		if (!locked_readonly_)
+		{
+			std::vector<uint8_t> rgba;
+			tm_tex::convert_d3d_surface_to_rgba(cpu_buf_.data(), desc_.Width, desc_.Height, desc_.Width * bpp_, desc_.Format, rgba);
+			upload_rgba(rgba.data(), desc_.Width, desc_.Height);
+		}
+		locked_readonly_ = false;
 		return S_OK;
 	}
 
@@ -422,8 +431,53 @@ private:
 	std::vector<uint8_t> cpu_buf_;
 	uint64_t id_ = 0;
 	uint32_t version_ = 0;
+	bool locked_readonly_ = false;
 	std::atomic<ULONG> refs_;
 };
+
+// Surface view backed directly by a WgpuTexture's level 0 CPU mirror, so LockRect/UnlockRect
+// (used e.g. by TextureManager::GenerateTexture to composite the 3x3 minimap tiles) reads real
+// source pixels and uploads modified destination pixels back to WebGPU.
+class WgpuTextureSurface final : public IDirect3DSurface9
+{
+public:
+	explicit WgpuTextureSurface(WgpuTexture* owner) : owner_(owner), refs_(1)
+	{
+		if (owner_)
+			owner_->AddRef();
+	}
+	~WgpuTextureSurface() override
+	{
+		if (owner_)
+			owner_->Release();
+	}
+	ULONG AddRef() override { return ++refs_; }
+	ULONG Release() override { ULONG r = --refs_; if (r == 0) delete this; return r; }
+	HRESULT GetDesc(D3DSURFACE_DESC* pDesc) override
+	{
+		return owner_ ? owner_->GetLevelDesc(0, pDesc) : E_FAIL;
+	}
+	HRESULT LockRect(D3DLOCKED_RECT* lr, const RECT* rect, DWORD flags) override
+	{
+		return owner_ ? owner_->LockRect(0, lr, rect, flags) : E_FAIL;
+	}
+	HRESULT UnlockRect() override
+	{
+		return owner_ ? owner_->UnlockRect(0) : E_FAIL;
+	}
+
+private:
+	WgpuTexture* owner_;
+	std::atomic<ULONG> refs_;
+};
+
+inline HRESULT WgpuTexture::GetSurfaceLevel(UINT, IDirect3DSurface9** pp)
+{
+	if (!pp)
+		return E_INVALIDARG;
+	*pp = new WgpuTextureSurface(this);
+	return S_OK;
+}
 
 class WgpuVertexBuffer final : public IDirect3DVertexBuffer9
 {
@@ -2361,7 +2415,7 @@ HRESULT D3DXCreateTextureFromFileInMemoryEx(
 	{
 		if (final_w == img.width && final_h == img.height)
 		{
-			wtex->upload_rgba(img.rgba.data(), final_w, final_h);
+			wtex->set_rgba_and_upload(img.rgba.data(), final_w, final_h);
 		}
 		else if ((Filter & 0xFFFFu) == D3DX_FILTER_NONE)
 		{
@@ -2376,7 +2430,7 @@ HRESULT D3DXCreateTextureFromFileInMemoryEx(
 				            &img.rgba[static_cast<size_t>(y) * img.width * 4],
 				            static_cast<size_t>(copy_w) * 4);
 			}
-			wtex->upload_rgba(padded.data(), final_w, final_h);
+			wtex->set_rgba_and_upload(padded.data(), final_w, final_h);
 		}
 		else
 		{
@@ -2392,7 +2446,7 @@ HRESULT D3DXCreateTextureFromFileInMemoryEx(
 					            &img.rgba[(static_cast<size_t>(sy) * img.width + sx) * 4], 4);
 				}
 			}
-			wtex->upload_rgba(resized.data(), final_w, final_h);
+			wtex->set_rgba_and_upload(resized.data(), final_w, final_h);
 		}
 	}
 

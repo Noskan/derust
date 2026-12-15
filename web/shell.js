@@ -1,6 +1,6 @@
 (() => {
-  const GAME_WIDTH = 1440;
-  const GAME_HEIGHT = 1080;
+  const GAME_WIDTH = 1024;
+  const GAME_HEIGHT = 768;
 
   const stage = document.getElementById('stage');
   const canvas = document.getElementById('canvas');
@@ -20,6 +20,9 @@
   const netToastMsg = document.getElementById('netToastMsg');
   const btnReconnect = document.getElementById('btnReconnect');
   const btnDismissToast = document.getElementById('btnDismissToast');
+  const linkHome = document.getElementById('linkHome');
+  const linkAccount = document.getElementById('linkAccount');
+  const accountHint = document.getElementById('accountHint');
 
   const params = new URLSearchParams(window.location.search);
   const debugMode = params.get('debug') === '1';
@@ -42,6 +45,14 @@
   let preloadDoneCount = 0;
   let activeAssetsCache = 'derust-assets-v1';
   let opfsWriteChain = Promise.resolve();
+  const createdDirs = new Set();
+
+  function yieldToMain() {
+    if (typeof scheduler !== 'undefined' && typeof scheduler.yield === 'function') {
+      return scheduler.yield();
+    }
+    return new Promise((resolve) => setTimeout(resolve, 0));
+  }
 
   function showNetToast(msg) {
     netToastMsg.textContent = msg;
@@ -143,6 +154,8 @@
         const root = await navigator.storage.getDirectory();
         await root.removeEntry('core.pack').catch(() => {});
         await root.removeEntry('core.meta.json').catch(() => {});
+        await root.removeEntry('anim.pack').catch(() => {});
+        await root.removeEntry('anim.meta.json').catch(() => {});
       }
       if ('caches' in window) {
         const keys = await caches.keys();
@@ -198,18 +211,19 @@
     navigator.storage.persist().catch(() => {});
   }
 
-  async function loadCorePackWithOpfs(expectedBytes, expectedEtag) {
+  async function loadPackWithOpfs({ packFile, metaFile, url, label, expectedBytes, expectedEtag, pctStart, pctSpan }) {
+    if (!expectedBytes) return new Uint8Array(0);
     let opfsRoot = null;
     try {
       if (navigator.storage?.getDirectory) {
         opfsRoot = await navigator.storage.getDirectory();
-        const metaHandle = await opfsRoot.getFileHandle('core.meta.json');
+        const metaHandle = await opfsRoot.getFileHandle(metaFile);
         const metaText = await (await metaHandle.getFile()).text();
         const meta = JSON.parse(metaText);
         const hashMatches = !expectedEtag || meta.etag === expectedEtag;
         if (hashMatches && meta.bytes === expectedBytes) {
-          setStatus('Carregando arquivos do cache local...', 35);
-          const packHandle = await opfsRoot.getFileHandle('core.pack');
+          setStatus(`Carregando ${label} do cache local...`, pctStart + pctSpan * 0.5);
+          const packHandle = await opfsRoot.getFileHandle(packFile);
           const buf = await (await packHandle.getFile()).arrayBuffer();
           if (buf.byteLength === expectedBytes) {
             return new Uint8Array(buf);
@@ -220,9 +234,9 @@
       // Cache miss or outdated hash — fall through to network download
     }
 
-    setStatus('Baixando pacote inicial...', 15);
-    const resp = await fetch('/pack/core.pack');
-    if (!resp.ok) throw new Error(`HTTP ${resp.status} ao baixar /pack/core.pack`);
+    setStatus(`Baixando ${label}...`, pctStart);
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status} ao baixar ${url}`);
 
     // Prefer uncompressed expectedBytes because Fetch reader yields decompressed chunks even when gzip is active
     const total = expectedBytes || Number(resp.headers.get('content-length')) || 1;
@@ -234,8 +248,8 @@
       if (done) break;
       chunks.push(value);
       received += value.byteLength;
-      const pct = 15 + Math.min(1, received / total) * 45;
-      setStatus(`Baixando pacote inicial: ${(received / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB`, pct);
+      const pct = pctStart + Math.min(1, received / total) * (pctSpan * 0.9);
+      setStatus(`Baixando ${label}: ${(received / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB`, pct);
     }
 
     const merged = new Uint8Array(received);
@@ -248,13 +262,13 @@
     // Save to OPFS with SHA-1 ETag for instant reloads & automatic update invalidation
     if (opfsRoot) {
       try {
-        setStatus('Salvando no cache local...', 64);
-        const packHandle = await opfsRoot.getFileHandle('core.pack', { create: true });
+        setStatus(`Salvando ${label} no cache local...`, pctStart + pctSpan);
+        const packHandle = await opfsRoot.getFileHandle(packFile, { create: true });
         const writable = await packHandle.createWritable();
         await writable.write(merged);
         await writable.close();
 
-        const metaHandle = await opfsRoot.getFileHandle('core.meta.json', { create: true });
+        const metaHandle = await opfsRoot.getFileHandle(metaFile, { create: true });
         const mw = await metaHandle.createWritable();
         await mw.write(JSON.stringify({ bytes: merged.byteLength, etag: expectedEtag || '' }));
         await mw.close();
@@ -442,18 +456,26 @@
     let cur = '';
     for (let i = 0; i < parts.length - 1; i++) {
       cur += '/' + parts[i];
+      if (createdDirs.has(cur)) continue;
       try {
         FS.mkdir(cur);
       } catch (_) {}
+      createdDirs.add(cur);
     }
   }
 
-  function unpackCorePack(FS, rootMount, packBytes) {
+  async function unpackPackAsync(FS, rootMount, packBytes, label, pctStart, pctSpan) {
+    if (!packBytes || packBytes.byteLength === 0) return 0;
     const dv = new DataView(packBytes.buffer, packBytes.byteOffset, packBytes.byteLength);
     const dec = new TextDecoder('utf-8');
     let off = 0;
     let count = 0;
-    try { FS.mkdir(rootMount); } catch (_) {}
+    if (!createdDirs.has(rootMount)) {
+      try { FS.mkdir(rootMount); } catch (_) {}
+      createdDirs.add(rootMount);
+    }
+    let sliceStart = performance.now();
+    const total = packBytes.byteLength || 1;
     while (off + 8 <= packBytes.byteLength) {
       const plen = dv.getUint32(off, true);
       off += 4;
@@ -468,6 +490,12 @@
       mkdirp(FS, full);
       FS.writeFile(full, data);
       count++;
+      if ((count & 31) === 0 && (performance.now() - sliceStart) >= 12) {
+        const pct = pctStart + Math.min(1, off / total) * pctSpan;
+        setStatus(`Montando ${label} (${count} arquivos)...`, pct);
+        await yieldToMain();
+        sliceStart = performance.now();
+      }
     }
     return count;
   }
@@ -592,11 +620,15 @@
       return;
     }
 
-    // Unlock Web Audio synchronously inside the user click gesture before async awaits
+    // Paint disabled button + initial progress before starting audio/WASM setup (keeps click INP < 16 ms)
+    setStatus('Verificando atualizações do cliente...', 5);
+    await yieldToMain();
+
+    // Unlock Web Audio inside active user gesture window after first paint
     ensureWebAudio();
 
-    canvas.width = GAME_WIDTH;
-    canvas.height = GAME_HEIGHT;
+    if (canvas.width !== GAME_WIDTH) canvas.width = GAME_WIDTH;
+    if (canvas.height !== GAME_HEIGHT) canvas.height = GAME_HEIGHT;
     if (stage) {
       stage.style.setProperty('--game-w', String(GAME_WIDTH));
       stage.style.setProperty('--game-h', String(GAME_HEIGHT));
@@ -606,13 +638,32 @@
     if (debugMode && wsVal) localStorage.setItem('derust.wsUrl', wsVal);
 
     try {
-      setStatus('Verificando atualizações do cliente...', 5);
       const manifestResp = await fetch('/manifest.json');
       if (!manifestResp.ok) throw new Error(`HTTP ${manifestResp.status} em /manifest.json`);
       const manifest = await manifestResp.json();
       await syncAssetsCacheTag(manifest.assetsTag);
 
-      const corePack = await loadCorePackWithOpfs(manifest.corePackBytes, manifest.corePackEtag);
+      const corePack = await loadPackWithOpfs({
+        packFile: 'core.pack',
+        metaFile: 'core.meta.json',
+        url: '/pack/core.pack',
+        label: 'pacote inicial',
+        expectedBytes: manifest.corePackBytes,
+        expectedEtag: manifest.corePackEtag,
+        pctStart: 10,
+        pctSpan: 28,
+      });
+
+      const animPack = await loadPackWithOpfs({
+        packFile: 'anim.pack',
+        metaFile: 'anim.meta.json',
+        url: '/pack/anim.pack',
+        label: 'pacote de animações',
+        expectedBytes: manifest.animPackBytes || 0,
+        expectedEtag: manifest.animPackEtag || '',
+        pctStart: 38,
+        pctSpan: 30,
+      });
 
       setStatus('Preparando motor gráfico...', 70);
       const Module = await createDerustModule({
@@ -624,34 +675,59 @@
       });
       activeModule = Module;
 
-      // On-demand synchronous asset fetcher (backed by Service Worker Cache Storage)
-      Module.fetchAssetSync = (relPath, fsPath) => {
-        try {
-          const encoded = relPath.split('/').map(encodeURIComponent).join('/');
-          const xhr = new XMLHttpRequest();
-          xhr.open('GET', `/assets/${encoded}`, false);
-          xhr.overrideMimeType('text/plain; charset=x-user-defined');
-          xhr.send(null);
-          if (xhr.status !== 200) return false;
-          const text = xhr.responseText;
-          const bytes = new Uint8Array(text.length);
-          for (let i = 0; i < text.length; i++) {
-            bytes[i] = text.charCodeAt(i) & 0xff;
-          }
-          mkdirp(Module.FS, fsPath);
-          Module.FS.writeFile(fsPath, bytes);
-          lazyFetchedCount++;
-          lazyFetchedBytes += bytes.byteLength;
-          if (!preloadRunning) {
-            statsEl.textContent = debugMode
-              ? `${GAME_WIDTH}×${GAME_HEIGHT} | +${lazyFetchedCount} (${(lazyFetchedBytes / 1048576).toFixed(1)} MB)`
-              : `${GAME_WIDTH}×${GAME_HEIGHT}`;
-          }
-          return true;
-        } catch (e) {
-          console.warn('[derust] fetchAssetSync failed for', relPath, e);
-          return false;
+      // Non-blocking asynchronous asset streaming (zero synchronous XHR on main thread)
+      const markLocal = Module.cwrap('tm_vfs_mark_local', null, ['string', 'string']);
+      const markFailed = Module.cwrap('tm_vfs_mark_failed', null, ['string']);
+      const MAX_CONCURRENT_ASYNC = 8;
+      const asyncQueue = [];
+      const inFlightAssets = new Set();
+      let activeAsyncFetches = 0;
+
+      function pumpAsyncAssets() {
+        while (activeAsyncFetches < MAX_CONCURRENT_ASYNC && asyncQueue.length > 0) {
+          const job = asyncQueue.shift();
+          activeAsyncFetches++;
+          const encoded = job.relPath.split('/').map(encodeURIComponent).join('/');
+          fetch(`/assets/${encoded}`)
+            .then((resp) => {
+              if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+              return resp.arrayBuffer();
+            })
+            .then((buf) => {
+              const bytes = new Uint8Array(buf);
+              mkdirp(Module.FS, job.fsPath);
+              Module.FS.writeFile(job.fsPath, bytes);
+              markLocal(job.relPath, job.fsPath);
+              lazyFetchedCount++;
+              lazyFetchedBytes += bytes.byteLength;
+              if (debugMode && !preloadRunning) {
+                statsEl.textContent = `${GAME_WIDTH}×${GAME_HEIGHT} | +${lazyFetchedCount} (${(lazyFetchedBytes / 1048576).toFixed(1)} MB)`;
+              }
+            })
+            .catch((e) => {
+              markFailed(job.relPath);
+              if (debugMode) console.warn('[derust] fetchAssetAsync failed for', job.relPath, e);
+            })
+            .finally(() => {
+              inFlightAssets.delete(job.key);
+              activeAsyncFetches--;
+              pumpAsyncAssets();
+            });
         }
+      }
+
+      Module.fetchAssetAsync = (relPath, fsPath) => {
+        const key = relPath.toLowerCase();
+        if (inFlightAssets.has(key)) return;
+        inFlightAssets.add(key);
+        const job = { key, relPath, fsPath };
+        // Prioritize UI / NUI textures ahead of distant world meshes
+        if (key.startsWith('ui/') || key.startsWith('nui/')) {
+          asyncQueue.unshift(job);
+        } else {
+          asyncQueue.push(job);
+        }
+        pumpAsyncAssets();
       };
 
       // Asynchronous OPFS persistence hook called by C++ tm_vfs::persist_file()
@@ -664,19 +740,30 @@
         }
       };
 
-      setStatus('Montando dados do jogo...', 82);
-      const unpacked = unpackCorePack(Module.FS, '/wyd', corePack);
+      createdDirs.clear();
+      setStatus('Montando dados do jogo...', 78);
+      await yieldToMain();
+      const unpackedCore = await unpackPackAsync(Module.FS, '/wyd', corePack, 'dados do jogo', 78, 6);
+      const unpackedAnim = await unpackPackAsync(Module.FS, '/wyd', animPack, 'animações', 84, 6);
+      const unpacked = unpackedCore + unpackedAnim;
       await restoreUserFilesFromOpfs(Module.FS, '/wyd');
 
       setStatus('Registrando recursos sob demanda...', 90);
+      await yieldToMain();
       const regEntry = Module.cwrap('tm_vfs_register_manifest_entry', null, ['string']);
       manifestLazyFiles = [];
-      for (const item of manifest.files) {
+      let regSliceStart = performance.now();
+      for (let i = 0; i < manifest.files.length; i++) {
+        const item = manifest.files[i];
         if (!item.c) {
           regEntry(item.p);
           if (!item.p.toLowerCase().startsWith('music/')) {
             manifestLazyFiles.push(item.p);
           }
+        }
+        if ((i & 127) === 127 && (performance.now() - regSliceStart) >= 12) {
+          await yieldToMain();
+          regSliceStart = performance.now();
         }
       }
 
@@ -686,7 +773,14 @@
 
       statsEl.textContent = debugMode ? `${GAME_WIDTH}×${GAME_HEIGHT} | core ${unpacked}` : `${GAME_WIDTH}×${GAME_HEIGHT}`;
       setStatus('Inicializando WebGPU...', 96);
+      await yieldToMain();
       booted = true;
+      for (const link of [linkHome, linkAccount]) {
+        if (link) {
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+        }
+      }
 
       Module.ccall(
         'tm_web_start',
@@ -704,12 +798,59 @@
     }
   }
 
+  // Optional portal session probe: shows linked WYD IDs with click-to-copy before entering the game
+  if (accountHint) {
+    fetch('/api/public/me', { credentials: 'same-origin' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((me) => {
+        if (!me || !me.authenticated) return;
+        accountHint.textContent = '';
+        if (Array.isArray(me.accounts) && me.accounts.length > 0) {
+          const wrap = document.createElement('span');
+          wrap.className = 'acc-pills';
+          const label = document.createElement('span');
+          label.textContent = 'Seus IDs:';
+          wrap.appendChild(label);
+          for (const id of me.accounts) {
+            const pill = document.createElement('button');
+            pill.type = 'button';
+            pill.className = 'acc-pill';
+            pill.textContent = id;
+            pill.title = 'Clique para copiar o ID';
+            pill.addEventListener('click', async () => {
+              try {
+                await navigator.clipboard.writeText(id);
+                pill.textContent = 'Copiado!';
+                setTimeout(() => { pill.textContent = id; }, 1200);
+              } catch (_) {}
+            });
+            wrap.appendChild(pill);
+          }
+          accountHint.appendChild(wrap);
+          const manage = document.createElement('a');
+          manage.href = '/conta';
+          manage.textContent = 'Minha Conta';
+          accountHint.appendChild(manage);
+        } else {
+          const msg = document.createElement('span');
+          msg.textContent = 'Conta Mestre conectada — falta criar seu ID do jogo.';
+          const link = document.createElement('a');
+          link.href = '/conta';
+          link.textContent = 'Criar ID →';
+          accountHint.appendChild(msg);
+          accountHint.appendChild(link);
+        }
+      })
+      .catch(() => {});
+  }
+
   // Initial capability check
   if (!navigator.gpu) {
     setStatus('WebGPU indisponível neste navegador.', 0);
     btnStart.disabled = true;
     showError(
-      'Este jogo requer um navegador desktop com suporte a WebGPU (Chrome, Edge, Brave, Firefox ou Safari atualizado) e aceleração de hardware ativada.'
+      'Este jogo requer um navegador desktop com suporte a WebGPU (Chrome, Edge, Brave, Firefox ou Safari atualizado) e aceleração de hardware ativada.\n' +
+      'Se estiver no celular, você ainda pode criar sua conta e consultar o ranking na página inicial.'
     );
   } else {
     setStatus(`Pronto para jogar (${GAME_WIDTH}×${GAME_HEIGHT}).`, 100);

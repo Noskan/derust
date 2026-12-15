@@ -189,6 +189,11 @@ HRESULT CSoundManager::Create(CSound** ppSound, LPTSTR strWaveFileName, DWORD, G
 		return E_INVALIDARG;
 	*ppSound = nullptr;
 
+#if defined(__EMSCRIPTEN__)
+	if (!tm_vfs::ensure_local_or_fetch_async(strWaveFileName))
+		return E_FAIL;
+#endif
+
 	std::vector<uint8_t> raw;
 	if (!tm_vfs::read_all(strWaveFileName, raw) || raw.empty())
 		return E_FAIL;

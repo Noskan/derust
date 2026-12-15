@@ -159,6 +159,9 @@ struct Config {
     core_pack: Vec<u8>,
     core_pack_gz: Option<Vec<u8>>,
     core_pack_etag: String,
+    anim_pack: Vec<u8>,
+    anim_pack_gz: Option<Vec<u8>>,
+    anim_pack_etag: String,
     ci_assets: HashMap<String, PathBuf>,
     file_cache: RwLock<HashMap<PathBuf, CachedFile>>,
     allowed_origins: Vec<String>,
@@ -633,24 +636,50 @@ fn is_core_asset(rel: &str) -> bool {
             && !lower.ends_with(".log")
             && lower != "missionitems.bin";
     }
-    if lower.starts_with("ui/") && (lower.ends_with(".bin") || lower.ends_with(".txt")) {
+    if lower.starts_with("ui/")
+        && (lower.ends_with(".bin")
+            || lower.ends_with(".txt")
+            || lower.ends_with(".pane")
+            || lower.ends_with(".panel")
+            || lower.ends_with(".wyp")
+            || lower.ends_with(".cur")
+            || lower.ends_with(".csv")
+            || lower.ends_with(".guimat"))
+    {
         return true;
     }
-    if lower.starts_with("mesh/") && (lower.ends_with(".bin") || lower.ends_with(".txt")) {
+    if lower.starts_with("mesh/") && (lower.ends_with(".bin") || lower.ends_with(".txt") || lower.ends_with(".dat")) {
         return true;
     }
     if lower.starts_with("effect/") && (lower.ends_with(".bin") || lower.ends_with(".txt")) {
         return true;
     }
     if lower.starts_with("env/")
-        && (lower.ends_with(".bin") || lower.ends_with(".txt") || lower == "env/attributemap.dat")
+        && (lower.ends_with(".bin")
+            || lower.ends_with(".txt")
+            || lower.ends_with(".dat")
+            || lower.ends_with(".trn")
+            || lower.ends_with(".map"))
     {
+        return true;
+    }
+    if lower.starts_with("lang/") {
         return true;
     }
     if lower == "sound/soundlist.txt" || lower == "ui/minimap.wyt" {
         return true;
     }
     false
+}
+
+/// Esqueletos (`.bon` usados no `BoneAni4.txt`, <= 256 KiB) e animações (`.ani`) carregados
+/// uma única vez no boot pelo `MeshManager::InitBoneAnimation`.
+fn is_anim_asset(rel: &str, size: u64) -> bool {
+    let lower = rel.to_ascii_lowercase();
+    if !lower.starts_with("mesh/") {
+        return false;
+    }
+    lower.ends_with(".ani") || (lower.ends_with(".bon") && size <= 256 * 1024)
 }
 
 fn walk_assets(root: &Path, cur: &Path, out: &mut Vec<(String, PathBuf, u64, u128)>) {
@@ -697,7 +726,7 @@ fn json_escape(s: &str) -> String {
     out
 }
 
-fn build_index(assets_dir: &Path, font_path: &Path) -> (Vec<u8>, Vec<u8>, HashMap<String, PathBuf>) {
+fn build_index(assets_dir: &Path, font_path: &Path) -> (Vec<u8>, Vec<u8>, Vec<u8>, HashMap<String, PathBuf>) {
     let mut files = Vec::new();
     walk_assets(assets_dir, assets_dir, &mut files);
     if font_path.is_file()
@@ -719,7 +748,9 @@ fn build_index(assets_dir: &Path, font_path: &Path) -> (Vec<u8>, Vec<u8>, HashMa
 
     let mut ci_assets = HashMap::with_capacity(files.len());
     let mut core_pack = Vec::with_capacity(32 * 1024 * 1024);
+    let mut anim_pack = Vec::with_capacity(40 * 1024 * 1024);
     let mut core_count = 0usize;
+    let mut anim_count = 0usize;
     let mut assets_tag_input = Vec::with_capacity(files.len() * 48);
 
     let mut manifest = String::with_capacity(files.len() * 48);
@@ -734,6 +765,8 @@ fn build_index(assets_dir: &Path, font_path: &Path) -> (Vec<u8>, Vec<u8>, HashMa
         assets_tag_input.extend_from_slice(&size.to_le_bytes());
         assets_tag_input.extend_from_slice(&mtime_nanos.to_le_bytes());
         let is_core = is_core_asset(rel);
+        let is_anim = !is_core && is_anim_asset(rel, *size);
+        let mut pack_kind = 0u8;
         if is_core && let Ok(data) = fs::read(full) {
             let rel_b = rel.as_bytes();
             core_pack.extend_from_slice(&(rel_b.len() as u32).to_le_bytes());
@@ -741,6 +774,15 @@ fn build_index(assets_dir: &Path, font_path: &Path) -> (Vec<u8>, Vec<u8>, HashMa
             core_pack.extend_from_slice(&(data.len() as u32).to_le_bytes());
             core_pack.extend_from_slice(&data);
             core_count += 1;
+            pack_kind = 1;
+        } else if is_anim && let Ok(data) = fs::read(full) {
+            let rel_b = rel.as_bytes();
+            anim_pack.extend_from_slice(&(rel_b.len() as u32).to_le_bytes());
+            anim_pack.extend_from_slice(rel_b);
+            anim_pack.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            anim_pack.extend_from_slice(&data);
+            anim_count += 1;
+            pack_kind = 2;
         }
         if idx > 0 {
             entries_json.push(',');
@@ -749,30 +791,38 @@ fn build_index(assets_dir: &Path, font_path: &Path) -> (Vec<u8>, Vec<u8>, HashMa
         entries_json.push_str(&json_escape(rel));
         entries_json.push_str("\",\"s\":");
         entries_json.push_str(&size.to_string());
-        if is_core {
-            entries_json.push_str(",\"c\":1");
+        if pack_kind != 0 {
+            entries_json.push_str(",\"c\":");
+            entries_json.push(char::from(b'0' + pack_kind));
         }
         entries_json.push('}');
     }
     entries_json.push_str("]}");
     let core_pack_hash = hex_digest_short(&core_pack);
+    let anim_pack_hash = hex_digest_short(&anim_pack);
     let assets_tag = hex_digest_short(&assets_tag_input);
     manifest.push_str(&core_pack.len().to_string());
     manifest.push_str(",\"corePackEtag\":\"");
     manifest.push_str(&core_pack_hash);
+    manifest.push_str("\",\"animPackBytes\":");
+    manifest.push_str(&anim_pack.len().to_string());
+    manifest.push_str(",\"animPackEtag\":\"");
+    manifest.push_str(&anim_pack_hash);
     manifest.push_str("\",\"assetsTag\":\"");
     manifest.push_str(&assets_tag);
     manifest.push('"');
     manifest.push_str(&entries_json);
 
     eprintln!(
-        "[ws-bridge] indexed {} assets (tag={}); core.pack = {} files ({:.2} MiB raw)",
+        "[ws-bridge] indexed {} assets (tag={}); core.pack = {} files ({:.2} MiB raw), anim.pack = {} files ({:.2} MiB raw)",
         files.len(),
         assets_tag,
         core_count,
-        core_pack.len() as f64 / (1024.0 * 1024.0)
+        core_pack.len() as f64 / (1024.0 * 1024.0),
+        anim_count,
+        anim_pack.len() as f64 / (1024.0 * 1024.0),
     );
-    (manifest.into_bytes(), core_pack, ci_assets)
+    (manifest.into_bytes(), core_pack, anim_pack, ci_assets)
 }
 
 // ---------------------------------------------------------------------------
@@ -1330,12 +1380,18 @@ fn handle_client(stream: TcpStream, cfg: Arc<Config>) -> io::Result<()> {
             };
             send_http_full(stream, &opts, body.as_bytes(), None, None)
         }
-        "/" | "/index.html" => {
+        "/" | "/index.html" | "/jogar" | "/jogar/" => {
             let p = cfg.web_dir.join("index.html");
             if serve_cached_file(&cfg, &p, "text/html; charset=utf-8", "no-cache", stream, &req_ctx)? {
                 return Ok(());
             }
             send_plain_error(stream, "404 Not Found", "index.html not found", is_head)
+        }
+        "/play" | "/play/" => {
+            let hdr =
+                "HTTP/1.1 301 Moved Permanently\r\nLocation: /jogar\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            stream.write_all(hdr.as_bytes())?;
+            stream.flush()
         }
         "/manifest.json" => {
             let opts = ResponseOpts {
@@ -1360,6 +1416,18 @@ fn handle_client(stream: TcpStream, cfg: Arc<Config>) -> io::Result<()> {
                 use_gzip: want_gz,
             };
             send_http_full(stream, &opts, &cfg.core_pack, cfg.core_pack_gz.as_deref(), inm)
+        }
+        "/pack/anim.pack" => {
+            let opts = ResponseOpts {
+                status: "200 OK",
+                content_type: "application/octet-stream",
+                cache_ctrl: "public, max-age=3600",
+                etag: Some(&cfg.anim_pack_etag),
+                is_head,
+                cors_origin: cors_ref,
+                use_gzip: want_gz,
+            };
+            send_http_full(stream, &opts, &cfg.anim_pack, cfg.anim_pack_gz.as_deref(), inm)
         }
         "/favicon.ico" => {
             let opts = ResponseOpts {
@@ -1505,17 +1573,21 @@ fn main() -> io::Result<()> {
     }
 
     let t0 = Instant::now();
-    let (manifest_json, core_pack, ci_assets) = build_index(&assets_dir, &font_path);
+    let (manifest_json, core_pack, anim_pack, ci_assets) = build_index(&assets_dir, &font_path);
     let manifest_json_gz = gzip_bytes(&manifest_json, Compression::default());
     let manifest_etag = hex_etag(&manifest_json);
     let core_pack_gz = gzip_bytes(&core_pack, Compression::fast());
     let core_pack_etag = hex_etag(&core_pack);
+    let anim_pack_gz = gzip_bytes(&anim_pack, Compression::fast());
+    let anim_pack_etag = hex_etag(&anim_pack);
 
     eprintln!(
-        "[ws-bridge] gzip ready in {:.2}s: core.pack {:.2} -> {:.2} MiB, manifest {:.0} -> {:.0} KiB",
+        "[ws-bridge] gzip ready in {:.2}s: core.pack {:.2} -> {:.2} MiB, anim.pack {:.2} -> {:.2} MiB, manifest {:.0} -> {:.0} KiB",
         t0.elapsed().as_secs_f64(),
         core_pack.len() as f64 / (1024.0 * 1024.0),
         core_pack_gz.as_ref().map_or(core_pack.len(), Vec::len) as f64 / (1024.0 * 1024.0),
+        anim_pack.len() as f64 / (1024.0 * 1024.0),
+        anim_pack_gz.as_ref().map_or(anim_pack.len(), Vec::len) as f64 / (1024.0 * 1024.0),
         manifest_json.len() as f64 / 1024.0,
         manifest_json_gz.as_ref().map_or(manifest_json.len(), Vec::len) as f64 / 1024.0,
     );
@@ -1530,6 +1602,9 @@ fn main() -> io::Result<()> {
         core_pack,
         core_pack_gz,
         core_pack_etag,
+        anim_pack,
+        anim_pack_gz,
+        anim_pack_etag,
         ci_assets,
         file_cache: RwLock::new(HashMap::new()),
         allowed_origins: allowed_origins.clone(),
@@ -1644,6 +1719,9 @@ mod tests {
             core_pack: vec![0u8; 1024],
             core_pack_gz: Some(vec![0u8; 256]),
             core_pack_etag: String::from("\"def\""),
+            anim_pack: vec![0u8; 512],
+            anim_pack_gz: Some(vec![0u8; 128]),
+            anim_pack_etag: String::from("\"ghi\""),
             ci_assets: HashMap::new(),
             file_cache: RwLock::new(HashMap::new()),
             allowed_origins: Vec::new(),
@@ -1695,16 +1773,27 @@ mod tests {
         let asset = dir.join("Mesh/hero.msh");
         fs::write(&asset, b"mesh-v1").expect("write v1");
 
-        let (m1, _, _) = build_index(&dir, &dir.join("missing.ttf"));
-        let (m2, _, _) = build_index(&dir, &dir.join("missing.ttf"));
+        let (m1, _, _, _) = build_index(&dir, &dir.join("missing.ttf"));
+        let (m2, _, _, _) = build_index(&dir, &dir.join("missing.ttf"));
         assert_eq!(m1, m2);
         let s1 = String::from_utf8(m1).expect("utf8");
         assert!(s1.contains("\"assetsTag\":\""));
+        assert!(s1.contains("\"animPackBytes\":"));
 
         fs::write(&asset, b"mesh-v2-longer").expect("write v2");
-        let (m3, _, _) = build_index(&dir, &dir.join("missing.ttf"));
+        let (m3, _, _, _) = build_index(&dir, &dir.join("missing.ttf"));
         let s3 = String::from_utf8(m3).expect("utf8");
         assert_ne!(s1, s3, "assetsTag must change when a lazy asset changes");
+
+        // Verify .bon (<=256 KiB) and .ani go into anim.pack, while oversized .bon (>256 KiB) is skipped.
+        fs::write(dir.join("Mesh/ch01.bon"), b"bone-data").expect("bon");
+        fs::write(dir.join("Mesh/ch010001.ani"), b"ani-data").expect("ani");
+        fs::write(dir.join("Mesh/tn.bon"), vec![0u8; 300 * 1024]).expect("big bon");
+        let (m4, _, anim, _) = build_index(&dir, &dir.join("missing.ttf"));
+        let s4 = String::from_utf8(m4).expect("utf8");
+        assert!(!anim.is_empty(), "anim.pack must include small .bon and .ani");
+        assert!(anim.len() < 1024, "oversized tn.bon must not enter anim.pack");
+        assert!(s4.contains("\"c\":2"), "anim.pack entries should be tagged c=2");
 
         let _ = fs::remove_dir_all(&dir);
     }

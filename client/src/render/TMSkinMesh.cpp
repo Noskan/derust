@@ -91,6 +91,9 @@ TMSkinMesh::TMSkinMesh(LOOK_INFO* pLook, SANC_INFO* pSanc, int nBoneAniIndex, in
 
 TMSkinMesh::~TMSkinMesh()
 {
+#if defined(__EMSCRIPTEN__)
+	ClearPendingMeshes();
+#endif
 	if (m_pRoot != m_pframeToAnimate[0] && m_pRoot != nullptr)
 	{
 		SAFE_DELETE(m_pRoot);
@@ -124,6 +127,9 @@ HRESULT TMSkinMesh::InitDeviceObjects()
 HRESULT TMSkinMesh::RestoreDeviceObjects()
 {
 	m_bMeshGenerated = 0;
+#if defined(__EMSCRIPTEN__)
+	ClearPendingMeshes();
+#endif
 
 	if (m_nBoneAniIndex < 0 || m_nBoneAniIndex >= MAX_BONE_ANIMATION_LIST)
 		return 0x80004005;
@@ -419,20 +425,29 @@ HRESULT TMSkinMesh::RestoreDeviceObjects()
 					LOG_WRITELOG("Can't Find Parent Node in ID : %d, MshName : %s\r\n", tmpMesh->m_dwID, szName);
 				}
 			}
-			else if (tmpMesh->LoadMesh(szName) == 1)
+			else
 			{
-				CFrame* parent = m_pRoot->FindFrame(tmpMesh->m_dwID);
-
-				if (parent)
-					parent->m_pMesh = tmpMesh;
+#if defined(__EMSCRIPTEN__)
+				if (!tm_vfs::ensure_local_or_fetch_async(szName))
+				{
+					m_PendingMeshes.push_back(PendingSkinMesh{ tmpMesh, szName });
+				}
 				else
-					LOG_WRITELOG("Can't Find Parent Node in ID : %d, MshName : %s\r\n", tmpMesh->m_dwID, szName);
+#endif
+				if (tmpMesh->LoadMesh(szName) == 1)
+				{
+					CFrame* parent = m_pRoot->FindFrame(tmpMesh->m_dwID);
 
-			}
-			else if (tmpMesh)
-			{
-				//std::cout << "Can't Load " << szName << " mesh.\n";
-				delete tmpMesh;
+					if (parent)
+						parent->m_pMesh = tmpMesh;
+					else
+						LOG_WRITELOG("Can't Find Parent Node in ID : %d, MshName : %s\r\n", tmpMesh->m_dwID, szName);
+				}
+				else if (tmpMesh)
+				{
+					//std::cout << "Can't Load " << szName << " mesh.\n";
+					delete tmpMesh;
+				}
 			}
 		}
 	}
@@ -443,6 +458,9 @@ HRESULT TMSkinMesh::RestoreDeviceObjects()
 
 void TMSkinMesh::FrameMove(unsigned int dwServerTime)
 {
+#if defined(__EMSCRIPTEN__)
+	ProcessPendingMeshes();
+#endif
 	if (m_nBoneAniIndex < 0 || m_nBoneAniIndex >= MAX_BONE_ANIMATION_LIST ||
 		m_nAniIndex < 0 || m_nAniIndex >= 186)
 	{
@@ -735,6 +753,9 @@ int TMSkinMesh::Render(float fLen, float fScale, float fLen2)
 	}
 
 	g_pDevice->SetRenderState(D3DRENDERSTATETYPE::D3DRS_FOGENABLE, g_pDevice->m_bFog);
+#if defined(__EMSCRIPTEN__)
+	ProcessPendingMeshes();
+#endif
 	m_pRoot->UpdateFrames(&mCur);
 	m_pRoot->Render();
 	g_pDevice->SetTexture(1, nullptr);
@@ -744,6 +765,9 @@ int TMSkinMesh::Render(float fLen, float fScale, float fLen2)
 
 HRESULT TMSkinMesh::DeleteDeviceObjects()
 {
+#if defined(__EMSCRIPTEN__)
+	ClearPendingMeshes();
+#endif
 	if (m_pRoot != m_pframeToAnimate[0] && m_pRoot != nullptr)
 		SAFE_DELETE(m_pRoot);
 	m_pRoot = nullptr;
@@ -751,6 +775,65 @@ HRESULT TMSkinMesh::DeleteDeviceObjects()
 		SAFE_DELETE(m_pframeToAnimate[i]);
 	return 0;
 }
+
+#if defined(__EMSCRIPTEN__)
+void TMSkinMesh::ClearPendingMeshes()
+{
+	for (auto& item : m_PendingMeshes)
+	{
+		delete item.mesh;
+	}
+	m_PendingMeshes.clear();
+}
+
+void TMSkinMesh::ProcessPendingMeshes()
+{
+	if (m_PendingMeshes.empty() || m_pRoot == nullptr)
+		return;
+
+	bool attachedAny = false;
+	for (auto it = m_PendingMeshes.begin(); it != m_PendingMeshes.end();)
+	{
+		if (tm_vfs::is_local(it->fileName.c_str()))
+		{
+			char szBuf[128]{};
+			snprintf(szBuf, sizeof(szBuf), "%s", it->fileName.c_str());
+			CMesh* mesh = it->mesh;
+			if (mesh != nullptr && mesh->LoadMesh(szBuf) == 1)
+			{
+				CFrame* parent = m_pRoot->FindFrame(mesh->m_dwID);
+				if (parent != nullptr)
+				{
+					delete parent->m_pMesh;
+					parent->m_pMesh = mesh;
+					attachedAny = true;
+				}
+				else
+				{
+					delete mesh;
+				}
+			}
+			else
+			{
+				delete mesh;
+			}
+			it = m_PendingMeshes.erase(it);
+		}
+		else if (tm_vfs::is_failed(it->fileName.c_str()))
+		{
+			delete it->mesh;
+			it = m_PendingMeshes.erase(it);
+		}
+		else
+		{
+			++it;
+		}
+	}
+
+	if (attachedAny)
+		m_pRoot->LinkBones(m_pRoot);
+}
+#endif
 
 HRESULT TMSkinMesh::InvalidateDeviceObjects()
 {

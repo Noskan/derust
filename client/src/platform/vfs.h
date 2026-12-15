@@ -16,6 +16,9 @@ std::string resolve_read(const char* raw_path);
 std::string resolve_write(const char* raw_path);
 
 bool exists(const char* raw_path);
+bool is_local(const char* raw_path);
+bool is_failed(const char* raw_path);
+bool ensure_local_or_fetch_async(const char* raw_path);
 bool read_all(const char* raw_path, std::vector<uint8_t>& out);
 
 FILE* fopen_vfs(const char* raw_path, const char* mode);

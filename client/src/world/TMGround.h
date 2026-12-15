@@ -52,6 +52,7 @@ public:
     void SetColor(TMVector2 vecPosition, unsigned int dwColor);
     TMVector3 GetNormalInGround(int nX, int nY);
     int SetMiniMapData();
+    int UpdateMiniMapTiles();
     void SetAttatchEnable(int nX, int nY);
     int IsInWater(TMVector2 vecPosition, float fHeight, float* pfWaterHeight);
     float GetWaterHeight(TMVector2 vecPosition, float* pfWaterHeight);
@@ -99,5 +100,7 @@ public:
     float m_fEffHeight;
     TMVector2 m_vecEffset;
     unsigned int m_dwEffStart;
+    unsigned short m_wMiniMapBlittedMask = 0;
+    unsigned short m_wMiniMapClearedMask = 0;
     TmGroundHandle* m_pRustGround = nullptr;
 };

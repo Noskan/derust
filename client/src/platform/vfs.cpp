@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 
 #if !defined(_WIN32)
 #include <fcntl.h>
@@ -30,6 +31,17 @@ std::string g_root = ".";
 std::unordered_map<std::string, std::string> g_ci_index;
 #if defined(__EMSCRIPTEN__)
 std::unordered_map<std::string, std::string> g_remote_manifest;
+std::unordered_set<std::string> g_remote_inflight;
+std::unordered_set<std::string> g_remote_failed;
+
+void dispatch_async_fetch(const std::string& remote_rel, const std::string& fs_target)
+{
+	EM_ASM({
+		if (typeof Module !== 'undefined' && typeof Module.fetchAssetAsync === 'function') {
+			Module.fetchAssetAsync(UTF8ToString($0), UTF8ToString($1));
+		}
+	}, remote_rel.c_str(), fs_target.c_str());
+}
 #endif
 bool g_indexed = false;
 
@@ -102,6 +114,10 @@ void init(const char* root_dir_in)
 		g_root = ".";
 	while (g_root.size() > 1 && (g_root.back() == '/' || g_root.back() == '\\'))
 		g_root.pop_back();
+#if defined(__EMSCRIPTEN__)
+	g_remote_inflight.clear();
+	g_remote_failed.clear();
+#endif
 	rebuild_index_locked();
 }
 
@@ -154,7 +170,7 @@ std::string resolve_read(const char* raw_path)
 	std::string rel = normalize_rel(raw_path);
 	std::string key = to_lower_ascii(rel);
 
-	std::lock_guard<std::mutex> lock(g_vfs_mutex);
+	std::unique_lock<std::mutex> lock(g_vfs_mutex);
 	if (!g_indexed)
 		rebuild_index_locked();
 
@@ -172,24 +188,19 @@ std::string resolve_read(const char* raw_path)
 	}
 
 #if defined(__EMSCRIPTEN__)
-	// On-demand browser asset streaming: only fetch files known to exist in /manifest.json (zero wasted 404s!)
+	// Never perform deprecated synchronous XHR on the main thread: queue async fetch instead.
+	std::string remote_rel;
+	std::string fs_target;
 	auto mit = g_remote_manifest.find(key);
-	if (mit != g_remote_manifest.end())
+	if (mit != g_remote_manifest.end() && !g_remote_failed.count(key) && !g_remote_inflight.count(key))
 	{
-		const std::string& remote_rel = mit->second;
-		std::string fs_target = g_root + "/" + remote_rel;
-		int ok = EM_ASM_INT({
-			if (typeof Module !== 'undefined' && typeof Module.fetchAssetSync === 'function') {
-				return Module.fetchAssetSync(UTF8ToString($0), UTF8ToString($1)) ? 1 : 0;
-			}
-			return 0;
-		}, remote_rel.c_str(), fs_target.c_str());
-		if (ok)
-		{
-			g_ci_index[key] = fs_target;
-			return fs_target;
-		}
+		remote_rel = mit->second;
+		fs_target = g_root + "/" + remote_rel;
+		g_remote_inflight.insert(key);
 	}
+	lock.unlock();
+	if (!remote_rel.empty())
+		dispatch_async_fetch(remote_rel, fs_target);
 	return direct;
 #endif
 
@@ -288,6 +299,92 @@ bool exists(const char* raw_path)
 	std::string resolved = resolve_read(raw_path);
 	std::error_code ec;
 	return !resolved.empty() && fs::exists(resolved, ec) && !fs::is_directory(resolved, ec);
+}
+
+bool is_local(const char* raw_path)
+{
+	if (!raw_path || !raw_path[0])
+		return false;
+	if (is_absolute_path(raw_path))
+	{
+		std::error_code ec;
+		return fs::exists(raw_path, ec) && !fs::is_directory(raw_path, ec);
+	}
+	std::string rel = normalize_rel(raw_path);
+	std::string key = to_lower_ascii(rel);
+	std::lock_guard<std::mutex> lock(g_vfs_mutex);
+	if (!g_indexed)
+		rebuild_index_locked();
+	if (g_ci_index.find(key) != g_ci_index.end())
+		return true;
+	std::string direct = g_root + "/" + rel;
+	std::error_code ec;
+	if (fs::exists(direct, ec) && !fs::is_directory(direct, ec))
+	{
+		g_ci_index[key] = direct;
+		return true;
+	}
+	return false;
+}
+
+bool is_failed(const char* raw_path)
+{
+#if defined(__EMSCRIPTEN__)
+	if (!raw_path || !raw_path[0])
+		return true;
+	std::string key = to_lower_ascii(normalize_rel(raw_path));
+	std::lock_guard<std::mutex> lock(g_vfs_mutex);
+	if (g_remote_failed.count(key) > 0)
+		return true;
+	// If neither local nor in the remote manifest, it will never arrive.
+	return g_ci_index.find(key) == g_ci_index.end() && g_remote_manifest.find(key) == g_remote_manifest.end();
+#else
+	(void)raw_path;
+	return false;
+#endif
+}
+
+bool ensure_local_or_fetch_async(const char* raw_path)
+{
+#if !defined(__EMSCRIPTEN__)
+	(void)raw_path;
+	return true;
+#else
+	if (!raw_path || !raw_path[0])
+		return false;
+	if (is_absolute_path(raw_path))
+		return true;
+	std::string rel = normalize_rel(raw_path);
+	std::string key = to_lower_ascii(rel);
+	std::string remote_rel;
+	std::string fs_target;
+	{
+		std::lock_guard<std::mutex> lock(g_vfs_mutex);
+		if (!g_indexed)
+			rebuild_index_locked();
+		if (g_ci_index.find(key) != g_ci_index.end())
+			return true;
+		std::string direct = g_root + "/" + rel;
+		std::error_code ec;
+		if (fs::exists(direct, ec) && !fs::is_directory(direct, ec))
+		{
+			g_ci_index[key] = direct;
+			return true;
+		}
+		if (g_remote_failed.count(key) > 0)
+			return false;
+		auto mit = g_remote_manifest.find(key);
+		if (mit != g_remote_manifest.end() && !g_remote_inflight.count(key))
+		{
+			remote_rel = mit->second;
+			fs_target = g_root + "/" + remote_rel;
+			g_remote_inflight.insert(key);
+		}
+	}
+	if (!remote_rel.empty())
+		dispatch_async_fetch(remote_rel, fs_target);
+	return false;
+#endif
 }
 
 bool read_all(const char* raw_path, std::vector<uint8_t>& out)
@@ -458,6 +555,39 @@ extern "C" EMSCRIPTEN_KEEPALIVE void tm_vfs_register_manifest_entry(const char* 
 	}
 	std::lock_guard<std::mutex> lock(tm_vfs::g_vfs_mutex);
 	tm_vfs::g_remote_manifest[lower] = std::move(rel);
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void tm_vfs_mark_local(const char* rel_path, const char* fs_path)
+{
+	if (!rel_path || !rel_path[0] || !fs_path || !fs_path[0])
+		return;
+	std::string rel = tm_vfs::normalize_rel(rel_path);
+	std::string lower = rel;
+	for (char& ch : lower)
+	{
+		if (ch >= 'A' && ch <= 'Z')
+			ch = static_cast<char>(ch - 'A' + 'a');
+	}
+	std::lock_guard<std::mutex> lock(tm_vfs::g_vfs_mutex);
+	tm_vfs::g_remote_inflight.erase(lower);
+	tm_vfs::g_remote_failed.erase(lower);
+	tm_vfs::g_ci_index[lower] = fs_path;
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void tm_vfs_mark_failed(const char* rel_path)
+{
+	if (!rel_path || !rel_path[0])
+		return;
+	std::string rel = tm_vfs::normalize_rel(rel_path);
+	std::string lower = rel;
+	for (char& ch : lower)
+	{
+		if (ch >= 'A' && ch <= 'Z')
+			ch = static_cast<char>(ch - 'A' + 'a');
+	}
+	std::lock_guard<std::mutex> lock(tm_vfs::g_vfs_mutex);
+	tm_vfs::g_remote_inflight.erase(lower);
+	tm_vfs::g_remote_failed.insert(std::move(lower));
 }
 #endif
 

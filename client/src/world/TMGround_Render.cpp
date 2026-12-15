@@ -10,6 +10,9 @@
 #include "effects/TMEffectBillBoard.h"
 #include "skills/TMSkillFire.h"
 #include "core/TMUtil.h"
+#if defined(__EMSCRIPTEN__)
+#include "platform/vfs.h"
+#endif
 
 /// @file TMGround_Render.cpp
 /// @brief Humble View Direct3D9 de terreno, picking 3D seguro (`0..63`) e minimapa delegados ao `tmclient-world`.
@@ -391,6 +394,9 @@ int TMGround::FrameMove(unsigned int dwServerTime)
 
     if (pFocusedObject && g_pCurrentScene->m_pGround == this)
     {
+        if (m_wMiniMapBlittedMask != 0x1FFu)
+            UpdateMiniMapTiles();
+
         auto pUISet = g_pTextureManager->GetUITextureSet(11);
         if (pUISet && pUISet->pTextureCoord)
         {
@@ -531,10 +537,24 @@ D3DXVECTOR3 TMGround::GetPickPos()
 
 int TMGround::SetMiniMapData()
 {
+    m_wMiniMapBlittedMask = 0;
+    m_wMiniMapClearedMask = 0;
+    return UpdateMiniMapTiles();
+}
+
+int TMGround::UpdateMiniMapTiles()
+{
+    if (g_pTextureManager == nullptr)
+        return 0;
+
     for (int nY = 0; nY < 3; ++nY)
     {
         for (int nX = 0; nX < 3; ++nX)
         {
+            const unsigned short bit = static_cast<unsigned short>(1u << (nY * 3 + nX));
+            if ((m_wMiniMapBlittedMask & bit) != 0)
+                continue;
+
             int32_t mapXY[2]{};
             int32_t pxXY[2]{};
             tmclient_world_ground_minimap_slot(m_vecOffsetIndex.x, m_vecOffsetIndex.y, nX, nY, mapXY, pxXY);
@@ -546,7 +566,29 @@ int TMGround::SetMiniMapData()
             if (nSrcIndex < 0)
                 nSrcIndex = 13;
 
-            g_pTextureManager->GenerateTexture(4, nSrcIndex, pxXY[0], pxXY[1], 0, 0, 128, 128);
+            if (g_pTextureManager->GenerateTexture(4, nSrcIndex, pxXY[0], pxXY[1], 0, 0, 128, 128))
+            {
+                m_wMiniMapBlittedMask |= bit;
+            }
+            else if (nSrcIndex != 13)
+            {
+#if defined(__EMSCRIPTEN__)
+                if (tm_vfs::is_failed(szMapName))
+                {
+                    if (g_pTextureManager->GenerateTexture(4, 13, pxXY[0], pxXY[1], 0, 0, 128, 128))
+                        m_wMiniMapBlittedMask |= bit;
+                }
+                else if ((m_wMiniMapClearedMask & bit) == 0)
+                {
+                    // Limpa o slot uma única vez enquanto o tile real baixa assincronamente.
+                    if (g_pTextureManager->GenerateTexture(4, 13, pxXY[0], pxXY[1], 0, 0, 128, 128))
+                        m_wMiniMapClearedMask |= bit;
+                }
+#else
+                if (g_pTextureManager->GenerateTexture(4, 13, pxXY[0], pxXY[1], 0, 0, 128, 128))
+                    m_wMiniMapBlittedMask |= bit;
+#endif
+            }
         }
     }
 

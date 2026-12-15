@@ -513,6 +513,11 @@ int MeshManager::LoadCommonMesh(int nIndex, int bEffect)
 	if (m_stCommonMesh[nIndex].pMesh != nullptr)
 		return 0;
 
+#if defined(__EMSCRIPTEN__)
+	if (!tm_vfs::ensure_local_or_fetch_async(m_stCommonMesh[nIndex].szFileName))
+		return 0;
+#endif
+
 	m_stCommonMesh[nIndex].pMesh = new TMMesh();
 
 	if (m_stCommonMesh[nIndex].pMesh == nullptr)
