@@ -4,6 +4,7 @@ pub mod account_codec;
 pub mod account_types;
 pub mod cipher;
 pub mod framer;
+pub mod market_wire;
 pub mod mob_codec;
 pub mod types;
 

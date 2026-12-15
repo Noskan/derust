@@ -27,6 +27,7 @@ use crate::storage::StorageBackend;
 use crate::wire::{ADMIN_PORT, DB_PORT};
 
 const PRUNE_INTERVAL_SECS: u64 = 6 * 3600;
+const MARKET_EXPIRE_INTERVAL_SECS: u64 = 5 * 60;
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(45);
 
 fn unix_now() -> i64 {
@@ -135,6 +136,7 @@ pub async fn run_daemon_with_backend(
     let mut rng = W2Rng::new(start_unix as u32 | 1);
     let import_running = Arc::new(AtomicBool::new(false));
     let prune_running = Arc::new(AtomicBool::new(false));
+    let market_expire_running = Arc::new(AtomicBool::new(false));
 
     loop {
         drain_outboxes(&mut state, &tm_peers, &admin_peers);
@@ -198,6 +200,32 @@ pub async fn run_daemon_with_backend(
                                 )],
                                 Ok(_) => Vec::new(),
                                 Err(e) => vec![(format!("err,w2db prune: {e}"), "-system".to_string())],
+                            };
+                            if !logs.is_empty() {
+                                let _ = done_tx.send(DbCompletion::BackgroundLogs { logs, meta: None });
+                            }
+                            flag.store(false, Ordering::Release);
+                        });
+                    }
+                    if sec_counter.is_multiple_of(MARKET_EXPIRE_INTERVAL_SECS)
+                        && market_expire_running
+                            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                            .is_ok()
+                    {
+                        let flag = Arc::clone(&market_expire_running);
+                        let pool = exec.pg().pool().clone();
+                        let done_tx = exec.done_tx();
+                        tokio::spawn(async move {
+                            let logs = match w2db::market::expire_stale(&pool).await {
+                                Ok(rep) if rep.expired_listings > 0 || rep.expired_buy_orders > 0 => vec![(
+                                    format!(
+                                        "sys,market expire listings={} buy_orders={}",
+                                        rep.expired_listings, rep.expired_buy_orders
+                                    ),
+                                    "-system".to_string(),
+                                )],
+                                Ok(_) => Vec::new(),
+                                Err(e) => vec![(format!("err,market expire: {e}"), "-system".to_string())],
                             };
                             if !logs.is_empty() {
                                 let _ = done_tx.send(DbCompletion::BackgroundLogs { logs, meta: None });

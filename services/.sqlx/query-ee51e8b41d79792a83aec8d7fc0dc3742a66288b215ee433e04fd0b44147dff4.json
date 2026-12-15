@@ -1,0 +1,86 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, seller_account_id, item_serial, item_index,\n                ef1, ev1, ef2, ev2, ef3, ev3, is_stackable, quantity_left\n         FROM market_listings\n         WHERE status = 'active' AND expires_at <= now()\n         FOR UPDATE SKIP LOCKED",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "seller_account_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "item_serial",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "item_index",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 4,
+        "name": "ef1",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 5,
+        "name": "ev1",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 6,
+        "name": "ef2",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 7,
+        "name": "ev2",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 8,
+        "name": "ef3",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 9,
+        "name": "ev3",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 10,
+        "name": "is_stackable",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 11,
+        "name": "quantity_left",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "ee51e8b41d79792a83aec8d7fc0dc3742a66288b215ee433e04fd0b44147dff4"
+}

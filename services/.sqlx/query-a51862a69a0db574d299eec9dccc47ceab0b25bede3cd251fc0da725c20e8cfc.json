@@ -1,0 +1,71 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT item_index, sanc, quantity, unit_price, total_price, kind, seller_account_id, buyer_account_id, sold_at\n         FROM market_sales_history\n         WHERE item_index = $1 AND ($2::smallint IS NULL OR sanc = $2)\n         ORDER BY sold_at DESC\n         LIMIT 20",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "item_index",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 1,
+        "name": "sanc",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 2,
+        "name": "quantity",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "unit_price",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "total_price",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "seller_account_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 7,
+        "name": "buyer_account_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 8,
+        "name": "sold_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "a51862a69a0db574d299eec9dccc47ceab0b25bede3cd251fc0da725c20e8cfc"
+}

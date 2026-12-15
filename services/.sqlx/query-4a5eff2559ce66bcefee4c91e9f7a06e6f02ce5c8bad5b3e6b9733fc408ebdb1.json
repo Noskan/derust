@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE market_wallets\n         SET balance = balance - $2, updated_at = now()\n         WHERE account_id = $1 AND balance >= $2\n         RETURNING balance",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "balance",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4a5eff2559ce66bcefee4c91e9f7a06e6f02ce5c8bad5b3e6b9733fc408ebdb1"
+}

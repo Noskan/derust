@@ -3,10 +3,12 @@
 use std::net::Ipv4Addr;
 use std::time::Instant;
 
+use dbsrv_core::protocol::market_wire::{DB_MARKET_NOTIFY_OPCODE, DB_MARKET_RESP_OPCODE};
 use tmsrv_core::entities::UserSessionView;
 use tmsrv_core::metrics::TmMetricId;
 use tmsrv_core::systems::client_message::process_client_message;
 use tmsrv_core::systems::db_message::process_db_message;
+use tmsrv_core::systems::market::{exec_db_market_notify, exec_db_market_resp};
 use tmsrv_core::systems::min_timer::process_min_timer;
 use tmsrv_core::systems::sec_timer::process_sec_timer;
 use tmsrv_core::systems::sec_timer_state::SecTimerTime;
@@ -139,6 +141,19 @@ pub fn dispatch_client_packet(world: &mut TmWorld, sink: &mut LiveSink, conn: us
 /// Routes a single decrypted frame from `DBSrv` through `tmsrv-core` and drains deferred actions.
 pub fn dispatch_db_packet(world: &mut TmWorld, sink: &mut LiveSink, raw: &[u8]) {
     world.refresh_clock(sink);
+    if raw.len() >= 6 {
+        let opcode = i16::from_le_bytes([raw[4], raw[5]]);
+        if opcode == DB_MARKET_RESP_OPCODE {
+            world.with_trade_ctx(|ctx| exec_db_market_resp(ctx, sink, raw));
+            actions::drain_actions(world, sink);
+            return;
+        }
+        if opcode == DB_MARKET_NOTIFY_OPCODE {
+            world.with_trade_ctx(|ctx| exec_db_market_notify(ctx, sink, raw));
+            actions::drain_actions(world, sink);
+            return;
+        }
+    }
     world.with_session_ctx(|ctx| {
         process_db_message(ctx, sink, raw);
     });

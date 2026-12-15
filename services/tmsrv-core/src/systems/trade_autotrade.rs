@@ -1,9 +1,11 @@
 //! Safe Rust ports of `_MSG_SendAutoTrade` and `_MSG_ReqBuy`.
 
+use std::sync::OnceLock;
+
 use dbsrv_core::protocol::types::Item;
 
 use crate::dispatch::grid_multicast::grid_multicast_pos;
-use crate::dispatch::unicast::{send_auto_trade, send_cargo_coin, send_etc, send_hp_mode, send_item};
+use crate::dispatch::unicast::{send_auto_trade, send_cargo_coin, send_client_message, send_etc, send_hp_mode, send_item};
 use crate::items::ability::get_item_ability;
 use crate::packets::builders::build_create_mob_trade;
 use crate::packets::trade_wire::{MSG_ITEM_SOLD_OPCODE, MsgReqBuyWire, MsgSendAutoTradeWire, encode_standard_parm2};
@@ -30,6 +32,15 @@ const fn is_autotrade_restricted_item(idx: i16) -> bool {
     idx == 508 || idx == 3993 || idx == 747 || idx == 509 || idx == 522 || (idx >= 526 && idx <= 531) || idx == 446
 }
 
+fn legacy_autotrade_disabled() -> bool {
+    static DISABLED: OnceLock<bool> = OnceLock::new();
+    *DISABLED.get_or_init(|| {
+        std::env::var("W2_DISABLE_LEGACY_AUTOTRADE")
+            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+            .unwrap_or(false)
+    })
+}
+
 /// Executes `_MSG_SendAutoTrade` (`_MSG_SendAutoTrade.cpp`).
 pub fn exec_msg_send_auto_trade(
     ctx: &mut TradeContext<'_, '_, '_>,
@@ -38,6 +49,17 @@ pub fn exec_msg_send_auto_trade(
     raw: &[u8],
 ) {
     if conn == 0 || conn >= MAX_USER || conn >= ctx.sess.world.mobs.len() || conn >= ctx.sess.world.users.len() {
+        return;
+    }
+    if legacy_autotrade_disabled() {
+        ctx.sess.world.with_dispatch(|w| {
+            send_client_message(
+                w,
+                sink,
+                conn,
+                b"Loja pessoal AFK desativada. Use o novo Mercado Global pelo menu!",
+            );
+        });
         return;
     }
     let Some(mut pkt) = MsgSendAutoTradeWire::decode(raw) else {

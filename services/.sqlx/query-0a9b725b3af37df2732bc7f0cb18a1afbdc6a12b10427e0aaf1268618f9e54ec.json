@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE market_deliveries SET claimed_at = NULL WHERE id = $1 AND account_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0a9b725b3af37df2732bc7f0cb18a1afbdc6a12b10427e0aaf1268618f9e54ec"
+}

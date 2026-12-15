@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT account_id, slot, name, class, class_master, level\n         FROM characters\n         WHERE account_id = ANY($1)\n         ORDER BY account_id, slot",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "account_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "slot",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 2,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "class",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 4,
+        "name": "class_master",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 5,
+        "name": "level",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "408ae3788434d47f74d4eb3a7623cdf98fba5c6e1466a43c5e59b75cb79e8010"
+}

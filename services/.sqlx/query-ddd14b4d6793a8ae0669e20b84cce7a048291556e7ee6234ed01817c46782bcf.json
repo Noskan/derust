@@ -1,0 +1,44 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO market_listings (\n            seller_account_id, seller_name, item_serial, item_index,\n            ef1, ev1, ef2, ev2, ef3, ev3,\n            category, grade, sanc, stat_damage, stat_magic, stat_crit, stat_ac, stat_hp, stat_mp,\n            is_stackable, quantity, quantity_left, unit_price, expires_at\n         ) VALUES (\n            $1, $2, $3, $4,\n            $5, $6, $7, $8, $9, $10,\n            $11, $12, $13, $14, $15, $16, $17, $18, $19,\n            $20, $21, $21, $22, now() + make_interval(hours => $23)\n         ) RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int8",
+        "Int2",
+        "Int2",
+        "Int2",
+        "Int2",
+        "Int2",
+        "Int2",
+        "Int2",
+        "Int2",
+        "Int2",
+        "Int2",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Bool",
+        "Int4",
+        "Int8",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ddd14b4d6793a8ae0669e20b84cce7a048291556e7ee6234ed01817c46782bcf"
+}

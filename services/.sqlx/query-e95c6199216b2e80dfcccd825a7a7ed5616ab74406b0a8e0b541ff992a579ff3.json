@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO market_wallets (account_id, balance, updated_at)\n         VALUES ($1, $2, now())\n         ON CONFLICT (account_id) DO UPDATE\n           SET balance = market_wallets.balance + EXCLUDED.balance, updated_at = now()\n         RETURNING balance",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "balance",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e95c6199216b2e80dfcccd825a7a7ed5616ab74406b0a8e0b541ff992a579ff3"
+}

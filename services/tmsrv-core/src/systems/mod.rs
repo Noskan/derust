@@ -41,6 +41,7 @@ pub mod item_sell;
 pub mod item_spawn;
 pub mod item_spawn_soa;
 pub mod item_world;
+pub mod market;
 pub mod min_timer;
 pub mod mob_ai;
 pub mod mob_combat;

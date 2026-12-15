@@ -10,7 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::{ConnectInfo, Form, FromRequestParts, Path, Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts};
+use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header, request::Parts};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Router, middleware};
@@ -22,6 +23,8 @@ use sqlx::PgPool;
 use w2db::admin::{self, Registered, Rollback};
 
 use crate::gmauth::{self, Login};
+use crate::market_web;
+use crate::portal::{self, PortalConfig, PortalRuntime};
 
 pub const COOKIE: &str = "__Host-w2gm";
 /// Tentativas de login de GM (e de cadastro) por IP a cada [`LIMIT_WINDOW`].
@@ -30,28 +33,53 @@ pub const LIMIT_WINDOW: Duration = Duration::from_secs(15 * 60);
 
 pub struct AppState {
     pub pool: PgPool,
-    limiter: Mutex<HashMap<String, (u32, Instant)>>,
+    pub portal: PortalRuntime,
+    limiter: Mutex<HashMap<String, (u32, Instant, Duration)>>,
     /// Segundos Unix agora (o teste do TOTP passa o seu relógio).
     pub clock: fn() -> u64,
 }
 
 impl AppState {
     pub fn new(pool: PgPool) -> Arc<Self> {
+        Self::with_portal(pool, PortalConfig::default())
+    }
+
+    pub fn with_portal(pool: PgPool, portal_cfg: PortalConfig) -> Arc<Self> {
         Arc::new(AppState {
             pool,
+            portal: PortalRuntime::new(portal_cfg),
             limiter: Mutex::new(HashMap::new()),
             clock: || SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
         })
     }
 
-    /// Conta uma tentativa de `who` (IP e o que tenta). `false` se passou do limite.
+    /// Conta uma tentativa de `who` (IP e o que tenta). `false` se passou do limite padrão.
     fn allow(&self, who: String) -> bool {
+        self.allow_custom(who, LIMIT_TRIES, LIMIT_WINDOW)
+    }
+
+    /// Conta uma tentativa com limite e janela customizados.
+    pub(crate) fn allow_custom(&self, who: String, max_tries: u32, window: Duration) -> bool {
         let mut m = self.limiter.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        m.retain(|_, (_, t)| now.duration_since(*t) < LIMIT_WINDOW);
-        let e = m.entry(who).or_insert((0, now));
+        m.retain(|_, (_, t, w)| now.duration_since(*t) < *w);
+        let e = m.entry(who).or_insert((0, now, window));
+        if now.duration_since(e.1) >= e.2 {
+            *e = (0, now, window);
+        }
         e.0 += 1;
-        e.0 <= LIMIT_TRIES
+        e.0 <= max_tries
+    }
+
+    /// Verifica sem incrementar se `who` ainda está abaixo de `max_tries` na janela `window`.
+    pub(crate) fn peek_custom(&self, who: &str, max_tries: u32, window: Duration) -> bool {
+        let mut m = self.limiter.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        m.retain(|_, (_, t, w)| now.duration_since(*t) < *w);
+        match m.get(who) {
+            Some((cnt, t, _)) if now.duration_since(*t) < window => *cnt < max_tries,
+            _ => true,
+        }
     }
 }
 
@@ -62,6 +90,24 @@ pub fn router(state: St) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route("/metrics", get(metrics))
         .route("/static/gm.css", get(css))
+        .route("/static/portal.css", get(portal::portal_css))
+        .route("/static/portal.js", get(portal::portal_js))
+        // Portal público e Conta Mestre Google
+        .route("/", get(portal::landing))
+        .route("/mercado", get(market_web::market_page))
+        .route("/mercado/item/{id}", get(market_web::market_item_page))
+        .route("/ranking", get(portal::ranking_page))
+        .route("/privacidade", get(portal::privacy_page))
+        .route("/termos", get(portal::terms_page))
+        .route("/auth/google", get(portal::auth_google_start))
+        .route("/auth/google/callback", get(portal::auth_google_callback))
+        .route("/conta", get(portal::account_page))
+        .route("/conta/criar", post(portal::account_create))
+        .route("/conta/{id}/senha", post(portal::account_reset_password))
+        .route("/conta/sair", post(portal::account_logout))
+        .route("/api/public/status", get(portal::api_public_status))
+        .route("/api/public/me", get(portal::api_public_me))
+        // Cadastro por convite legado e painel GM (zero JS)
         .route("/registrar/{token}", get(register_form).post(register_submit))
         .route("/gm/login", get(login_form).post(login_submit))
         .route("/gm/sair", post(logout))
@@ -75,22 +121,34 @@ pub fn router(state: St) -> Router {
         .route("/gm/convites/{code}/cancelar", post(invite_revoke))
         .route("/gm/registro", get(audit))
         .fallback(|| async { page_error(StatusCode::NOT_FOUND, "Página não encontrada.") })
-        .layer(middleware::map_response(security_headers))
+        .layer(middleware::from_fn(security_headers))
         .with_state(state)
 }
 
-async fn security_headers(mut res: Response) -> Response {
+async fn security_headers(req: Request<axum::body::Body>, next: Next) -> Response {
+    let path = req.uri().path();
+    let is_strict_admin = path.starts_with("/gm") || path.starts_with("/registrar");
+    let mut res = next.run(req).await;
     let h = res.headers_mut();
     let set = |h: &mut HeaderMap, k: header::HeaderName, v: &'static str| {
         h.insert(k, HeaderValue::from_static(v));
     };
-    set(
-        h,
-        header::CONTENT_SECURITY_POLICY,
-        "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
-    );
-    // O link do cadastro leva o token na URL: nada de Referer para fora.
-    set(h, header::REFERRER_POLICY, "no-referrer");
+    if is_strict_admin {
+        set(
+            h,
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+        );
+        // O link do cadastro leva o token na URL: nada de Referer para fora.
+        set(h, header::REFERRER_POLICY, "no-referrer");
+    } else {
+        set(
+            h,
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; style-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+        );
+        set(h, header::REFERRER_POLICY, "strict-origin-when-cross-origin");
+    }
     set(h, header::X_CONTENT_TYPE_OPTIONS, "nosniff");
     set(h, header::X_FRAME_OPTIONS, "DENY");
     set(h, header::STRICT_TRANSPORT_SECURITY, "max-age=31536000");
@@ -150,7 +208,7 @@ impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
     }
 }
 
-fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+pub(crate) fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -454,7 +512,7 @@ async fn logout(State(st): State<St>, gm: Gm, Form(f): Form<CsrfForm>) -> Respon
 fn search_box(q: &str) -> Markup {
     html! {
         form method="get" action="/gm/busca" {
-            label { "Conta, personagem (começo do nome) ou id do Discord"
+            label { "Conta, personagem (começo do nome), id do Discord ou e-mail Google"
                 input name="q" value=(q) required autofocus; }
             button type="submit" { "Buscar" }
         }
@@ -554,6 +612,7 @@ async fn account(State(st): State<St>, gm: Gm, Path(id): Path<i64>) -> Response 
         Some(&gm),
         html! {
             table.info {
+                tr { th { "Conta Google" } td { (i.web_user_email.as_deref().unwrap_or("-")) } }
                 tr { th { "Discord" } td { (i.discord_id.as_deref().unwrap_or("-")) } }
                 tr { th { "Criada" } td { (when(&i.created_at)) } }
                 tr { th { "Último login" } td { (when_opt(&i.last_login_at)) } }

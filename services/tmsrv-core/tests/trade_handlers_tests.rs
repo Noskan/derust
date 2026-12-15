@@ -1284,3 +1284,172 @@ fn real_game_tree_workload_slice16_scalar_equals_soa() {
     assert_eq!(d_scalar, d_soa);
     assert_eq!(c_scalar, c_soa);
 }
+
+#[test]
+fn market_global_city_guard_tax_reversion_rollbacks_and_notify() {
+    use dbsrv_core::protocol::market_wire::{
+        ClientMarketBody, ClientMarketReq, DB_MARKET_REQ_OPCODE, DbMarketBody, DbMarketNotify, DbMarketReq,
+        DbMarketResp, MSG_MARKET_RESP_OPCODE, MarketStatus, MarketSubOp, copy_fixed_name,
+    };
+    use tmsrv_core::systems::market::{exec_db_market_notify, exec_db_market_resp, exec_msg_market_req};
+
+    let mut h = TradeTestHarness::new(false);
+    let mut sink = TestTradeSink::default();
+
+    // 1. Fora de cidade -> bloqueia com NotInCity (8).
+    h.mobs[1].target_x = 100;
+    h.mobs[1].target_y = 100;
+    let dash_pkt = ClientMarketReq {
+        req_id: 1,
+        body: ClientMarketBody::MyDashboard,
+    }
+    .encode(1, 0)
+    .unwrap();
+    h.run_with(false, |ctx| exec_msg_market_req(ctx, &mut sink, 1, &dash_pkt));
+    let last_client = sink.packets.last().expect("resp");
+    assert_eq!(i16::from_le_bytes([last_client.1[4], last_client.1[5]]), MSG_MARKET_RESP_OPCODE);
+    assert_eq!(last_client.1[13], MarketStatus::NotInCity as u8);
+    assert!(sink.db_packets.is_empty());
+
+    // 2. Dentro de Armia (village 0, taxa da guilda 7%) -> CreateListing remove item, cobra taxa, envia SaveMob + DB_MARKET_REQ.
+    h.mobs[1].target_x = 2100;
+    h.mobs[1].target_y = 2100;
+    h.ws.guild_zones[0].tax = 7;
+    h.ws.guild_zones[0].charge_guild = 55;
+    h.ws.guild_zones[4].charge_guild = 88;
+    h.mobs[1010].mode = 1;
+    h.mobs[1010].mob.guild = 55;
+    h.mobs[1010].mob.exp = 1000;
+    h.mobs[1014].mode = 1;
+    h.mobs[1014].mob.guild = 88;
+    h.mobs[1014].mob.exp = 2000;
+
+    let sword = mk_item(100, 43, 9, 2, 60, 0, 0);
+    h.mobs[1].mob.carry[0] = sword;
+    h.mobs[1].mob.coin = 50_000_000;
+    let list_pkt = ClientMarketReq {
+        req_id: 2,
+        body: ClientMarketBody::CreateListing {
+            source: 0,
+            slot: 0,
+            quantity: 1,
+            unit_price: 200_000_000,
+            duration_hours: 48,
+        },
+    }
+    .encode(1, 0)
+    .unwrap();
+    h.run_with(false, |ctx| exec_msg_market_req(ctx, &mut sink, 1, &list_pkt));
+    assert_eq!(h.mobs[1].mob.carry[0].index, 0, "item removido do inventario antes de ir ao DB");
+    assert_eq!(h.mobs[1].mob.coin, 50_000_000, "anunciar nao cobra taxa antecipada (apenas % na venda)");
+    assert!(h.users[1].market_op_inflight);
+    // Deve ter enviado SaveMob seguido de DB_MARKET_REQ.
+    assert!(sink.db_packets.len() >= 2);
+    let db_req_raw = sink.db_packets.last().unwrap();
+    assert_eq!(i16::from_le_bytes([db_req_raw[4], db_req_raw[5]]), DB_MARKET_REQ_OPCODE);
+    let dbreq = DbMarketReq::decode(db_req_raw).expect("decode DB_MARKET_REQ");
+    assert_eq!(dbreq.village, 0);
+    assert_eq!(dbreq.tax_pct, 7);
+
+    // 3. Simula erro LimitReached do DBSrv -> restaura item na RAM e limpa inflight.
+    let err_resp = DbMarketResp {
+        conn: 1,
+        req_id: 2,
+        sub_op: MarketSubOp::CreateListing,
+        status: MarketStatus::LimitReached,
+        account_name: h.users[1].account_name,
+        village: 0,
+        tax_pct: 7,
+        tax_paid: 0,
+        wallet_balance: -1,
+        aux_gold: 0,
+        aux_source: 0,
+        aux_slot: 0,
+        aux_item: sword,
+        aux_qty: 1,
+        aux_delivery_id: 0,
+        client_body: Vec::new(),
+    }
+    .encode(0)
+    .unwrap();
+    h.run_with(false, |ctx| exec_db_market_resp(ctx, &mut sink, &err_resp));
+    assert!(!h.users[1].market_op_inflight);
+    assert_eq!(h.mobs[1].mob.carry[0], sword, "item restaurado apos erro do DB");
+    assert_eq!(h.mobs[1].mob.coin, 50_000_000, "gold permanece inalterado");
+
+    // 4. Simula compra concluída com tax_paid = 14.000.000 em Armia (village 0) -> credita guild_imposto Armia + Noatun.
+    let buy_ok = DbMarketResp {
+        conn: 1,
+        req_id: 3,
+        sub_op: MarketSubOp::BuyListing,
+        status: MarketStatus::Ok,
+        account_name: h.users[1].account_name,
+        village: 0,
+        tax_pct: 7,
+        tax_paid: 14_000_000,
+        wallet_balance: 500_000_000,
+        aux_gold: 0,
+        aux_source: 0,
+        aux_slot: 0,
+        aux_item: Item::empty(),
+        aux_qty: 0,
+        aux_delivery_id: 0,
+        client_body: Vec::new(),
+    }
+    .encode(0)
+    .unwrap();
+    h.run_with(false, |ctx| exec_db_market_resp(ctx, &mut sink, &buy_ok));
+    assert_eq!(h.mobs[1010].mob.exp, 14_001_000, "imposto revertido para guilda de Armia");
+    assert_eq!(h.mobs[1014].mob.exp, 14_002_000, "imposto tambem revertido para Noatun");
+
+    // 5. ClaimDelivery com inventário cheio (60 slots desbloqueados) -> dispara UnclaimDelivery automático de volta para DBSrv.
+    for slot in 0..60 {
+        h.mobs[1].mob.carry[slot] = sword;
+    }
+    sink.db_packets.clear();
+    let claim_ok = DbMarketResp {
+        conn: 1,
+        req_id: 4,
+        sub_op: MarketSubOp::ClaimDelivery,
+        status: MarketStatus::Ok,
+        account_name: h.users[1].account_name,
+        village: 0,
+        tax_pct: 7,
+        tax_paid: 0,
+        wallet_balance: 500_000_000,
+        aux_gold: 0,
+        aux_source: 0,
+        aux_slot: 0,
+        aux_item: sword,
+        aux_qty: 1,
+        aux_delivery_id: 777,
+        client_body: Vec::new(),
+    }
+    .encode(0)
+    .unwrap();
+    h.run_with(false, |ctx| exec_db_market_resp(ctx, &mut sink, &claim_ok));
+    assert_eq!(sink.db_packets.len(), 1);
+    let rec = DbMarketReq::decode(&sink.db_packets[0]).expect("UnclaimDelivery");
+    assert_eq!(rec.body, DbMarketBody::UnclaimDelivery { delivery_id: 777 });
+
+    // 6. DB_MARKET_NOTIFY -> envia mensagem de chat + push NotifyPush (sub_op 15) ao jogador online.
+    sink.packets.clear();
+    let notify = DbMarketNotify {
+        conn: 1,
+        account_name: h.users[1].account_name,
+        kind: 0,
+        sanc: 12,
+        item_index: 100,
+        quantity: 1,
+        amount_gold: 3_325_000_000,
+        wallet_balance: 3_325_000_000,
+    }
+    .encode(0)
+    .unwrap();
+    h.run_with(false, |ctx| exec_db_market_notify(ctx, &mut sink, &notify));
+    assert!(sink.packets.len() >= 2, "esperava mensagem de chat + NotifyPush");
+    let push = sink.packets.last().unwrap();
+    assert_eq!(i16::from_le_bytes([push.1[4], push.1[5]]), MSG_MARKET_RESP_OPCODE);
+    assert_eq!(push.1[12], MarketSubOp::NotifyPush as u8);
+    let _ = copy_fixed_name::<16>("ok");
+}

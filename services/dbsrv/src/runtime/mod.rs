@@ -4,6 +4,7 @@ pub mod async_ops;
 pub mod config;
 pub mod control;
 pub mod imports;
+pub mod market_ops;
 pub mod net_io;
 pub mod server;
 

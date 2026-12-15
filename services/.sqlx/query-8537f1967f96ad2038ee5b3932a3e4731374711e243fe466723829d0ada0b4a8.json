@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT CAST(round(avg(unit_price)) AS bigint) AS \"avg_price?\",\n                  COALESCE(sum(quantity), 0)::bigint AS \"vol!\"\n           FROM market_sales_history\n           WHERE item_index = $1\n             AND ($2::smallint IS NULL OR sanc = $2)\n             AND sold_at >= now() - interval '7 days'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "avg_price?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "vol!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int2"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "8537f1967f96ad2038ee5b3932a3e4731374711e243fe466723829d0ada0b4a8"
+}

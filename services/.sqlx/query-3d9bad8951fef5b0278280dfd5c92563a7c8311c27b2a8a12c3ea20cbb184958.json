@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO market_sales_history (\n            item_index, sanc, ef1, ev1, ef2, ev2, ef3, ev3,\n            quantity, unit_price, total_price, tax_paid,\n            seller_account_id, buyer_account_id, kind\n         ) VALUES ($1, 0, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'buy_order')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int2",
+        "Int2",
+        "Int2",
+        "Int2",
+        "Int2",
+        "Int2",
+        "Int4",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3d9bad8951fef5b0278280dfd5c92563a7c8311c27b2a8a12c3ea20cbb184958"
+}

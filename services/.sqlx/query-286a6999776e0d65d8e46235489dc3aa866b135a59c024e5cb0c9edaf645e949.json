@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, name, discord_id, version, cargo_coin, created_at, last_login_at, last_logout_at,\n                online_since, banned_until, ban_reason, locked_until\n         FROM accounts WHERE id = $1",
+  "query": "SELECT a.id, a.name, a.discord_id, u.email AS \"web_user_email?\", a.version, a.cargo_coin,\n                  a.created_at, a.last_login_at, a.last_logout_at, a.online_since, a.banned_until,\n                  a.ban_reason, a.locked_until\n           FROM accounts a LEFT JOIN web_users u ON u.id = a.web_user_id\n           WHERE a.id = $1",
   "describe": {
     "columns": [
       {
@@ -20,46 +20,51 @@
       },
       {
         "ordinal": 3,
+        "name": "web_user_email?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
         "name": "version",
         "type_info": "Int8"
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "cargo_coin",
         "type_info": "Int4"
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "created_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "last_login_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "last_logout_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "online_since",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "banned_until",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 10,
+        "ordinal": 11,
         "name": "ban_reason",
         "type_info": "Text"
       },
       {
-        "ordinal": 11,
+        "ordinal": 12,
         "name": "locked_until",
         "type_info": "Timestamptz"
       }
@@ -76,6 +81,7 @@
       false,
       false,
       false,
+      false,
       true,
       true,
       true,
@@ -84,5 +90,5 @@
       true
     ]
   },
-  "hash": "7df319ae29f274b87d0f22d4d68444e20eba381775a21c731d811a0d8b12cead"
+  "hash": "286a6999776e0d65d8e46235489dc3aa866b135a59c024e5cb0c9edaf645e949"
 }

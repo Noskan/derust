@@ -1,0 +1,106 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, seller_account_id, seller_name, item_serial, item_index,\n                ef1, ev1, ef2, ev2, ef3, ev3, sanc, is_stackable, quantity_left, unit_price\n         FROM market_listings\n         WHERE id = $1 AND status = 'active' AND expires_at > now()\n         FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "seller_account_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "seller_name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "item_serial",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "item_index",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 5,
+        "name": "ef1",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 6,
+        "name": "ev1",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 7,
+        "name": "ef2",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 8,
+        "name": "ev2",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 9,
+        "name": "ef3",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 10,
+        "name": "ev3",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 11,
+        "name": "sanc",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 12,
+        "name": "is_stackable",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 13,
+        "name": "quantity_left",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 14,
+        "name": "unit_price",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "332e768dd8dd93b049e62ec8a0e49fa2721fb4164081dd2799b39f46c965b995"
+}

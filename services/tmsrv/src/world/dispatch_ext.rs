@@ -1,5 +1,6 @@
 //! Delegated client opcode router (`is_delegated_client_opcode` -> `tmsrv-core` Slices 14–22).
 
+use dbsrv_core::protocol::market_wire::MSG_MARKET_REQ_OPCODE;
 use tmsrv_core::packets::attack_wire::MSG_ATTACK_TWO_OPCODE;
 use tmsrv_core::packets::combine_wire::{
     MSG_COMBINE_ITEM_AGATHA_OPCODE, MSG_COMBINE_ITEM_AILYN_OPCODE, MSG_COMBINE_ITEM_ALQUIMIA_OPCODE,
@@ -45,6 +46,7 @@ use tmsrv_core::systems::item_buy::exec_msg_buy;
 use tmsrv_core::systems::item_pickup::exec_msg_get_item;
 use tmsrv_core::systems::item_sell::exec_msg_sell;
 use tmsrv_core::systems::item_world::{exec_msg_drop_item, exec_msg_update_item};
+use tmsrv_core::systems::market::exec_msg_market_req;
 use tmsrv_core::systems::qol_loot_filter::{MSG_QOL_LOOT_FILTER_OPCODE, exec_msg_qol_loot_filter};
 use tmsrv_core::systems::qol_teleport::{MSG_QOL_TELEPORT_OPCODE, exec_msg_qol_teleport};
 use tmsrv_core::systems::quest_ext_state::exec_msg_quest_ext;
@@ -93,6 +95,7 @@ pub fn dispatch_delegated_opcode(world: &mut TmWorld, sink: &mut LiveSink, opcod
         MSG_QOL_LOOT_FILTER_OPCODE => {
             world.with_quest_ext_ctx(|c| exec_msg_qol_loot_filter(c.wq, sink, conn, raw));
         }
+        MSG_MARKET_REQ_OPCODE => world.with_trade_ctx(|c| exec_msg_market_req(c, sink, conn, raw)),
         MSG_CHANGE_CITY_OPCODE => world.with_quest_ext_ctx(|c| exec_msg_change_city(c.wq, sink, conn)),
         MSG_QUEST_OPCODE => world.with_quest_ext_ctx(|c| exec_msg_quest_ext(c, sink, conn, raw)),
         MSG_USE_ITEM_OPCODE => world.with_use_item_ctx(|c| exec_msg_use_item(c, sink, conn, raw)),

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE market_listings SET status = 'cancelled', quantity_left = 0, updated_at = now() WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d27ef13b2090acf8f39ca40c48689cce2070e987b14f23391f48965cc1c49dd1"
+}

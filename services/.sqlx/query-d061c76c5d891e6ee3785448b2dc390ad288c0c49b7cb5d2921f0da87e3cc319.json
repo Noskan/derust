@@ -1,0 +1,33 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*)\n         FROM market_listings\n         WHERE status = 'active' AND expires_at > now()\n           AND (NOT $1 OR item_index = ANY($2))\n           AND ($3::smallint IS NULL OR category = $3)\n           AND ($4::smallint IS NULL OR grade = $4)\n           AND ($5::smallint IS NULL OR sanc >= $5)\n           AND ($6::bigint IS NULL OR unit_price <= $6)\n           AND ($7::int IS NULL OR stat_damage >= $7)\n           AND ($8::int IS NULL OR stat_magic >= $8)\n           AND ($9::int IS NULL OR stat_crit >= $9)\n           AND ($10::int IS NULL OR stat_ac >= $10)\n           AND ($11::int IS NULL OR stat_hp >= $11)\n           AND ($12::int IS NULL OR stat_mp >= $12)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bool",
+        "Int2Array",
+        "Int2",
+        "Int2",
+        "Int2",
+        "Int8",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "d061c76c5d891e6ee3785448b2dc390ad288c0c49b7cb5d2921f0da87e3cc319"
+}

@@ -73,6 +73,8 @@ pub struct UserSessionView {
     pub send_pos: i32,
     pub sent_pos: i32,
     pub loot_filter: QolLootFilterState,
+    pub market_op_inflight: bool,
+    pub market_op_since_sec: u32,
 }
 
 impl Default for UserSessionView {
@@ -110,6 +112,8 @@ impl Default for UserSessionView {
             send_pos: 0,
             sent_pos: 0,
             loot_filter: QolLootFilterState::default(),
+            market_op_inflight: false,
+            market_op_since_sec: 0,
         }
     }
 }

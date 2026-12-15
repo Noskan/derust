@@ -1,0 +1,74 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, buyer_account_id, buyer_name, item_index, category,\n                quantity, quantity_filled, unit_price, expires_at\n         FROM market_buy_orders\n         WHERE status = 'active' AND expires_at > now()\n           AND (NOT $1 OR item_index = ANY($2))\n           AND ($3::smallint IS NULL OR category = $3)\n         ORDER BY unit_price DESC, id ASC\n         LIMIT $4 OFFSET $5",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "buyer_account_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "buyer_name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "item_index",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 4,
+        "name": "category",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 5,
+        "name": "quantity",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 6,
+        "name": "quantity_filled",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 7,
+        "name": "unit_price",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 8,
+        "name": "expires_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bool",
+        "Int2Array",
+        "Int2",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "22ab1a080467f52de4b4ccc1203e676160c220a0694f41c1b4b89af8ee7ad92e"
+}

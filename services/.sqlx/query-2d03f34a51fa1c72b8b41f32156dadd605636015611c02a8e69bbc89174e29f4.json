@@ -1,0 +1,77 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE market_deliveries\n         SET claimed_at = now()\n         WHERE id = $1 AND account_id = $2 AND claimed_at IS NULL\n         RETURNING id, item_serial, item_index, ef1, ev1, ef2, ev2, ef3, ev3, quantity",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "item_serial",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "item_index",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 3,
+        "name": "ef1",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 4,
+        "name": "ev1",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 5,
+        "name": "ef2",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 6,
+        "name": "ev2",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 7,
+        "name": "ef3",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 8,
+        "name": "ev3",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 9,
+        "name": "quantity",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "2d03f34a51fa1c72b8b41f32156dadd605636015611c02a8e69bbc89174e29f4"
+}

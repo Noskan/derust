@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*)\n         FROM market_buy_orders\n         WHERE status = 'active' AND expires_at > now()\n           AND (NOT $1 OR item_index = ANY($2))\n           AND ($3::smallint IS NULL OR category = $3)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bool",
+        "Int2Array",
+        "Int2"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "d8857b27eed1aad29d7e29eb2f2b27b48d432bf4b0ae6332caecc50bcf90d3b8"
+}

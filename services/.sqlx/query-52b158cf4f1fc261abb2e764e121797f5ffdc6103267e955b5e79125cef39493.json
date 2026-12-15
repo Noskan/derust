@@ -1,0 +1,132 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, seller_account_id, seller_name, item_index,\n                ef1, ev1, ef2, ev2, ef3, ev3,\n                category, grade, sanc, is_stackable, quantity_left, unit_price, expires_at\n         FROM market_listings\n         WHERE status = 'active' AND expires_at > now()\n           AND (NOT $1 OR item_index = ANY($2))\n           AND ($3::smallint IS NULL OR category = $3)\n           AND ($4::smallint IS NULL OR grade = $4)\n           AND ($5::smallint IS NULL OR sanc >= $5)\n           AND ($6::bigint IS NULL OR unit_price <= $6)\n           AND ($7::int IS NULL OR stat_damage >= $7)\n           AND ($8::int IS NULL OR stat_magic >= $8)\n           AND ($9::int IS NULL OR stat_crit >= $9)\n           AND ($10::int IS NULL OR stat_ac >= $10)\n           AND ($11::int IS NULL OR stat_hp >= $11)\n           AND ($12::int IS NULL OR stat_mp >= $12)\n         ORDER BY\n           CASE WHEN $13 = 0 THEN unit_price END ASC,\n           CASE WHEN $13 = 1 THEN unit_price END DESC,\n           CASE WHEN $13 = 2 THEN sanc END DESC,\n           CASE WHEN $13 = 3 THEN id END DESC,\n           unit_price ASC, id DESC\n         LIMIT $14 OFFSET $15",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "seller_account_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "seller_name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "item_index",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 4,
+        "name": "ef1",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 5,
+        "name": "ev1",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 6,
+        "name": "ef2",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 7,
+        "name": "ev2",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 8,
+        "name": "ef3",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 9,
+        "name": "ev3",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 10,
+        "name": "category",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 11,
+        "name": "grade",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 12,
+        "name": "sanc",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 13,
+        "name": "is_stackable",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 14,
+        "name": "quantity_left",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 15,
+        "name": "unit_price",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 16,
+        "name": "expires_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bool",
+        "Int2Array",
+        "Int2",
+        "Int2",
+        "Int2",
+        "Int8",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "52b158cf4f1fc261abb2e764e121797f5ffdc6103267e955b5e79125cef39493"
+}

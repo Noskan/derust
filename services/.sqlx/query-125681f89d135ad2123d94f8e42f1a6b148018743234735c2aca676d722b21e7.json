@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT account_id, count(*) AS \"cnt!\"\n           FROM market_deliveries\n           WHERE account_id = ANY($1) AND claimed_at IS NULL\n           GROUP BY account_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "account_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "cnt!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "125681f89d135ad2123d94f8e42f1a6b148018743234735c2aca676d722b21e7"
+}

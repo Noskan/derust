@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use chrono::Datelike;
 use dbsrv_core::protocol::account_types::{AccountFile, MobExtra, build_sel_char};
+use dbsrv_core::protocol::market_wire::DbMarketResp;
 use dbsrv_core::protocol::types::Item;
 use dbsrv_core::protocol::{
     ACCOUNTNAME_LENGTH, CLASS_MASTER_ARCH, CLASS_MASTER_MORTAL, MAX_CARGO, MOB_PER_ACCOUNT, NAME_LENGTH,
@@ -24,6 +25,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use w2db::metrics::METRICS;
 
+use super::market_ops::{MarketNotifyPending, apply_market_completion, dispatch_market_req_pg};
 use crate::state::account_handlers::is_valid_char_name;
 use crate::state::admin_handlers::send_admin_notice;
 use crate::state::login_handlers::parse_server_change_slot;
@@ -171,6 +173,12 @@ pub enum DbCompletion {
     BackgroundLogs {
         logs: Vec<(String, String)>,
         meta: Option<SaveReplyMeta>,
+    },
+    MarketResp {
+        conn: usize,
+        resp: Option<DbMarketResp>,
+        notify: Option<MarketNotifyPending>,
+        logs: Vec<(String, String)>,
     },
 }
 
@@ -417,6 +425,7 @@ pub async fn dispatch_tm_packet_pg(
         opcodes::DB_CREATE_ARCH_CHARACTER => dispatch_create_arch_pg(state, executor, conn, buf),
         opcodes::DB_SERVER_CHANGE => dispatch_server_change_pg(state, executor, conn, buf),
         opcodes::DB_BUG_REPORT => dispatch_bug_report_pg(state, executor, buf),
+        opcodes::DB_MARKET_REQ => dispatch_market_req_pg(executor, conn, buf),
         opcodes::DB_PRIMARY_ACCOUNT => {
             if let Ok((ph, mac, _ip)) = decode_primary_account(buf)
                 && let Ok(idx) = SessionIdx::from_conn_user(conn, ph.id as usize)
@@ -827,6 +836,14 @@ async fn apply_completion_inner(
             if let Some(m) = meta {
                 record_save_metrics(state, &m);
             }
+        }
+        DbCompletion::MarketResp {
+            conn,
+            resp,
+            notify,
+            logs,
+        } => {
+            apply_market_completion(state, conn, resp, notify, logs);
         }
     }
 }

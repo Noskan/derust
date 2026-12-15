@@ -27,6 +27,8 @@ pub const DB_SET_INDEX: i16 = 0x0423;
 pub const DB_ACCOUNT_LOGIN_FAIL_BLOCK: i16 = 0x0424;
 pub const DB_ACCOUNT_LOGIN_FAIL_DISABLE: i16 = 0x0425;
 pub const GUILD_REPORT: i16 = 0x0427;
+pub const DB_MARKET_RESP: i16 = 0x04F3;
+pub const DB_MARKET_NOTIFY: i16 = 0x04F4;
 pub const DB_CNF_SERVER_CHANGE: i16 = 0x052A;
 pub const DB_SERVER_SEND1: i16 = 0x052B;
 pub const TRANSPER_CHARACTER: i16 = 0x07A9;
@@ -48,6 +50,7 @@ pub const DB_ACTIVATE_PIN_CODE: i16 = 0x0816;
 pub const DB_PRIMARY_ACCOUNT: i16 = 0x0817;
 pub const DB_CREATE_ARCH_CHARACTER: i16 = 0x081F;
 pub const DB_BUG_REPORT: i16 = 0x0828;
+pub const DB_MARKET_REQ: i16 = 0x08F2;
 
 pub const MESSAGE_DB_IMPLE: i16 = 0x0C0B;
 pub const DB_SEND_ITEM: i16 = 0x0C0F;

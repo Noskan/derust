@@ -10,10 +10,13 @@ use clap::{Parser, Subcommand};
 use poise::serenity_prelude as serenity;
 use sqlx::PgPool;
 
+use w2gm::oauth::GoogleOAuthConfig;
+use w2gm::portal::PortalConfig;
+use w2gm::turnstile::TurnstileConfig;
 use w2gm::{bot, gmauth, web};
 
-/// A migração inicial consolidada do w2db (`0001_init.sql`).
-const NEEDS_MIGRATION: i64 = 1;
+/// A última migração do w2db exigida pelo w2gm (`0003_market.sql`).
+const NEEDS_MIGRATION: i64 = 3;
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -49,6 +52,33 @@ enum Cmd {
         /// Intervalo em segundos para consultar a fila de relatos do /bug (útil em testes).
         #[arg(long, hide = true, default_value_t = w2db::discord::POLL.as_secs())]
         discord_poll_secs: u64,
+        /// Client ID OAuth 2.0 do Google para a Conta Mestre web.
+        #[arg(long, env = "W2GM_GOOGLE_CLIENT_ID")]
+        google_client_id: Option<String>,
+        /// Arquivo (modo 0600) com o Client Secret OAuth 2.0 do Google.
+        #[arg(long, env = "W2GM_GOOGLE_CLIENT_SECRET_FILE")]
+        google_client_secret_file: Option<PathBuf>,
+        /// Sitekey pública do Cloudflare Turnstile (proteção do cadastro de contas de jogo).
+        #[arg(long, env = "W2GM_TURNSTILE_SITEKEY")]
+        turnstile_sitekey: Option<String>,
+        /// Arquivo (modo 0600) com a chave secreta do Cloudflare Turnstile.
+        #[arg(long, env = "W2GM_TURNSTILE_SECRET_FILE")]
+        turnstile_secret_file: Option<PathBuf>,
+        /// Hostnames permitidos no retorno do Turnstile siteverify (separados por vírgula).
+        #[arg(long, env = "W2GM_TURNSTILE_HOSTNAMES")]
+        turnstile_hostnames: Option<String>,
+        /// Limite máximo de contas de jogo (IDs WYD) por Conta Mestre Google.
+        #[arg(long, env = "W2GM_MAX_GAME_ACCOUNTS_PER_USER", default_value_t = w2db::portal::DEFAULT_MAX_GAME_ACCOUNTS)]
+        max_game_accounts: i64,
+        /// Caminho do arquivo de status gravado pelo DBSrv (ex.: /srv/derust/Common/status/serv00.htm).
+        #[arg(long, env = "W2GM_STATUS_FILE")]
+        status_file: Option<PathBuf>,
+        /// Link de convite opcional do servidor Discord exibido no rodapé do portal.
+        #[arg(long, env = "W2GM_DISCORD_INVITE_URL")]
+        discord_invite_url: Option<String>,
+        /// Caminho do ItemList.bin (ou itemlist.csv) para exibir nomes de itens no /mercado.
+        #[arg(long, env = "W2GM_ITEMLIST_FILE")]
+        itemlist_file: Option<PathBuf>,
     },
     /// Cria a conta de GM (ou troca senha e TOTP de uma que existe). A senha vem na primeira linha
     /// da entrada; imprime o endereço otpauth:// para o aplicativo autenticador.
@@ -81,6 +111,13 @@ fn first_line(path: &Path) -> anyhow::Result<String> {
     Ok(line)
 }
 
+fn extract_host(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
+    let authority = rest.split('/').next()?;
+    let host = authority.split(':').next()?.trim();
+    (!host.is_empty()).then(|| host.to_string())
+}
+
 async fn shutdown() {
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM");
     tokio::select! {
@@ -107,10 +144,95 @@ async fn main() -> anyhow::Result<()> {
             discord_gm_role,
             discord_bugs_webhook_file,
             discord_poll_secs,
+            google_client_id,
+            google_client_secret_file,
+            turnstile_sitekey,
+            turnstile_secret_file,
+            turnstile_hostnames,
+            max_game_accounts,
+            status_file,
+            discord_invite_url,
+            itemlist_file,
         } => {
-            if !public_url.starts_with("https://") && !public_url.starts_with("http://127.0.0.1") {
-                bail!("--public-url precisa ser https:// (os links do cadastro levam o token)");
+            let is_local_http =
+                public_url.starts_with("http://127.0.0.1") || public_url.starts_with("http://localhost");
+            if !public_url.starts_with("https://") && !is_local_http {
+                bail!("--public-url precisa ser https:// (ou http://127.0.0.1 / http://localhost em dev)");
             }
+
+            let google = match (google_client_id, google_client_secret_file) {
+                (Some(id), Some(secret_file)) => {
+                    let id = id.trim().to_string();
+                    if id.is_empty() {
+                        bail!("W2GM_GOOGLE_CLIENT_ID está vazio");
+                    }
+                    let secret = first_line(&secret_file)?;
+                    tracing::info!(
+                        "Google OAuth ativo (callback: {}/auth/google/callback)",
+                        public_url.trim_end_matches('/')
+                    );
+                    Some(GoogleOAuthConfig::google(id, secret, &public_url))
+                }
+                (None, None) => {
+                    tracing::warn!(
+                        "Google OAuth não configurado: /conta exibirá aviso até configurar W2GM_GOOGLE_CLIENT_ID e W2GM_GOOGLE_CLIENT_SECRET_FILE"
+                    );
+                    None
+                }
+                _ => bail!("configure ambos W2GM_GOOGLE_CLIENT_ID e W2GM_GOOGLE_CLIENT_SECRET_FILE"),
+            };
+
+            let turnstile = match (turnstile_sitekey, turnstile_secret_file) {
+                (Some(sitekey), Some(secret_file)) => {
+                    let sitekey = sitekey.trim().to_string();
+                    if sitekey.is_empty() {
+                        bail!("W2GM_TURNSTILE_SITEKEY está vazio");
+                    }
+                    let secret = first_line(&secret_file)?;
+                    let hostnames: Vec<String> = match turnstile_hostnames {
+                        Some(raw) => raw
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .collect(),
+                        None => extract_host(&public_url).into_iter().collect(),
+                    };
+                    if hostnames.is_empty() {
+                        bail!("W2GM_TURNSTILE_HOSTNAMES precisa de ao menos um hostname");
+                    }
+                    if !is_local_http
+                        && hostnames
+                            .iter()
+                            .any(|h| h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1")
+                    {
+                        bail!("produção (https://) não pode incluir localhost/127.0.0.1 em W2GM_TURNSTILE_HOSTNAMES");
+                    }
+                    tracing::info!("Cloudflare Turnstile ativo (hostnames: {:?})", hostnames);
+                    Some(TurnstileConfig::cloudflare(sitekey, secret, hostnames))
+                }
+                (None, None) => {
+                    tracing::warn!(
+                        "Cloudflare Turnstile não configurado (defina W2GM_TURNSTILE_SITEKEY e W2GM_TURNSTILE_SECRET_FILE)"
+                    );
+                    None
+                }
+                _ => bail!("configure ambos W2GM_TURNSTILE_SITEKEY e W2GM_TURNSTILE_SECRET_FILE"),
+            };
+
+            let portal_cfg = PortalConfig {
+                public_url: public_url.clone(),
+                google,
+                turnstile,
+                max_game_accounts: max_game_accounts.max(1),
+                status_file,
+                discord_invite_url: discord_invite_url
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| s.starts_with("https://")),
+                itemlist_file,
+                allow_insecure_cookies: is_local_http,
+            };
+
             let pool = connect(cli.database_url).await?;
             let listener = tokio::net::TcpListener::bind(listen)
                 .await
@@ -144,7 +266,9 @@ async fn main() -> anyhow::Result<()> {
                 }
             };
 
-            let app = web::router(web::AppState::new(pool));
+            let state = web::AppState::with_portal(pool, portal_cfg);
+            state.portal.spawn_discord_invite_refresher();
+            let app = web::router(state);
             let server = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
                 .with_graceful_shutdown(shutdown());
             match bot {

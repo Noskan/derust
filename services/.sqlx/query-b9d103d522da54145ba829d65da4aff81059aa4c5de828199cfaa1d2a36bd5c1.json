@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT min(unit_price) AS \"min_price?\", count(*) AS \"cnt!\"\n           FROM market_listings\n           WHERE status = 'active' AND expires_at > now()\n             AND item_index = $1\n             AND ($2::smallint IS NULL OR sanc = $2)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "min_price?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "cnt!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int2"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "b9d103d522da54145ba829d65da4aff81059aa4c5de828199cfaa1d2a36bd5c1"
+}

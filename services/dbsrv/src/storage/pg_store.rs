@@ -899,4 +899,17 @@ impl PgStore {
         guard.states.remove(&key);
         guard.numerics.remove(&key);
     }
+
+    /// Claims the most recent departed item serial matching `item` for `account` (after a preceding
+    /// `DB_SAVE_MOB` removed the item from inventory/cargo for market listing or buy-order fill).
+    #[must_use]
+    pub fn take_departed_serial(&self, account: &str, item: Item) -> Option<i64> {
+        let key = normalize_account_key(account.as_bytes());
+        let target_bits = item.to_bits();
+        let mut guard = self.coord.lock().unwrap_or_else(|e| e.into_inner());
+        let st = guard.states.get_mut(&key)?;
+        let pos = st.gone.iter().rposition(|d| d.item.to_bits() == target_bits)?;
+        let ser = st.gone.remove(pos).serial;
+        (ser > 0).then_some(ser as i64)
+    }
 }

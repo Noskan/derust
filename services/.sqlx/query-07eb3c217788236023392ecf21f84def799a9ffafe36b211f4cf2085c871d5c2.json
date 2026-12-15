@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, unit_price, (quantity - quantity_filled) AS remaining\n         FROM market_buy_orders\n         WHERE status = 'active' AND expires_at > now() AND item_index = $1\n         ORDER BY unit_price DESC, id ASC\n         LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "unit_price",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "remaining",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "07eb3c217788236023392ecf21f84def799a9ffafe36b211f4cf2085c871d5c2"
+}

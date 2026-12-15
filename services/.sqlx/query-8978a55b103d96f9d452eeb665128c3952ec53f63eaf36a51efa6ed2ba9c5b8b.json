@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT\n             (SELECT count(*) FROM market_listings WHERE status = 'active' AND expires_at > now()) AS \"listings!\",\n             (SELECT count(*) FROM market_buy_orders WHERE status = 'active' AND expires_at > now()) AS \"orders!\",\n             (SELECT count(*) FROM market_sales_history WHERE sold_at >= now() - interval '24 hours') AS \"sales!\",\n             (SELECT COALESCE(sum(total_price), 0)::bigint FROM market_sales_history WHERE sold_at >= now() - interval '24 hours') AS \"vol!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "listings!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "orders!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "sales!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "vol!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "8978a55b103d96f9d452eeb665128c3952ec53f63eaf36a51efa6ed2ba9c5b8b"
+}

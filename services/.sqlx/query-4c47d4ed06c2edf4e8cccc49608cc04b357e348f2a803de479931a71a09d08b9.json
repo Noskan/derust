@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO web_sessions (token_hash, web_user_id, csrf, expires_at)\n         VALUES ($1, $2, $3, now() + make_interval(hours => $4))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Int8",
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4c47d4ed06c2edf4e8cccc49608cc04b357e348f2a803de479931a71a09d08b9"
+}
