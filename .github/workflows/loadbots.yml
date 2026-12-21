@@ -8,8 +8,6 @@ name: Load bots (short run)
 #   - o selftest do loadbot (`cargo test -p loadbot`) roda em todo PR no workflow build.yml;
 #   - a aprovação (100 bots por 4 horas) e a rampa rodam na máquina de desenvolvimento.
 on:
-  schedule:
-    - cron: "47 6 * * *"  # 03:47 em Brasília, depois da varredura
   workflow_dispatch:
 
 env:

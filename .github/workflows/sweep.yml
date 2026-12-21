@@ -20,8 +20,6 @@ on:
   pull_request:
     branches:
       - main
-  schedule:
-    - cron: "17 6 * * *"  # 03:17 em Brasília
   workflow_dispatch:
 
 jobs:

@@ -1,5 +1,9 @@
 # derust
 
+> [!WARNING]
+> **Projeto desativado e arquivado em 21/12/2026.**
+> Os servidores de produção, o cliente Web público, o bot do Discord, os backups e os workflows agendados de CI foram desligados. Este repositório permanece arquivado apenas como referência histórica.
+
 Monorepo unificando o servidor (**W2PP**) e o cliente (**TMProject**) do *With Your Destiny (WYD)*, preservando o histórico completo de commits de ambos os repositórios originais.
 
 ## Estrutura do Projeto
